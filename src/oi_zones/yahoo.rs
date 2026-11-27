@@ -17,8 +17,8 @@
 //! GLD is an ETF proxy for COMEX gold options, and the snapshot is labelled as one.
 
 use super::{
-    DAY_MS, HORIZON_DAYS, Snapshot, add_strike, bs_gamma, day_of_month, days_from_civil, gamma_flip,
-    heaviest_strike, num,
+    DAY_MS, HORIZON_DAYS, Snapshot, add_strike, bs_gamma, day_of_month, days_from_civil,
+    gamma_flip, heaviest_strike, num,
 };
 use serde_json::Value;
 
@@ -54,7 +54,8 @@ fn cookie_header<'a>(set_cookies: impl Iterator<Item = &'a str>) -> Option<Strin
 
 fn valid_crumb(text: &str) -> Option<String> {
     let crumb = text.trim();
-    (!crumb.is_empty() && crumb.len() < 64 && !crumb.contains(['<', '{', ' '])).then(|| crumb.to_string())
+    (!crumb.is_empty() && crumb.len() < 64 && !crumb.contains(['<', '{', ' ']))
+        .then(|| crumb.to_string())
 }
 
 /// A chart's live price and its daily closes keyed by New York trading day.
@@ -69,7 +70,9 @@ fn parse_chart(v: &Value) -> Option<Chart> {
     let meta = r.get("meta")?;
     let offset = meta.get("gmtoffset").and_then(Value::as_i64).unwrap_or(0);
     let stamps = r.get("timestamp").and_then(Value::as_array);
-    let closes = r.pointer("/indicators/quote/0/close").and_then(Value::as_array);
+    let closes = r
+        .pointer("/indicators/quote/0/close")
+        .and_then(Value::as_array);
     let closes = match (stamps, closes) {
         (Some(t), Some(c)) => t
             .iter()
@@ -81,7 +84,10 @@ fn parse_chart(v: &Value) -> Option<Chart> {
     };
     Some(Chart {
         price: num(meta, "regularMarketPrice").filter(|p| *p > 0.0)?,
-        time: meta.get("regularMarketTime").and_then(Value::as_i64).unwrap_or(0),
+        time: meta
+            .get("regularMarketTime")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
         closes,
     })
 }
@@ -141,7 +147,12 @@ fn parse_chain(v: &Value) -> Option<ChainPage> {
     let mut rows = Vec::new();
     if let Some(chain) = r.pointer("/options/0") {
         for (key, is_put) in [("calls", false), ("puts", true)] {
-            for c in chain.get(key).and_then(Value::as_array).into_iter().flatten() {
+            for c in chain
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 let Some(strike) = num(c, "strike") else {
                     continue;
                 };
@@ -193,12 +204,19 @@ fn parse_cboe_of(root: &str, v: &Value) -> Option<(Option<f64>, Vec<(i64, ChainP
     let underlying = num(data, "current_price").filter(|p| *p > 0.0);
     let mut pages: Vec<(i64, ChainPage)> = Vec::new();
     for o in data.get("options")?.as_array()? {
-        let Some((expiry, is_put, strike)) =
-            o.get("option").and_then(Value::as_str).and_then(|symbol| parse_occ_of(root, symbol))
+        let Some((expiry, is_put, strike)) = o
+            .get("option")
+            .and_then(Value::as_str)
+            .and_then(|symbol| parse_occ_of(root, symbol))
         else {
             continue;
         };
-        let row = (strike, is_put, num(o, "open_interest").unwrap_or(0.0), num(o, "iv").unwrap_or(0.0));
+        let row = (
+            strike,
+            is_put,
+            num(o, "open_interest").unwrap_or(0.0),
+            num(o, "iv").unwrap_or(0.0),
+        );
         match pages.iter_mut().find(|(e, _)| *e == expiry) {
             Some((_, page)) => page.rows.push(row),
             None => pages.push((
@@ -280,7 +298,11 @@ impl Yahoo {
     }
 
     /// One options page; a rejected session is renewed once.
-    async fn chain(&mut self, client: &reqwest::Client, date: Option<i64>) -> Result<ChainPage, String> {
+    async fn chain(
+        &mut self,
+        client: &reqwest::Client,
+        date: Option<i64>,
+    ) -> Result<ChainPage, String> {
         for attempt in 0..2 {
             if self.session.is_none() {
                 self.session = Some(Self::new_session(client).await?);
@@ -310,7 +332,9 @@ impl Yahoo {
         Err("options: Yahoo rejected the session".into())
     }
 
-    async fn cboe(client: &reqwest::Client) -> Result<(Option<f64>, Vec<(i64, ChainPage)>), String> {
+    async fn cboe(
+        client: &reqwest::Client,
+    ) -> Result<(Option<f64>, Vec<(i64, ChainPage)>), String> {
         let resp = client.get(CBOE).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
@@ -332,12 +356,24 @@ impl Yahoo {
     }
 
     /// IAU option OI as gold zones (CBOE delayed quotes), like GLD's.
-    pub async fn fetch_iau(&self, client: &reqwest::Client, now_ms: f64, spot: Option<f64>) -> Result<Snapshot, String> {
+    pub async fn fetch_iau(
+        &self,
+        client: &reqwest::Client,
+        now_ms: f64,
+        spot: Option<f64>,
+    ) -> Result<Snapshot, String> {
         let gc = Self::chart(client, "GC=F").await?;
         let iau = Self::chart(client, "IAU").await?;
-        let gvz = Self::chart(client, "%5EGVZ").await.map(|c| c.price).unwrap_or(0.0);
+        let gvz = Self::chart(client, "%5EGVZ")
+            .await
+            .map(|c| c.price)
+            .unwrap_or(0.0);
         let factor = gold_per_gld(&gc, &iau).ok_or("no matching GC=F / IAU prices")?;
-        let resp = client.get(CBOE_IAU).send().await.map_err(|e| e.to_string())?;
+        let resp = client
+            .get(CBOE_IAU)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -345,9 +381,22 @@ impl Yahoo {
         let (underlying, all) = parse_cboe_of("IAU", &v).ok_or("unexpected reply")?;
         let expirations: Vec<i64> = all.iter().map(|(e, _)| *e).collect();
         let picked = pick_expiries(&expirations, now_ms);
-        let pages: Vec<(i64, ChainPage)> = all.into_iter().filter(|(e, _)| picked.contains(e)).collect();
+        let pages: Vec<(i64, ChainPage)> = all
+            .into_iter()
+            .filter(|(e, _)| picked.contains(e))
+            .collect();
         let direct = spot_per_share(client, &iau).await;
-        build("IAU·CBOE", underlying.unwrap_or(iau.price), pages, now_ms, factor, direct, spot.unwrap_or(gc.price), &gc, gvz)
+        build(
+            "IAU·CBOE",
+            underlying.unwrap_or(iau.price),
+            pages,
+            now_ms,
+            factor,
+            direct,
+            spot.unwrap_or(gc.price),
+            &gc,
+            gvz,
+        )
     }
 
     /// GLD option OI as gold zones, anchored to `broker_price` when given, else to GC=F.
@@ -359,7 +408,10 @@ impl Yahoo {
     ) -> Result<Snapshot, String> {
         let gc = Self::chart(client, "GC=F").await?;
         let gld = Self::chart(client, "GLD").await?;
-        let gvz = Self::chart(client, "%5EGVZ").await.map(|c| c.price).unwrap_or(0.0);
+        let gvz = Self::chart(client, "%5EGVZ")
+            .await
+            .map(|c| c.price)
+            .unwrap_or(0.0);
         let factor = gold_per_gld(&gc, &gld).ok_or("no matching GC=F / GLD prices")?;
         let anchor = broker_price.unwrap_or(gc.price);
 
@@ -368,8 +420,10 @@ impl Yahoo {
             Ok((underlying, all)) => {
                 let expirations: Vec<i64> = all.iter().map(|(e, _)| *e).collect();
                 let picked = pick_expiries(&expirations, now_ms);
-                let pages: Vec<(i64, ChainPage)> =
-                    all.into_iter().filter(|(e, _)| picked.contains(e)).collect();
+                let pages: Vec<(i64, ChainPage)> = all
+                    .into_iter()
+                    .filter(|(e, _)| picked.contains(e))
+                    .collect();
                 ("GLD·CBOE", underlying.unwrap_or(gld.price), pages)
             }
             Err(cboe_err) => {
@@ -380,7 +434,10 @@ impl Yahoo {
                 let mut pages = Vec::new();
                 let mut first = Some(front);
                 for &expiry in &picked {
-                    let page = match first.take().filter(|p| p.expirations.first() == Some(&expiry)) {
+                    let page = match first
+                        .take()
+                        .filter(|p| p.expirations.first() == Some(&expiry))
+                    {
                         Some(p) => p,
                         None => self.chain(client, Some(expiry)).await?,
                     };
@@ -391,7 +448,9 @@ impl Yahoo {
         };
         let direct = spot_per_share(client, &gld).await;
         self.oz_per_share = Some(1.0 / direct.unwrap_or(factor));
-        build(name, gld_price, pages, now_ms, factor, direct, anchor, &gc, gvz)
+        build(
+            name, gld_price, pages, now_ms, factor, direct, anchor, &gc, gvz,
+        )
     }
 }
 
@@ -421,7 +480,9 @@ fn build(
         if total < MIN_LIVE_OI {
             continue; // expiry day: OI wiped
         }
-        let t = ((expiry as f64 * 1000.0 + EXPIRY_HOUR_UTC * 3_600_000.0 - now_ms) / DAY_MS).max(1.0) / 365.0;
+        let t = ((expiry as f64 * 1000.0 + EXPIRY_HOUR_UTC * 3_600_000.0 - now_ms) / DAY_MS)
+            .max(1.0)
+            / 365.0;
         if atm_iv == 0.0 {
             let mut near: Vec<_> = page.rows.iter().filter(|r| r.3 > 0.0).collect();
             near.sort_by(|a, b| (a.0 - gld_price).abs().total_cmp(&(b.0 - gld_price).abs()));
@@ -436,7 +497,15 @@ fn build(
             }
             let g = bs_gamma(gld_price, strike, iv, t) * oi * gld_price * gld_price * 0.01;
             let settles = expiry as f64 + EXPIRY_HOUR_UTC * 3600.0;
-            add_strike(&mut strikes, strike, oi, is_put, settles, if is_put { -g } else { g }, iv);
+            add_strike(
+                &mut strikes,
+                strike,
+                oi,
+                is_put,
+                settles,
+                if is_put { -g } else { g },
+                iv,
+            );
         }
     }
     let strongest = heaviest_strike(&strikes);
@@ -481,13 +550,20 @@ mod tests {
         assert_eq!(pages[0].0, days_from_civil(2026, 11, 20) * 86_400);
         assert_eq!(pages[0].1.rows[0], (330.0, true, 25_897.0, 0.35));
         assert_eq!(pages[0].1.expirations.len(), 2);
-        assert_eq!(parse_occ("GLD261120C00352500"), Some((pages[0].0, false, 352.5)));
+        assert_eq!(
+            parse_occ("GLD261120C00352500"),
+            Some((pages[0].0, false, 352.5))
+        );
     }
 
     #[test]
     fn cookie_and_crumb() {
         let c = cookie_header(
-            ["A3=d=AQAB&S=xyz; Expires=Sun, 16 Nov 2027; Domain=.yahoo.com; Secure", "B=abc; Path=/"].into_iter(),
+            [
+                "A3=d=AQAB&S=xyz; Expires=Sun, 16 Nov 2027; Domain=.yahoo.com; Secure",
+                "B=abc; Path=/",
+            ]
+            .into_iter(),
         );
         assert_eq!(c.as_deref(), Some("A3=d=AQAB&S=xyz; B=abc"));
         assert_eq!(cookie_header(std::iter::empty()), None);
@@ -507,13 +583,20 @@ mod tests {
         assert_eq!(p.expirations, vec![1_794_787_200, 1_794_873_600]);
         assert_eq!(p.underlying, Some(355.45));
         assert_eq!(p.rows.len(), 3);
-        assert!(p.rows.contains(&(360.0, false, 0.0, 0.2)), "missing OI reads as zero");
+        assert!(
+            p.rows.contains(&(360.0, false, 0.0, 0.2)),
+            "missing OI reads as zero"
+        );
         assert!(p.rows.contains(&(340.0, true, 1200.0, 0.3)));
     }
 
     #[test]
     fn ratio_from_matching_times_or_common_close() {
-        let chart = |price, time, closes: &[(i64, f64)]| Chart { price, time, closes: closes.to_vec() };
+        let chart = |price, time, closes: &[(i64, f64)]| Chart {
+            price,
+            time,
+            closes: closes.to_vec(),
+        };
         let gc = chart(3871.7, 1_000_000, &[(10, 3800.0), (11, 3850.0)]);
         let live = chart(355.0, 1_000_600, &[]);
         assert!((gold_per_gld(&gc, &live).unwrap() - 3871.7 / 355.0).abs() < 1e-12);
@@ -535,7 +618,10 @@ mod tests {
         let picked = pick_expiries(&all, now);
         assert_eq!(&picked[..6], &all[..6]);
         assert!(picked.contains(&day(2026, 11, 20)), "Nov monthly");
-        assert!(picked.contains(&day(2026, 12, 18)), "Dec monthly (third Friday)");
+        assert!(
+            picked.contains(&day(2026, 12, 18)),
+            "Dec monthly (third Friday)"
+        );
         assert!(!picked.contains(&day(2027, 1, 15)), "past 35 days");
         assert!(picked.len() <= MAX_EXPIRIES);
     }

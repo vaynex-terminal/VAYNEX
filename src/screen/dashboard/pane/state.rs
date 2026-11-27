@@ -181,8 +181,11 @@ impl State {
         match &self.streams {
             ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
                 streams.first().map(|stream| match stream {
-                    PersistStreamKind::Kline { ticker, .. } | PersistStreamKind::Trades { ticker } => *ticker,
-                    PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => depth.ticker,
+                    PersistStreamKind::Kline { ticker, .. }
+                    | PersistStreamKind::Trades { ticker } => *ticker,
+                    PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => {
+                        depth.ticker
+                    }
                 })
             }
             ResolvedStream::Ready(_) => None,
@@ -471,9 +474,17 @@ impl State {
                         let palette = theme.extended_palette();
                         container::Style {
                             background: Some(
-                                if list_open { palette.background.strong.color } else { palette.background.weak.color }.into(),
+                                if list_open {
+                                    palette.background.strong.color
+                                } else {
+                                    palette.background.weak.color
+                                }
+                                .into(),
                             ),
-                            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+                            border: iced::Border {
+                                radius: 4.0.into(),
+                                ..Default::default()
+                            },
                             text_color: Some(palette.background.base.text),
                             ..Default::default()
                         }
@@ -483,7 +494,6 @@ impl State {
             .interaction(iced::mouse::Interaction::Pointer);
 
             top_left_buttons = top_left_buttons.push(tickers_list_btn);
-
         } else if !matches!(self.content, Content::Starter) && !self.has_stream() {
             let content = row![
                 text("Choose a ticker")
@@ -761,8 +771,11 @@ impl State {
         // to move the chart, split beside another, make it a tab or a window of its own
         let grip = iced::widget::tooltip(
             iced::widget::mouse_area(
-                container(crate::style::icon_text(crate::style::Icon::DragHandle, 13).style(style::text_color::muted))
-                    .padding([4, 3]),
+                container(
+                    crate::style::icon_text(crate::style::Icon::DragHandle, 13)
+                        .style(style::text_color::muted),
+                )
+                .padding([4, 3]),
             )
             .on_press(Message::GripPressed(id))
             .interaction(iced::mouse::Interaction::Grab),
@@ -1203,7 +1216,10 @@ impl State {
         if self.inspector == Some(InspectorPage::PaneSettings) {
             self.set_inspector(None);
         }
-        if let Content::Kline { chart: Some(chart), .. } = &mut self.content {
+        if let Content::Kline {
+            chart: Some(chart), ..
+        } = &mut self.content
+        {
             chart.close_settings_pages();
         }
     }
@@ -1589,18 +1605,26 @@ impl State {
                 else {
                     return None;
                 };
-                let applied = match template.preset.map(|text| data::layout::presets::parse_template(text, template.name)) {
-                    Some(Ok(imported)) => chart.apply_preset(uuid::Uuid::nil(), &imported.settings).map(|action| {
-                        // a built-in is not one of "My templates"
-                        chart.selected_preset = None;
-                        action
-                    }),
+                let applied = match template
+                    .preset
+                    .map(|text| data::layout::presets::parse_template(text, template.name))
+                {
+                    Some(Ok(imported)) => chart
+                        .apply_preset(uuid::Uuid::nil(), &imported.settings)
+                        .map(|action| {
+                            // a built-in is not one of "My templates"
+                            chart.selected_preset = None;
+                            action
+                        }),
                     Some(Err(error)) => Err(error),
                     None => chart.apply_builtin_template(template.indicators, template.footprint),
                 };
                 match applied {
                     Ok(action) => {
-                        self.notifications.push(Toast::info(format!("Template \"{}\" applied", template.name)));
+                        self.notifications.push(Toast::info(format!(
+                            "Template \"{}\" applied",
+                            template.name
+                        )));
                         self.reconcile_inspector();
                         self.finish_kline_action(action)
                     }
@@ -1959,7 +1983,10 @@ impl State {
     fn remember_kline(&mut self) {
         if let Some(config) = self.content.kline_config() {
             self.settings.kline_memory = Some(Box::new(config));
-            if let Content::Kline { chart: Some(chart), .. } = &self.content {
+            if let Content::Kline {
+                chart: Some(chart), ..
+            } = &self.content
+            {
                 self.settings.kline_basis = Some(chart.basis());
             }
         }

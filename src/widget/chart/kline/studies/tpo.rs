@@ -1,8 +1,8 @@
 use super::super::chrome::PreparedChrome;
 use super::super::interaction::{LayerContext, LayerEffects, LayerGesture, NavigationFallback};
 use super::super::painting::PaintInputs;
-use super::super::painting::RenderRequest;
 use super::super::painting::PixelGeometry;
+use super::super::painting::RenderRequest;
 use super::super::scene::Scene;
 use super::super::{CHAR_W, TEXT_SIZE};
 use super::{LayerHit, LayerPaintPhase, LayerPointerInput, StudyObjectKey};
@@ -489,7 +489,8 @@ impl TpoView<'_> {
                     } else {
                         tpo_time_color(f32::from(row.first) / last_period)
                     };
-                    let luminance = fill.r * 255.0 * 0.30 + fill.g * 255.0 * 0.59 + fill.b * 255.0 * 0.11;
+                    let luminance =
+                        fill.r * 255.0 * 0.30 + fill.g * 255.0 * 0.59 + fill.b * 255.0 * 0.11;
                     let text_color = if luminance > 120.0 {
                         rgb(12, 14, 20)
                     } else {
@@ -532,11 +533,19 @@ impl TpoView<'_> {
                 let vah_price = rows[vah].low + step;
                 let val_price = rows[val].low;
                 let xe = x0 + max_count as f32 * cell + 2.0 * bar_px;
-                let hline = |frame: &mut PaintInputs, price: f64, to: f32, color: iced::Color, width: f32, dotted: bool| {
+                let hline = |frame: &mut PaintInputs,
+                             price: f64,
+                             to: f32,
+                             color: iced::Color,
+                             width: f32,
+                             dotted: bool| {
                     let y = y_of(price);
                     let stroke = if dotted {
                         canvas::Stroke {
-                            line_dash: canvas::LineDash { segments: &[2.0, 3.0], offset: 0 },
+                            line_dash: canvas::LineDash {
+                                segments: &[2.0, 3.0],
+                                offset: 0,
+                            },
                             ..Default::default()
                         }
                     } else {
@@ -547,32 +556,49 @@ impl TpoView<'_> {
                         stroke.with_color(color).with_width(width),
                     );
                 };
-                let label = |frame: &mut PaintInputs, price: f64, content: String, color: iced::Color| {
-                    let y = y_of(price);
-                    let width = content.chars().count() as f32 * 12.0 * 0.6;
-                    let center = crate::widget::chart::kline::painting::marks::reserve_label_slot(
-                        xe + 4.0,
-                        xe + 4.0 + width,
-                        y,
-                        14.0,
-                    );
-                    frame.fill_text(canvas::Text {
-                        content,
-                        position: Point::new(xe + 4.0, center),
-                        color,
-                        size: 12.0.into(),
-                        align_x: iced::Alignment::Start.into(),
-                        align_y: iced::Alignment::Center.into(),
-                        font: style::MONO,
-                        ..Default::default()
-                    });
-                };
+                let label =
+                    |frame: &mut PaintInputs, price: f64, content: String, color: iced::Color| {
+                        let y = y_of(price);
+                        let width = content.chars().count() as f32 * 12.0 * 0.6;
+                        let center =
+                            crate::widget::chart::kline::painting::marks::reserve_label_slot(
+                                xe + 4.0,
+                                xe + 4.0 + width,
+                                y,
+                                14.0,
+                            );
+                        frame.fill_text(canvas::Text {
+                            content,
+                            position: Point::new(xe + 4.0, center),
+                            color,
+                            size: 12.0.into(),
+                            align_x: iced::Alignment::Start.into(),
+                            align_y: iced::Alignment::Center.into(),
+                            font: style::MONO,
+                            ..Default::default()
+                        });
+                    };
                 hline(frame, poc_price, xe, poc_color, 2.0, false);
                 hline(frame, vah_price, xe, va_color, 1.0, true);
                 hline(frame, val_price, xe, va_color, 1.0, true);
-                label(frame, poc_price, format!("TPO POC {poc_price:.2}"), poc_color);
-                label(frame, vah_price, format!("TPO VAH {vah_price:.2}"), va_color);
-                label(frame, val_price, format!("TPO VAL {val_price:.2}"), va_color);
+                label(
+                    frame,
+                    poc_price,
+                    format!("TPO POC {poc_price:.2}"),
+                    poc_color,
+                );
+                label(
+                    frame,
+                    vah_price,
+                    format!("TPO VAH {vah_price:.2}"),
+                    va_color,
+                );
+                label(
+                    frame,
+                    val_price,
+                    format!("TPO VAL {val_price:.2}"),
+                    va_color,
+                );
 
                 let ib = profile
                     .initial_balance_high

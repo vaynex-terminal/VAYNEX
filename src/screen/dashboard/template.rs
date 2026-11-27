@@ -151,15 +151,25 @@ impl Template {
                 p(View::Chart(tf)),
                 p(View::Footprint(tf)),
             ),
-            Template::TwoVertical => split(Axis::Vertical, 0.5, p(View::Chart(tf)), p(View::Chart(H1))),
-            Template::TwoHorizontal => {
-                split(Axis::Horizontal, 0.5, p(View::Chart(tf)), p(View::Chart(H1)))
+            Template::TwoVertical => {
+                split(Axis::Vertical, 0.5, p(View::Chart(tf)), p(View::Chart(H1)))
             }
+            Template::TwoHorizontal => split(
+                Axis::Horizontal,
+                0.5,
+                p(View::Chart(tf)),
+                p(View::Chart(H1)),
+            ),
             Template::ThreeLeftBig => split(
                 Axis::Vertical,
                 0.6,
                 p(View::Chart(tf)),
-                split(Axis::Horizontal, 0.5, p(View::Chart(M15)), p(View::Chart(H1))),
+                split(
+                    Axis::Horizontal,
+                    0.5,
+                    p(View::Chart(M15)),
+                    p(View::Chart(H1)),
+                ),
             ),
             Template::Four => split(
                 Axis::Horizontal,
@@ -190,13 +200,21 @@ impl Template {
                 split(
                     Axis::Vertical,
                     0.66,
-                    split(Axis::Horizontal, 0.6, p(View::Heatmap), p(View::Footprint(M1))),
+                    split(
+                        Axis::Horizontal,
+                        0.6,
+                        p(View::Heatmap),
+                        p(View::Footprint(M1)),
+                    ),
                     split(Axis::Horizontal, 0.6, p(View::Dom), p(View::Trades)),
                 ),
             ),
-            Template::Scalper => {
-                split(Axis::Vertical, 0.6, p(View::Heatmap), p(View::Footprint(M1)))
-            }
+            Template::Scalper => split(
+                Axis::Vertical,
+                0.6,
+                p(View::Heatmap),
+                p(View::Footprint(M1)),
+            ),
             // DOM over the tape: side by side, each pane's 240 px minimum squeezed the heatmap
             // to a strip on anything narrower than a full HD window
             Template::Bookmap => split(
@@ -210,8 +228,16 @@ impl Template {
 }
 
 /// One candle chart, or one footprint chart.
-pub fn single_chart(ticker: Ticker, timeframe: Timeframe, footprint: bool) -> Configuration<pane::State> {
-    let view = if footprint { View::Footprint(timeframe) } else { View::Chart(timeframe) };
+pub fn single_chart(
+    ticker: Ticker,
+    timeframe: Timeframe,
+    footprint: bool,
+) -> Configuration<pane::State> {
+    let view = if footprint {
+        View::Footprint(timeframe)
+    } else {
+        View::Chart(timeframe)
+    };
     Configuration::Pane(pane_state(view, ticker))
 }
 
@@ -227,9 +253,8 @@ fn pane_state(view: View, ticker: Ticker) -> pane::State {
     let link = Some(LinkGroup::A);
     match view {
         View::Chart(timeframe) | View::Footprint(timeframe) => {
-            let layout = matches!(view, View::Footprint(_)).then(|| {
-                Box::new(data::chart::kline::Config::with_footprint_visible(true))
-            });
+            let layout = matches!(view, View::Footprint(_))
+                .then(|| Box::new(data::chart::kline::Config::with_footprint_visible(true)));
             pane::State::from_config(
                 pane::Content::Kline {
                     chart: None,

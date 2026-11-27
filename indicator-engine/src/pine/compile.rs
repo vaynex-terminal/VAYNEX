@@ -5,9 +5,9 @@ use super::ast::*;
 use super::ir::*;
 use super::objects::{self, Kind, POINT_TYPE};
 use super::value::{V, named_color, with_transparency};
-use std::sync::Arc;
 use crate::diagnostics::Span;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const DEFAULT_PLOT_COLOR: u32 = 0xff29_62ff;
 const DEFAULT_HLINE_COLOR: u32 = 0xff78_7b86;
@@ -70,7 +70,12 @@ fn err<T>(span: Span, message: impl Into<String>) -> Res<T> {
 }
 
 /// Argument binding by Pine's positional order and parameter names.
-fn bind<'a>(args: &'a [Arg], names: &[&str], callee: &str, span: Span) -> Res<Vec<Option<&'a Expr>>> {
+fn bind<'a>(
+    args: &'a [Arg],
+    names: &[&str],
+    callee: &str,
+    span: Span,
+) -> Res<Vec<Option<&'a Expr>>> {
     let mut bound: Vec<Option<&Expr>> = vec![None; names.len()];
     let mut position = 0;
     for arg in args {
@@ -84,7 +89,10 @@ fn bind<'a>(args: &'a [Arg], names: &[&str], callee: &str, span: Span) -> Res<Ve
             }
             Some(name) => {
                 let Some(index) = names.iter().position(|candidate| candidate == name) else {
-                    return err(arg.value.span, format!("{callee}() has no argument named '{name}'"));
+                    return err(
+                        arg.value.span,
+                        format!("{callee}() has no argument named '{name}'"),
+                    );
                 };
                 bound[index] = Some(&arg.value);
             }
@@ -112,11 +120,37 @@ fn field_of(name: &str) -> Option<Field> {
 }
 
 const ENUM_PREFIXES: [&str; 31] = [
-    "plot.linestyle_", "dividends.", "earnings.", "strategy.long", "strategy.short", "strategy.fixed",
-    "strategy.cash", "strategy.percent_of_equity", "strategy.commission.",
-    "plot.style_", "shape.", "location.", "size.", "hline.style_", "display.", "format.",
-    "position.", "scale.", "xloc.", "yloc.", "text.", "font.", "extend.", "line.style_",
-    "label.style_", "order.", "currency.", "adjustment.", "barmerge.", "session.", "alert.freq_",
+    "plot.linestyle_",
+    "dividends.",
+    "earnings.",
+    "strategy.long",
+    "strategy.short",
+    "strategy.fixed",
+    "strategy.cash",
+    "strategy.percent_of_equity",
+    "strategy.commission.",
+    "plot.style_",
+    "shape.",
+    "location.",
+    "size.",
+    "hline.style_",
+    "display.",
+    "format.",
+    "position.",
+    "scale.",
+    "xloc.",
+    "yloc.",
+    "text.",
+    "font.",
+    "extend.",
+    "line.style_",
+    "label.style_",
+    "order.",
+    "currency.",
+    "adjustment.",
+    "barmerge.",
+    "session.",
+    "alert.freq_",
 ];
 
 fn native_signature(name: &str) -> Option<(Native, &'static [&'static str])> {
@@ -155,7 +189,13 @@ fn native_signature(name: &str) -> Option<(Native, &'static [&'static str])> {
         "color.t" => (ColorT, &["color"]),
         "color.from_gradient" => (
             ColorFromGradient,
-            &["value", "bottom_value", "top_value", "bottom_color", "top_color"],
+            &[
+                "value",
+                "bottom_value",
+                "top_value",
+                "bottom_color",
+                "top_color",
+            ],
         ),
         "str.tostring" => (StrToString, &["value", "format"]),
         "str.tonumber" => (StrToNumber, &["string"]),
@@ -246,9 +286,8 @@ fn unsupported_namespace(name: &str) -> Option<&'static str> {
     Some(match prefix {
         "request" => "only request.security and request.security_lower_tf are supported",
         "strategy" => "strategies (strategy.*) are not supported; only indicator() scripts run",
-        "line" | "label" | "box" | "table" | "linefill" | "polyline" | "array" | "matrix" | "map" => {
-            "this function does not exist"
-        }
+        "line" | "label" | "box" | "table" | "linefill" | "polyline" | "array" | "matrix"
+        | "map" => "this function does not exist",
         "chart" => "this chart.* field is not supported yet",
         "ticker" => "ticker.* is not supported yet",
         "timeframe" => "this timeframe.* field is not supported yet",
@@ -399,18 +438,28 @@ impl Compiler {
     }
 
     fn declare(&mut self, name: &str, varip: bool) -> Target {
-        let meta = SlotMeta { name: name.to_owned(), history: History::None, varip };
+        let meta = SlotMeta {
+            name: name.to_owned(),
+            history: History::None,
+            varip,
+        };
         match &mut self.func {
             Some(ctx) => {
                 let slot = ctx.layout.slots.len() as Slot;
                 ctx.layout.slots.push(meta);
-                ctx.scopes.last_mut().expect("scope").insert(name.to_owned(), slot);
+                ctx.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(name.to_owned(), slot);
                 Target::Local(slot)
             }
             None => {
                 let slot = self.globals.len() as Slot;
                 self.globals.push(meta);
-                self.global_scopes.last_mut().expect("scope").insert(name.to_owned(), slot);
+                self.global_scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(name.to_owned(), slot);
                 Target::Global(slot)
             }
         }
@@ -419,7 +468,9 @@ impl Compiler {
     fn mark_history(&mut self, target: Target, history: History) {
         let meta = match target {
             Target::Global(slot) => &mut self.globals[slot as usize],
-            Target::Local(slot) => &mut self.func.as_mut().expect("in function").layout.slots[slot as usize],
+            Target::Local(slot) => {
+                &mut self.func.as_mut().expect("in function").layout.slots[slot as usize]
+            }
         };
         meta.history = meta.history.merge(history);
     }
@@ -463,9 +514,17 @@ impl Compiler {
                     _ => {}
                 }
                 if let Some(day) = name.strip_prefix("dayofweek.") {
-                    let index = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-                        .iter()
-                        .position(|candidate| *candidate == day)?;
+                    let index = [
+                        "sunday",
+                        "monday",
+                        "tuesday",
+                        "wednesday",
+                        "thursday",
+                        "friday",
+                        "saturday",
+                    ]
+                    .iter()
+                    .position(|candidate| *candidate == day)?;
                     return Some(V::Int(index as i64 + 1));
                 }
                 if ENUM_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
@@ -499,20 +558,28 @@ impl Compiler {
                 "color.new" => {
                     let bound = bind(args, &["color", "transp"], callee, expr.span).ok()?;
                     let color = self.const_eval(bound[0]?)?.color()?;
-                    let transp = bound[1].map_or(Some(0.0), |e| self.const_eval(e).map(|v| v.f()))?;
+                    let transp =
+                        bound[1].map_or(Some(0.0), |e| self.const_eval(e).map(|v| v.f()))?;
                     Some(V::Color(with_transparency(color, transp)))
                 }
                 "color.rgb" => {
-                    let bound = bind(args, &["red", "green", "blue", "transp"], callee, expr.span).ok()?;
+                    let bound =
+                        bind(args, &["red", "green", "blue", "transp"], callee, expr.span).ok()?;
                     let channel = |index: usize| -> Option<u32> {
-                        Some(self.const_eval(bound[index]?)?.f().clamp(0.0, 255.0).round() as u32)
+                        Some(
+                            self.const_eval(bound[index]?)?
+                                .f()
+                                .clamp(0.0, 255.0)
+                                .round() as u32,
+                        )
                     };
                     let rgb = (channel(0)? << 16) | (channel(1)? << 8) | channel(2)?;
-                    let transp = bound[3].map_or(Some(0.0), |e| self.const_eval(e).map(|v| v.f()))?;
+                    let transp =
+                        bound[3].map_or(Some(0.0), |e| self.const_eval(e).map(|v| v.f()))?;
                     Some(V::Color(with_transparency(rgb, transp)))
                 }
-                "input" | "input.int" | "input.float" | "input.bool" | "input.string" | "input.color"
-                | "input.price" => {
+                "input" | "input.int" | "input.float" | "input.bool" | "input.string"
+                | "input.color" | "input.price" => {
                     let bound = bind(args, &["defval"], callee, expr.span).unwrap_or_default();
                     let value = args
                         .iter()
@@ -577,7 +644,9 @@ impl Compiler {
     }
 
     fn coerce_of(&self, ty: Option<&str>, span: Span) -> Res<Coerce> {
-        let Some(ty) = ty else { return Ok(Coerce::None) };
+        let Some(ty) = ty else {
+            return Ok(Coerce::None);
+        };
         Ok(match ty {
             "int" => Coerce::Int,
             "float" => Coerce::Float,
@@ -587,7 +656,16 @@ impl Compiler {
                 let base = other.split(['<', '[']).next().unwrap_or(other);
                 let known = matches!(
                     base,
-                    "line" | "label" | "box" | "table" | "linefill" | "polyline" | "chart.point" | "array" | "matrix" | "map"
+                    "line"
+                        | "label"
+                        | "box"
+                        | "table"
+                        | "linefill"
+                        | "polyline"
+                        | "chart.point"
+                        | "array"
+                        | "matrix"
+                        | "map"
                 ) || other.ends_with("[]")
                     || self.type_names.contains_key(base)
                     || self.enums.contains_key(base);
@@ -613,7 +691,12 @@ impl Compiler {
                     _ => return err(span, "only variables and object fields can be assigned"),
                 };
                 let value = self.expr(value)?;
-                Ok(Some(St::AssignField { obj, field: Arc::from(field.as_str()), op: *op, value }))
+                Ok(Some(St::AssignField {
+                    obj,
+                    field: Arc::from(field.as_str()),
+                    op: *op,
+                    value,
+                }))
             }
             StmtKind::TypeDef { name, fields } => {
                 if self.func.is_some() || self.local_depth > 0 {
@@ -627,36 +710,66 @@ impl Compiler {
                     let default = field.default.as_ref().map(|e| self.expr(e)).transpose()?;
                     compiled.push((field.name.clone(), default));
                 }
-                self.types.push(TypeDef { name: name.clone(), fields: compiled });
+                self.types.push(TypeDef {
+                    name: name.clone(),
+                    fields: compiled,
+                });
                 Ok(None)
             }
             StmtKind::EnumDef { name, members } => {
-                self.enums.insert(name.clone(), members.iter().map(|(m, _)| m.clone()).collect());
+                self.enums.insert(
+                    name.clone(),
+                    members.iter().map(|(m, _)| m.clone()).collect(),
+                );
                 Ok(None)
             }
             StmtKind::Break => Ok(Some(St::Break)),
             StmtKind::Continue => Ok(Some(St::Continue)),
-            StmtKind::FuncDef { name, params, body, method } => {
+            StmtKind::FuncDef {
+                name,
+                params,
+                body,
+                method,
+            } => {
                 if self.func.is_some() || self.local_depth > 0 {
                     return err(span, "functions must be declared at the top level");
                 }
                 if *method {
                     let Some(first) = params.first() else {
-                        return err(span, "a method needs a first parameter (the object it works on)");
+                        return err(
+                            span,
+                            "a method needs a first parameter (the object it works on)",
+                        );
                     };
                     let ty = first.ty.clone().unwrap_or_default();
                     let types = &self.type_names;
                     let Some(kind) = Kind::of_type(&ty, |n| types.get(n).copied()) else {
-                        return err(span, format!("unknown type '{ty}' for the method's first parameter"));
+                        return err(
+                            span,
+                            format!("unknown type '{ty}' for the method's first parameter"),
+                        );
                     };
-                    let func = self.function(&format!("__method_{name}_{}", self.funcs.len()), params, body, span)?;
-                    self.methods.entry(name.clone()).or_default().push((func, kind));
+                    let func = self.function(
+                        &format!("__method_{name}_{}", self.funcs.len()),
+                        params,
+                        body,
+                        span,
+                    )?;
+                    self.methods
+                        .entry(name.clone())
+                        .or_default()
+                        .push((func, kind));
                     return Ok(None);
                 }
                 self.function(name, params, body, span)?;
                 Ok(None)
             }
-            StmtKind::Decl { mode, ty, name, value } => {
+            StmtKind::Decl {
+                mode,
+                ty,
+                name,
+                value,
+            } => {
                 if let ExprKind::Call { callee, args, .. } = &value.kind
                     && matches!(callee.as_str(), "plot" | "hline")
                 {
@@ -686,8 +799,16 @@ impl Compiler {
                     self.consts.remove(name);
                 }
                 Ok(Some(match mode {
-                    DeclMode::Plain => St::Decl { target, value: ex, coerce },
-                    DeclMode::Var | DeclMode::Varip => St::VarDecl { target, value: ex, coerce },
+                    DeclMode::Plain => St::Decl {
+                        target,
+                        value: ex,
+                        coerce,
+                    },
+                    DeclMode::Var | DeclMode::Varip => St::VarDecl {
+                        target,
+                        value: ex,
+                        coerce,
+                    },
                 }))
             }
             StmtKind::TupleDecl { names, value } => {
@@ -703,11 +824,18 @@ impl Compiler {
                     return err(span, format!("unknown variable '{name}'"));
                 };
                 if self.func.is_some() && matches!(target, Target::Global(_)) {
-                    return err(span, format!("cannot modify global variable '{name}' inside a function"));
+                    return err(
+                        span,
+                        format!("cannot modify global variable '{name}' inside a function"),
+                    );
                 }
                 self.consts.remove(name);
                 let ex = self.expr(value)?;
-                Ok(Some(St::Assign { target, op: *op, value: ex }))
+                Ok(Some(St::Assign {
+                    target,
+                    op: *op,
+                    value: ex,
+                }))
             }
             StmtKind::Expr(expr) => {
                 if let ExprKind::Call { callee, args, .. } = &expr.kind
@@ -724,11 +852,18 @@ impl Compiler {
         if self.func_names.contains_key(name) {
             return err(span, format!("function '{name}' is already defined"));
         }
-        let mut ctx = FnCtx { layout: Layout::default(), scopes: vec![HashMap::new()] };
+        let mut ctx = FnCtx {
+            layout: Layout::default(),
+            scopes: vec![HashMap::new()],
+        };
         let mut param_slots = Vec::new();
         for param in params {
             let slot = ctx.layout.slots.len() as Slot;
-            ctx.layout.slots.push(SlotMeta { name: param.name.clone(), history: History::None, varip: false });
+            ctx.layout.slots.push(SlotMeta {
+                name: param.name.clone(),
+                history: History::None,
+                varip: false,
+            });
             ctx.scopes[0].insert(param.name.clone(), slot);
             param_slots.push(slot);
         }
@@ -772,24 +907,38 @@ impl Compiler {
         if self.is_global_scope() {
             Ok(())
         } else {
-            err(span, format!("{callee}() cannot be used in a local scope (functions, if/for blocks)"))
+            err(
+                span,
+                format!("{callee}() cannot be used in a local scope (functions, if/for blocks)"),
+            )
         }
     }
 
-    fn output_statement(&mut self, callee: &str, args: &[Arg], span: Span) -> Res<Option<Option<St>>> {
+    fn output_statement(
+        &mut self,
+        callee: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Res<Option<Option<St>>> {
         match callee {
             "indicator" => {
                 self.require_global(callee, span)?;
                 self.header(args, span)?;
                 Ok(Some(None))
             }
-            "study" => err(span, "study() is Pine v4; convert the script to v5 in TradingView first"),
+            "study" => err(
+                span,
+                "study() is Pine v4; convert the script to v5 in TradingView first",
+            ),
             "strategy" => {
                 self.require_global(callee, span)?;
                 self.strategy_header(args, span)?;
                 Ok(Some(None))
             }
-            "library" => err(span, "libraries are not supported; paste an indicator() script"),
+            "library" => err(
+                span,
+                "libraries are not supported; paste an indicator() script",
+            ),
             "plot" | "hline" => {
                 let (st, _) = self.output_plot(callee, args, span)?;
                 Ok(Some(Some(st)))
@@ -801,7 +950,20 @@ impl Compiler {
             }
             "bgcolor" => {
                 self.require_global(callee, span)?;
-                let bound = bind(args, &["color", "offset", "editable", "show_last", "title", "display", "force_overlay"], callee, span)?;
+                let bound = bind(
+                    args,
+                    &[
+                        "color",
+                        "offset",
+                        "editable",
+                        "show_last",
+                        "title",
+                        "display",
+                        "force_overlay",
+                    ],
+                    callee,
+                    span,
+                )?;
                 let Some(color) = bound[0] else {
                     return err(span, "bgcolor() needs a colour");
                 };
@@ -812,14 +974,50 @@ impl Compiler {
                 let offset = self.const_number(bound[1], "offset")?.unwrap_or(0.0) as i32;
                 let index = self.backgrounds;
                 self.backgrounds += 1;
-                Ok(Some(Some(St::Background { index, color, offset })))
+                Ok(Some(Some(St::Background {
+                    index,
+                    color,
+                    offset,
+                })))
             }
             "plotshape" | "plotchar" => {
                 self.require_global(callee, span)?;
                 let names: &[&str] = if callee == "plotshape" {
-                    &["series", "title", "style", "location", "color", "offset", "text", "textcolor", "editable", "size", "show_last", "display", "format", "precision", "force_overlay"]
+                    &[
+                        "series",
+                        "title",
+                        "style",
+                        "location",
+                        "color",
+                        "offset",
+                        "text",
+                        "textcolor",
+                        "editable",
+                        "size",
+                        "show_last",
+                        "display",
+                        "format",
+                        "precision",
+                        "force_overlay",
+                    ]
                 } else {
-                    &["series", "title", "char", "location", "color", "offset", "text", "textcolor", "editable", "size", "show_last", "display", "format", "precision", "force_overlay"]
+                    &[
+                        "series",
+                        "title",
+                        "char",
+                        "location",
+                        "color",
+                        "offset",
+                        "text",
+                        "textcolor",
+                        "editable",
+                        "size",
+                        "show_last",
+                        "display",
+                        "format",
+                        "precision",
+                        "force_overlay",
+                    ]
                 };
                 let bound = bind(args, names, callee, span)?;
                 let Some(series) = bound[0] else {
@@ -836,13 +1034,22 @@ impl Compiler {
                     Some("location.belowbar") => Location::BelowBar,
                     Some("location.absolute") => Location::Absolute,
                     Some(other) => {
-                        return err(bound[3].map_or(span, |e| e.span), format!("{other} is not supported yet (use abovebar, belowbar or absolute)"));
+                        return err(
+                            bound[3].map_or(span, |e| e.span),
+                            format!(
+                                "{other} is not supported yet (use abovebar, belowbar or absolute)"
+                            ),
+                        );
                     }
                 };
-                if location != Location::Absolute && !self.header.as_ref().is_some_and(|h| h.overlay) {
+                if location != Location::Absolute
+                    && !self.header.as_ref().is_some_and(|h| h.overlay)
+                {
                     return err(
                         bound[3].map_or(span, |e| e.span),
-                        format!("{callee}() above/below the bar needs overlay = true; in a separate pane use location = location.absolute"),
+                        format!(
+                            "{callee}() above/below the bar needs overlay = true; in a separate pane use location = location.absolute"
+                        ),
                     );
                 }
                 let mut text = String::new();
@@ -869,9 +1076,12 @@ impl Compiler {
                     text: (!text.is_empty()).then_some(text),
                 })))
             }
-            "alertcondition" | "alert" | "max_bars_back" | "log.info" | "log.warning" | "log.error" => Ok(Some(None)),
+            "alertcondition" | "alert" | "max_bars_back" | "log.info" | "log.warning"
+            | "log.error" => Ok(Some(None)),
             "barcolor" => err(span, "barcolor() is not supported yet"),
-            "plotarrow" | "plotcandle" | "plotbar" => err(span, format!("{callee}() is not supported yet")),
+            "plotarrow" | "plotcandle" | "plotbar" => {
+                err(span, format!("{callee}() is not supported yet"))
+            }
             _ => Ok(None),
         }
     }
@@ -879,24 +1089,73 @@ impl Compiler {
     fn strategy_header(&mut self, args: &[Arg], span: Span) -> Res<()> {
         use super::strategy::{CommissionType, QtyType, StrategySpec};
         let names = [
-            "title", "shorttitle", "overlay", "format", "precision", "scale", "pyramiding", "calc_on_order_fills",
-            "calc_on_every_tick", "max_bars_back", "backtest_fill_limits_assumption", "default_qty_type",
-            "default_qty_value", "initial_capital", "currency", "slippage", "commission_type", "commission_value",
-            "process_orders_on_close", "close_entries_rule", "margin_long", "margin_short", "explicit_plot_zorder",
-            "max_lines_count", "max_labels_count", "max_boxes_count", "calc_bars_count", "risk_free_rate",
-            "use_bar_magnifier", "fill_orders_on_standard_ohlc", "max_polylines_count", "dynamic_requests", "behind_chart",
+            "title",
+            "shorttitle",
+            "overlay",
+            "format",
+            "precision",
+            "scale",
+            "pyramiding",
+            "calc_on_order_fills",
+            "calc_on_every_tick",
+            "max_bars_back",
+            "backtest_fill_limits_assumption",
+            "default_qty_type",
+            "default_qty_value",
+            "initial_capital",
+            "currency",
+            "slippage",
+            "commission_type",
+            "commission_value",
+            "process_orders_on_close",
+            "close_entries_rule",
+            "margin_long",
+            "margin_short",
+            "explicit_plot_zorder",
+            "max_lines_count",
+            "max_labels_count",
+            "max_boxes_count",
+            "calc_bars_count",
+            "risk_free_rate",
+            "use_bar_magnifier",
+            "fill_orders_on_standard_ohlc",
+            "max_polylines_count",
+            "dynamic_requests",
+            "behind_chart",
         ];
         let bound = bind(args, &names, "strategy", span)?;
         // the indicator() header from the shared arguments
         let mut header_args: Vec<Arg> = Vec::new();
-        for (index, name) in ["title", "shorttitle", "overlay", "format", "precision", "scale"].iter().enumerate() {
+        for (index, name) in [
+            "title",
+            "shorttitle",
+            "overlay",
+            "format",
+            "precision",
+            "scale",
+        ]
+        .iter()
+        .enumerate()
+        {
             if let Some(expr) = bound[index] {
-                header_args.push(Arg { name: Some((*name).to_owned()), value: expr.clone() });
+                header_args.push(Arg {
+                    name: Some((*name).to_owned()),
+                    value: expr.clone(),
+                });
             }
         }
-        for (index, name) in [(9, "max_bars_back"), (23, "max_lines_count"), (24, "max_labels_count"), (25, "max_boxes_count"), (30, "max_polylines_count")] {
+        for (index, name) in [
+            (9, "max_bars_back"),
+            (23, "max_lines_count"),
+            (24, "max_labels_count"),
+            (25, "max_boxes_count"),
+            (30, "max_polylines_count"),
+        ] {
             if let Some(expr) = bound[index] {
-                header_args.push(Arg { name: Some(name.to_owned()), value: expr.clone() });
+                header_args.push(Arg {
+                    name: Some(name.to_owned()),
+                    value: expr.clone(),
+                });
             }
         }
         self.header(&header_args, span)?;
@@ -911,13 +1170,24 @@ impl Compiler {
             _ => CommissionType::Percent,
         };
         self.strategy = Some(StrategySpec {
-            initial_capital: self.const_number(bound[13], "initial_capital")?.unwrap_or(1_000_000.0),
+            initial_capital: self
+                .const_number(bound[13], "initial_capital")?
+                .unwrap_or(1_000_000.0),
             qty_type,
-            qty_value: self.const_number(bound[12], "default_qty_value")?.unwrap_or(1.0),
-            pyramiding: self.const_number(bound[6], "pyramiding")?.unwrap_or(0.0).max(0.0) as usize,
+            qty_value: self
+                .const_number(bound[12], "default_qty_value")?
+                .unwrap_or(1.0),
+            pyramiding: self
+                .const_number(bound[6], "pyramiding")?
+                .unwrap_or(0.0)
+                .max(0.0) as usize,
             commission_type,
-            commission_value: self.const_number(bound[17], "commission_value")?.unwrap_or(0.0),
-            process_on_close: self.const_bool(bound[18], "process_orders_on_close")?.unwrap_or(false),
+            commission_value: self
+                .const_number(bound[17], "commission_value")?
+                .unwrap_or(0.0),
+            process_on_close: self
+                .const_bool(bound[18], "process_orders_on_close")?
+                .unwrap_or(false),
             slippage_ticks: self.const_number(bound[15], "slippage")?.unwrap_or(0.0),
         });
         Ok(())
@@ -929,32 +1199,67 @@ impl Compiler {
         }
         let bound = bind(
             args,
-            &["title", "shorttitle", "overlay", "format", "precision", "scale", "max_bars_back", "timeframe", "timeframe_gaps", "explicit_plot_zorder", "max_lines_count", "max_labels_count", "max_boxes_count", "calc_bars_count", "max_polylines_count", "dynamic_requests", "behind_chart"],
+            &[
+                "title",
+                "shorttitle",
+                "overlay",
+                "format",
+                "precision",
+                "scale",
+                "max_bars_back",
+                "timeframe",
+                "timeframe_gaps",
+                "explicit_plot_zorder",
+                "max_lines_count",
+                "max_labels_count",
+                "max_boxes_count",
+                "calc_bars_count",
+                "max_polylines_count",
+                "dynamic_requests",
+                "behind_chart",
+            ],
             "indicator",
             span,
         )?;
-        let title = self.const_string(bound[0], "title")?.unwrap_or_else(|| "Pine indicator".to_owned());
+        let title = self
+            .const_string(bound[0], "title")?
+            .unwrap_or_else(|| "Pine indicator".to_owned());
         let short_title = self.const_string(bound[1], "shorttitle")?;
         let overlay = self.const_bool(bound[2], "overlay")?.unwrap_or(false);
         let format = self.const_string(bound[3], "format")?;
-        let precision = self.const_number(bound[4], "precision")?.map(|p| p.clamp(0.0, 16.0) as u8);
+        let precision = self
+            .const_number(bound[4], "precision")?
+            .map(|p| p.clamp(0.0, 16.0) as u8);
         if let Some(timeframe) = self.const_string(bound[7], "timeframe")?
             && !timeframe.is_empty()
         {
-            return err(bound[7].map_or(span, |e| e.span), "indicator(timeframe = ...) is not supported yet");
+            return err(
+                bound[7].map_or(span, |e| e.span),
+                "indicator(timeframe = ...) is not supported yet",
+            );
         }
         if let Some(scale) = self.const_string(bound[5], "scale")?
             && scale != "scale.right"
         {
-            return err(bound[5].map_or(span, |e| e.span), format!("{scale} is not supported yet"));
+            return err(
+                bound[5].map_or(span, |e| e.span),
+                format!("{scale} is not supported yet"),
+            );
         }
         let max_bars_back = self
             .const_number(bound[6], "max_bars_back")?
             .map_or(DEFAULT_MAX_BARS_BACK, |n| (n as usize).clamp(1, 50_000));
         let count = |index: usize, compiler: &Self| -> Res<usize> {
-            Ok(compiler.const_number(bound[index], "max count")?.map_or(50, |n| (n as usize).clamp(1, 500)))
+            Ok(compiler
+                .const_number(bound[index], "max count")?
+                .map_or(50, |n| (n as usize).clamp(1, 500)))
         };
-        let (max_lines, max_labels, max_boxes, max_polylines) = (count(10, self)?, count(11, self)?, count(12, self)?, count(14, self)?);
+        let (max_lines, max_labels, max_boxes, max_polylines) = (
+            count(10, self)?,
+            count(11, self)?,
+            count(12, self)?,
+            count(14, self)?,
+        );
         self.header = Some(Header {
             title,
             short_title,
@@ -974,12 +1279,27 @@ impl Compiler {
         self.require_global(callee, span)?;
         let index = self.plots.len() as u32;
         if callee == "hline" {
-            let bound = bind(args, &["price", "title", "color", "linestyle", "linewidth", "editable", "display"], callee, span)?;
+            let bound = bind(
+                args,
+                &[
+                    "price",
+                    "title",
+                    "color",
+                    "linestyle",
+                    "linewidth",
+                    "editable",
+                    "display",
+                ],
+                callee,
+                span,
+            )?;
             let Some(price) = bound[0] else {
                 return err(span, "hline() needs a price");
             };
             let value = self.expr(price)?;
-            let title = self.const_string(bound[1], "title")?.unwrap_or_else(|| "Price".to_owned());
+            let title = self
+                .const_string(bound[1], "title")?
+                .unwrap_or_else(|| "Price".to_owned());
             let style = match self.const_string(bound[3], "linestyle")?.as_deref() {
                 None | Some("hline.style_dashed") => "dashed",
                 Some("hline.style_dotted") => "dotted",
@@ -1008,11 +1328,35 @@ impl Compiler {
                 dash: style,
             });
             let color = color.map(|c| Ex::Const(V::Color(c)));
-            return Ok((St::Plot { index, value, color }, index));
+            return Ok((
+                St::Plot {
+                    index,
+                    value,
+                    color,
+                },
+                index,
+            ));
         }
         let bound = bind(
             args,
-            &["series", "title", "color", "linewidth", "style", "trackprice", "histbase", "offset", "join", "editable", "show_last", "display", "format", "precision", "force_overlay", "linestyle"],
+            &[
+                "series",
+                "title",
+                "color",
+                "linewidth",
+                "style",
+                "trackprice",
+                "histbase",
+                "offset",
+                "join",
+                "editable",
+                "show_last",
+                "display",
+                "format",
+                "precision",
+                "force_overlay",
+                "linestyle",
+            ],
             callee,
             span,
         )?;
@@ -1028,16 +1372,25 @@ impl Compiler {
             return err(span, "force_overlay is not supported yet");
         }
         let value = self.expr(series)?;
-        let title = self.const_string(bound[1], "title")?.unwrap_or_else(|| "Plot".to_owned());
+        let title = self
+            .const_string(bound[1], "title")?
+            .unwrap_or_else(|| "Plot".to_owned());
         let kind = match self.const_string(bound[4], "style")?.as_deref() {
             None | Some("plot.style_line" | "plot.style_linebr") => PlotKind::Line,
-            Some("plot.style_stepline" | "plot.style_steplinebr" | "plot.style_stepline_diamond") => PlotKind::Step,
+            Some(
+                "plot.style_stepline" | "plot.style_steplinebr" | "plot.style_stepline_diamond",
+            ) => PlotKind::Step,
             Some("plot.style_histogram") => PlotKind::Histogram,
             Some("plot.style_columns") => PlotKind::Columns,
             Some("plot.style_area" | "plot.style_areabr") => PlotKind::Area,
             Some("plot.style_circles") => PlotKind::Circles,
             Some("plot.style_cross") => PlotKind::Cross,
-            Some(other) => return err(bound[4].map_or(span, |e| e.span), format!("{other} is not supported")),
+            Some(other) => {
+                return err(
+                    bound[4].map_or(span, |e| e.span),
+                    format!("{other} is not supported"),
+                );
+            }
         };
         let width = self.const_number(bound[3], "linewidth")?.unwrap_or(1.0) as f32;
         let offset = self.const_number(bound[7], "offset")?.unwrap_or(0.0) as i32;
@@ -1045,9 +1398,14 @@ impl Compiler {
             self.const_string(bound[11], "display")?.as_deref(),
             Some("display.none" | "display.data_window" | "display.status_line")
         );
-        let precision = self.const_number(bound[13], "precision")?.map(|p| p.clamp(0.0, 16.0) as u8);
+        let precision = self
+            .const_number(bound[13], "precision")?
+            .map(|p| p.clamp(0.0, 16.0) as u8);
         let (color_static, color) = match bound[2] {
-            None => (Some(DEFAULT_PLOT_COLOR), Some(Ex::Const(V::Color(DEFAULT_PLOT_COLOR)))),
+            None => (
+                Some(DEFAULT_PLOT_COLOR),
+                Some(Ex::Const(V::Color(DEFAULT_PLOT_COLOR))),
+            ),
             Some(expr) => match self.const_eval(expr) {
                 Some(V::Color(c)) => (Some(c), Some(Ex::Const(V::Color(c)))),
                 Some(V::Na) => (None, Some(Ex::Const(V::Na))),
@@ -1069,7 +1427,14 @@ impl Compiler {
             precision,
             dash,
         });
-        Ok((St::Plot { index, value, color }, index))
+        Ok((
+            St::Plot {
+                index,
+                value,
+                color,
+            },
+            index,
+        ))
     }
 
     /// First constant colour found in an expression (for the legend swatch).
@@ -1085,7 +1450,12 @@ impl Compiler {
     }
 
     fn fill(&mut self, args: &[Arg], span: Span) -> Res<()> {
-        if args.iter().any(|arg| matches!(arg.name.as_deref(), Some("top_value" | "bottom_value" | "top_color" | "bottom_color"))) {
+        if args.iter().any(|arg| {
+            matches!(
+                arg.name.as_deref(),
+                Some("top_value" | "bottom_value" | "top_color" | "bottom_color")
+            )
+        }) {
             return err(span, "gradient fills are not supported yet");
         }
         let mut renamed: Vec<Arg> = args.to_vec();
@@ -1096,7 +1466,21 @@ impl Compiler {
                 _ => {}
             }
         }
-        let bound = bind(&renamed, &["plot1", "plot2", "color", "title", "editable", "show_last", "fillgaps", "display"], "fill", span)?;
+        let bound = bind(
+            &renamed,
+            &[
+                "plot1",
+                "plot2",
+                "color",
+                "title",
+                "editable",
+                "show_last",
+                "fillgaps",
+                "display",
+            ],
+            "fill",
+            span,
+        )?;
         let reference = |expr: Option<&Expr>| -> Res<String> {
             let Some(expr) = expr else {
                 return err(span, "fill() needs two plots or hlines");
@@ -1104,9 +1488,15 @@ impl Compiler {
             match &expr.kind {
                 ExprKind::Name(name) => match self.plot_refs.get(name) {
                     Some(index) => Ok(self.plots[*index as usize].id.clone()),
-                    None => err(expr.span, format!("'{name}' is not a plot() or hline() handle")),
+                    None => err(
+                        expr.span,
+                        format!("'{name}' is not a plot() or hline() handle"),
+                    ),
                 },
-                _ => err(expr.span, "fill() arguments must be plot() or hline() handles (gradient fills are not supported yet)"),
+                _ => err(
+                    expr.span,
+                    "fill() arguments must be plot() or hline() handles (gradient fills are not supported yet)",
+                ),
             }
         };
         let upper = reference(bound[0])?;
@@ -1116,11 +1506,23 @@ impl Compiler {
             Some(expr) => match self.const_eval(expr) {
                 Some(V::Color(color)) => Some(color),
                 Some(V::Na) => None,
-                _ => return err(expr.span, "fill() colour must be constant here (dynamic fill colours are not supported yet)"),
+                _ => {
+                    return err(
+                        expr.span,
+                        "fill() colour must be constant here (dynamic fill colours are not supported yet)",
+                    );
+                }
             },
         };
-        let title = self.const_string(bound[3], "title")?.unwrap_or_else(|| "Fill".to_owned());
-        self.fills.push(FillSpec { upper, lower, color, title });
+        let title = self
+            .const_string(bound[3], "title")?
+            .unwrap_or_else(|| "Fill".to_owned());
+        self.fills.push(FillSpec {
+            upper,
+            lower,
+            color,
+            title,
+        });
         Ok(())
     }
 
@@ -1128,14 +1530,51 @@ impl Compiler {
 
     fn input(&mut self, callee: &str, args: &[Arg], span: Span) -> Res<Ex> {
         let kind_names: (&[&str], InputKind) = match callee {
-            "input.int" => (&["defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm", "display", "options"], InputKind::Int),
-            "input.float" | "input.price" => (&["defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm", "display", "options"], InputKind::Float),
-            "input.bool" => (&["defval", "title", "tooltip", "inline", "group", "confirm", "display"], InputKind::Bool),
-            "input.string" => (&["defval", "title", "options", "tooltip", "inline", "group", "confirm", "display"], InputKind::Str),
-            "input.color" => (&["defval", "title", "tooltip", "inline", "group", "confirm", "display"], InputKind::Color),
-            "input.source" => (&["defval", "title", "tooltip", "inline", "group", "display"], InputKind::Source),
-            "input" => (&["defval", "title", "tooltip", "inline", "group", "display"], InputKind::Float),
-            "input.text_area" => (&["defval", "title", "tooltip", "group", "confirm", "display"], InputKind::Str),
+            "input.int" => (
+                &[
+                    "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group",
+                    "confirm", "display", "options",
+                ],
+                InputKind::Int,
+            ),
+            "input.float" | "input.price" => (
+                &[
+                    "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group",
+                    "confirm", "display", "options",
+                ],
+                InputKind::Float,
+            ),
+            "input.bool" => (
+                &[
+                    "defval", "title", "tooltip", "inline", "group", "confirm", "display",
+                ],
+                InputKind::Bool,
+            ),
+            "input.string" => (
+                &[
+                    "defval", "title", "options", "tooltip", "inline", "group", "confirm",
+                    "display",
+                ],
+                InputKind::Str,
+            ),
+            "input.color" => (
+                &[
+                    "defval", "title", "tooltip", "inline", "group", "confirm", "display",
+                ],
+                InputKind::Color,
+            ),
+            "input.source" => (
+                &["defval", "title", "tooltip", "inline", "group", "display"],
+                InputKind::Source,
+            ),
+            "input" => (
+                &["defval", "title", "tooltip", "inline", "group", "display"],
+                InputKind::Float,
+            ),
+            "input.text_area" => (
+                &["defval", "title", "tooltip", "group", "confirm", "display"],
+                InputKind::Str,
+            ),
             "input.timeframe" | "input.session" | "input.symbol" | "input.time" | "input.enum" => {
                 return err(span, format!("{callee}() is not supported yet"));
             }
@@ -1144,9 +1583,13 @@ impl Compiler {
         let (names, mut kind) = kind_names;
         // input.int(defval, title, options, ...) is an alternative overload
         let options_positional = matches!(kind, InputKind::Int | InputKind::Float)
-            && args.get(2).is_some_and(|arg| arg.name.is_none() && matches!(arg.value.kind, ExprKind::Tuple(_)));
+            && args.get(2).is_some_and(|arg| {
+                arg.name.is_none() && matches!(arg.value.kind, ExprKind::Tuple(_))
+            });
         let names: Vec<&str> = if options_positional {
-            vec!["defval", "title", "options", "tooltip", "inline", "group", "confirm", "display"]
+            vec![
+                "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display",
+            ]
         } else {
             names.to_vec()
         };
@@ -1156,9 +1599,15 @@ impl Compiler {
             return err(span, format!("{callee}() needs a default value"));
         };
         let mut source_field = None;
-        let default = if kind == InputKind::Source || (callee == "input" && matches!(&defval.kind, ExprKind::Name(n) if field_of(n).is_some())) {
+        let default = if kind == InputKind::Source
+            || (callee == "input"
+                && matches!(&defval.kind, ExprKind::Name(n) if field_of(n).is_some()))
+        {
             let ExprKind::Name(name) = &defval.kind else {
-                return err(defval.span, "input.source() default must be a price series such as close or hl2");
+                return err(
+                    defval.span,
+                    "input.source() default must be a price series such as close or hl2",
+                );
             };
             match field_of(name) {
                 Some(field) if field != Field::Time && field != Field::BarIndex => {
@@ -1166,7 +1615,12 @@ impl Compiler {
                     source_field = Some(field);
                     V::Na
                 }
-                _ => return err(defval.span, "input.source() default must be open/high/low/close/volume/hl2/hlc3/ohlc4/hlcc4"),
+                _ => {
+                    return err(
+                        defval.span,
+                        "input.source() default must be open/high/low/close/volume/hl2/hlc3/ohlc4/hlcc4",
+                    );
+                }
             }
         } else {
             let Some(value) = self.const_eval(defval) else {
@@ -1190,19 +1644,30 @@ impl Compiler {
                 (InputKind::Str, V::Str(v)) => V::Str(v),
                 (InputKind::Color, V::Color(v)) => V::Color(v),
                 (_, other) => {
-                    return err(defval.span, format!("{callee}() default has the wrong type ({})", other.type_name()));
+                    return err(
+                        defval.span,
+                        format!(
+                            "{callee}() default has the wrong type ({})",
+                            other.type_name()
+                        ),
+                    );
                 }
             }
         };
         let title = match get("title") {
-            Some(expr) => self.const_string(Some(expr), "input title")?.unwrap_or_default(),
+            Some(expr) => self
+                .const_string(Some(expr), "input title")?
+                .unwrap_or_default(),
             None => String::new(),
         };
         let options = match get("options") {
             Some(expr) => match &expr.kind {
                 ExprKind::Tuple(items) => items
                     .iter()
-                    .map(|item| self.const_eval(item).ok_or_else(|| PineError::new(item.span, "options must be constants")))
+                    .map(|item| {
+                        self.const_eval(item)
+                            .ok_or_else(|| PineError::new(item.span, "options must be constants"))
+                    })
                     .collect::<Res<Vec<_>>>()?,
                 _ => return err(expr.span, "options must be a list like [\"A\", \"B\"]"),
             },
@@ -1234,7 +1699,10 @@ impl Compiler {
     }
 
     fn source_slot(&self, input: u32) -> usize {
-        self.inputs[..input as usize].iter().filter(|spec| spec.kind == InputKind::Source).count()
+        self.inputs[..input as usize]
+            .iter()
+            .filter(|spec| spec.kind == InputKind::Source)
+            .count()
     }
 
     // ----- expressions -----
@@ -1257,19 +1725,32 @@ impl Compiler {
             ExprKind::Str(v) => Ok(Ex::Const(V::str(v))),
             ExprKind::Color(v) => Ok(Ex::Const(V::Color(*v))),
             ExprKind::Name(name) => self.name(name, span),
-            ExprKind::Member(base, field) => Ok(Ex::Field(Box::new(self.expr(base)?), Arc::from(field.as_str()))),
+            ExprKind::Member(base, field) => Ok(Ex::Field(
+                Box::new(self.expr(base)?),
+                Arc::from(field.as_str()),
+            )),
             ExprKind::MethodCall { recv, name, args } => {
                 let recv = self.expr(recv)?;
                 self.method_call(recv, name, args, span)
             }
-            ExprKind::Tuple(items) => Ok(Ex::Tuple(items.iter().map(|item| self.expr(item)).collect::<Res<_>>()?)),
+            ExprKind::Tuple(items) => Ok(Ex::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.expr(item))
+                    .collect::<Res<_>>()?,
+            )),
             ExprKind::Unary(op, inner) => Ok(Ex::Unary(*op, Box::new(self.expr(inner)?))),
             ExprKind::Binary(op, left, right) => {
                 let int_division = *op == BinOp::Div
                     && self.version < 6
                     && self.is_const_int(left)
                     && self.is_const_int(right);
-                Ok(Ex::Binary(*op, Box::new(self.expr(left)?), Box::new(self.expr(right)?), int_division))
+                Ok(Ex::Binary(
+                    *op,
+                    Box::new(self.expr(left)?),
+                    Box::new(self.expr(right)?),
+                    int_division,
+                ))
             }
             ExprKind::Ternary(cond, then, otherwise) => Ok(Ex::Ternary(
                 Box::new(self.expr(cond)?),
@@ -1277,50 +1758,99 @@ impl Compiler {
                 Box::new(self.expr(otherwise)?),
             )),
             ExprKind::Index(base, offset) => self.index(base, offset, span),
-            ExprKind::Call { callee, generic, args } => {
+            ExprKind::Call {
+                callee,
+                generic,
+                args,
+            } => {
                 if generic.is_some() && objects::signature(callee).is_none() {
                     return err(span, format!("{callee}<...>() is not supported"));
                 }
                 self.call(callee, args, span)
             }
-            ExprKind::If { cond, then, otherwise } => {
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
                 let cond = self.expr(cond)?;
                 let then = self.block(then)?;
-                let otherwise = otherwise.as_ref().map(|block| self.block(block)).transpose()?;
-                Ok(Ex::If { cond: Box::new(cond), then, otherwise })
+                let otherwise = otherwise
+                    .as_ref()
+                    .map(|block| self.block(block))
+                    .transpose()?;
+                Ok(Ex::If {
+                    cond: Box::new(cond),
+                    then,
+                    otherwise,
+                })
             }
             ExprKind::Switch { subject, cases } => {
-                let subject = subject.as_ref().map(|s| self.expr(s).map(Box::new)).transpose()?;
+                let subject = subject
+                    .as_ref()
+                    .map(|s| self.expr(s).map(Box::new))
+                    .transpose()?;
                 let mut out = Vec::new();
                 for case in cases {
                     let value = case.value.as_ref().map(|v| self.expr(v)).transpose()?;
                     out.push((value, self.block(&case.body)?));
                 }
-                Ok(Ex::Switch { subject, cases: out })
+                Ok(Ex::Switch {
+                    subject,
+                    cases: out,
+                })
             }
-            ExprKind::For { var, from, to, step, body } => {
+            ExprKind::For {
+                var,
+                from,
+                to,
+                step,
+                body,
+            } => {
                 let from = self.expr(from)?;
                 let to = self.expr(to)?;
-                let step = step.as_ref().map(|s| self.expr(s).map(Box::new)).transpose()?;
+                let step = step
+                    .as_ref()
+                    .map(|s| self.expr(s).map(Box::new))
+                    .transpose()?;
                 self.push_scope();
                 let target = self.declare(var, false);
                 let body = self.block(body);
                 self.pop_scope();
-                Ok(Ex::For { var: target, from: Box::new(from), to: Box::new(to), step, body: body? })
+                Ok(Ex::For {
+                    var: target,
+                    from: Box::new(from),
+                    to: Box::new(to),
+                    step,
+                    body: body?,
+                })
             }
-            ExprKind::ForIn { index, item, iterable, body } => {
+            ExprKind::ForIn {
+                index,
+                item,
+                iterable,
+                body,
+            } => {
                 let iterable = self.expr(iterable)?;
                 self.push_scope();
                 let index = index.as_ref().map(|name| self.declare(name, false));
                 let item = self.declare(item, false);
                 let body = self.block(body);
                 self.pop_scope();
-                Ok(Ex::ForIn { index, item, iterable: Box::new(iterable), body: body? })
+                Ok(Ex::ForIn {
+                    index,
+                    item,
+                    iterable: Box::new(iterable),
+                    body: body?,
+                })
             }
             ExprKind::While { cond, body } => {
                 let cond = self.expr(cond)?;
                 let body = self.block(body)?;
-                Ok(Ex::While { cond: Box::new(cond), body })
+                Ok(Ex::While {
+                    cond: Box::new(cond),
+                    body,
+                })
             }
         }
     }
@@ -1355,7 +1885,10 @@ impl Compiler {
             });
         }
         if self.plot_refs.contains_key(name) {
-            return err(span, format!("'{name}' is a plot handle; only fill() can use it"));
+            return err(
+                span,
+                format!("'{name}' is a plot handle; only fill() can use it"),
+            );
         }
         if let Some(field) = field_of(name) {
             return Ok(Ex::Bar(field));
@@ -1414,20 +1947,31 @@ impl Compiler {
         match name {
             "ta.tr" => {
                 let site = self.new_ta_site();
-                return Ok(Ex::Native { f: Native::Tr, site, args: vec![Some(Ex::Const(V::Bool(false)))] });
+                return Ok(Ex::Native {
+                    f: Native::Tr,
+                    site,
+                    args: vec![Some(Ex::Const(V::Bool(false)))],
+                });
             }
             "ta.obv" => return self.call("__ta_obv", &[], span),
             "ta.accdist" => return self.call("__ta_accdist", &[], span),
             "ta.vwap" => {
                 let site = self.new_ta_site();
-                return Ok(Ex::Native { f: Native::Vwap, site, args: vec![Some(Ex::Bar(Field::Hlc3))] });
+                return Ok(Ex::Native {
+                    f: Native::Vwap,
+                    site,
+                    args: vec![Some(Ex::Bar(Field::Hlc3))],
+                });
             }
             "time_tradingday" => {
                 return err(span, format!("{name} is not supported yet"));
             }
             _ => {}
         }
-        if let Some(value) = self.const_eval(&Expr { kind: ExprKind::Name(name.to_owned()), span }) {
+        if let Some(value) = self.const_eval(&Expr {
+            kind: ExprKind::Name(name.to_owned()),
+            span,
+        }) {
             return Ok(Ex::Const(value));
         }
         if let Some(message) = unsupported_namespace(name) {
@@ -1468,7 +2012,11 @@ impl Compiler {
                 let layout = self.layout();
                 let site = layout.hist.len() as u32;
                 layout.hist.push(history);
-                Ok(Ex::ExprHist { site, expr: Box::new(other), offset: Box::new(offset_ex) })
+                Ok(Ex::ExprHist {
+                    site,
+                    expr: Box::new(other),
+                    offset: Box::new(offset_ex),
+                })
             }
         }
     }
@@ -1500,16 +2048,30 @@ impl Compiler {
         {
             return match what {
                 "new" => {
-                    let names: Vec<String> = self.types[ty as usize].fields.iter().map(|(n, _)| n.clone()).collect();
+                    let names: Vec<String> = self.types[ty as usize]
+                        .fields
+                        .iter()
+                        .map(|(n, _)| n.clone())
+                        .collect();
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     let bound = bind(args, &names, callee, span)?;
-                    let args = bound.iter().map(|a| a.map(|e| self.expr(e)).transpose()).collect::<Res<Vec<_>>>()?;
+                    let args = bound
+                        .iter()
+                        .map(|a| a.map(|e| self.expr(e)).transpose())
+                        .collect::<Res<Vec<_>>>()?;
                     Ok(Ex::NewStruct { ty, args })
                 }
                 "copy" => {
-                    let Some(arg) = args.first() else { return err(span, format!("{callee}() needs the object to copy")) };
+                    let Some(arg) = args.first() else {
+                        return err(span, format!("{callee}() needs the object to copy"));
+                    };
                     let recv = self.expr(&arg.value)?;
-                    Ok(Ex::Method { recv: Box::new(recv), name: Arc::from("copy"), args: Vec::new(), targets: Vec::new() })
+                    Ok(Ex::Method {
+                        recv: Box::new(recv),
+                        name: Arc::from("copy"),
+                        args: Vec::new(),
+                        targets: Vec::new(),
+                    })
                 }
                 _ => err(span, format!("type {type_name} has no function '{what}'")),
             };
@@ -1522,67 +2084,132 @@ impl Compiler {
         if callee == "request.security" || callee == "request.security_lower_tf" {
             let lower = callee == "request.security_lower_tf";
             let names: &[&str] = if lower {
-                &["symbol", "timeframe", "expression", "ignore_invalid_symbol", "currency", "ignore_invalid_timeframe", "calc_bars_count"]
+                &[
+                    "symbol",
+                    "timeframe",
+                    "expression",
+                    "ignore_invalid_symbol",
+                    "currency",
+                    "ignore_invalid_timeframe",
+                    "calc_bars_count",
+                ]
             } else {
-                &["symbol", "timeframe", "expression", "gaps", "lookahead", "ignore_invalid_symbol", "currency", "calc_bars_count"]
+                &[
+                    "symbol",
+                    "timeframe",
+                    "expression",
+                    "gaps",
+                    "lookahead",
+                    "ignore_invalid_symbol",
+                    "currency",
+                    "calc_bars_count",
+                ]
             };
             let bound = bind(args, names, callee, span)?;
             let (Some(sym), Some(tf), Some(expression)) = (bound[0], bound[1], bound[2]) else {
-                return err(span, format!("{callee}() needs a symbol, a time frame and an expression"));
+                return err(
+                    span,
+                    format!("{callee}() needs a symbol, a time frame and an expression"),
+                );
             };
             let (gaps, lookahead) = if lower {
                 (false, false)
             } else {
                 (
                     self.const_string(bound[3], "gaps")?.as_deref() == Some("barmerge.gaps_on"),
-                    self.const_string(bound[4], "lookahead")?.as_deref() == Some("barmerge.lookahead_on"),
+                    self.const_string(bound[4], "lookahead")?.as_deref()
+                        == Some("barmerge.lookahead_on"),
                 )
             };
-            if !lower && self.const_string(bound[6], "currency")?.is_some_and(|c| !c.is_empty() && c != "currency.NONE") {
-                return err(span, "request.security currency conversion is not supported yet");
+            if !lower
+                && self
+                    .const_string(bound[6], "currency")?
+                    .is_some_and(|c| !c.is_empty() && c != "currency.NONE")
+            {
+                return err(
+                    span,
+                    "request.security currency conversion is not supported yet",
+                );
             }
             let sym = Box::new(self.expr(sym)?);
             let tf = Box::new(self.expr(tf)?);
             let expr = self.expr(expression)?;
             if super::deps::uses_locals(&expr) {
-                return err(expression.span, "this request.security expression uses the enclosing function's local variables; pass the calculation as a separate function instead");
+                return err(
+                    expression.span,
+                    "this request.security expression uses the enclosing function's local variables; pass the calculation as a separate function instead",
+                );
             }
             let owner = self.func.is_some().then_some(self.funcs.len() as u32);
             let site = self.securities.len() as u32;
-            self.securities.push(SecuritySpec { expr, owner, slice: Vec::new(), before: self.top_index, lower });
-            return Ok(Ex::Security { site, sym, tf, gaps, lookahead });
+            self.securities.push(SecuritySpec {
+                expr,
+                owner,
+                slice: Vec::new(),
+                before: self.top_index,
+                lower,
+            });
+            return Ok(Ex::Security {
+                site,
+                sym,
+                tf,
+                gaps,
+                lookahead,
+            });
         }
         if let Some((op, names)) = super::strategy::signature(callee) {
             if self.strategy.is_none() {
                 return err(span, format!("{callee}() needs a strategy() script"));
             }
             let bound = bind(args, names, callee, span)?;
-            let args = bound.iter().map(|a| a.map(|e| self.expr(e)).transpose()).collect::<Res<Vec<_>>>()?;
+            let args = bound
+                .iter()
+                .map(|a| a.map(|e| self.expr(e)).transpose())
+                .collect::<Res<Vec<_>>>()?;
             return Ok(Ex::Strategy { op, args });
         }
         if callee == "timeframe.in_seconds" {
-            let tf = args.first().map(|a| self.expr(&a.value).map(Box::new)).transpose()?;
+            let tf = args
+                .first()
+                .map(|a| self.expr(&a.value).map(Box::new))
+                .transpose()?;
             return Ok(Ex::TfSeconds(tf));
         }
         if callee == "timeframe.from_seconds" {
-            let Some(arg) = args.first() else { return err(span, "timeframe.from_seconds() needs seconds") };
+            let Some(arg) = args.first() else {
+                return err(span, "timeframe.from_seconds() needs seconds");
+            };
             return Ok(Ex::TfFromSeconds(Box::new(self.expr(&arg.value)?)));
         }
         if let Some((f, names)) = objects::signature(callee) {
             let compiled = if objects::is_variadic(f) {
-                args.iter().map(|a| self.expr(&a.value).map(Some)).collect::<Res<Vec<_>>>()?
+                args.iter()
+                    .map(|a| self.expr(&a.value).map(Some))
+                    .collect::<Res<Vec<_>>>()?
             } else {
                 let bound = bind(args, names, callee, span)?;
-                bound.iter().map(|a| a.map(|e| self.expr(e)).transpose()).collect::<Res<Vec<_>>>()?
+                bound
+                    .iter()
+                    .map(|a| a.map(|e| self.expr(e)).transpose())
+                    .collect::<Res<Vec<_>>>()?
             };
             let point_args = match objects::point_signature(f) {
                 Some(point_names) => match bind(args, point_names, callee, span) {
-                    Ok(bound) => Some(bound.iter().map(|a| a.map(|e| self.expr(e)).transpose()).collect::<Res<Vec<_>>>()?),
+                    Ok(bound) => Some(
+                        bound
+                            .iter()
+                            .map(|a| a.map(|e| self.expr(e)).transpose())
+                            .collect::<Res<Vec<_>>>()?,
+                    ),
                     Err(_) => None,
                 },
                 None => None,
             };
-            return Ok(Ex::Obj { f, args: compiled, point_args });
+            return Ok(Ex::Obj {
+                f,
+                args: compiled,
+                point_args,
+            });
         }
         if let Some(alias) = prelude_alias(callee) {
             if callee == "ta.wpr" || callee == "ta.atr" {
@@ -1601,8 +2228,14 @@ impl Compiler {
                 return self.user_call(func, args, span);
             }
         }
-        if matches!(callee, "plot" | "hline" | "fill" | "bgcolor" | "plotshape" | "plotchar" | "indicator") {
-            return err(span, format!("{callee}() must be used as a statement at the top level"));
+        if matches!(
+            callee,
+            "plot" | "hline" | "fill" | "bgcolor" | "plotshape" | "plotchar" | "indicator"
+        ) {
+            return err(
+                span,
+                format!("{callee}() must be used as a statement at the top level"),
+            );
         }
         if callee == "input" || callee.starts_with("input.") {
             return self.input(callee, args, span);
@@ -1611,21 +2244,72 @@ impl Compiler {
             if args.iter().any(|arg| arg.name.is_some()) {
                 return err(span, format!("{callee}() takes positional arguments only"));
             }
-            let args = args.iter().map(|arg| self.expr(&arg.value).map(Some)).collect::<Res<Vec<_>>>()?;
-            return Ok(Ex::Native { f: native, site: 0, args });
+            let args = args
+                .iter()
+                .map(|arg| self.expr(&arg.value).map(Some))
+                .collect::<Res<Vec<_>>>()?;
+            return Ok(Ex::Native {
+                f: native,
+                site: 0,
+                args,
+            });
         }
-        if matches!(callee, "alertcondition" | "alert" | "max_bars_back" | "log.info" | "log.warning" | "log.error") {
-            return Ok(Ex::Native { f: Native::Ignore, site: 0, args: Vec::new() });
+        if matches!(
+            callee,
+            "alertcondition" | "alert" | "max_bars_back" | "log.info" | "log.warning" | "log.error"
+        ) {
+            return Ok(Ex::Native {
+                f: Native::Ignore,
+                site: 0,
+                args: Vec::new(),
+            });
         }
         // overloads whose first argument is optional
         let (callee_sig, args): (&str, Vec<Arg>) = match callee {
-            "ta.highest" | "ta.lowest" | "ta.highestbars" | "ta.lowestbars" if args.len() == 1 && args[0].name.is_none() => {
-                let source = if callee.contains("high") { "high" } else { "low" };
-                (callee, vec![Arg { name: None, value: Expr { kind: ExprKind::Name(source.to_owned()), span } }, args[0].clone()])
+            "ta.highest" | "ta.lowest" | "ta.highestbars" | "ta.lowestbars"
+                if args.len() == 1 && args[0].name.is_none() =>
+            {
+                let source = if callee.contains("high") {
+                    "high"
+                } else {
+                    "low"
+                };
+                (
+                    callee,
+                    vec![
+                        Arg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Name(source.to_owned()),
+                                span,
+                            },
+                        },
+                        args[0].clone(),
+                    ],
+                )
             }
-            "ta.pivothigh" | "ta.pivotlow" if args.len() == 2 && args.iter().all(|a| a.name.is_none()) => {
-                let source = if callee == "ta.pivothigh" { "high" } else { "low" };
-                (callee, vec![Arg { name: None, value: Expr { kind: ExprKind::Name(source.to_owned()), span } }, args[0].clone(), args[1].clone()])
+            "ta.pivothigh" | "ta.pivotlow"
+                if args.len() == 2 && args.iter().all(|a| a.name.is_none()) =>
+            {
+                let source = if callee == "ta.pivothigh" {
+                    "high"
+                } else {
+                    "low"
+                };
+                (
+                    callee,
+                    vec![
+                        Arg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Name(source.to_owned()),
+                                span,
+                            },
+                        },
+                        args[0].clone(),
+                        args[1].clone(),
+                    ],
+                )
             }
             _ => (callee, args.to_vec()),
         };
@@ -1640,12 +2324,26 @@ impl Compiler {
         };
         if let Some((native, names)) = native {
             let bound = bind(&args, names, callee, span)?;
-            if matches!(native, Native::TimeYear | Native::TimeMonth | Native::TimeDayOfMonth | Native::TimeDayOfWeek | Native::TimeHour | Native::TimeMinute | Native::TimeSecond | Native::TimeWeekOfYear)
-                && let Some(zone) = bound.get(1).copied().flatten()
+            if matches!(
+                native,
+                Native::TimeYear
+                    | Native::TimeMonth
+                    | Native::TimeDayOfMonth
+                    | Native::TimeDayOfWeek
+                    | Native::TimeHour
+                    | Native::TimeMinute
+                    | Native::TimeSecond
+                    | Native::TimeWeekOfYear
+            ) && let Some(zone) = bound.get(1).copied().flatten()
                 && let Some(V::Str(text)) = self.const_eval(zone)
                 && super::runtime::zone_offset(&text).is_none()
             {
-                return err(zone.span, format!("time zone '{text}' is not supported yet; use \"UTC\" or a fixed offset such as \"UTC+3\""));
+                return err(
+                    zone.span,
+                    format!(
+                        "time zone '{text}' is not supported yet; use \"UTC\" or a fixed offset such as \"UTC+3\""
+                    ),
+                );
             }
             if native == Native::Vwap {
                 return err(span, "ta.vwap() with arguments is not supported yet");
@@ -1655,22 +2353,37 @@ impl Compiler {
                 self.note_length(bound.get(index).copied().flatten());
             }
             if matches!(native, Native::PivotHigh | Native::PivotLow) {
-                let left = bound[1].and_then(|e| self.const_eval(e)).map_or(0.0, |v| v.f());
-                let right = bound[2].and_then(|e| self.const_eval(e)).map_or(0.0, |v| v.f());
+                let left = bound[1]
+                    .and_then(|e| self.const_eval(e))
+                    .map_or(0.0, |v| v.f());
+                let right = bound[2]
+                    .and_then(|e| self.const_eval(e))
+                    .map_or(0.0, |v| v.f());
                 self.max_length = self.max_length.max((left + right + 1.0) as usize);
             }
             let compiled = bound
                 .iter()
                 .map(|arg| arg.map(|e| self.expr(e)).transpose())
                 .collect::<Res<Vec<_>>>()?;
-            let site = if native.stateful() { self.new_ta_site() } else { 0 };
-            return Ok(Ex::Native { f: native, site, args: compiled });
+            let site = if native.stateful() {
+                self.new_ta_site()
+            } else {
+                0
+            };
+            return Ok(Ex::Native {
+                f: native,
+                site,
+                args: compiled,
+            });
         }
         if callee == "ta.vwap" {
             return err(span, "ta.vwap() with arguments is not supported yet");
         }
         if callee == "math.random" {
-            return err(span, "math.random() is not supported (results would not be reproducible)");
+            return err(
+                span,
+                "math.random() is not supported (results would not be reproducible)",
+            );
         }
         if callee == "timestamp" || callee == "time" || callee == "time_close" {
             return err(span, format!("{callee}() is not supported yet"));
@@ -1678,7 +2391,11 @@ impl Compiler {
         if let Some(message) = unsupported_namespace(callee) {
             return err(span, format!("{callee}(): {message}"));
         }
-        if callee.starts_with("ta.") || callee.starts_with("math.") || callee.starts_with("str.") || callee.starts_with("color.") {
+        if callee.starts_with("ta.")
+            || callee.starts_with("math.")
+            || callee.starts_with("str.")
+            || callee.starts_with("color.")
+        {
             return err(span, format!("{callee}() is not supported yet"));
         }
         err(span, format!("unknown function '{callee}'"))
@@ -1686,7 +2403,10 @@ impl Compiler {
 
     /// `recv.name(args)`: every way it could run, chosen by the receiver's kind at runtime.
     fn method_call(&mut self, recv: Ex, name: &str, args: &[Arg], span: Span) -> Res<Ex> {
-        let compiled = args.iter().map(|a| self.expr(&a.value)).collect::<Res<Vec<_>>>()?;
+        let compiled = args
+            .iter()
+            .map(|a| self.expr(&a.value))
+            .collect::<Res<Vec<_>>>()?;
         let names: Vec<Option<&str>> = args.iter().map(|a| a.name.as_deref()).collect();
         let map_args = |params: &[&str]| -> Option<Vec<Option<usize>>> {
             let mut map = vec![None; params.len()];
@@ -1717,58 +2437,112 @@ impl Compiler {
             for (func, kind) in candidates {
                 let params: Vec<String> = {
                     let f = &self.funcs[func as usize];
-                    f.params.iter().map(|slot| f.layout.slots[*slot as usize].name.clone()).collect()
+                    f.params
+                        .iter()
+                        .map(|slot| f.layout.slots[*slot as usize].name.clone())
+                        .collect()
                 };
                 let params: Vec<&str> = params.iter().map(String::as_str).collect();
-                let Some(mut map) = map_args(&params) else { continue };
+                let Some(mut map) = map_args(&params) else {
+                    continue;
+                };
                 // missing arguments with defaults are filled at runtime from the function's defaults
                 for (index, entry) in map.iter_mut().enumerate() {
                     if entry.is_none() && self.funcs[func as usize].defaults[index].is_none() {
-                        return err(span, format!("{name}() is missing argument '{}'", params[index]));
+                        return err(
+                            span,
+                            format!("{name}() is missing argument '{}'", params[index]),
+                        );
                     }
                 }
                 let layout = self.layout();
                 let site = layout.calls.len() as u32;
                 layout.calls.push(func);
-                targets.push(super::ir::MethodTarget { kind, call: super::ir::MethodCall::User { func, site, map } });
+                targets.push(super::ir::MethodTarget {
+                    kind,
+                    call: super::ir::MethodCall::User { func, site, map },
+                });
             }
         }
-        for kind in [Kind::Array, Kind::Matrix, Kind::Map, Kind::Line, Kind::Label, Kind::Box, Kind::Polyline, Kind::Linefill, Kind::Table, Kind::Struct(POINT_TYPE), Kind::Str] {
-            let Some((f, params)) = objects::signature(&format!("{}.{name}", kind.namespace())) else { continue };
-            let Some(map) = map_args(params) else { continue };
+        for kind in [
+            Kind::Array,
+            Kind::Matrix,
+            Kind::Map,
+            Kind::Line,
+            Kind::Label,
+            Kind::Box,
+            Kind::Polyline,
+            Kind::Linefill,
+            Kind::Table,
+            Kind::Struct(POINT_TYPE),
+            Kind::Str,
+        ] {
+            let Some((f, params)) = objects::signature(&format!("{}.{name}", kind.namespace()))
+            else {
+                continue;
+            };
+            let Some(map) = map_args(params) else {
+                continue;
+            };
             let point_map = objects::point_signature(f).and_then(map_args);
-            targets.push(super::ir::MethodTarget { kind, call: super::ir::MethodCall::Obj { f, map, point_map } });
+            targets.push(super::ir::MethodTarget {
+                kind,
+                call: super::ir::MethodCall::Obj { f, map, point_map },
+            });
         }
         if targets.is_empty() && name != "copy" {
             return err(span, format!("unknown method '{name}'"));
         }
-        Ok(Ex::Method { recv: Box::new(recv), name: Arc::from(name), args: compiled, targets })
+        Ok(Ex::Method {
+            recv: Box::new(recv),
+            name: Arc::from(name),
+            args: compiled,
+            targets,
+        })
     }
 
     fn user_call(&mut self, func: u32, args: &[Arg], span: Span) -> Res<Ex> {
         let (params, n_defaults): (Vec<String>, Vec<bool>) = {
             let f = &self.funcs[func as usize];
             (
-                f.params.iter().map(|slot| f.layout.slots[*slot as usize].name.clone()).collect(),
+                f.params
+                    .iter()
+                    .map(|slot| f.layout.slots[*slot as usize].name.clone())
+                    .collect(),
                 f.defaults.iter().map(Option::is_some).collect(),
             )
         };
         let names: Vec<&str> = params.iter().map(String::as_str).collect();
         let name = self.funcs[func as usize].name.clone();
-        let display = name.strip_prefix("__ta_").map_or(name.clone(), |n| format!("ta.{n}"));
+        let display = name
+            .strip_prefix("__ta_")
+            .map_or(name.clone(), |n| format!("ta.{n}"));
         let bound = bind(args, &names, &display, span)?;
         let mut compiled = Vec::new();
         for (index, arg) in bound.iter().enumerate() {
             match arg {
                 Some(expr) => compiled.push(self.expr(expr)?),
-                None if n_defaults[index] => compiled.push(self.funcs[func as usize].defaults[index].clone().expect("default")),
-                None => return err(span, format!("{display}() is missing argument '{}'", names[index])),
+                None if n_defaults[index] => compiled.push(
+                    self.funcs[func as usize].defaults[index]
+                        .clone()
+                        .expect("default"),
+                ),
+                None => {
+                    return err(
+                        span,
+                        format!("{display}() is missing argument '{}'", names[index]),
+                    );
+                }
             }
         }
         let layout = self.layout();
         let site = layout.calls.len() as u32;
         layout.calls.push(func);
-        Ok(Ex::Call { func, site, args: compiled })
+        Ok(Ex::Call {
+            func,
+            site,
+            args: compiled,
+        })
     }
 }
 
@@ -1789,7 +2563,11 @@ fn const_binary(op: BinOp, left: &V, right: &V, version: u8) -> Option<V> {
                 }
             }
             Mod => {
-                if *b == 0 { V::Na } else { V::Int(a % b) }
+                if *b == 0 {
+                    V::Na
+                } else {
+                    V::Int(a % b)
+                }
             }
             Eq => V::Bool(a == b),
             Ne => V::Bool(a != b),

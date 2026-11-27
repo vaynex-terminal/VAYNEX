@@ -83,8 +83,8 @@ impl UnixMs {
             // Calendar buckets vary in length: step whole buckets, keep the offset inside it.
             let t = self.as_u64();
             let start = timeframe.bucket_start(t);
-            let target = timeframe
-                .bucket_start_at(timeframe.bucket_index(t).saturating_add(intervals));
+            let target =
+                timeframe.bucket_start_at(timeframe.bucket_index(t).saturating_add(intervals));
             let len = timeframe.bucket_len(target);
             return Self::from_millis(
                 target.saturating_add((t - start).min(len.saturating_sub(1))),
@@ -105,7 +105,11 @@ impl UnixMs {
     #[inline]
     pub fn ceil_to(self, timeframe: Timeframe) -> Self {
         let floor = self.floor_to(timeframe);
-        if floor == self { self } else { self.next_bucket(timeframe) }
+        if floor == self {
+            self
+        } else {
+            self.next_bucket(timeframe)
+        }
     }
 
     /// Opening time of the next `timeframe` bucket after the one containing `self`.

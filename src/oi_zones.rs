@@ -146,26 +146,52 @@ pub struct StrikeOi {
 #[cfg(test)]
 impl StrikeOi {
     pub fn new(price: f64, oi: f64, is_put: bool) -> Self {
-        Self { price, oi, is_put, expiry_s: 0.0, gex: 0.0, iv: 0.0 }
+        Self {
+            price,
+            oi,
+            is_put,
+            expiry_s: 0.0,
+            gex: 0.0,
+            iv: 0.0,
+        }
     }
 }
 
 /// Sums OI into `list` per (strike, side, expiry); the IV is averaged weighted by OI (rows
 /// without an IV leave it alone).
 #[allow(clippy::too_many_arguments)]
-fn add_strike(list: &mut Vec<StrikeOi>, price: f64, oi: f64, is_put: bool, expiry_s: f64, gex: f64, iv: f64) {
+fn add_strike(
+    list: &mut Vec<StrikeOi>,
+    price: f64,
+    oi: f64,
+    is_put: bool,
+    expiry_s: f64,
+    gex: f64,
+    iv: f64,
+) {
     match list
         .iter_mut()
         .find(|s| s.price == price && s.is_put == is_put && s.expiry_s == expiry_s)
     {
         Some(s) => {
             if iv > 0.0 {
-                s.iv = if s.iv > 0.0 { (s.iv * s.oi + iv * oi) / (s.oi + oi).max(f64::MIN_POSITIVE) } else { iv };
+                s.iv = if s.iv > 0.0 {
+                    (s.iv * s.oi + iv * oi) / (s.oi + oi).max(f64::MIN_POSITIVE)
+                } else {
+                    iv
+                };
             }
             s.oi += oi;
             s.gex += gex;
         }
-        None => list.push(StrikeOi { price, oi, is_put, expiry_s, gex, iv }),
+        None => list.push(StrikeOi {
+            price,
+            oi,
+            is_put,
+            expiry_s,
+            gex,
+            iv,
+        }),
     }
 }
 
@@ -182,7 +208,9 @@ fn heaviest_strike(list: &[StrikeOi]) -> f64 {
 }
 
 /// Which option expiries the zones, strike lines and OI numbers count (OI Zones settings).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum ExpiryPick {
     /// Only the front live expiry, like the GoldFlow MT5 indicator: what pins the price today.
     Nearest,
@@ -205,14 +233,18 @@ impl ExpiryPick {
             .filter(|s| s.expiry_s > now_s)
             .map(|s| s.expiry_s)
             .fold(f64::INFINITY, f64::min);
-        let in_range = |s: &StrikeOi, max: f64| s.expiry_s == 0.0 || (min_days..=max).contains(&days(s));
+        let in_range =
+            |s: &StrikeOi, max: f64| s.expiry_s == 0.0 || (min_days..=max).contains(&days(s));
         let kept: Vec<&StrikeOi> = match self {
             Self::Nearest => strikes
                 .iter()
                 .filter(|s| s.expiry_s == 0.0 || s.expiry_s == nearest)
                 .collect(),
             Self::Week => strikes.iter().filter(|s| in_range(s, 7.0)).collect(),
-            Self::All => strikes.iter().filter(|s| in_range(s, HORIZON_DAYS)).collect(),
+            Self::All => strikes
+                .iter()
+                .filter(|s| in_range(s, HORIZON_DAYS))
+                .collect(),
         };
         // nothing a week out yet (only sub-day expiries): fall back to the front one
         if kept.is_empty() && self == Self::Week {
@@ -524,10 +556,9 @@ pub fn cluster(strikes: &[(StrikeOi, u32)], radius: impl Fn(f64) -> f64) -> Vec<
     let mut zones = Vec::new();
     for is_put in [false, true] {
         let mut merged: Vec<(f64, f64, u32)> = Vec::new();
-        for (s, mask) in strikes
-            .iter()
-            .filter(|(s, _)| s.is_put == is_put && s.oi > 0.0 && s.price.is_finite() && s.price > 0.0)
-        {
+        for (s, mask) in strikes.iter().filter(|(s, _)| {
+            s.is_put == is_put && s.oi > 0.0 && s.price.is_finite() && s.price > 0.0
+        }) {
             match merged
                 .iter_mut()
                 .find(|m| (m.0 - s.price).abs() <= 1e-9 * s.price)
@@ -683,14 +714,23 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
             s.gamma_flip
         };
         source_flip = source_flip.or(flip);
-        nearest = kept.iter().filter(|k| k.expiry_s > 0.0).map(|k| k.expiry_s).fold(nearest, f64::min);
+        nearest = kept
+            .iter()
+            .filter(|k| k.expiry_s > 0.0)
+            .map(|k| k.expiry_s)
+            .fold(nearest, f64::min);
         strikes.extend(kept.into_iter().map(|k| (k.clone(), bit)));
     }
     if pick == ExpiryPick::Nearest && nearest.is_finite() {
         out.expiry_date = Some(day_label(nearest));
     }
     // max pain over every counted strike (deep in-the-money ones weigh on it too)
-    out.max_pain = max_pain(&strikes.iter().map(|(k, _)| (k.price, k.oi, k.is_put)).collect::<Vec<_>>());
+    out.max_pain = max_pain(
+        &strikes
+            .iter()
+            .map(|(k, _)| (k.price, k.oi, k.is_put))
+            .collect::<Vec<_>>(),
+    );
     // dealer gamma re-priced across spot prices where the strikes carry an IV, else the
     // sources' cumulative-by-strike flip
     let counted: Vec<&StrikeOi> = strikes.iter().map(|(k, _)| k).collect();
@@ -711,7 +751,10 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     // every strike, the sources' OI at the same price and side summed
     let mut all: Vec<(f64, f64, bool)> = Vec::new();
     for (k, _) in &strikes {
-        match all.iter_mut().find(|s| s.2 == k.is_put && (s.0 - k.price).abs() < 0.05) {
+        match all
+            .iter_mut()
+            .find(|s| s.2 == k.is_put && (s.0 - k.price).abs() < 0.05)
+        {
             Some(s) => s.1 += k.oi,
             None => all.push((k.price, k.oi, k.is_put)),
         }
@@ -745,7 +788,11 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     out.gex_strikes = gex;
     let adr_join = out.em_day.map_or(0.0, |em| CLUSTER_ADR * ADR_PER_SD * em);
     let pct = asset.cluster_pct();
-    out.zones = select(cluster(&strikes, |p| (pct * p).max(adr_join)), out.reference, out.em_day);
+    out.zones = select(
+        cluster(&strikes, |p| (pct * p).max(adr_join)),
+        out.reference,
+        out.em_day,
+    );
     if out.zones.is_empty() {
         out.note = Some(waiting_note(asset));
     }
@@ -815,9 +862,21 @@ pub fn parse_file(asset: Asset, text: &str, oz_per_gld_share: f64) -> Snapshot {
             "call" | "put" if price.is_finite() && price > 0.0 => {
                 // VAYNEX's own cache adds the expiry (epoch s) and gamma exposure; older files
                 // and the GoldFlow pipeline's have neither
-                let mut extra = || fields.next().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                let mut extra = || {
+                    fields
+                        .next()
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0)
+                };
                 let (expiry_s, gex, iv) = (extra(), extra(), extra());
-                out.strikes.push(StrikeOi { price, oi, is_put: tag.trim() == "put", expiry_s, gex, iv });
+                out.strikes.push(StrikeOi {
+                    price,
+                    oi,
+                    is_put: tag.trim() == "put",
+                    expiry_s,
+                    gex,
+                    iv,
+                });
             }
             _ => {}
         }
@@ -832,8 +891,16 @@ pub fn parse_file(asset: Asset, text: &str, oz_per_gld_share: f64) -> Snapshot {
 /// restart while Yahoo shows wiped OI (it does before each US session) still has zones, shown
 /// with their real age.
 fn cache_text(s: &Snapshot) -> String {
-    let mut out = format!("src,4,0\nupdated,{:.0},0\n", s.updated_epoch_s.unwrap_or(0.0));
-    let fields = [("gold_ref", s.reference), ("em_day", s.em_day), ("vrp", s.vrp), ("gamma_flip", s.gamma_flip)];
+    let mut out = format!(
+        "src,4,0\nupdated,{:.0},0\n",
+        s.updated_epoch_s.unwrap_or(0.0)
+    );
+    let fields = [
+        ("gold_ref", s.reference),
+        ("em_day", s.em_day),
+        ("vrp", s.vrp),
+        ("gamma_flip", s.gamma_flip),
+    ];
     for (tag, value) in fields {
         if let Some(v) = value {
             out.push_str(&format!("{tag},{v:.4},0\n"));
@@ -893,7 +960,11 @@ pub fn premium(symbol: &str) -> f64 {
     if exchange::adapter::convert::is_convert_symbol(symbol) {
         return 0.0;
     }
-    premiums().read().ok().and_then(|p| p.get(symbol).copied()).unwrap_or(0.0)
+    premiums()
+        .read()
+        .ok()
+        .and_then(|p| p.get(symbol).copied())
+        .unwrap_or(0.0)
 }
 
 /// The CFD (spot) gold price now, and every Binance gold perpetual's premium over it.
@@ -944,7 +1015,13 @@ pub fn max_pain(strikes: &[(f64, f64, bool)]) -> Option<f64> {
     let payout = |p: f64| -> f64 {
         strikes
             .iter()
-            .map(|&(k, oi, put)| oi * if put { (k - p).max(0.0) } else { (p - k).max(0.0) })
+            .map(|&(k, oi, put)| {
+                oi * if put {
+                    (k - p).max(0.0)
+                } else {
+                    (p - k).max(0.0)
+                }
+            })
             .sum()
     };
     let mut best: Option<(f64, f64)> = None;
@@ -972,7 +1049,11 @@ pub fn gex_at(strikes: &[&StrikeOi], spot: f64, now_s: f64) -> f64 {
         .iter()
         .filter(|k| k.iv > 0.0)
         .map(|k| {
-            let days = if k.expiry_s > 0.0 { (k.expiry_s - now_s) / 86_400.0 } else { 7.0 };
+            let days = if k.expiry_s > 0.0 {
+                (k.expiry_s - now_s) / 86_400.0
+            } else {
+                7.0
+            };
             let t = days.max(0.25) / 365.0;
             let g = bs_gamma(spot, k.price, k.iv, t) * k.oi * spot * spot * 0.01;
             if k.is_put { -g } else { g }
@@ -1061,7 +1142,9 @@ fn day_of_month(days: i64) -> i64 {
 
 /// "20 Nov" for an epoch-seconds time (UTC).
 fn day_label(epoch_s: f64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let days = (epoch_s / 86_400.0).floor() as i64;
     // the month as in `day_of_month` (days-from-civil inverted)
     let z = days + 719_468;
@@ -1070,7 +1153,11 @@ fn day_label(epoch_s: f64) -> String {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{} {}", day_of_month(days), MONTHS[(month - 1).clamp(0, 11) as usize])
+    format!(
+        "{} {}",
+        day_of_month(days),
+        MONTHS[(month - 1).clamp(0, 11) as usize]
+    )
 }
 
 /// A JSON field that exchanges send either as a number or as a numeric string.
@@ -1185,7 +1272,9 @@ impl Refresher {
         // the GoldFlow file is merged when it is COMEX data; a GLD file only stands in for Yahoo
         let mut gold = vec![&self.gld, &self.iau];
         let file_is_comex = self.gold_file.last.as_ref().is_some_and(|s| !s.proxy);
-        if file_is_comex || (self.gld.fresh(Asset::Gold, now_s).is_none() && self.gold_file.last.is_some()) {
+        if file_is_comex
+            || (self.gld.fresh(Asset::Gold, now_s).is_none() && self.gold_file.last.is_some())
+        {
             gold.push(&self.gold_file);
         }
         for pick in ExpiryPick::ALL {
@@ -1225,18 +1314,24 @@ pub fn start() {
                 let mut tick: u64 = 0;
                 loop {
                     let now = now_ms();
-                    r.deribit.update(runtime.block_on(deribit::fetch(&client, now)));
+                    r.deribit
+                        .update(runtime.block_on(deribit::fetch(&client, now)));
                     r.bybit.update(runtime.block_on(bybit::fetch(&client, now)));
                     // OKX is often blocked: after a failure try again every 10 min only
                     if r.okx.error.is_none() || tick % 10 == 0 {
                         r.okx.update(runtime.block_on(okx::fetch(&client, now)));
                     }
                     if tick % 2 == 0 {
-                        r.binance.update(runtime.block_on(binance::fetch(&client, now)));
+                        r.binance
+                            .update(runtime.block_on(binance::fetch(&client, now)));
                     }
                     // GLD OI settles once a day, CBOE's quotes refresh through the session:
                     // every 5 min, every 2 min while failing
-                    let gld_every = if r.gld.error.is_some() || r.gld.last.is_none() { 2 } else { 5 };
+                    let gld_every = if r.gld.error.is_some() || r.gld.last.is_none() {
+                        2
+                    } else {
+                        5
+                    };
                     if tick % gld_every == 0 {
                         // the zones sit on the XAUUSD CFD (spot) price, not on the futures
                         let broker = runtime
@@ -1249,10 +1344,15 @@ pub fn start() {
                         r.gld.update(result);
                     }
                     // IAU, the second gold ETF chain, a minute after GLD
-                    let iau_every = if r.iau.error.is_some() || r.iau.last.is_none() { 2 } else { 5 };
+                    let iau_every = if r.iau.error.is_some() || r.iau.last.is_none() {
+                        2
+                    } else {
+                        5
+                    };
                     if tick % iau_every == 1 % iau_every {
                         let spot = runtime.block_on(spot_gold(&client));
-                        r.iau.update(runtime.block_on(r.yahoo.fetch_iau(&client, now, spot)));
+                        r.iau
+                            .update(runtime.block_on(r.yahoo.fetch_iau(&client, now, spot)));
                     }
                     r.read_files();
                     r.publish();
@@ -1303,17 +1403,33 @@ mod tests {
         assert_eq!(s.em_day, Some(62.0));
         assert_eq!(s.strikes.len(), 2, "gex rows are not walls");
         // 1128 GLD contracts x 100 shares x 0.1 oz
-        assert!(s.strikes.iter().any(|x| x.is_put && x.price == 3823.17 && (x.oi - 11_280.0).abs() < 1e-6));
+        assert!(
+            s.strikes
+                .iter()
+                .any(|x| x.is_put && x.price == 3823.17 && (x.oi - 11_280.0).abs() < 1e-6)
+        );
         let comex = parse_file(Asset::Gold, &SAMPLE.replace("src,2", "src,1"), 0.1);
         assert!(!comex.proxy);
-        assert!(comex.strikes.iter().any(|x| (x.oi - 112_800.0).abs() < 1e-6));
+        assert!(
+            comex
+                .strikes
+                .iter()
+                .any(|x| (x.oi - 112_800.0).abs() < 1e-6)
+        );
     }
 
     #[test]
     fn expiry_choice_picks_the_strikes() {
         let now = 1_000_000.0;
         let day = 86_400.0;
-        let at = |price, expiry_s, gex| StrikeOi { price, oi: 10.0, is_put: false, expiry_s, gex, iv: 0.0 };
+        let at = |price, expiry_s, gex| StrikeOi {
+            price,
+            oi: 10.0,
+            is_put: false,
+            expiry_s,
+            gex,
+            iv: 0.0,
+        };
         let strikes = vec![
             at(100.0, now - 600.0, 0.0),     // settled already
             at(101.0, now + 0.3 * day, 1.0), // expiring daily
@@ -1324,7 +1440,10 @@ mod tests {
             at(106.0, 0.0, 0.0),              // a file without expiries: always counted
         ];
         let prices = |pick: ExpiryPick, min_days| {
-            pick.keep(&strikes, now, min_days).iter().map(|s| s.price).collect::<Vec<_>>()
+            pick.keep(&strikes, now, min_days)
+                .iter()
+                .map(|s| s.price)
+                .collect::<Vec<_>>()
         };
         assert_eq!(prices(ExpiryPick::Nearest, 1.0), [101.0, 106.0]);
         assert_eq!(prices(ExpiryPick::Week, 1.0), [102.0, 103.0, 106.0]);
@@ -1340,13 +1459,22 @@ mod tests {
         s.strikes = strikes.clone();
         let f = feed(s);
         let near = merge(Asset::Bitcoin, &[&f], now, ExpiryPick::Nearest);
-        assert_eq!(near.strikes.iter().map(|s| s.0).collect::<Vec<_>>(), [101.0, 106.0]);
+        assert_eq!(
+            near.strikes.iter().map(|s| s.0).collect::<Vec<_>>(),
+            [101.0, 106.0]
+        );
         assert!(near.expiry_date.is_some());
         let all = merge(Asset::Bitcoin, &[&f], now, ExpiryPick::All);
         assert_eq!(all.strikes.len(), 4);
         assert_eq!(all.expiry_date, None);
-        assert_eq!(day_label(days_from_civil(2026, 11, 20) as f64 * 86_400.0 + 75_600.0), "20 Nov");
-        assert_eq!(day_label(days_from_civil(2027, 1, 1) as f64 * 86_400.0), "1 Jan");
+        assert_eq!(
+            day_label(days_from_civil(2026, 11, 20) as f64 * 86_400.0 + 75_600.0),
+            "20 Nov"
+        );
+        assert_eq!(
+            day_label(days_from_civil(2027, 1, 1) as f64 * 86_400.0),
+            "1 Jan"
+        );
     }
 
     #[test]
@@ -1363,8 +1491,22 @@ mod tests {
         let mut s = snap("GLD", 1_794_800_000.0, &[]);
         s.proxy = true;
         s.strikes = vec![
-            StrikeOi { price: 3900.5, oi: 1200.0, is_put: false, expiry_s: 1_794_862_800.0, gex: 12.5, iv: 0.25 },
-            StrikeOi { price: 3900.5, oi: 800.0, is_put: false, expiry_s: 1_795_467_600.0, gex: -0.25, iv: 0.0 },
+            StrikeOi {
+                price: 3900.5,
+                oi: 1200.0,
+                is_put: false,
+                expiry_s: 1_794_862_800.0,
+                gex: 12.5,
+                iv: 0.25,
+            },
+            StrikeOi {
+                price: 3900.5,
+                oi: 800.0,
+                is_put: false,
+                expiry_s: 1_795_467_600.0,
+                gex: -0.25,
+                iv: 0.0,
+            },
         ];
         let back = parse_file(Asset::Gold, &cache_text(&s), 0.1);
         assert_eq!(back, s);
@@ -1372,7 +1514,11 @@ mod tests {
 
     #[test]
     fn gld_cache_round_trips() {
-        let mut s = snap("GLD", 1_794_800_000.0, &[(3900.5, 12_345.25, false), (3800.0, 999.0, true)]);
+        let mut s = snap(
+            "GLD",
+            1_794_800_000.0,
+            &[(3900.5, 12_345.25, false), (3800.0, 999.0, true)],
+        );
         s.proxy = true;
         s.vrp = Some(-1.5);
         let back = parse_file(Asset::Gold, &cache_text(&s), 0.1);
@@ -1402,9 +1548,14 @@ mod tests {
         let zones = select(cluster(&strikes, |_| 1.5), None, None);
         let calls: Vec<&Zone> = zones.iter().filter(|z| !z.is_put).collect();
         assert_eq!(calls.len(), 2);
-        assert_eq!((calls[0].lo, calls[0].hi, calls[0].strikes), (100.0, 102.0, 3));
+        assert_eq!(
+            (calls[0].lo, calls[0].hi, calls[0].strikes),
+            (100.0, 102.0, 3)
+        );
         assert_eq!(calls[0].oi, 210.0);
-        assert!((calls[0].price - (100.0 * 50.0 + 101.0 * 150.0 + 102.0 * 10.0) / 210.0).abs() < 1e-9);
+        assert!(
+            (calls[0].price - (100.0 * 50.0 + 101.0 * 150.0 + 102.0 * 10.0) / 210.0).abs() < 1e-9
+        );
         assert_eq!(calls[1].price, 110.0);
         assert_eq!(zones.iter().filter(|z| z.is_put).count(), 1);
     }
@@ -1421,22 +1572,38 @@ mod tests {
     #[test]
     fn keeps_near_and_far_zones_per_side() {
         let strikes: Vec<_> = (0..20)
-            .map(|i| (StrikeOi::new(100.0 + 10.0 * i as f64, 100.0 - i as f64, false), 1))
+            .map(|i| {
+                (
+                    StrikeOi::new(100.0 + 10.0 * i as f64, 100.0 - i as f64, false),
+                    1,
+                )
+            })
             .collect();
         let all = cluster(&strikes, |_| 1.0);
         // no reference: everything counts as near
         assert_eq!(select(all.clone(), None, None).len(), NEAR_PER_SIDE);
         // with one: the heaviest near the price and the heaviest far from it
         let picked = select(all.clone(), Some(all[0].price), Some(1.0));
-        let near = picked.iter().filter(|z| (z.price - all[0].price).abs() <= NEAR_SD).count();
+        let near = picked
+            .iter()
+            .filter(|z| (z.price - all[0].price).abs() <= NEAR_SD)
+            .count();
         assert!(near >= 1 && picked.len() - near <= FAR_PER_SIDE && picked.len() > near);
     }
 
     #[test]
     fn merges_sources_and_tracks_contributors() {
         let now = 1_000_000.0;
-        let a = feed(snap("A", now - 60.0, &[(100.0, 10.0, false), (95.0, 5.0, true)]));
-        let b = feed(snap("B", now - 60.0, &[(100.0, 30.0, false), (300.0, 999.0, false)]));
+        let a = feed(snap(
+            "A",
+            now - 60.0,
+            &[(100.0, 10.0, false), (95.0, 5.0, true)],
+        ));
+        let b = feed(snap(
+            "B",
+            now - 60.0,
+            &[(100.0, 30.0, false), (300.0, 999.0, false)],
+        ));
         let w = merge(Asset::Bitcoin, &[&a, &b], now, ExpiryPick::All);
         // 300 is outside the ±35 % band of the reference 100
         let call = w.zones.iter().find(|z| !z.is_put).unwrap();
@@ -1455,7 +1622,12 @@ mod tests {
         let stale = feed(snap("B", now - 3.0 * 3600.0, &[(110.0, 50.0, false)]));
         let mut failed = Feed::new("C", false);
         failed.update(Err("dns".into()));
-        let w = merge(Asset::Bitcoin, &[&fresh, &stale, &failed], now, ExpiryPick::All);
+        let w = merge(
+            Asset::Bitcoin,
+            &[&fresh, &stale, &failed],
+            now,
+            ExpiryPick::All,
+        );
         assert_eq!(w.zones.len(), 1);
         assert_eq!(w.sources.iter().filter(|s| s.used).count(), 1);
         assert_eq!(w.sources[2].error.as_deref(), Some("dns"));
@@ -1468,7 +1640,15 @@ mod tests {
         let mut w = Walls::empty(Asset::Gold);
         w.reference = Some(3882.70);
         w.em_day = Some(62.0);
-        let zone = |lo: f64, hi: f64| Zone { price: lo, lo, hi, oi: 1.0, is_put: false, strikes: 1, sources: 1 };
+        let zone = |lo: f64, hi: f64| Zone {
+            price: lo,
+            lo,
+            hi,
+            oi: 1.0,
+            is_put: false,
+            strikes: 1,
+            sources: 1,
+        };
         assert!(w.is_confluence(&zone(3882.70 + 62.0 + 3.0, 3882.70 + 62.0 + 3.0)));
         assert!(w.is_confluence(&zone(3930.0, 3960.0)));
         assert!(!w.is_confluence(&zone(3882.70 + 30.0, 3882.70 + 35.0)));
@@ -1477,14 +1657,31 @@ mod tests {
     #[test]
     fn max_pain_minimises_holder_payout() {
         // calls 100 (OI 10), 110 (OI 30); puts 90 (OI 20), 100 (OI 10)
-        let strikes = [(100.0, 10.0, false), (110.0, 30.0, false), (90.0, 20.0, true), (100.0, 10.0, true)];
+        let strikes = [
+            (100.0, 10.0, false),
+            (110.0, 30.0, false),
+            (90.0, 20.0, true),
+            (100.0, 10.0, true),
+        ];
         // payout at 90: puts 100 -> 10*10 = 100 ; at 100: calls 0, puts 0 = 0 ; at 110: calls 100 -> 10*10 = 100, puts 0 = 100
         assert_eq!(max_pain(&strikes), Some(100.0));
         // brute force over a fine grid agrees with the strike-only search
         let payout = |p: f64| -> f64 {
-            strikes.iter().map(|&(k, oi, put)| oi * if put { (k - p).max(0.0) } else { (p - k).max(0.0) }).sum()
+            strikes
+                .iter()
+                .map(|&(k, oi, put)| {
+                    oi * if put {
+                        (k - p).max(0.0)
+                    } else {
+                        (p - k).max(0.0)
+                    }
+                })
+                .sum()
         };
-        let grid_best = (800..=1200).map(|i| i as f64 / 10.0).min_by(|a, b| payout(*a).total_cmp(&payout(*b))).unwrap();
+        let grid_best = (800..=1200)
+            .map(|i| i as f64 / 10.0)
+            .min_by(|a, b| payout(*a).total_cmp(&payout(*b)))
+            .unwrap();
         assert!((payout(grid_best) - payout(100.0)).abs() < 1e-9);
         assert_eq!(max_pain(&[]), None);
     }
@@ -1493,7 +1690,14 @@ mod tests {
     fn zero_gamma_sits_between_put_and_call_gamma() {
         let now = 0.0;
         let expiry = 10.0 * 86_400.0;
-        let k = |price: f64, is_put: bool| StrikeOi { price, oi: 100.0, is_put, expiry_s: expiry, gex: 0.0, iv: 0.5 };
+        let k = |price: f64, is_put: bool| StrikeOi {
+            price,
+            oi: 100.0,
+            is_put,
+            expiry_s: expiry,
+            gex: 0.0,
+            iv: 0.5,
+        };
         // puts below, calls above, equal OI: dealers short gamma low, long gamma high
         let strikes = [k(90.0, true), k(110.0, false)];
         let refs: Vec<&StrikeOi> = strikes.iter().collect();
@@ -1539,7 +1743,10 @@ mod live {
     #[test]
     #[ignore]
     fn live_sources() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) VAYNEX")
@@ -1547,7 +1754,14 @@ mod live {
             .unwrap();
         let now = super::now_ms();
         let show = |name: &str, r: Result<super::Snapshot, String>| match r {
-            Ok(s) => println!("{name}: {} strikes ref {:?} em {:?} vrp {:?} flip {:?}", s.strikes.len(), s.reference, s.em_day, s.vrp, s.gamma_flip),
+            Ok(s) => println!(
+                "{name}: {} strikes ref {:?} em {:?} vrp {:?} flip {:?}",
+                s.strikes.len(),
+                s.reference,
+                s.em_day,
+                s.vrp,
+                s.gamma_flip
+            ),
             Err(e) => println!("{name}: ERROR {e}"),
         };
         let deribit = rt.block_on(super::deribit::fetch(&client, now));
@@ -1556,8 +1770,22 @@ mod live {
             feed.update(Ok(snap.clone()));
             for pick in super::ExpiryPick::ALL {
                 let w = super::merge(super::Asset::Bitcoin, &[&feed], now / 1000.0, pick);
-                let heavy = w.zones.iter().map(|z| format!("{:.0}", z.price)).collect::<Vec<_>>().join(" ");
-                println!("btc {pick:?} {:?}: {} strikes, flip {:?}, zones {heavy}, max pain {:?}, call {:?}, put {:?}, gex {:?}", w.expiry_date, w.strikes.len(), w.gamma_flip, w.max_pain, w.call_wall, w.put_wall, w.net_gex);
+                let heavy = w
+                    .zones
+                    .iter()
+                    .map(|z| format!("{:.0}", z.price))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!(
+                    "btc {pick:?} {:?}: {} strikes, flip {:?}, zones {heavy}, max pain {:?}, call {:?}, put {:?}, gex {:?}",
+                    w.expiry_date,
+                    w.strikes.len(),
+                    w.gamma_flip,
+                    w.max_pain,
+                    w.call_wall,
+                    w.put_wall,
+                    w.net_gex
+                );
             }
         }
         show("deribit", deribit);
@@ -1574,17 +1802,53 @@ mod live {
             feed.update(Ok(snap.clone()));
             for pick in super::ExpiryPick::ALL {
                 let w = super::merge(super::Asset::Gold, &[&feed], now / 1000.0, pick);
-                let heavy = w.zones.iter().map(|z| format!("{:.0}", z.price)).collect::<Vec<_>>().join(" ");
-                println!("gold {pick:?} {:?}: {} strikes, flip {:?}, zones {heavy}, max pain {:?}, call {:?}, put {:?}, gex {:?}", w.expiry_date, w.strikes.len(), w.gamma_flip, w.max_pain, w.call_wall, w.put_wall, w.net_gex);
+                let heavy = w
+                    .zones
+                    .iter()
+                    .map(|z| format!("{:.0}", z.price))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!(
+                    "gold {pick:?} {:?}: {} strikes, flip {:?}, zones {heavy}, max pain {:?}, call {:?}, put {:?}, gex {:?}",
+                    w.expiry_date,
+                    w.strikes.len(),
+                    w.gamma_flip,
+                    w.max_pain,
+                    w.call_wall,
+                    w.put_wall,
+                    w.net_gex
+                );
             }
-            let walls = super::merge(super::Asset::Gold, &[&feed], now / 1000.0, super::ExpiryPick::All);
+            let walls = super::merge(
+                super::Asset::Gold,
+                &[&feed],
+                now / 1000.0,
+                super::ExpiryPick::All,
+            );
             for z in &walls.zones {
-                println!("zone {} {:.2} [{:.0}-{:.0}] oi {:.0} strikes {}", if z.is_put { "put " } else { "call" }, z.price, z.lo, z.hi, z.oi, z.strikes);
+                println!(
+                    "zone {} {:.2} [{:.0}-{:.0}] oi {:.0} strikes {}",
+                    if z.is_put { "put " } else { "call" },
+                    z.price,
+                    z.lo,
+                    z.hi,
+                    z.oi,
+                    z.strikes
+                );
             }
-            let mut top: Vec<_> = snap.strikes.iter().filter(|k| (k.price - snap.reference.unwrap_or(0.0)).abs() < 200.0).collect();
+            let mut top: Vec<_> = snap
+                .strikes
+                .iter()
+                .filter(|k| (k.price - snap.reference.unwrap_or(0.0)).abs() < 200.0)
+                .collect();
             top.sort_by(|a, b| b.oi.total_cmp(&a.oi));
             for k in top.iter().take(16) {
-                println!("strike {} {:.2} oi {:.0}", if k.is_put { "put " } else { "call" }, k.price, k.oi);
+                println!(
+                    "strike {} {:.2} oi {:.0}",
+                    if k.is_put { "put " } else { "call" },
+                    k.price,
+                    k.oi
+                );
             }
         }
         show("gld", gld);

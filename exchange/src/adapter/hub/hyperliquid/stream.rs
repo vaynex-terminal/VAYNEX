@@ -668,7 +668,10 @@ impl WsAdapter for KlineAdapter {
                     .calendar_bars
                     .entry((hl_kline.symbol.clone(), timeframe))
                     .or_default();
-                match bar.update(&self.handle, ticker_info, timeframe, kline).await {
+                match bar
+                    .update(&self.handle, ticker_info, timeframe, kline)
+                    .await
+                {
                     Some(kline) => kline,
                     None => continue,
                 }

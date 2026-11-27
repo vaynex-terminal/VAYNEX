@@ -213,7 +213,8 @@ impl MarketMetadata {
         let source = Ticker::new("XAUUSDT", exchange::adapter::Exchange::BinanceLinear);
         if let Some(Some(info)) = self.tickers.get(&source).copied() {
             let ticker = exchange::adapter::convert::ticker();
-            self.tickers.insert(ticker, Some(TickerInfo { ticker, ..info }));
+            self.tickers
+                .insert(ticker, Some(TickerInfo { ticker, ..info }));
         }
     }
 
@@ -294,7 +295,9 @@ impl MarketMetadata {
             Ok(mut cache) => {
                 // MT5 broker feeds are no longer part of VAYNEX
                 let mt5 = exchange::adapter::Venue::Mt5;
-                cache.tickers.retain(|ticker, _| ticker.exchange.venue() != mt5);
+                cache
+                    .tickers
+                    .retain(|ticker, _| ticker.exchange.venue() != mt5);
                 cache.last_updated.remove(&mt5);
                 // MEXC contract sizes under 0.0001 (its index contracts) used to be stored as
                 // 0.0001, larger than the one-contract minimum size: MEXC is then fetched anew.
@@ -310,8 +313,9 @@ impl MarketMetadata {
                     .collect();
                 // market lists cached before VAYNEX kept what their markets are (stocks,
                 // indices, oil...): fetched once so the watchlist groups them right
-                let mut stale_venues: Vec<exchange::adapter::Venue> =
-                    stale_venues.into_iter().fold(Vec::new(), |mut unique, venue| {
+                let mut stale_venues: Vec<exchange::adapter::Venue> = stale_venues
+                    .into_iter()
+                    .fold(Vec::new(), |mut unique, venue| {
                         if !unique.contains(&venue) {
                             unique.push(venue);
                         }
@@ -322,13 +326,19 @@ impl MarketMetadata {
                     exchange::adapter::Venue::Bybit,
                     exchange::adapter::Venue::Mexc,
                 ] {
-                    if !exchange::asset_class::has_venue(&format!("{venue:?}")) && !stale_venues.contains(&venue) {
+                    if !exchange::asset_class::has_venue(&format!("{venue:?}"))
+                        && !stale_venues.contains(&venue)
+                    {
                         stale_venues.push(venue);
                     }
                 }
                 for venue in stale_venues {
-                    log::info!("market metadata cache: refreshing the {venue:?} market list once (contract sizes / market classes)");
-                    cache.tickers.retain(|ticker, _| ticker.exchange.venue() != venue);
+                    log::info!(
+                        "market metadata cache: refreshing the {venue:?} market list once (contract sizes / market classes)"
+                    );
+                    cache
+                        .tickers
+                        .retain(|ticker, _| ticker.exchange.venue() != venue);
                     cache.last_updated.remove(&venue);
                 }
                 cache.ensure_convert();
@@ -412,9 +422,20 @@ mod tests {
         metadata.ingest(
             Venue::Binance,
             &entries,
-            MetadataSource::Cached { fetched_at: Utc::now(), refresh_pending: false },
+            MetadataSource::Cached {
+                fetched_at: Utc::now(),
+                refresh_pending: false,
+            },
         );
         let cfd = exchange::adapter::convert::ticker();
-        assert_eq!(metadata.tickers().get(&cfd).copied().flatten().map(|i| i.ticker), Some(cfd));
+        assert_eq!(
+            metadata
+                .tickers()
+                .get(&cfd)
+                .copied()
+                .flatten()
+                .map(|i| i.ticker),
+            Some(cfd)
+        );
     }
 }

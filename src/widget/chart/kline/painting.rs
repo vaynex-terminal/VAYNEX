@@ -1,6 +1,6 @@
 pub(super) mod marks;
-pub(super) mod plot;
 pub(super) mod pine;
+pub(super) mod plot;
 use super::layout::PanelLayoutTree;
 use super::{KlineSeries, MIN_FULL_CACHE_REFRESH_INTERVAL};
 use crate::window::PixelRatio;
@@ -293,22 +293,53 @@ fn adapt(color: iced::Color, text: bool) -> iced::Color {
     let min = r.min(g).min(b);
     let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
     if text && sat < 0.15 && lum > 0.7 {
-        return iced::Color { r: 0.13, g: 0.14, b: 0.17, a: color.a };
+        return iced::Color {
+            r: 0.13,
+            g: 0.14,
+            b: 0.17,
+            a: color.a,
+        };
     }
     if sat >= 0.25 && lum > 0.42 {
         let k = (0.42 / lum).max(0.5);
-        return iced::Color { r: r * k, g: g * k, b: b * k, a: color.a };
+        return iced::Color {
+            r: r * k,
+            g: g * k,
+            b: b * k,
+            a: color.a,
+        };
     }
     // the dark boxes of VAYNEX (exactly these colours) on a light chart
     let [r8, g8, b8, _] = color.into_rgba8();
     if !text {
         match (r8, g8, b8) {
             // a level label's backing: barely there, the candles stay visible through it
-            (13, 14, 18) => return iced::Color { r: 0.98, g: 0.98, b: 0.99, a: color.a * 0.5 },
+            (13, 14, 18) => {
+                return iced::Color {
+                    r: 0.98,
+                    g: 0.98,
+                    b: 0.99,
+                    a: color.a * 0.5,
+                };
+            }
             // panels and tag backings: a light grey you see the chart through
-            (14, 16, 22) => return iced::Color { r: 0.93, g: 0.94, b: 0.95, a: color.a.min(0.8) * 0.8 },
+            (14, 16, 22) => {
+                return iced::Color {
+                    r: 0.93,
+                    g: 0.94,
+                    b: 0.95,
+                    a: color.a.min(0.8) * 0.8,
+                };
+            }
             // hover boxes are read: solid
-            (20, 22, 30) => return iced::Color { r: 0.985, g: 0.985, b: 0.99, a: color.a },
+            (20, 22, 30) => {
+                return iced::Color {
+                    r: 0.985,
+                    g: 0.985,
+                    b: 0.99,
+                    a: color.a,
+                };
+            }
             _ => {}
         }
     }

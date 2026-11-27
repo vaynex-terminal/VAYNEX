@@ -193,7 +193,10 @@ impl TickersTable {
 
     /// The watchlist's 24 h stats of a market (price, change), when it has them.
     pub fn stats_of(&self, ticker: &Ticker) -> Option<TickerStats> {
-        self.row_index.get(ticker).and_then(|i| self.ticker_rows.get(*i)).map(|row| row.stats)
+        self.row_index
+            .get(ticker)
+            .and_then(|i| self.ticker_rows.get(*i))
+            .map(|row| row.stats)
     }
 
     pub fn settings(&self) -> Settings {
@@ -341,11 +344,18 @@ impl TickersTable {
                     .favorited_tickers
                     .iter()
                     .filter(|t| t.exchange == Exchange::HyperliquidLinear)
-                    .map(|t| t.to_string().split_once(':').map_or(String::new(), |(dex, _)| dex.to_owned()))
+                    .map(|t| {
+                        t.to_string()
+                            .split_once(':')
+                            .map_or(String::new(), |(dex, _)| dex.to_owned())
+                    })
                     .collect();
                 dexes.sort();
                 dexes.dedup();
-                return Some(Action::Fetch(Task::perform(fetch_quick_prices(dexes), Message::QuickPrices)));
+                return Some(Action::Fetch(Task::perform(
+                    fetch_quick_prices(dexes),
+                    Message::QuickPrices,
+                )));
             }
             Message::QuickPrices(prices) => {
                 // only the price moves; 24h change is kept against the same day open
@@ -353,18 +363,30 @@ impl TickersTable {
                 let updates: HashMap<Ticker, TickerStats> = self
                     .ticker_rows
                     .iter()
-                    .filter(|row| row.is_favorited && row.ticker.exchange == Exchange::BinanceLinear)
+                    .filter(|row| {
+                        row.is_favorited && row.ticker.exchange == Exchange::BinanceLinear
+                    })
                     .filter_map(|row| {
                         let is_convert = exchange::adapter::convert::is_convert(&row.ticker);
-                        let symbol = if is_convert { "XAUUSDT".to_string() } else { row.ticker.to_string() };
+                        let symbol = if is_convert {
+                            "XAUUSDT".to_string()
+                        } else {
+                            row.ticker.to_string()
+                        };
                         // the CFD stands at its close over the weekend (Binance trades on)
-                        let price = match exchange::adapter::convert::closed_price().filter(|_| is_convert) {
+                        let price = match exchange::adapter::convert::closed_price()
+                            .filter(|_| is_convert)
+                        {
                             Some(close) => close,
                             None => prices.get(&symbol)? + if is_convert { offset } else { 0.0 },
                         };
                         let old = row.stats.mark_price.to_f64();
                         let open = old / (1.0 + f64::from(row.stats.daily_price_chg) / 100.0);
-                        let chg = if open > 0.0 { ((price / open - 1.0) * 100.0) as f32 } else { row.stats.daily_price_chg };
+                        let chg = if open > 0.0 {
+                            ((price / open - 1.0) * 100.0) as f32
+                        } else {
+                            row.stats.daily_price_chg
+                        };
                         Some((
                             row.ticker,
                             TickerStats {
@@ -381,12 +403,18 @@ impl TickersTable {
                 let hl_updates: HashMap<Ticker, TickerStats> = self
                     .ticker_rows
                     .iter()
-                    .filter(|row| row.is_favorited && row.ticker.exchange == Exchange::HyperliquidLinear)
+                    .filter(|row| {
+                        row.is_favorited && row.ticker.exchange == Exchange::HyperliquidLinear
+                    })
                     .filter_map(|row| {
                         let price = *prices.get(&format!("hl:{}", row.ticker))?;
                         let old = row.stats.mark_price.to_f64();
                         let open = old / (1.0 + f64::from(row.stats.daily_price_chg) / 100.0);
-                        let chg = if open > 0.0 { ((price / open - 1.0) * 100.0) as f32 } else { row.stats.daily_price_chg };
+                        let chg = if open > 0.0 {
+                            ((price / open - 1.0) * 100.0) as f32
+                        } else {
+                            row.stats.daily_price_chg
+                        };
                         Some((
                             row.ticker,
                             TickerStats {
@@ -701,7 +729,10 @@ impl TickersTable {
             })
             .collect();
         hits.sort_by(|a, b| a.1.cmp(&b.1).then(b.2.total_cmp(&a.2)));
-        hits.into_iter().take(limit).map(|(hit, _, _)| hit).collect()
+        hits.into_iter()
+            .take(limit)
+            .map(|(hit, _, _)| hit)
+            .collect()
     }
 
     pub fn search_box_id(&self) -> iced::widget::Id {
@@ -738,7 +769,10 @@ impl TickersTable {
         .align_y(Alignment::Center);
 
         let columns = row![
-            text("Symbol").size(10.5).style(style::text_color::muted).width(Length::FillPortion(WATCH_COLS[0])),
+            text("Symbol")
+                .size(10.5)
+                .style(style::text_color::muted)
+                .width(Length::FillPortion(WATCH_COLS[0])),
             container(text("Last").size(10.5).style(style::text_color::muted))
                 .width(Length::FillPortion(WATCH_COLS[1]))
                 .align_x(Horizontal::Right),
@@ -749,7 +783,10 @@ impl TickersTable {
                         .align_x(Horizontal::Right),
                 )
             } else {
-                Space::new().width(Length::Shrink).height(Length::Shrink).into()
+                Space::new()
+                    .width(Length::Shrink)
+                    .height(Length::Shrink)
+                    .into()
             },
             container(text("Chg%").size(10.5).style(style::text_color::muted))
                 .width(Length::FillPortion(WATCH_COLS[3]))
@@ -770,7 +807,12 @@ impl TickersTable {
         // inside a group: the default list's order (most popular first), then the rest by volume
         let defaults = data::tickers_table::watchlist_defaults();
         for (_, rows) in &mut groups {
-            rows.sort_by_key(|row| defaults.iter().position(|t| *t == row.ticker).unwrap_or(usize::MAX));
+            rows.sort_by_key(|row| {
+                defaults
+                    .iter()
+                    .position(|t| *t == row.ticker)
+                    .unwrap_or(usize::MAX)
+            });
         }
 
         let mut list = column![].spacing(0);
@@ -779,10 +821,21 @@ impl TickersTable {
             list = list.push(
                 button(
                     row![
-                        icon_text(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 9)
+                        icon_text(
+                            if folded {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                            9
+                        )
+                        .style(style::text_color::muted),
+                        text(category.label().to_uppercase())
+                            .size(10.5)
                             .style(style::text_color::muted),
-                        text(category.label().to_uppercase()).size(10.5).style(style::text_color::muted),
-                        text(format!("{}", rows.len())).size(9.5).style(style::text_color::muted),
+                        text(format!("{}", rows.len()))
+                            .size(9.5)
+                            .style(style::text_color::muted),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
@@ -797,7 +850,12 @@ impl TickersTable {
             }
             for row in rows {
                 if let Some(display_data) = self.display_cache.get(&row.ticker) {
-                    list = list.push(Self::watch_row(row, display_data, self.active_ticker.get() == Some(row.ticker), wide));
+                    list = list.push(Self::watch_row(
+                        row,
+                        display_data,
+                        self.active_ticker.get() == Some(row.ticker),
+                        wide,
+                    ));
                 }
             }
         }
@@ -811,7 +869,9 @@ impl TickersTable {
 
         let list = scrollable::Scrollable::with_direction(
             list.padding(padding::right(8)),
-            scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(6).scroller_width(4)),
+            scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(6).scroller_width(4),
+            ),
         )
         .style(style::scroll_bar)
         .height(Length::Fill);
@@ -845,14 +905,22 @@ impl TickersTable {
             .unwrap_or_else(|| ("-".to_owned(), 0.0, "-".to_owned()));
         let negative = change < 0.0;
         let price_now = row.map_or(0.0, |r| r.stats.mark_price.to_f64());
-        let change_abs = if price_now > 0.0 { price_now - price_now / (1.0 + change / 100.0) } else { 0.0 };
+        let change_abs = if price_now > 0.0 {
+            price_now - price_now / (1.0 + change / 100.0)
+        } else {
+            0.0
+        };
         let quote = quote_currency(&info.symbol);
         let closed = exchange::adapter::convert::is_convert(&ticker)
             && exchange::adapter::convert::cfd_closed(exchange::clock::now_ms());
         let change_color = move |theme: &Theme| {
             let palette = theme.extended_palette();
             iced::widget::text::Style {
-                color: Some(if negative { palette.danger.base.color } else { palette.success.base.color }),
+                color: Some(if negative {
+                    palette.danger.base.color
+                } else {
+                    palette.success.base.color
+                }),
             }
         };
 
@@ -862,8 +930,11 @@ impl TickersTable {
                 column![
                     text(info.symbol.clone()).size(15).font(style::UI_BOLD),
                     row![
-                        icon_text(style::venue_icon(ticker.exchange.venue()), 10).style(style::text_color::muted),
-                        text(format!("{} · {}", info.description, info.venue)).size(11).style(style::text_color::muted),
+                        icon_text(style::venue_icon(ticker.exchange.venue()), 10)
+                            .style(style::text_color::muted),
+                        text(format!("{} · {}", info.description, info.venue))
+                            .size(11)
+                            .style(style::text_color::muted),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -872,7 +943,9 @@ impl TickersTable {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text(format!("{} · {}", info.category.short(), info.contract)).size(11).style(style::text_color::muted),
+            text(format!("{} · {}", info.category.short(), info.contract))
+                .size(11)
+                .style(style::text_color::muted),
             row![
                 text(price).size(26).font(style::UI_BOLD),
                 text(quote).size(11).style(style::text_color::muted),
@@ -880,8 +953,14 @@ impl TickersTable {
             .spacing(5)
             .align_y(Alignment::End),
             row![
-                text(signed_amount(change_abs)).size(13).font(style::UI_SEMIBOLD).style(change_color),
-                text(format!("{change:+.2}%")).size(13).font(style::UI_SEMIBOLD).style(change_color),
+                text(signed_amount(change_abs))
+                    .size(13)
+                    .font(style::UI_SEMIBOLD)
+                    .style(change_color),
+                text(format!("{change:+.2}%"))
+                    .size(13)
+                    .font(style::UI_SEMIBOLD)
+                    .style(change_color),
                 text("24h").size(11).style(style::text_color::muted),
             ]
             .spacing(8)
@@ -890,13 +969,27 @@ impl TickersTable {
                 text("●").size(10).style(move |theme: &Theme| {
                     let palette = theme.extended_palette();
                     iced::widget::text::Style {
-                        color: Some(if closed { palette.background.strong.color } else { palette.success.base.color }),
+                        color: Some(if closed {
+                            palette.background.strong.color
+                        } else {
+                            palette.success.base.color
+                        }),
                     }
                 }),
-                text(if closed { "Market closed" } else { "Market open" }).size(11.5).style(move |theme: &Theme| {
+                text(if closed {
+                    "Market closed"
+                } else {
+                    "Market open"
+                })
+                .size(11.5)
+                .style(move |theme: &Theme| {
                     let palette = theme.extended_palette();
                     iced::widget::text::Style {
-                        color: Some(if closed { palette.background.strong.text } else { palette.success.base.color }),
+                        color: Some(if closed {
+                            palette.background.strong.text
+                        } else {
+                            palette.success.base.color
+                        }),
                     }
                 }),
             ]
@@ -908,7 +1001,9 @@ impl TickersTable {
                 Space::new().width(Length::Fill).height(Length::Shrink),
                 text(format!("${volume}")).size(12).font(style::UI_SEMIBOLD),
             ],
-            text(info.data_note).size(10.5).style(style::text_color::muted),
+            text(info.data_note)
+                .size(10.5)
+                .style(style::text_color::muted),
         ]
         .spacing(5);
 
@@ -1402,30 +1497,58 @@ impl TickersTable {
                     .style(style::ticker_card)
                     .into()
             } else {
-                Self::ticker_card(ticker, display_data, self.active_ticker.get() == Some(*ticker))
+                Self::ticker_card(
+                    ticker,
+                    display_data,
+                    self.active_ticker.get() == Some(*ticker),
+                )
             }
         } else {
-            Self::ticker_card(ticker, display_data, self.active_ticker.get() == Some(*ticker))
+            Self::ticker_card(
+                ticker,
+                display_data,
+                self.active_ticker.get() == Some(*ticker),
+            )
         }
     }
 
     /// One watchlist row, TradingView style: a coloured symbol badge, the symbol, the last price
     /// (green / red as it ticks up / down), the day's change and change %; no boxes, the
     /// chart's own symbol highlighted.
-    fn watch_row<'a>(row: &TickerRowData, display_data: &'a TickerDisplayData, active: bool, wide: bool) -> Element<'a, Message> {
+    fn watch_row<'a>(
+        row: &TickerRowData,
+        display_data: &'a TickerDisplayData,
+        active: bool,
+        wide: bool,
+    ) -> Element<'a, Message> {
         let ticker = row.ticker;
         let label = crate::screen::symbols::watchlist_label(&ticker).unwrap_or_else(|| {
-            format!("{}{}", display_data.display_ticker, data::tickers_table::ticker_suffix(&ticker))
+            format!(
+                "{}{}",
+                display_data.display_ticker,
+                data::tickers_table::ticker_suffix(&ticker)
+            )
         });
         let tick = display_data.price_change;
-        let price = display_data.mark_price_display.clone().unwrap_or_else(|| "-".to_owned());
+        let price = display_data
+            .mark_price_display
+            .clone()
+            .unwrap_or_else(|| "-".to_owned());
         let pct = row.stats.daily_price_chg;
         let last = row.stats.mark_price.to_f64();
-        let change_abs = if last > 0.0 { last - last / (1.0 + f64::from(pct) / 100.0) } else { 0.0 };
+        let change_abs = if last > 0.0 {
+            last - last / (1.0 + f64::from(pct) / 100.0)
+        } else {
+            0.0
+        };
         let sign_color = move |theme: &Theme| {
             let palette = theme.extended_palette();
             iced::widget::text::Style {
-                color: Some(if pct < 0.0 { palette.danger.base.color } else { palette.success.base.color }),
+                color: Some(if pct < 0.0 {
+                    palette.danger.base.color
+                } else {
+                    palette.success.base.color
+                }),
             }
         };
         let badge = symbol_badge(&label, 18.0);
@@ -1435,7 +1558,11 @@ impl TickersTable {
                     badge,
                     text(label)
                         .size(12.5)
-                        .font(if active { style::UI_SEMIBOLD } else { style::UI })
+                        .font(if active {
+                            style::UI_SEMIBOLD
+                        } else {
+                            style::UI
+                        })
                         .wrapping(iced::widget::text::Wrapping::None),
                 ]
                 .spacing(6)
@@ -1463,7 +1590,10 @@ impl TickersTable {
                         .align_x(Horizontal::Right),
                 )
             } else {
-                Space::new().width(Length::Shrink).height(Length::Shrink).into()
+                Space::new()
+                    .width(Length::Shrink)
+                    .height(Length::Shrink)
+                    .into()
             },
             container(text(format!("{pct:+.2}%")).size(11.5).style(sign_color))
                 .width(Length::FillPortion(WATCH_COLS[3]))
@@ -1482,10 +1612,18 @@ impl TickersTable {
                 .style(move |theme: &Theme, status| {
                     let palette = theme.extended_palette();
                     let background = match (active, status) {
-                        (true, _) => Some(iced::Color { a: 0.14, ..palette.primary.base.color }.into()),
-                        (false, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed) => {
-                            Some(palette.background.weak.color.into())
-                        }
+                        (true, _) => Some(
+                            iced::Color {
+                                a: 0.14,
+                                ..palette.primary.base.color
+                            }
+                            .into(),
+                        ),
+                        (
+                            false,
+                            iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed,
+                        ) => Some(palette.background.weak.color.into()),
                         _ => None,
                     };
                     iced::widget::button::Style {
@@ -1569,12 +1707,16 @@ impl TickersTable {
                         icon,
                         text(display_ticker)
                             .size(12.5)
-                            .font(if active { style::UI_SEMIBOLD } else { style::UI })
+                            .font(if active {
+                                style::UI_SEMIBOLD
+                            } else {
+                                style::UI
+                            })
                             .wrapping(iced::widget::text::Wrapping::None)
                     ]
-                        .spacing(4)
-                        .width(Length::FillPortion(5))
-                        .align_y(alignment::Vertical::Center),
+                    .spacing(4)
+                    .width(Length::FillPortion(5))
+                    .align_y(alignment::Vertical::Center),
                     container(price_display.spacing(0))
                         .width(Length::FillPortion(4))
                         .align_x(Horizontal::Right),
@@ -1604,7 +1746,11 @@ impl TickersTable {
                 if active {
                     let accent = theme.extended_palette().primary.base.color;
                     look.background = Some(iced::Color { a: 0.16, ..accent }.into());
-                    look.border = iced::Border { color: iced::Color { a: 0.7, ..accent }, width: 1.0, radius: 4.0.into() };
+                    look.border = iced::Border {
+                        color: iced::Color { a: 0.7, ..accent },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    };
                 }
                 look
             })
@@ -1894,12 +2040,7 @@ impl TickersTable {
         if let Some(bt) = base_ticker {
             let label = self.label_with_suffix(bt.ticker);
             col = col.push(Self::mini_ticker_card(
-                bt.ticker,
-                label,
-                None,
-                None,
-                None,
-                on_select,
+                bt.ticker, label, None, None, None, on_select,
             ));
         }
 
@@ -2452,7 +2593,12 @@ async fn fetch_quick_prices(dexes: Vec<String>) -> HashMap<String, f64> {
         } else {
             serde_json::json!({ "type": "allMids", "dex": dex })
         };
-        let Ok(response) = client.post("https://api.hyperliquid.xyz/info").json(&body).send().await else {
+        let Ok(response) = client
+            .post("https://api.hyperliquid.xyz/info")
+            .json(&body)
+            .send()
+            .await
+        else {
             continue;
         };
         let Ok(mids) = response.json::<HashMap<String, String>>().await else {
@@ -2475,7 +2621,11 @@ async fn fetch_binance_last_prices() -> HashMap<String, f64> {
             .build()
             .unwrap_or_default()
     });
-    let Ok(response) = client.get("https://fapi.binance.com/fapi/v2/ticker/price").send().await else {
+    let Ok(response) = client
+        .get("https://fapi.binance.com/fapi/v2/ticker/price")
+        .send()
+        .await
+    else {
         return HashMap::new();
     };
     let Ok(rows) = response.json::<Vec<serde_json::Value>>().await else {
@@ -2489,7 +2639,6 @@ async fn fetch_binance_last_prices() -> HashMap<String, f64> {
         })
         .collect()
 }
-
 
 /// Column widths of the watchlist (Symbol, Last, Chg, Chg%).
 const WATCH_COLS: [u16; 4] = [12, 8, 5, 5];
@@ -2521,7 +2670,12 @@ fn signed_amount(value: f64) -> String {
 fn symbol_badge<'a, M: 'a>(symbol: &str, size: f32) -> Element<'a, M> {
     // the asset itself, whatever the market's name ("NVDA", "NVDAUSDT", "NVDAUSDT.P" alike)
     let upper = symbol.to_ascii_uppercase();
-    let upper = upper.rsplit(':').next().unwrap_or(&upper).trim_end_matches(".P").trim_end_matches("_PERP");
+    let upper = upper
+        .rsplit(':')
+        .next()
+        .unwrap_or(&upper)
+        .trim_end_matches(".P")
+        .trim_end_matches("_PERP");
     let base = upper
         .strip_suffix("USDT")
         .or_else(|| upper.strip_suffix("USDC"))
@@ -2532,50 +2686,69 @@ fn symbol_badge<'a, M: 'a>(symbol: &str, size: f32) -> Element<'a, M> {
     if let Some(logo) = official_logo(&s, size) {
         return logo;
     }
-    let (mark, color): (String, iced::Color) = if s.starts_with("XAU") || s.starts_with("PAXG") || s.contains("GOLD") {
-        ("Au".into(), iced::Color::from_rgb8(212, 164, 40))
-    } else if s.starts_with("XAG") || s.contains("SILVER") {
-        ("Ag".into(), iced::Color::from_rgb8(150, 160, 170))
-    } else if s.starts_with("BTC") {
-        ("\u{20bf}".into(), iced::Color::from_rgb8(247, 147, 26))
-    } else if s.starts_with("ETH") {
-        ("\u{39e}".into(), iced::Color::from_rgb8(98, 126, 234))
-    } else if s.starts_with("SOL") {
-        ("S".into(), iced::Color::from_rgb8(153, 69, 255))
-    } else if s.starts_with("XRP") {
-        ("X".into(), iced::Color::from_rgb8(60, 70, 80))
-    } else if s.starts_with("US100") || s.starts_with("NAS") || s.contains("XYZ100") {
-        ("100".into(), iced::Color::from_rgb8(41, 98, 255))
-    } else if s.starts_with("US500") || s.contains("SP500") {
-        ("500".into(), iced::Color::from_rgb8(200, 40, 50))
-    } else if s.starts_with("US30") {
-        ("30".into(), iced::Color::from_rgb8(30, 140, 220))
-    } else if s.starts_with("JP225") {
-        ("225".into(), iced::Color::from_rgb8(190, 30, 45))
-    } else if s.contains("OIL") || s.starts_with("CL") || s.starts_with("BZ") {
-        ("Oil".into(), iced::Color::from_rgb8(70, 70, 80))
-    } else if s.starts_with("NATGAS") || s.starts_with("NG") {
-        ("NG".into(), iced::Color::from_rgb8(0, 150, 200))
+    let (mark, color): (String, iced::Color) =
+        if s.starts_with("XAU") || s.starts_with("PAXG") || s.contains("GOLD") {
+            ("Au".into(), iced::Color::from_rgb8(212, 164, 40))
+        } else if s.starts_with("XAG") || s.contains("SILVER") {
+            ("Ag".into(), iced::Color::from_rgb8(150, 160, 170))
+        } else if s.starts_with("BTC") {
+            ("\u{20bf}".into(), iced::Color::from_rgb8(247, 147, 26))
+        } else if s.starts_with("ETH") {
+            ("\u{39e}".into(), iced::Color::from_rgb8(98, 126, 234))
+        } else if s.starts_with("SOL") {
+            ("S".into(), iced::Color::from_rgb8(153, 69, 255))
+        } else if s.starts_with("XRP") {
+            ("X".into(), iced::Color::from_rgb8(60, 70, 80))
+        } else if s.starts_with("US100") || s.starts_with("NAS") || s.contains("XYZ100") {
+            ("100".into(), iced::Color::from_rgb8(41, 98, 255))
+        } else if s.starts_with("US500") || s.contains("SP500") {
+            ("500".into(), iced::Color::from_rgb8(200, 40, 50))
+        } else if s.starts_with("US30") {
+            ("30".into(), iced::Color::from_rgb8(30, 140, 220))
+        } else if s.starts_with("JP225") {
+            ("225".into(), iced::Color::from_rgb8(190, 30, 45))
+        } else if s.contains("OIL") || s.starts_with("CL") || s.starts_with("BZ") {
+            ("Oil".into(), iced::Color::from_rgb8(70, 70, 80))
+        } else if s.starts_with("NATGAS") || s.starts_with("NG") {
+            ("NG".into(), iced::Color::from_rgb8(0, 150, 200))
+        } else {
+            // first letter, a steady colour per symbol
+            let first: String = s
+                .chars()
+                .find(char::is_ascii_alphanumeric)
+                .map(String::from)
+                .unwrap_or_default();
+            let hash = s
+                .bytes()
+                .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+            let hue = (hash % 360) as f32;
+            let (r, g, b) = hsl(hue, 0.55, 0.45);
+            (first, iced::Color::from_rgb(r, g, b))
+        };
+    let font_size = if mark.chars().count() >= 3 {
+        size * 0.36
     } else {
-        // first letter, a steady colour per symbol
-        let first: String = s.chars().find(char::is_ascii_alphanumeric).map(String::from).unwrap_or_default();
-        let hash = s.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let hue = (hash % 360) as f32;
-        let (r, g, b) = hsl(hue, 0.55, 0.45);
-        (first, iced::Color::from_rgb(r, g, b))
+        size * 0.5
     };
-    let font_size = if mark.chars().count() >= 3 { size * 0.36 } else { size * 0.5 };
-    container(text(mark).size(font_size).font(style::UI_BOLD).color(iced::Color::WHITE))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .align_x(Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(color.into()),
-            border: iced::Border { radius: (size / 2.0).into(), ..Default::default() },
+    container(
+        text(mark)
+            .size(font_size)
+            .font(style::UI_BOLD)
+            .color(iced::Color::WHITE),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .align_x(Horizontal::Center)
+    .align_y(iced::alignment::Vertical::Center)
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(color.into()),
+        border: iced::Border {
+            radius: (size / 2.0).into(),
             ..Default::default()
-        })
-        .into()
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn hsl(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
@@ -2608,7 +2781,9 @@ fn official_logo<'a, M: 'a>(base: &str, size: f32) -> Option<Element<'a, M>> {
             svg(svg::Handle::from_memory(bytes))
                 .width(Length::Fixed(size * 0.58))
                 .height(Length::Fixed(size * 0.58))
-                .style(|_theme: &Theme, _status| svg::Style { color: Some(iced::Color::WHITE) }),
+                .style(|_theme: &Theme, _status| svg::Style {
+                    color: Some(iced::Color::WHITE),
+                }),
         )
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
@@ -2616,7 +2791,10 @@ fn official_logo<'a, M: 'a>(base: &str, size: f32) -> Option<Element<'a, M>> {
         .align_y(iced::alignment::Vertical::Center)
         .style(move |_theme: &Theme| container::Style {
             background: Some(color.into()),
-            border: iced::Border { radius: (size / 2.0).into(), ..Default::default() },
+            border: iced::Border {
+                radius: (size / 2.0).into(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .into()
@@ -2624,7 +2802,12 @@ fn official_logo<'a, M: 'a>(base: &str, size: f32) -> Option<Element<'a, M>> {
     let rgb = iced::Color::from_rgb8;
     // indices by their country, forex pairs by their base currency (round flags)
     let us = include_bytes!("../../../assets/logos/flag-us.svg");
-    let flag = if ["US100", "US500", "US30", "NAS100", "SP500", "XYZ100", "NDX", "SPX", "DJI"].iter().any(|i| base.contains(i)) {
+    let flag = if [
+        "US100", "US500", "US30", "NAS100", "SP500", "XYZ100", "NDX", "SPX", "DJI",
+    ]
+    .iter()
+    .any(|i| base.contains(i))
+    {
         Some(&us[..])
     } else if base.contains("JP225") || base.contains("NIKKEI") {
         Some(&include_bytes!("../../../assets/logos/flag-jp.svg")[..])
@@ -2632,7 +2815,8 @@ fn official_logo<'a, M: 'a>(base: &str, size: f32) -> Option<Element<'a, M>> {
         Some(&include_bytes!("../../../assets/logos/flag-eu.svg")[..])
     } else if base.starts_with("GBP") {
         Some(&include_bytes!("../../../assets/logos/flag-gb.svg")[..])
-    } else if base.starts_with("USDJPY") || base.starts_with("USDCHF") || base.starts_with("USDCAD") {
+    } else if base.starts_with("USDJPY") || base.starts_with("USDCHF") || base.starts_with("USDCAD")
+    {
         Some(&us[..])
     } else {
         None
@@ -2646,11 +2830,26 @@ fn official_logo<'a, M: 'a>(base: &str, size: f32) -> Option<Element<'a, M>> {
         "SOL" => coin(include_bytes!("../../../assets/logos/cc-sol.svg")),
         "XRP" => coin(include_bytes!("../../../assets/logos/cc-xrp.svg")),
         "PAXG" => coin(include_bytes!("../../../assets/logos/cc-paxg.svg")),
-        "NVDA" => brand(include_bytes!("../../../assets/logos/si-nvidia.svg"), rgb(0x76, 0xB9, 0x00)),
-        "TSLA" => brand(include_bytes!("../../../assets/logos/si-tesla.svg"), rgb(0xCC, 0x00, 0x00)),
-        "AAPL" => brand(include_bytes!("../../../assets/logos/si-apple.svg"), rgb(0x1D, 0x1D, 0x1F)),
-        "META" => brand(include_bytes!("../../../assets/logos/si-meta.svg"), rgb(0x04, 0x67, 0xDF)),
-        "GOOGL" | "GOOG" => brand(include_bytes!("../../../assets/logos/si-google.svg"), rgb(0x42, 0x85, 0xF4)),
+        "NVDA" => brand(
+            include_bytes!("../../../assets/logos/si-nvidia.svg"),
+            rgb(0x76, 0xB9, 0x00),
+        ),
+        "TSLA" => brand(
+            include_bytes!("../../../assets/logos/si-tesla.svg"),
+            rgb(0xCC, 0x00, 0x00),
+        ),
+        "AAPL" => brand(
+            include_bytes!("../../../assets/logos/si-apple.svg"),
+            rgb(0x1D, 0x1D, 0x1F),
+        ),
+        "META" => brand(
+            include_bytes!("../../../assets/logos/si-meta.svg"),
+            rgb(0x04, 0x67, 0xDF),
+        ),
+        "GOOGL" | "GOOG" => brand(
+            include_bytes!("../../../assets/logos/si-google.svg"),
+            rgb(0x42, 0x85, 0xF4),
+        ),
         _ => return None,
     })
 }

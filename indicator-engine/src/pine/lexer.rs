@@ -35,8 +35,8 @@ pub struct Token {
 }
 
 const OPERATORS: [&str; 22] = [
-    ":=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "=>", "<", ">", "=", "+", "-",
-    "*", "/", "%", "?", ":", "!",
+    ":=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "=>", "<", ">", "=", "+", "-", "*",
+    "/", "%", "?", ":", "!",
 ];
 
 fn is_continuation_end(tok: &Tok) -> bool {
@@ -50,7 +50,10 @@ fn is_continuation_end(tok: &Tok) -> bool {
 
 fn is_continuation_start(tok: &Tok) -> bool {
     match tok {
-        Tok::Op(op) => matches!(*op, "?" | ":" | "+" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">="),
+        Tok::Op(op) => matches!(
+            *op,
+            "?" | ":" | "+" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">="
+        ),
         Tok::Ident(word) => matches!(word.as_str(), "and" | "or"),
         Tok::Dot | Tok::RParen | Tok::RBracket => true,
         _ => false,
@@ -137,19 +140,27 @@ fn raw_tokens(source: &str) -> Result<Vec<Raw>, PineError> {
                     index = end;
                     if float {
                         Tok::Float(text.parse().map_err(|_| {
-                            PineError::new(Span::new(start, end), format!("invalid number '{text}'"))
+                            PineError::new(
+                                Span::new(start, end),
+                                format!("invalid number '{text}'"),
+                            )
                         })?)
                     } else {
                         match text.parse::<i64>() {
                             Ok(value) => Tok::Int(value),
                             Err(_) => Tok::Float(text.parse().map_err(|_| {
-                                PineError::new(Span::new(start, end), format!("invalid number '{text}'"))
+                                PineError::new(
+                                    Span::new(start, end),
+                                    format!("invalid number '{text}'"),
+                                )
                             })?),
                         }
                     }
                 } else if byte.is_ascii_alphabetic() || byte == b'_' {
                     let mut end = index;
-                    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    {
                         end += 1;
                     }
                     index = end;
@@ -160,14 +171,20 @@ fn raw_tokens(source: &str) -> Result<Vec<Raw>, PineError> {
                     let mut end = index + 1;
                     loop {
                         let Some(&current) = bytes.get(end) else {
-                            return Err(PineError::new(Span::new(start, end), "unterminated string"));
+                            return Err(PineError::new(
+                                Span::new(start, end),
+                                "unterminated string",
+                            ));
                         };
                         if current == quote {
                             end += 1;
                             break;
                         }
                         if current == b'\n' {
-                            return Err(PineError::new(Span::new(start, end), "unterminated string"));
+                            return Err(PineError::new(
+                                Span::new(start, end),
+                                "unterminated string",
+                            ));
                         }
                         if current == b'\\' {
                             let escaped = bytes.get(end + 1).copied().unwrap_or(b'\\');
@@ -231,7 +248,8 @@ fn raw_tokens(source: &str) -> Result<Vec<Raw>, PineError> {
                         }
                         _ => {
                             let rest = &source[index..];
-                            let Some(op) = OPERATORS.iter().find(|op| rest.starts_with(**op)) else {
+                            let Some(op) = OPERATORS.iter().find(|op| rest.starts_with(**op))
+                            else {
                                 let ch = rest.chars().next().unwrap_or('?');
                                 return Err(PineError::new(
                                     Span::new(index, index + ch.len_utf8()),
@@ -273,12 +291,21 @@ fn layout(raw: Vec<Raw>, source: &str) -> Result<Vec<Token>, PineError> {
                 let at = Span::new(token.span.start, token.span.start);
                 if indent > top {
                     stack.push(indent);
-                    out.push(Token { tok: Tok::Indent, span: at });
+                    out.push(Token {
+                        tok: Tok::Indent,
+                        span: at,
+                    });
                 } else {
-                    out.push(Token { tok: Tok::Newline, span: at });
+                    out.push(Token {
+                        tok: Tok::Newline,
+                        span: at,
+                    });
                     while indent < *stack.last().expect("non-empty") {
                         stack.pop();
-                        out.push(Token { tok: Tok::Dedent, span: at });
+                        out.push(Token {
+                            tok: Tok::Dedent,
+                            span: at,
+                        });
                     }
                     if indent != *stack.last().expect("non-empty") {
                         return Err(PineError::new(
@@ -300,11 +327,20 @@ fn layout(raw: Vec<Raw>, source: &str) -> Result<Vec<Token>, PineError> {
         });
     }
     let end = Span::new(source.len(), source.len());
-    out.push(Token { tok: Tok::Newline, span: end });
+    out.push(Token {
+        tok: Tok::Newline,
+        span: end,
+    });
     while stack.len() > 1 {
         stack.pop();
-        out.push(Token { tok: Tok::Dedent, span: end });
+        out.push(Token {
+            tok: Tok::Dedent,
+            span: end,
+        });
     }
-    out.push(Token { tok: Tok::Eof, span: end });
+    out.push(Token {
+        tok: Tok::Eof,
+        span: end,
+    });
     Ok(out)
 }

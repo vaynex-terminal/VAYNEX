@@ -18,7 +18,15 @@ pub struct Rule {
 
 impl Default for Rule {
     fn default() -> Self {
-        Self { rsi_len: 14, fast: 12, slow: 26, left: 5, right: 5, range_lower: 5, range_upper: 60 }
+        Self {
+            rsi_len: 14,
+            fast: 12,
+            slow: 26,
+            left: 5,
+            right: 5,
+            range_lower: 5,
+            range_upper: 60,
+        }
     }
 }
 
@@ -45,7 +53,13 @@ fn rsi(close: &[f64], len: usize) -> Vec<f64> {
     }
     gain /= len as f64;
     loss /= len as f64;
-    let value = |g: f64, l: f64| if l == 0.0 { 100.0 } else { 100.0 - 100.0 / (1.0 + g / l) };
+    let value = |g: f64, l: f64| {
+        if l == 0.0 {
+            100.0
+        } else {
+            100.0 - 100.0 / (1.0 + g / l)
+        }
+    };
     out[len] = value(gain, loss);
     for i in len + 1..close.len() {
         let d = close[i] - close[i - 1];
@@ -61,7 +75,11 @@ fn ema(close: &[f64], len: usize) -> Vec<f64> {
     let mut out = Vec::with_capacity(close.len());
     let mut prev = f64::NAN;
     for &c in close {
-        prev = if prev.is_nan() { c } else { prev + k * (c - prev) };
+        prev = if prev.is_nan() {
+            c
+        } else {
+            prev + k * (c - prev)
+        };
         out.push(prev);
     }
     out
@@ -74,8 +92,15 @@ pub fn divergences(bars: &[HtfBar], rule: Rule) -> Vec<Divergence> {
     let rsi = rsi(&close, rule.rsi_len);
     let (fast, slow) = (ema(&close, rule.fast), ema(&close, rule.slow));
     // MACD is only trusted once the slow EMA has warmed up
-    let macd: Vec<f64> =
-        (0..n).map(|i| if i + 1 >= rule.slow { fast[i] - slow[i] } else { f64::NAN }).collect();
+    let macd: Vec<f64> = (0..n)
+        .map(|i| {
+            if i + 1 >= rule.slow {
+                fast[i] - slow[i]
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
     let is_pivot = |i: usize, low: bool| {
         if i < rule.left || i + rule.right >= n {
             return false;
@@ -97,10 +122,20 @@ pub fn divergences(bars: &[HtfBar], rule: Rule) -> Vec<Divergence> {
             if let Some(p) = prev {
                 let gap = i - p;
                 if gap >= rule.range_lower && gap <= rule.range_upper {
-                    let (price, price_prev) = if low { (bars[i].low, bars[p].low) } else { (bars[i].high, bars[p].high) };
-                    let price_beyond = if low { price < price_prev } else { price > price_prev };
+                    let (price, price_prev) = if low {
+                        (bars[i].low, bars[p].low)
+                    } else {
+                        (bars[i].high, bars[p].high)
+                    };
+                    let price_beyond = if low {
+                        price < price_prev
+                    } else {
+                        price > price_prev
+                    };
                     let osc_against = |o: &[f64]| {
-                        !o[i].is_nan() && !o[p].is_nan() && if low { o[i] > o[p] } else { o[i] < o[p] }
+                        !o[i].is_nan()
+                            && !o[p].is_nan()
+                            && if low { o[i] > o[p] } else { o[i] < o[p] }
                     };
                     let (r, m) = (osc_against(&rsi), osc_against(&macd));
                     if price_beyond && (r || m) {
@@ -126,7 +161,14 @@ mod tests {
     use super::*;
 
     fn bar(i: i64, close: f64) -> HtfBar {
-        HtfBar { time: i * 60_000, open: close, high: close + 0.5, low: close - 0.5, close, volume: 1.0 }
+        HtfBar {
+            time: i * 60_000,
+            open: close,
+            high: close + 0.5,
+            low: close - 0.5,
+            close,
+            volume: 1.0,
+        }
     }
 
     #[test]
@@ -136,7 +178,11 @@ mod tests {
         closes.extend((0..10).map(|i| 122.0 + f64::from(i) * 2.0)); // bounce to 140
         closes.extend((0..20).map(|i| 140.0 - f64::from(i) * 0.95)); // drift to ~121.95
         closes.extend((0..10).map(|i| 122.0 + f64::from(i) * 2.0)); // and up again
-        let bars: Vec<HtfBar> = closes.iter().enumerate().map(|(i, c)| bar(i as i64, *c)).collect();
+        let bars: Vec<HtfBar> = closes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| bar(i as i64, *c))
+            .collect();
         let found = divergences(&bars, Rule::default());
         let bull: Vec<_> = found.iter().filter(|d| d.bullish).collect();
         assert_eq!(bull.len(), 1, "{found:?}");

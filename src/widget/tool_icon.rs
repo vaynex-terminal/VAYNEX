@@ -80,18 +80,30 @@ struct Icon {
 }
 
 pub fn view<'a, Message: 'a>(kind: ToolIcon, active: bool, size: f32) -> Element<'a, Message> {
-    iced::widget::canvas(Icon { kind, active, more: false })
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
+    iced::widget::canvas(Icon {
+        kind,
+        active,
+        more: false,
+    })
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .into()
 }
 
 /// A group button's icon (with TradingView's corner mark for "more tools here").
-pub fn view_group<'a, Message: 'a>(kind: ToolIcon, active: bool, size: f32) -> Element<'a, Message> {
-    iced::widget::canvas(Icon { kind, active, more: true })
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
+pub fn view_group<'a, Message: 'a>(
+    kind: ToolIcon,
+    active: bool,
+    size: f32,
+) -> Element<'a, Message> {
+    iced::widget::canvas(Icon {
+        kind,
+        active,
+        more: true,
+    })
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .into()
 }
 
 impl ToolIcon {
@@ -279,13 +291,23 @@ impl<Message> canvas::Program<Message> for Icon {
                     let t = i as f32 / 5.0;
                     let base = Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
                     let len = if i % 2 == 0 { 3.5 } else { 2.2 };
-                    line(&mut frame, base, Point::new(base.x + len * k, base.y + len * k), ink);
+                    line(
+                        &mut frame,
+                        base,
+                        Point::new(base.x + len * k, base.y + len * k),
+                        ink,
+                    );
                 }
             }
             ToolIcon::Fib => {
                 for (i, y) in [5.0, 9.5, 14.0, 19.0].iter().enumerate() {
                     let x0 = if i % 2 == 0 { 4.0 } else { 6.0 };
-                    line(&mut frame, p(x0, *y), p(20.0, *y), ink.scale_alpha(if i == 1 || i == 2 { 0.7 } else { 1.0 }));
+                    line(
+                        &mut frame,
+                        p(x0, *y),
+                        p(20.0, *y),
+                        ink.scale_alpha(if i == 1 || i == 2 { 0.7 } else { 1.0 }),
+                    );
                 }
                 frame.stroke(
                     &Path::line(p(5.0, 19.0), p(18.0, 5.0)),
@@ -303,19 +325,41 @@ impl<Message> canvas::Program<Message> for Icon {
             ToolIcon::Long | ToolIcon::Short => {
                 let long = self.kind == ToolIcon::Long;
                 let (top, bottom) = if long { (green, red) } else { (red, green) };
-                frame.fill_rectangle(p(5.0, 4.0), Size::new(14.0 * k, 9.0 * k), top.scale_alpha(0.35));
-                frame.fill_rectangle(p(5.0, 13.0), Size::new(14.0 * k, 7.0 * k), bottom.scale_alpha(0.35));
+                frame.fill_rectangle(
+                    p(5.0, 4.0),
+                    Size::new(14.0 * k, 9.0 * k),
+                    top.scale_alpha(0.35),
+                );
+                frame.fill_rectangle(
+                    p(5.0, 13.0),
+                    Size::new(14.0 * k, 7.0 * k),
+                    bottom.scale_alpha(0.35),
+                );
                 frame.stroke(
                     &Path::rectangle(p(5.0, 4.0), Size::new(14.0 * k, 16.0 * k)),
                     Stroke::default().with_color(ink).with_width(1.2 * k),
                 );
                 line(&mut frame, p(5.0, 13.0), p(19.0, 13.0), ink);
                 // arrow in the trade's direction
-                let (from, to) = if long { (p(12.0, 18.0), p(12.0, 7.0)) } else { (p(12.0, 6.0), p(12.0, 17.0)) };
+                let (from, to) = if long {
+                    (p(12.0, 18.0), p(12.0, 7.0))
+                } else {
+                    (p(12.0, 6.0), p(12.0, 17.0))
+                };
                 line(&mut frame, from, to, ink);
                 let dir = if long { 1.0 } else { -1.0 };
-                line(&mut frame, to, Point::new(to.x - 3.0 * k, to.y + dir * 3.0 * k), ink);
-                line(&mut frame, to, Point::new(to.x + 3.0 * k, to.y + dir * 3.0 * k), ink);
+                line(
+                    &mut frame,
+                    to,
+                    Point::new(to.x - 3.0 * k, to.y + dir * 3.0 * k),
+                    ink,
+                );
+                line(
+                    &mut frame,
+                    to,
+                    Point::new(to.x + 3.0 * k, to.y + dir * 3.0 * k),
+                    ink,
+                );
             }
             ToolIcon::Magnet => {
                 frame.stroke(
@@ -369,7 +413,11 @@ impl<Message> canvas::Program<Message> for Icon {
                 handle(&mut frame, p(12.0, 16.5), ink);
             }
             ToolIcon::FibExtension => {
-                zigzag(&mut frame, &[(3.0, 20.0), (9.0, 9.0), (13.0, 15.0)], ink.scale_alpha(0.8));
+                zigzag(
+                    &mut frame,
+                    &[(3.0, 20.0), (9.0, 9.0), (13.0, 15.0)],
+                    ink.scale_alpha(0.8),
+                );
                 for y in [4.0, 9.0, 14.0] {
                     line(&mut frame, p(13.0, y), p(22.0, y), ink);
                 }
@@ -378,7 +426,12 @@ impl<Message> canvas::Program<Message> for Icon {
                 line(&mut frame, p(3.0, 12.0), p(21.0, 12.0), ink);
                 line(&mut frame, p(10.0, 5.0), p(21.0, 5.0), ink);
                 line(&mut frame, p(10.0, 19.0), p(21.0, 19.0), ink);
-                line(&mut frame, p(10.0, 5.0), p(10.0, 19.0), ink.scale_alpha(0.7));
+                line(
+                    &mut frame,
+                    p(10.0, 5.0),
+                    p(10.0, 19.0),
+                    ink.scale_alpha(0.7),
+                );
                 handle(&mut frame, p(3.0, 12.0), ink);
             }
             ToolIcon::Text => {
@@ -387,7 +440,11 @@ impl<Message> canvas::Program<Message> for Icon {
                 line(&mut frame, p(9.0, 20.0), p(15.0, 20.0), ink);
             }
             ToolIcon::Path => {
-                zigzag(&mut frame, &[(3.0, 18.0), (8.0, 8.0), (14.0, 15.0), (21.0, 5.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[(3.0, 18.0), (8.0, 8.0), (14.0, 15.0), (21.0, 5.0)],
+                    ink,
+                );
                 handle(&mut frame, p(8.0, 8.0), ink);
                 handle(&mut frame, p(14.0, 15.0), ink);
             }
@@ -405,52 +462,158 @@ impl<Message> canvas::Program<Message> for Icon {
                     }),
                     ink.scale_alpha(0.25),
                 );
-                zigzag(&mut frame, &[(2.0, 19.0), (7.0, 5.0), (11.0, 14.0), (16.0, 8.0), (21.0, 19.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[
+                        (2.0, 19.0),
+                        (7.0, 5.0),
+                        (11.0, 14.0),
+                        (16.0, 8.0),
+                        (21.0, 19.0),
+                    ],
+                    ink,
+                );
             }
             ToolIcon::Abcd => {
-                zigzag(&mut frame, &[(3.0, 19.0), (9.0, 6.0), (14.0, 13.0), (21.0, 3.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[(3.0, 19.0), (9.0, 6.0), (14.0, 13.0), (21.0, 3.0)],
+                    ink,
+                );
                 small(&mut frame, "D", 19.0, 13.0, ink, 8.0);
             }
             ToolIcon::HeadShoulders => {
                 zigzag(
                     &mut frame,
-                    &[(1.0, 19.0), (5.0, 11.0), (8.0, 15.0), (12.0, 4.0), (16.0, 15.0), (19.0, 11.0), (23.0, 19.0)],
+                    &[
+                        (1.0, 19.0),
+                        (5.0, 11.0),
+                        (8.0, 15.0),
+                        (12.0, 4.0),
+                        (16.0, 15.0),
+                        (19.0, 11.0),
+                        (23.0, 19.0),
+                    ],
                     ink,
                 );
-                line(&mut frame, p(4.0, 15.0), p(20.0, 15.0), ink.scale_alpha(0.6));
+                line(
+                    &mut frame,
+                    p(4.0, 15.0),
+                    p(20.0, 15.0),
+                    ink.scale_alpha(0.6),
+                );
             }
             ToolIcon::ElliottImpulse => {
-                zigzag(&mut frame, &[(2.0, 21.0), (6.0, 13.0), (9.0, 17.0), (15.0, 5.0), (18.0, 10.0), (22.0, 3.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[
+                        (2.0, 21.0),
+                        (6.0, 13.0),
+                        (9.0, 17.0),
+                        (15.0, 5.0),
+                        (18.0, 10.0),
+                        (22.0, 3.0),
+                    ],
+                    ink,
+                );
                 small(&mut frame, "5", 20.5, 9.5, ink, 7.5);
             }
             ToolIcon::ElliottCorrection => {
-                zigzag(&mut frame, &[(3.0, 4.0), (10.0, 15.0), (14.0, 9.0), (21.0, 20.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[(3.0, 4.0), (10.0, 15.0), (14.0, 9.0), (21.0, 20.0)],
+                    ink,
+                );
                 small(&mut frame, "C", 18.0, 12.0, ink, 7.5);
             }
             ToolIcon::ElliottTriangle => {
-                zigzag(&mut frame, &[(2.0, 4.0), (6.0, 20.0), (10.0, 7.0), (14.0, 17.0), (18.0, 10.0), (22.0, 14.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[
+                        (2.0, 4.0),
+                        (6.0, 20.0),
+                        (10.0, 7.0),
+                        (14.0, 17.0),
+                        (18.0, 10.0),
+                        (22.0, 14.0),
+                    ],
+                    ink,
+                );
             }
             ToolIcon::WyckoffAccumulation | ToolIcon::WyckoffDistribution => {
                 let acc = self.kind == ToolIcon::WyckoffAccumulation;
                 let (top, bottom) = (8.0, 17.0);
                 line(&mut frame, p(4.0, top), p(20.0, top), ink.scale_alpha(0.6));
-                line(&mut frame, p(4.0, bottom), p(20.0, bottom), ink.scale_alpha(0.6));
+                line(
+                    &mut frame,
+                    p(4.0, bottom),
+                    p(20.0, bottom),
+                    ink.scale_alpha(0.6),
+                );
                 if acc {
-                    zigzag(&mut frame, &[(1.0, 3.0), (4.0, 17.0), (7.0, 8.0), (10.0, 16.0), (14.0, 20.0), (18.0, 8.0), (22.0, 2.0)], ink);
+                    zigzag(
+                        &mut frame,
+                        &[
+                            (1.0, 3.0),
+                            (4.0, 17.0),
+                            (7.0, 8.0),
+                            (10.0, 16.0),
+                            (14.0, 20.0),
+                            (18.0, 8.0),
+                            (22.0, 2.0),
+                        ],
+                        ink,
+                    );
                 } else {
-                    zigzag(&mut frame, &[(1.0, 21.0), (4.0, 8.0), (7.0, 17.0), (10.0, 9.0), (14.0, 5.0), (18.0, 17.0), (22.0, 22.0)], ink);
+                    zigzag(
+                        &mut frame,
+                        &[
+                            (1.0, 21.0),
+                            (4.0, 8.0),
+                            (7.0, 17.0),
+                            (10.0, 9.0),
+                            (14.0, 5.0),
+                            (18.0, 17.0),
+                            (22.0, 22.0),
+                        ],
+                        ink,
+                    );
                 }
-                small(&mut frame, "W", 12.0, 12.5, if acc { green } else { red }, 8.0);
+                small(
+                    &mut frame,
+                    "W",
+                    12.0,
+                    12.5,
+                    if acc { green } else { red },
+                    8.0,
+                );
             }
             ToolIcon::VolumeProfile => {
                 line(&mut frame, p(4.0, 3.0), p(4.0, 21.0), ink.scale_alpha(0.7));
-                for (y, w) in [(5.0, 6.0), (8.5, 10.0), (12.0, 15.0), (15.5, 9.0), (19.0, 5.0)] {
-                    frame.fill_rectangle(p(5.0, y - 1.2), Size::new(w * k, 2.4 * k), if y == 12.0 { red } else { ink });
+                for (y, w) in [
+                    (5.0, 6.0),
+                    (8.5, 10.0),
+                    (12.0, 15.0),
+                    (15.5, 9.0),
+                    (19.0, 5.0),
+                ] {
+                    frame.fill_rectangle(
+                        p(5.0, y - 1.2),
+                        Size::new(w * k, 2.4 * k),
+                        if y == 12.0 { red } else { ink },
+                    );
                 }
             }
             ToolIcon::Tpo => {
                 for (row, letters) in ["A", "AB", "ABC", "BC", "C"].iter().enumerate() {
-                    small(&mut frame, letters, 4.0 + letters.len() as f32 * 2.6, 4.0 + row as f32 * 4.0, ink, 5.2);
+                    small(
+                        &mut frame,
+                        letters,
+                        4.0 + letters.len() as f32 * 2.6,
+                        4.0 + row as f32 * 4.0,
+                        ink,
+                        5.2,
+                    );
                 }
             }
             ToolIcon::HorizontalRay => {
@@ -461,11 +624,19 @@ impl<Message> canvas::Program<Message> for Icon {
                 line(&mut frame, p(4.0, 19.0), p(15.0, 9.0), ink);
                 handle(&mut frame, p(4.0, 19.0), ink);
                 handle(&mut frame, p(15.0, 9.0), ink);
-                frame.stroke(&Path::rectangle(p(15.0, 2.5), Size::new(7.0 * k, 5.0 * k)), Stroke::default().with_color(ink).with_width(1.1 * k));
+                frame.stroke(
+                    &Path::rectangle(p(15.0, 2.5), Size::new(7.0 * k, 5.0 * k)),
+                    Stroke::default().with_color(ink).with_width(1.1 * k),
+                );
             }
             ToolIcon::TrendAngle => {
                 line(&mut frame, p(4.0, 19.0), p(19.0, 6.0), ink);
-                line(&mut frame, p(4.0, 19.0), p(21.0, 19.0), ink.scale_alpha(0.6));
+                line(
+                    &mut frame,
+                    p(4.0, 19.0),
+                    p(21.0, 19.0),
+                    ink.scale_alpha(0.6),
+                );
                 frame.stroke(
                     &Path::new(|path| {
                         path.arc(canvas::path::Arc {
@@ -498,32 +669,61 @@ impl<Message> canvas::Program<Message> for Icon {
                 line(&mut frame, p(3.0, 15.0), p(21.0, 21.0), ink);
             }
             ToolIcon::SchiffPitchfork | ToolIcon::ModifiedSchiffPitchfork => {
-                let ox = if self.kind == ToolIcon::SchiffPitchfork { 3.0 } else { 6.5 };
+                let ox = if self.kind == ToolIcon::SchiffPitchfork {
+                    3.0
+                } else {
+                    6.5
+                };
                 line(&mut frame, p(ox, 15.0), p(21.0, 9.0), ink);
                 line(&mut frame, p(10.0, 5.0), p(21.0, 2.0), ink);
                 line(&mut frame, p(10.0, 18.0), p(21.0, 15.0), ink);
-                line(&mut frame, p(10.0, 5.0), p(10.0, 18.0), ink.scale_alpha(0.6));
+                line(
+                    &mut frame,
+                    p(10.0, 5.0),
+                    p(10.0, 18.0),
+                    ink.scale_alpha(0.6),
+                );
                 handle(&mut frame, p(ox, 15.0), ink);
             }
             ToolIcon::FibChannel => {
                 for (i, dy) in [0.0f32, 5.0, 9.0, 14.0].iter().enumerate() {
-                    line(&mut frame, p(3.0, 10.0 + dy), p(21.0, 3.0 + dy), ink.scale_alpha(if i == 0 || i == 3 { 1.0 } else { 0.6 }));
+                    line(
+                        &mut frame,
+                        p(3.0, 10.0 + dy),
+                        p(21.0, 3.0 + dy),
+                        ink.scale_alpha(if i == 0 || i == 3 { 1.0 } else { 0.6 }),
+                    );
                 }
             }
             ToolIcon::FibTimeZone => {
                 for (i, x) in [3.0f32, 6.0, 9.0, 12.0, 16.0, 22.0].iter().enumerate() {
-                    line(&mut frame, p(*x, 3.0), p(*x, 21.0), ink.scale_alpha(if i < 2 { 1.0 } else { 0.7 }));
+                    line(
+                        &mut frame,
+                        p(*x, 3.0),
+                        p(*x, 21.0),
+                        ink.scale_alpha(if i < 2 { 1.0 } else { 0.7 }),
+                    );
                 }
             }
             ToolIcon::TrendFibTime => {
-                zigzag(&mut frame, &[(2.0, 19.0), (7.0, 8.0), (10.0, 14.0)], ink.scale_alpha(0.7));
+                zigzag(
+                    &mut frame,
+                    &[(2.0, 19.0), (7.0, 8.0), (10.0, 14.0)],
+                    ink.scale_alpha(0.7),
+                );
                 for x in [13.0f32, 17.0, 21.0] {
                     line(&mut frame, p(x, 3.0), p(x, 21.0), ink);
                 }
             }
             ToolIcon::FibSpeedFan | ToolIcon::GannFan | ToolIcon::Pitchfan => {
                 let n: &[(f32, f32)] = match self.kind {
-                    ToolIcon::GannFan => &[(21.0, 3.0), (21.0, 8.0), (21.0, 13.0), (16.0, 3.0), (9.0, 3.0)],
+                    ToolIcon::GannFan => &[
+                        (21.0, 3.0),
+                        (21.0, 8.0),
+                        (21.0, 13.0),
+                        (16.0, 3.0),
+                        (9.0, 3.0),
+                    ],
                     ToolIcon::Pitchfan => &[(21.0, 4.0), (21.0, 9.0), (21.0, 14.0)],
                     _ => &[(21.0, 4.0), (21.0, 10.0), (21.0, 15.0), (14.0, 3.0)],
                 };
@@ -531,7 +731,12 @@ impl<Message> canvas::Program<Message> for Icon {
                     line(&mut frame, p(3.0, 20.0), p(*x, *y), ink);
                 }
                 if self.kind == ToolIcon::Pitchfan {
-                    line(&mut frame, p(18.0, 3.0), p(18.0, 15.0), ink.scale_alpha(0.6));
+                    line(
+                        &mut frame,
+                        p(18.0, 3.0),
+                        p(18.0, 15.0),
+                        ink.scale_alpha(0.6),
+                    );
                 }
                 handle(&mut frame, p(3.0, 20.0), ink);
             }
@@ -555,7 +760,10 @@ impl<Message> canvas::Program<Message> for Icon {
                 }
             }
             ToolIcon::GannBox | ToolIcon::GannSquare => {
-                frame.stroke(&Path::rectangle(p(3.0, 3.0), Size::new(18.0 * k, 18.0 * k)), Stroke::default().with_color(ink).with_width(1.4 * k));
+                frame.stroke(
+                    &Path::rectangle(p(3.0, 3.0), Size::new(18.0 * k, 18.0 * k)),
+                    Stroke::default().with_color(ink).with_width(1.4 * k),
+                );
                 for t in [7.5f32, 12.0, 16.5] {
                     line(&mut frame, p(t, 3.0), p(t, 21.0), ink.scale_alpha(0.55));
                     line(&mut frame, p(3.0, t), p(21.0, t), ink.scale_alpha(0.55));
@@ -565,24 +773,70 @@ impl<Message> canvas::Program<Message> for Icon {
                 }
             }
             ToolIcon::CypherPattern => {
-                zigzag(&mut frame, &[(2.0, 19.0), (7.0, 9.0), (11.0, 14.0), (16.0, 3.0), (21.0, 16.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[
+                        (2.0, 19.0),
+                        (7.0, 9.0),
+                        (11.0, 14.0),
+                        (16.0, 3.0),
+                        (21.0, 16.0),
+                    ],
+                    ink,
+                );
                 small(&mut frame, "C", 16.0, 7.5, ink, 7.0);
             }
             ToolIcon::TrianglePattern => {
-                zigzag(&mut frame, &[(2.0, 3.0), (7.0, 20.0), (12.0, 7.0), (17.0, 16.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[(2.0, 3.0), (7.0, 20.0), (12.0, 7.0), (17.0, 16.0)],
+                    ink,
+                );
                 line(&mut frame, p(2.0, 3.0), p(22.0, 11.0), ink.scale_alpha(0.5));
-                line(&mut frame, p(7.0, 20.0), p(22.0, 13.0), ink.scale_alpha(0.5));
+                line(
+                    &mut frame,
+                    p(7.0, 20.0),
+                    p(22.0, 13.0),
+                    ink.scale_alpha(0.5),
+                );
             }
             ToolIcon::ThreeDrives => {
-                zigzag(&mut frame, &[(1.0, 21.0), (5.0, 14.0), (8.0, 17.0), (12.0, 9.0), (15.0, 12.0), (19.0, 3.0), (23.0, 8.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[
+                        (1.0, 21.0),
+                        (5.0, 14.0),
+                        (8.0, 17.0),
+                        (12.0, 9.0),
+                        (15.0, 12.0),
+                        (19.0, 3.0),
+                        (23.0, 8.0),
+                    ],
+                    ink,
+                );
                 small(&mut frame, "3", 19.0, 13.0, ink, 7.5);
             }
             ToolIcon::ElliottDoubleCombo => {
-                zigzag(&mut frame, &[(2.0, 4.0), (9.0, 15.0), (14.0, 9.0), (21.0, 20.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[(2.0, 4.0), (9.0, 15.0), (14.0, 9.0), (21.0, 20.0)],
+                    ink,
+                );
                 small(&mut frame, "Y", 19.0, 12.0, ink, 7.5);
             }
             ToolIcon::ElliottTripleCombo => {
-                zigzag(&mut frame, &[(1.0, 3.0), (6.0, 12.0), (9.0, 8.0), (14.0, 16.0), (17.0, 12.0), (22.0, 21.0)], ink);
+                zigzag(
+                    &mut frame,
+                    &[
+                        (1.0, 3.0),
+                        (6.0, 12.0),
+                        (9.0, 8.0),
+                        (14.0, 16.0),
+                        (17.0, 12.0),
+                        (22.0, 21.0),
+                    ],
+                    ink,
+                );
                 small(&mut frame, "Z", 20.0, 12.0, ink, 7.5);
             }
             ToolIcon::CyclicLines => {
@@ -604,7 +858,12 @@ impl<Message> canvas::Program<Message> for Icon {
                         Stroke::default().with_color(ink).with_width(1.4 * k),
                     );
                 }
-                line(&mut frame, p(0.0, 18.0), p(24.0, 18.0), ink.scale_alpha(0.5));
+                line(
+                    &mut frame,
+                    p(0.0, 18.0),
+                    p(24.0, 18.0),
+                    ink.scale_alpha(0.5),
+                );
             }
             ToolIcon::SineLine => {
                 frame.stroke(
@@ -612,7 +871,11 @@ impl<Message> canvas::Program<Message> for Icon {
                         for i in 0..=40 {
                             let x = 2.0 + i as f32 * 0.5;
                             let y = 12.0 - 7.0 * (x * std::f32::consts::PI / 6.0).sin();
-                            if i == 0 { path.move_to(p(x, y)) } else { path.line_to(p(x, y)) }
+                            if i == 0 {
+                                path.move_to(p(x, y))
+                            } else {
+                                path.line_to(p(x, y))
+                            }
                         }
                     }),
                     Stroke::default().with_color(ink).with_width(1.5 * k),
@@ -625,7 +888,11 @@ impl<Message> canvas::Program<Message> for Icon {
                             let a = i as f32 * 0.12;
                             let r = 0.9 * (0.306 * a).exp();
                             let point = p(12.0 + r * a.cos(), 12.0 - r * a.sin());
-                            if i == 0 { path.move_to(point) } else { path.line_to(point) }
+                            if i == 0 {
+                                path.move_to(point)
+                            } else {
+                                path.line_to(point)
+                            }
                         }
                     }),
                     Stroke::default().with_color(ink).with_width(1.4 * k),
@@ -644,22 +911,42 @@ impl<Message> canvas::Program<Message> for Icon {
                                 end_angle: iced::Radians(-0.03),
                             });
                         }),
-                        Stroke::default().with_color(ink.scale_alpha(0.75)).with_width(1.2 * k),
+                        Stroke::default()
+                            .with_color(ink.scale_alpha(0.75))
+                            .with_width(1.2 * k),
                     );
                 }
             }
             ToolIcon::GannSquareFixed => {
-                frame.stroke(&Path::rectangle(p(4.0, 4.0), Size::new(16.0 * k, 16.0 * k)), Stroke::default().with_color(ink).with_width(1.4 * k));
+                frame.stroke(
+                    &Path::rectangle(p(4.0, 4.0), Size::new(16.0 * k, 16.0 * k)),
+                    Stroke::default().with_color(ink).with_width(1.4 * k),
+                );
                 line(&mut frame, p(4.0, 20.0), p(20.0, 4.0), ink);
                 line(&mut frame, p(4.0, 4.0), p(20.0, 20.0), ink.scale_alpha(0.6));
-                line(&mut frame, p(12.0, 4.0), p(12.0, 20.0), ink.scale_alpha(0.5));
-                line(&mut frame, p(4.0, 12.0), p(20.0, 12.0), ink.scale_alpha(0.5));
+                line(
+                    &mut frame,
+                    p(12.0, 4.0),
+                    p(12.0, 20.0),
+                    ink.scale_alpha(0.5),
+                );
+                line(
+                    &mut frame,
+                    p(4.0, 12.0),
+                    p(20.0, 12.0),
+                    ink.scale_alpha(0.5),
+                );
             }
             ToolIcon::InsidePitchfork => {
                 line(&mut frame, p(8.0, 12.0), p(21.0, 12.0), ink);
                 line(&mut frame, p(12.0, 6.0), p(21.0, 6.0), ink);
                 line(&mut frame, p(12.0, 18.0), p(21.0, 18.0), ink);
-                line(&mut frame, p(12.0, 6.0), p(12.0, 18.0), ink.scale_alpha(0.6));
+                line(
+                    &mut frame,
+                    p(12.0, 6.0),
+                    p(12.0, 18.0),
+                    ink.scale_alpha(0.6),
+                );
                 line(&mut frame, p(3.0, 12.0), p(8.0, 12.0), ink.scale_alpha(0.5));
                 handle(&mut frame, p(8.0, 12.0), ink);
             }
@@ -721,7 +1008,13 @@ impl<Message> canvas::Program<Message> for Icon {
                 line(&mut frame, p(4.0, 10.0), p(20.0, 10.0), ink);
                 line(&mut frame, p(8.5, 3.0), p(8.5, 7.5), ink);
                 line(&mut frame, p(15.5, 3.0), p(15.5, 7.5), ink);
-                for (x, y) in [(8.0, 13.5), (12.0, 13.5), (16.0, 13.5), (8.0, 17.0), (12.0, 17.0)] {
+                for (x, y) in [
+                    (8.0, 13.5),
+                    (12.0, 13.5),
+                    (16.0, 13.5),
+                    (8.0, 17.0),
+                    (12.0, 17.0),
+                ] {
                     frame.fill_rectangle(p(x - 1.0, y - 1.0), Size::new(2.0 * k, 2.0 * k), ink);
                 }
                 frame.fill_rectangle(p(15.0, 16.0), Size::new(2.2 * k, 2.2 * k), red);
@@ -753,8 +1046,18 @@ impl<Message> canvas::Program<Message> for Icon {
                     }),
                     Stroke::default().with_color(ink).with_width(1.5 * k),
                 );
-                line(&mut frame, p(10.5, 10.0), p(10.5, 17.0), ink.scale_alpha(0.8));
-                line(&mut frame, p(13.5, 10.0), p(13.5, 17.0), ink.scale_alpha(0.8));
+                line(
+                    &mut frame,
+                    p(10.5, 10.0),
+                    p(10.5, 17.0),
+                    ink.scale_alpha(0.8),
+                );
+                line(
+                    &mut frame,
+                    p(13.5, 10.0),
+                    p(13.5, 17.0),
+                    ink.scale_alpha(0.8),
+                );
             }
         }
         vec![frame.into_geometry()]

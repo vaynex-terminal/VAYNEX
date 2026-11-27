@@ -87,9 +87,9 @@ impl Content {
         let basis = settings
             .kline_basis
             .filter(|_| returning)
-            .or(settings.selected_basis.filter(|basis| {
-                !matches!(basis, Basis::Time(tf) if tf.to_milliseconds() < 60_000)
-            }))
+            .or(settings
+                .selected_basis
+                .filter(|basis| !matches!(basis, Basis::Time(tf) if tf.to_milliseconds() < 60_000)))
             .unwrap_or(Basis::Time(Timeframe::M5));
 
         let saved_layout = match current_content {
@@ -295,7 +295,10 @@ impl Content {
     }
 
     pub fn on_reconnected(&mut self) {
-        if let Self::Kline { chart: Some(chart), .. } = self {
+        if let Self::Kline {
+            chart: Some(chart), ..
+        } = self
+        {
             chart.on_reconnected();
         }
     }
@@ -349,7 +352,11 @@ impl Content {
 
     /// Whether this is a heatmap that can take recorded history of that aggregation and price
     /// step: Some(true) yes, Some(false) a different one, None not a running heatmap (yet).
-    pub fn heatmap_accepts(&self, basis: data::chart::Basis, step: exchange::unit::PriceStep) -> Option<bool> {
+    pub fn heatmap_accepts(
+        &self,
+        basis: data::chart::Basis,
+        step: exchange::unit::PriceStep,
+    ) -> Option<bool> {
         match self {
             Self::ShaderHeatmap(HeatmapContent::Active(chart)) => {
                 Some(chart.basis == basis && chart.tick_size() == step)

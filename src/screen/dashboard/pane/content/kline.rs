@@ -51,9 +51,9 @@ use data::chart::kline::viewport::XAxis;
 use data::chart::kline::{
     self as persisted, CandlestickConfig, ChartOptions, ChartSettings,
     DEFAULT_HORIZONTAL_SPACING_PX, FetchBatch, FetchPlanInput, FootprintImbalanceConfig,
-    FootprintPocConfig, FootprintReadsConfig, HorizontalWorld, IndicatorId, IndicatorInputSource, IndicatorInstanceId,
-    IndicatorInstanceStore, IndicatorOutputRef, KlineData, KlineStudy, LegendVisibility,
-    LineStrokeStyle, SeriesColor, SettingsSnapshot, visible_window,
+    FootprintPocConfig, FootprintReadsConfig, HorizontalWorld, IndicatorId, IndicatorInputSource,
+    IndicatorInstanceId, IndicatorInstanceStore, IndicatorOutputRef, KlineData, KlineStudy,
+    LegendVisibility, LineStrokeStyle, SeriesColor, SettingsSnapshot, visible_window,
 };
 
 use exchange::adapter::StreamKind;
@@ -109,7 +109,9 @@ pub enum Message {
     CloseContextualSettings,
     SeriesEditor(series_editor::Message),
     IndicatorBrowser(indicator_browser::Message),
-    IndicatorRebuildCompleted { job_id: u64 },
+    IndicatorRebuildCompleted {
+        job_id: u64,
+    },
     Settings(SettingsMessage),
     OpenNetworkSettings,
     /// Open the candle colours and style.
@@ -166,7 +168,11 @@ pub struct KlineChart {
     last_maintenance_at: Instant,
     /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
     /// price-chart point under the click (for "Add alert at …").
-    context_menu: Option<(iced::Point, ContextTarget, Option<data::chart::kline::drawing::DrawingAnchor>)>,
+    context_menu: Option<(
+        iced::Point,
+        ContextTarget,
+        Option<data::chart::kline::drawing::DrawingAnchor>,
+    )>,
     /// VAYNEX perf log: when the last time frame switch started, until candles show.
     basis_switch_started: Option<(Basis, Instant)>,
     prefetch: KlinePrefetch,
@@ -403,7 +409,9 @@ impl KlineChart {
             return;
         };
         let last = klines.last().map(|k| k.time);
-        let last_closed_needed = UnixMs::now().floor_to(timeframe).offset_by_timeframe(timeframe, -1);
+        let last_closed_needed = UnixMs::now()
+            .floor_to(timeframe)
+            .offset_by_timeframe(timeframe, -1);
         self.cache_gap_since = last
             .is_some_and(|time| time < last_closed_needed)
             .then(Instant::now);
@@ -431,7 +439,10 @@ impl KlineChart {
 
     /// Keeps the shown time frame's candles on disk (at most every few seconds).
     fn save_disk_cache(&mut self) {
-        if self.cache_saved_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
+        if self
+            .cache_saved_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5))
+        {
             return;
         }
         self.save_disk_cache_now();
@@ -543,15 +554,24 @@ impl KlineChart {
                                     timeframe,
                                     self.visible_points(),
                                 )
-                                .map(|(a, b)| UnixMs::new(a.as_u64() + (b.as_u64().saturating_sub(a.as_u64())) / 2)),
+                                .map(|(a, b)| {
+                                    UnixMs::new(
+                                        a.as_u64() + (b.as_u64().saturating_sub(a.as_u64())) / 2,
+                                    )
+                                }),
                                 Basis::Tick(_) => None,
                             };
                             self.replay_start(at);
                         }
                     }
                     ContextAction::CopyPrice => {
-                        if let Some(price) = clicked.and_then(|anchor| self.format_anchor_price(anchor)) {
-                            let plain: String = price.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+                        if let Some(price) =
+                            clicked.and_then(|anchor| self.format_anchor_price(anchor))
+                        {
+                            let plain: String = price
+                                .chars()
+                                .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                                .collect();
                             return Some(Action::CopyText(plain));
                         }
                     }
@@ -579,7 +599,11 @@ impl KlineChart {
                         } else {
                             PanelScaleMode::Logarithmic
                         };
-                        if self.indicators.composition.set_panel_preferred_scale(primary, next) {
+                        if self
+                            .indicators
+                            .composition
+                            .set_panel_preferred_scale(primary, next)
+                        {
                             self.viewport.primary.reset();
                             self.refresh_indicator_presentation();
                             self.render_invalidation.invalidate();
@@ -592,7 +616,8 @@ impl KlineChart {
                         );
                     }
                     ContextAction::SaveImage => {
-                        if let Some(bounds) = crate::widget::chart::kline::sync::menu_chart_bounds() {
+                        if let Some(bounds) = crate::widget::chart::kline::sync::menu_chart_bounds()
+                        {
                             let name = format!("{} {}", self.data.base_ticker().ticker, self.basis);
                             return Some(Action::SaveImage(bounds, name));
                         }
@@ -625,7 +650,11 @@ impl KlineChart {
                         let update = self.drawings.alert_edit(|tools| {
                             let mut changed = false;
                             for id in selected {
-                                changed |= if remove { tools.remove_alert_line(id) } else { tools.set_alert(id, on) };
+                                changed |= if remove {
+                                    tools.remove_alert_line(id)
+                                } else {
+                                    tools.set_alert(id, on)
+                                };
                             }
                             changed
                         });
@@ -658,7 +687,9 @@ impl KlineChart {
                     }
                     ContextAction::ToggleIndicators => {
                         return self.update(
-                            Message::Drawing(drawing::Event::Tools(DrawingMessage::ToggleAllIndicators)),
+                            Message::Drawing(drawing::Event::Tools(
+                                DrawingMessage::ToggleAllIndicators,
+                            )),
                             chart_settings,
                         );
                     }
@@ -711,14 +742,19 @@ impl KlineChart {
                             ContextAction::DrawingSettings => Some(DrawingMessage::OpenSettings),
                             ContextAction::DrawingClone => Some(DrawingMessage::DuplicateSelected),
                             ContextAction::DrawingCopy => panel.map(DrawingMessage::CopySelected),
-                            ContextAction::DrawingToggleLock => Some(DrawingMessage::ToggleSelectedLock),
-                            ContextAction::DrawingHide => Some(DrawingMessage::ToggleSelectedVisible),
+                            ContextAction::DrawingToggleLock => {
+                                Some(DrawingMessage::ToggleSelectedLock)
+                            }
+                            ContextAction::DrawingHide => {
+                                Some(DrawingMessage::ToggleSelectedVisible)
+                            }
                             _ => Some(DrawingMessage::DeleteSelectedDrawing),
                         };
                         if let Some(message) = message {
-                            let update = self
-                                .drawings
-                                .update(drawing::Event::Tools(message), &mut chart_settings.drawing);
+                            let update = self.drawings.update(
+                                drawing::Event::Tools(message),
+                                &mut chart_settings.drawing,
+                            );
                             self.apply_drawing_update(update);
                         }
                     }
@@ -777,12 +813,15 @@ impl KlineChart {
                     if let Some((indicator, existed)) = self.indicator_browser.import_pine() {
                         let on_chart = self.reload_pine_instances(&indicator, existed);
                         if !on_chart {
-                            return self.apply_browser_action(ChartCommand::AddIndicator(indicator));
+                            return self
+                                .apply_browser_action(ChartCommand::AddIndicator(indicator));
                         }
                     }
                 }
                 indicator_browser::Message::PineNew => self.indicator_browser.pine_new(),
-                indicator_browser::Message::PineOpen(script) => self.indicator_browser.pine_open(&script),
+                indicator_browser::Message::PineOpen(script) => {
+                    self.indicator_browser.pine_open(&script)
+                }
                 indicator_browser::Message::PineSave => {
                     if let Some((indicator, existed)) = self.indicator_browser.pine_save() {
                         let _ = self.reload_pine_instances(&indicator, existed);
@@ -824,67 +863,76 @@ impl KlineChart {
             }
             Message::Replay(message) => {
                 match message {
-                replay::Message::Step => self.replay_step(1),
-                replay::Message::StepTen => self.replay_step(10),
-                replay::Message::Back => self.replay_step(-1),
-                replay::Message::Random => self.replay_start(None),
-                replay::Message::GoTo => {
-                    let typed = self.replay.as_ref().map(|r| r.date_text.clone()).unwrap_or_default();
-                    match replay::parse_date(&typed) {
-                        Some(ms) => {
-                            self.replay_start(Some(UnixMs::new(ms)));
-                            if let Some(r) = self.replay.as_mut() {
-                                r.date_text = typed;
-                                if r.full.first().is_some_and(|k| k.time.as_u64() > ms) {
-                                    r.set_note("That date is before the loaded bars: started at the earliest. Scroll the chart back to load more, then Go again.");
+                    replay::Message::Step => self.replay_step(1),
+                    replay::Message::StepTen => self.replay_step(10),
+                    replay::Message::Back => self.replay_step(-1),
+                    replay::Message::Random => self.replay_start(None),
+                    replay::Message::GoTo => {
+                        let typed = self
+                            .replay
+                            .as_ref()
+                            .map(|r| r.date_text.clone())
+                            .unwrap_or_default();
+                        match replay::parse_date(&typed) {
+                            Some(ms) => {
+                                self.replay_start(Some(UnixMs::new(ms)));
+                                if let Some(r) = self.replay.as_mut() {
+                                    r.date_text = typed;
+                                    if r.full.first().is_some_and(|k| k.time.as_u64() > ms) {
+                                        r.set_note("That date is before the loaded bars: started at the earliest. Scroll the chart back to load more, then Go again.");
+                                    }
+                                }
+                            }
+                            None => {
+                                if let Some(r) = self.replay.as_mut() {
+                                    r.set_note(
+                                        "Type the date as 2025-03-14 or 2025-03-14 09:30 (UTC).",
+                                    );
                                 }
                             }
                         }
-                        None => {
-                            if let Some(r) = self.replay.as_mut() {
-                                r.set_note("Type the date as 2025-03-14 or 2025-03-14 09:30 (UTC).");
-                            }
+                    }
+                    replay::Message::Exit => self.replay_exit(),
+                    replay::Message::ToStart => self.replay_seek(20),
+                    replay::Message::PositionTool(long) => {
+                        let tool = if long {
+                            data::chart::kline::DrawingTool::LongPosition
+                        } else {
+                            data::chart::kline::DrawingTool::ShortPosition
+                        };
+                        let update = self.drawings.update(
+                            drawing::Event::Tools(DrawingMessage::SelectTool(tool)),
+                            &mut chart_settings.drawing,
+                        );
+                        self.apply_drawing_update(update);
+                        if let Some(r) = self.replay.as_mut() {
+                            r.set_note("Click the entry once: the box is placed for you. Drag its handles to adjust TP / SL / width, then press Place order beside it.");
                         }
                     }
-                }
-                replay::Message::Exit => self.replay_exit(),
-                replay::Message::ToStart => self.replay_seek(20),
-                replay::Message::PositionTool(long) => {
-                    let tool = if long {
-                        data::chart::kline::DrawingTool::LongPosition
-                    } else {
-                        data::chart::kline::DrawingTool::ShortPosition
-                    };
-                    let update = self.drawings.update(
-                        drawing::Event::Tools(DrawingMessage::SelectTool(tool)),
-                        &mut chart_settings.drawing,
-                    );
-                    self.apply_drawing_update(update);
-                    if let Some(r) = self.replay.as_mut() {
-                        r.set_note("Click the entry once: the box is placed for you. Drag its handles to adjust TP / SL / width, then press Place order beside it.");
+                    replay::Message::ScrubDone => {
+                        if let Some(target) = self.replay.as_mut().and_then(|r| r.scrub.take()) {
+                            self.replay_seek(target);
+                        }
                     }
-                }
-                replay::Message::ScrubDone => {
-                    if let Some(target) = self.replay.as_mut().and_then(|r| r.scrub.take()) {
-                        self.replay_seek(target);
+                    replay::Message::LoadSession(name) => {
+                        if let Some(r) = self.replay.as_mut() {
+                            r.update(&replay::Message::LoadSession(name));
+                        }
+                        let at = self.replay.as_mut().and_then(|r| r.resume_at.take());
+                        if let Some(at) = at
+                            && let Some(target) = self
+                                .replay
+                                .as_ref()
+                                .and_then(|r| r.full.iter().position(|k| k.time.as_u64() >= at))
+                        {
+                            self.replay_seek(target);
+                        }
                     }
-                }
-                replay::Message::LoadSession(name) => {
-                    if let Some(r) = self.replay.as_mut() {
-                        r.update(&replay::Message::LoadSession(name));
+                    other => {
+                        if let Some(replay) = self.replay.as_mut() {
+                            replay.update(&other);
+                        }
                     }
-                    let at = self.replay.as_mut().and_then(|r| r.resume_at.take());
-                    if let Some(at) = at
-                        && let Some(target) = self.replay.as_ref().and_then(|r| r.full.iter().position(|k| k.time.as_u64() >= at))
-                    {
-                        self.replay_seek(target);
-                    }
-                }
-                other => {
-                    if let Some(replay) = self.replay.as_mut() {
-                        replay.update(&other);
-                    }
-                }
                 }
                 self.sync_replay_marks();
             }
@@ -937,14 +985,22 @@ impl KlineChart {
                 self.reconcile_settings_target();
                 return action;
             }
-            Message::Drawing(drawing::Event::Tools(drawing::DrawingMessage::ToggleAllIndicators)) => {
+            Message::Drawing(drawing::Event::Tools(
+                drawing::DrawingMessage::ToggleAllIndicators,
+            )) => {
                 // any shown: hide those; all hidden: show them all
                 let composition = &self.indicators.composition;
                 let ids = composition.selected_indicators();
-                let shown: Vec<_> = ids.iter().copied().filter(|id| composition.indicator_shown(*id)).collect();
+                let shown: Vec<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| composition.indicator_shown(*id))
+                    .collect();
                 let flip = if shown.is_empty() { ids } else { shown };
                 for id in flip {
-                    let _ = self.apply_command(ChartCommand::indicator_style(IndicatorStyleCommand::ToggleVisibility(id)));
+                    let _ = self.apply_command(ChartCommand::indicator_style(
+                        IndicatorStyleCommand::ToggleVisibility(id),
+                    ));
                 }
             }
             Message::Drawing(message) => {
@@ -1177,9 +1233,11 @@ impl KlineChart {
                                 .entities
                                 .iter()
                                 .filter(|d| match d.object {
-                                    DrawingObject::Levels { start, kind: LevelsKind::Long | LevelsKind::Short, .. } => {
-                                        (scale.unit_to_value(start.y_unit) - entry).abs() < 1e-6
-                                    }
+                                    DrawingObject::Levels {
+                                        start,
+                                        kind: LevelsKind::Long | LevelsKind::Short,
+                                        ..
+                                    } => (scale.unit_to_value(start.y_unit) - entry).abs() < 1e-6,
                                     _ => false,
                                 })
                                 .map(|d| d.id)
@@ -1219,7 +1277,10 @@ impl KlineChart {
                             _ => None,
                         };
                         if let Some(message) = message {
-                            let update = self.drawings.update(drawing::Event::Tools(message), &mut chart_settings.drawing);
+                            let update = self.drawings.update(
+                                drawing::Event::Tools(message),
+                                &mut chart_settings.drawing,
+                            );
                             self.apply_drawing_update(update);
                         }
                     }
@@ -1377,11 +1438,12 @@ impl KlineChart {
                         }
                         ContextTarget::Indicator(id) => ContextMenu::Indicator {
                             id,
-                            name: self
-                                .indicator_kind(id)
-                                .map_or_else(|| "Indicator".to_owned(), |kind| {
+                            name: self.indicator_kind(id).map_or_else(
+                                || "Indicator".to_owned(),
+                                |kind| {
                                     data::chart::kline::indicators::display_name(&kind).to_owned()
-                                }),
+                                },
+                            ),
                             visible: self.indicators.composition.indicator_shown(id),
                         },
                         ContextTarget::Drawing if !selected.is_empty() => ContextMenu::Drawing {
@@ -1494,9 +1556,10 @@ impl KlineChart {
         let htf_version = data::htf::version(data::htf_key(&self.data.base_ticker()));
         if htf_version != self.prefetch.htf_version {
             self.prefetch.htf_version = htf_version;
-            self.indicators.mark_rebuild_pending(IndicatorRebuildReason::HistoricalDataChanged(
-                data::chart::kline::IndicatorUpdateScope::Full,
-            ));
+            self.indicators
+                .mark_rebuild_pending(IndicatorRebuildReason::HistoricalDataChanged(
+                    data::chart::kline::IndicatorUpdateScope::Full,
+                ));
             self.render_invalidation.invalidate();
         }
         if let Some(job_id) = self.indicators.pending_rebuild_job() {
@@ -1624,16 +1687,27 @@ impl KlineChart {
             .map(|point| point.kline.close.to_f64())
     }
 
-    fn price_scale(&self) -> Option<(data::chart::kline::composition::PanelId, data::chart::value::PanelValueScale, TickerInfo)> {
+    fn price_scale(
+        &self,
+    ) -> Option<(
+        data::chart::kline::composition::PanelId,
+        data::chart::value::PanelValueScale,
+        TickerInfo,
+    )> {
         let series = self.data.series().first()?;
         let panel = self.indicators.composition.panels.first()?;
-        let scale = data::chart::value::PanelValueScale::new(panel.value_precision, Some(series.ticker_info));
+        let scale = data::chart::value::PanelValueScale::new(
+            panel.value_precision,
+            Some(series.ticker_info),
+        );
         Some((panel.id, scale, series.ticker_info))
     }
 
     /// A price on the chart's tick grid, as the price axis writes it.
     fn format_price(&self, price: f64) -> String {
-        let decimals = self.price_scale().map_or(2, |(_, _, info)| (-info.min_ticksize.power).max(0) as usize);
+        let decimals = self
+            .price_scale()
+            .map_or(2, |(_, _, info)| (-info.min_ticksize.power).max(0) as usize);
         format!("{price:.decimals$}")
     }
 
@@ -1645,7 +1719,10 @@ impl KlineChart {
             .is_some_and(|panel| panel.preferred_scale == PanelScaleMode::Logarithmic)
     }
 
-    fn format_anchor_price(&self, anchor: data::chart::kline::drawing::DrawingAnchor) -> Option<String> {
+    fn format_anchor_price(
+        &self,
+        anchor: data::chart::kline::drawing::DrawingAnchor,
+    ) -> Option<String> {
         let (panel_id, scale, _) = self.price_scale()?;
         (anchor.panel_id == panel_id).then(|| self.format_price(scale.unit_to_value(anchor.y_unit)))
     }
@@ -1660,7 +1737,9 @@ impl KlineChart {
             .tools
             .alert_lines()
             .filter_map(|drawing| match drawing.object {
-                DrawingObject::HorizontalLine { y_unit, .. } => Some((drawing.id.0, scale.unit_to_value(y_unit), drawing.alert)),
+                DrawingObject::HorizontalLine { y_unit, .. } => {
+                    Some((drawing.id.0, scale.unit_to_value(y_unit), drawing.alert))
+                }
                 _ => None,
             })
             .collect()
@@ -1690,57 +1769,116 @@ impl KlineChart {
             return Vec::new();
         };
         let panel_id = panel.id;
-        let scale = data::chart::value::PanelValueScale::new(panel.value_precision, Some(series.ticker_info));
+        let scale = data::chart::value::PanelValueScale::new(
+            panel.value_precision,
+            Some(series.ticker_info),
+        );
         let price = |a: &DrawingAnchor| scale.unit_to_value(a.y_unit);
         let time = |x: DrawingX| match x {
             DrawingX::Time(t) => Some(t.as_u64() as f64),
             DrawingX::Tick(_) => None,
         };
         // a line through two anchors, at `now`; None before it starts / after it ends
-        let line_at = |a: &DrawingAnchor, b: &DrawingAnchor, left: bool, right: bool| -> Option<f64> {
-            let (ta, tb) = (time(a.x)?, time(b.x)?);
-            let (pa, pb) = (price(a), price(b));
-            let ((t0, p0), (t1, p1)) = if ta <= tb { ((ta, pa), (tb, pb)) } else { ((tb, pb), (ta, pa)) };
-            let (left, right) = if ta <= tb { (left, right) } else { (right, left) };
-            if (now > t1 && !right) || (now < t0 && !left) {
-                return None;
-            }
-            if (t1 - t0).abs() < 1.0 {
-                return Some(p1);
-            }
-            Some(p0 + (p1 - p0) * (now - t0) / (t1 - t0))
-        };
+        let line_at =
+            |a: &DrawingAnchor, b: &DrawingAnchor, left: bool, right: bool| -> Option<f64> {
+                let (ta, tb) = (time(a.x)?, time(b.x)?);
+                let (pa, pb) = (price(a), price(b));
+                let ((t0, p0), (t1, p1)) = if ta <= tb {
+                    ((ta, pa), (tb, pb))
+                } else {
+                    ((tb, pb), (ta, pa))
+                };
+                let (left, right) = if ta <= tb {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                if (now > t1 && !right) || (now < t0 && !left) {
+                    return None;
+                }
+                if (t1 - t0).abs() < 1.0 {
+                    return Some(p1);
+                }
+                Some(p0 + (p1 - p0) * (now - t0) / (t1 - t0))
+            };
         let mut targets = Vec::new();
         for drawing in self.drawings.tools.alert_drawings() {
             let id = drawing.id.0;
             let shape = match &drawing.object {
-                DrawingObject::Trendline { start, end } if start.panel_id == panel_id => {
-                    line_at(start, end, drawing.style.extend_left, drawing.style.extend_right).map(|p| (Shape::Line(p), "trend line"))
-                }
-                DrawingObject::HorizontalLine { panel_id: on, y_unit, x, ray } if *on == panel_id => {
+                DrawingObject::Trendline { start, end } if start.panel_id == panel_id => line_at(
+                    start,
+                    end,
+                    drawing.style.extend_left,
+                    drawing.style.extend_right,
+                )
+                .map(|p| (Shape::Line(p), "trend line")),
+                DrawingObject::HorizontalLine {
+                    panel_id: on,
+                    y_unit,
+                    x,
+                    ray,
+                } if *on == panel_id => {
                     let started = !*ray || time(*x).is_none_or(|t| now >= t);
-                    started.then(|| (Shape::Line(scale.unit_to_value(*y_unit)), if *ray { "horizontal ray" } else { "horizontal line" }))
+                    started.then(|| {
+                        (
+                            Shape::Line(scale.unit_to_value(*y_unit)),
+                            if *ray {
+                                "horizontal ray"
+                            } else {
+                                "horizontal line"
+                            },
+                        )
+                    })
                 }
-                DrawingObject::Box { start, end, extend_right } if start.panel_id == panel_id => {
+                DrawingObject::Box {
+                    start,
+                    end,
+                    extend_right,
+                } if start.panel_id == panel_id => {
                     let (a, b) = (price(start), price(end));
                     let ends = time(start.x).zip(time(end.x)).map(|(x0, x1)| x0.max(x1));
                     let live = *extend_right || ends.is_none_or(|t| now <= t);
-                    live.then(|| (Shape::Zone { low: a.min(b), high: a.max(b) }, "rectangle"))
+                    live.then(|| {
+                        (
+                            Shape::Zone {
+                                low: a.min(b),
+                                high: a.max(b),
+                            },
+                            "rectangle",
+                        )
+                    })
                 }
-                DrawingObject::Points { kind: PointsKind::ParallelChannel, points, .. }
-                    if points.len() >= 3 && points[0].panel_id == panel_id =>
-                {
-                    let base = line_at(&points[0], &points[1], drawing.style.extend_left, drawing.style.extend_right);
+                DrawingObject::Points {
+                    kind: PointsKind::ParallelChannel,
+                    points,
+                    ..
+                } if points.len() >= 3 && points[0].panel_id == panel_id => {
+                    let base = line_at(
+                        &points[0],
+                        &points[1],
+                        drawing.style.extend_left,
+                        drawing.style.extend_right,
+                    );
                     let at_third = line_at(&points[0], &points[1], true, true).and_then(|_| {
                         // the base line's price at the third point's time
                         let saved = time(points[2].x)?;
                         let (t0, t1) = (time(points[0].x)?, time(points[1].x)?);
                         let (p0, p1) = (price(&points[0]), price(&points[1]));
-                        Some(if (t1 - t0).abs() < 1.0 { p1 } else { p0 + (p1 - p0) * (saved - t0) / (t1 - t0) })
+                        Some(if (t1 - t0).abs() < 1.0 {
+                            p1
+                        } else {
+                            p0 + (p1 - p0) * (saved - t0) / (t1 - t0)
+                        })
                     });
                     base.zip(at_third).map(|(base, base_at_third)| {
                         let other = base + (price(&points[2]) - base_at_third);
-                        (Shape::Channel { low: base.min(other), high: base.max(other) }, "channel")
+                        (
+                            Shape::Channel {
+                                low: base.min(other),
+                                high: base.max(other),
+                            },
+                            "channel",
+                        )
                     })
                 }
                 _ => None,
@@ -1751,11 +1889,19 @@ impl KlineChart {
                 let revision = {
                     use std::hash::{Hash, Hasher};
                     let mut hasher = std::hash::DefaultHasher::new();
-                    format!("{:?}{}{}", drawing.object, drawing.style.extend_left, drawing.style.extend_right)
-                        .hash(&mut hasher);
+                    format!(
+                        "{:?}{}{}",
+                        drawing.object, drawing.style.extend_left, drawing.style.extend_right
+                    )
+                    .hash(&mut hasher);
                     hasher.finish()
                 };
-                targets.push(DrawingTarget { id, name, shape, revision });
+                targets.push(DrawingTarget {
+                    id,
+                    name,
+                    shape,
+                    revision,
+                });
             }
         }
         targets
@@ -1779,15 +1925,21 @@ impl KlineChart {
 
     fn oi_walls(&self) -> Option<std::sync::Arc<crate::oi_zones::Walls>> {
         // the options indicators (Expected Move, GEX Profile) read the same data
-        let options_indicator = self.indicators.instances.instances().iter().any(|instance| {
-            crate::widget::chart::kline::options_em::IDS.contains(&instance.kind.as_str())
-        });
+        let options_indicator = self
+            .indicators
+            .instances
+            .instances()
+            .iter()
+            .any(|instance| {
+                crate::widget::chart::kline::options_em::IDS.contains(&instance.kind.as_str())
+            });
         if !crate::oi_zones::enabled() && !options_indicator {
             return None;
         }
         let ticker = self.data.base_ticker().ticker;
         let (symbol, _) = ticker.display_symbol_and_type();
-        let walls = crate::oi_zones::for_symbol(&symbol).or_else(|| Some(crate::oi_zones::unavailable(&symbol)))?;
+        let walls = crate::oi_zones::for_symbol(&symbol)
+            .or_else(|| Some(crate::oi_zones::unavailable(&symbol)))?;
         // gold zones are on the XAUUSD CFD price: another gold market sees them moved by its
         // premium over it (XAUUSDT, PAXG, XAUT trade a few dollars away)
         let premium = if exchange::adapter::convert::is_convert(&ticker) {
@@ -1823,7 +1975,10 @@ impl KlineChart {
 
     /// The footprint's mode while the footprint shows (the top bar's picker).
     pub fn footprint_mode(&self) -> Option<data::chart::kline::FootprintMode> {
-        self.options.footprint.visible.then_some(self.options.footprint.mode)
+        self.options
+            .footprint
+            .visible
+            .then_some(self.options.footprint.mode)
     }
 
     pub fn footprint_visible(&self) -> bool {
@@ -2194,7 +2349,12 @@ impl KlineChart {
         let Basis::Time(timeframe) = self.basis else {
             return;
         };
-        if let Some(latest) = self.data.base_series().and_then(|s| s.latest_point()).map(|p| p.kline.time) {
+        if let Some(latest) = self
+            .data
+            .base_series()
+            .and_then(|s| s.latest_point())
+            .map(|p| p.kline.time)
+        {
             self.cache_topup = Some(latest.offset_by_timeframe(timeframe, -3));
         }
         // the footprint's missing trades: from the last one before the drop
@@ -2211,7 +2371,9 @@ impl KlineChart {
     fn trade_hole_range(&self) -> Option<(UnixMs, UnixMs)> {
         let (last, len) = self.trade_hole?;
         let store = self.data.base_series()?.raw_trades();
-        let first = (len..store.len()).map(|i| store.time(i)).find(|t| *t > last)?;
+        let first = (len..store.len())
+            .map(|i| store.time(i))
+            .find(|t| *t > last)?;
         Some((last.saturating_add(1), first.saturating_sub(1)))
     }
 
@@ -2236,7 +2398,11 @@ impl KlineChart {
                 "debug drop check {} bar {}: footprint {footprint:.3} / bar volume {volume:.3} ({:.1}%)",
                 self.data.base_ticker().ticker,
                 point.kline.time.as_u64(),
-                if volume > 0.0 { footprint / volume * 100.0 } else { 0.0 }
+                if volume > 0.0 {
+                    footprint / volume * 100.0
+                } else {
+                    0.0
+                }
             );
         }
     }
@@ -2248,7 +2414,11 @@ impl KlineChart {
 
     /// A Pine script saved again: its instances on this chart are put back so they run the new
     /// version. Returns whether it is on the chart.
-    fn reload_pine_instances(&mut self, indicator: &data::chart::kline::IndicatorId, saved_again: bool) -> bool {
+    fn reload_pine_instances(
+        &mut self,
+        indicator: &data::chart::kline::IndicatorId,
+        saved_again: bool,
+    ) -> bool {
         let instances: Vec<_> = self
             .indicators
             .composition
@@ -2271,7 +2441,9 @@ impl KlineChart {
     /// Every loaded bar of the base series, oldest first.
     fn loaded_klines(&self) -> Vec<exchange::Kline> {
         match self.data.base_series().map(|s| s.points()) {
-            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => points.map(|(_, p)| p.kline).collect(),
+            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => {
+                points.map(|(_, p)| p.kline).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -2283,7 +2455,8 @@ impl KlineChart {
         };
         let ticker_info = self.data.base_ticker();
         self.data.reset_for_basis(self.basis, false);
-        self.indicators.mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+        self.indicators
+            .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
         self.replay_feeding = true;
         self.apply_data(DataUpdate::HistoricalKlines {
             req_id: None,
@@ -2338,7 +2511,9 @@ impl KlineChart {
                 // the footprint's trades, by time (backfills arrive out of order)
                 const MAX_TRADES: usize = 30_000_000;
                 let mut trades: Vec<exchange::Trade> = match self.data.base_series() {
-                    Some(series) if series.raw_trades().len() <= MAX_TRADES => series.raw_trades().iter().collect(),
+                    Some(series) if series.raw_trades().len() <= MAX_TRADES => {
+                        series.raw_trades().iter().collect()
+                    }
                     _ => Vec::new(),
                 };
                 trades.sort_by_key(|t| t.time);
@@ -2349,9 +2524,15 @@ impl KlineChart {
             return;
         }
         let pos = match at {
-            Some(t) => full.iter().position(|k| k.time >= t).unwrap_or(full.len() - 1),
+            Some(t) => full
+                .iter()
+                .position(|k| k.time >= t)
+                .unwrap_or(full.len() - 1),
             None => {
-                let (lo, hi) = (full.len() / 5, full.len().saturating_sub(20).max(full.len() / 5 + 1));
+                let (lo, hi) = (
+                    full.len() / 5,
+                    full.len().saturating_sub(20).max(full.len() / 5 + 1),
+                );
                 let seed = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(7, |d| d.subsec_nanos() as usize);
@@ -2416,7 +2597,10 @@ impl KlineChart {
         let Some(replay) = self.replay.as_ref() else {
             return;
         };
-        let target = target.clamp(20.min(replay.full.len().saturating_sub(1)), replay.full.len().saturating_sub(1));
+        let target = target.clamp(
+            20.min(replay.full.len().saturating_sub(1)),
+            replay.full.len().saturating_sub(1),
+        );
         let pos = replay.pos;
         if target > pos {
             self.replay_step((target - pos) as i64);
@@ -2429,16 +2613,24 @@ impl KlineChart {
     /// The replay's trades for the chart to draw (none once the replay ends).
     fn sync_replay_marks(&mut self) {
         let symbol = self.data.base_ticker().ticker.to_string();
-        crate::widget::chart::kline::sync::set_replay_marks(self.replay.as_ref().map(|r| r.marks(&symbol)));
-        crate::widget::chart::kline::sync::set_replay_account(self.replay.as_ref().map(replay::Replay::account));
+        crate::widget::chart::kline::sync::set_replay_marks(
+            self.replay.as_ref().map(|r| r.marks(&symbol)),
+        );
+        crate::widget::chart::kline::sync::set_replay_account(
+            self.replay.as_ref().map(replay::Replay::account),
+        );
         // one click on the long / short tool: a stop of 1.5 average bars, 20 bars wide
-        if let (Some(r), Some((_, scale, _)), Basis::Time(timeframe)) = (self.replay.as_ref(), self.price_scale(), self.basis)
+        if let (Some(r), Some((_, scale, _)), Basis::Time(timeframe)) =
+            (self.replay.as_ref(), self.price_scale(), self.basis)
             && let Some(k) = r.current()
         {
             let close = k.close.to_f64();
             let risk = r.default_stop();
             let units = (scale.value_to_unit(close).0 - scale.value_to_unit(close - risk).0).abs();
-            data::chart::kline::drawing::set_position_defaults(units, timeframe.to_milliseconds() * 20);
+            data::chart::kline::drawing::set_position_defaults(
+                units,
+                timeframe.to_milliseconds() * 20,
+            );
         }
         self.render_invalidation.invalidate();
     }
@@ -2450,7 +2642,8 @@ impl KlineChart {
         data::chart::kline::drawing::set_position_defaults(0, 0);
         if self.replay.take().is_some() {
             self.data.reset_for_basis(self.basis, false);
-            self.indicators.mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+            self.indicators
+                .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
             self.fetch.reset_for_basis_change();
             self.paint_from_disk_cache();
             self.render_invalidation.invalidate();
@@ -2486,7 +2679,11 @@ impl KlineChart {
         let mut batches = input.desired_fetch_batches();
         // painted from the disk cache: the bars since it was saved, once
         if let Some(from) = self.cache_topup.take() {
-            log::info!("perf: chart {} tops up its cached bars from {}", base_ticker.ticker, from.as_u64());
+            log::info!(
+                "perf: chart {} tops up its cached bars from {}",
+                base_ticker.ticker,
+                from.as_u64()
+            );
             batches.push(FetchBatch {
                 range: data::chart::kline::FetchRange::Kline(from, UnixMs::now()),
                 tickers: vec![base_ticker],
@@ -2498,15 +2695,26 @@ impl KlineChart {
         if let Some((from, to)) = self.trade_hole_range() {
             const MAX_HOLE_MS: u64 = 6 * 60 * 60 * 1000;
             let span = to.saturating_diff(from);
-            if !data_requirements.trades || !input.trade_fetch_enabled || span < 2_000 || span > MAX_HOLE_MS {
+            if !data_requirements.trades
+                || !input.trade_fetch_enabled
+                || span < 2_000
+                || span > MAX_HOLE_MS
+            {
                 self.trade_hole = None;
             } else if allow_trade {
-                log::info!("chart {} refills the trades missed while offline ({} s)", base_ticker.ticker, span / 1000);
+                log::info!(
+                    "chart {} refills the trades missed while offline ({} s)",
+                    base_ticker.ticker,
+                    span / 1000
+                );
                 hole_queued = Some(data::chart::kline::FetchRange::Trades(from, to));
             }
         }
         if let Some(range) = hole_queued {
-            batches.push(FetchBatch { range, tickers: vec![base_ticker] });
+            batches.push(FetchBatch {
+                range,
+                tickers: vec![base_ticker],
+            });
         } else if allow_trade && let Some(range) = input.desired_trade_fetch_range(base_ticker) {
             batches.push(FetchBatch {
                 range,
@@ -2544,7 +2752,8 @@ impl KlineChart {
         if let Basis::Time(timeframe) = self.basis {
             let forming_open = UnixMs::now().floor_to(timeframe);
             for request in &mut requests {
-                if matches!(request.fetch, data::chart::kline::FetchRange::Kline(_, to) if to >= forming_open) {
+                if matches!(request.fetch, data::chart::kline::FetchRange::Kline(_, to) if to >= forming_open)
+                {
                     request.include_forming = true;
                 }
             }
@@ -2643,9 +2852,7 @@ impl KlineChart {
             self.prefetch.in_flight = None;
             self.prefetch.handle = None;
         }
-        if !self.basis.is_time()
-            || !self.fetch.pending_activity().is_empty()
-            || prefetch_disabled()
+        if !self.basis.is_time() || !self.fetch.pending_activity().is_empty() || prefetch_disabled()
         {
             return None;
         }
@@ -3027,7 +3234,8 @@ impl KlineChart {
             }
             ChartCommand::SetFootprintClusterKind { kind } => {
                 let changed = self.options.footprint.cluster_kind != kind;
-                self.options.footprint = self.options.footprint.with_cluster_kind(kind).settle_mode();
+                self.options.footprint =
+                    self.options.footprint.with_cluster_kind(kind).settle_mode();
                 changed.then_some(UpdatePolicy::Redraw)
             }
             ChartCommand::SetFootprintClusterScaling { scaling } => {
@@ -3037,7 +3245,8 @@ impl KlineChart {
             }
             ChartCommand::SetFootprintImbalanceConfig { config } => {
                 let changed = self.options.footprint.imbalance != config;
-                self.options.footprint = self.options.footprint.with_imbalance(config).settle_mode();
+                self.options.footprint =
+                    self.options.footprint.with_imbalance(config).settle_mode();
                 changed.then_some(UpdatePolicy::Redraw)
             }
             ChartCommand::SetFootprintStatsConfig { config } => {
@@ -3227,7 +3436,9 @@ impl KlineChart {
     /// The view a chart opens with / resets to: footprints zoomed in far enough for the cell
     /// numbers, candles at the normal spacing; the same right-edge gap in pixels either way.
     fn footprint_spacing(&self) -> f32 {
-        if self.options.footprint.cluster_kind == data::chart::kline::footprint::ClusterKind::Compact {
+        if self.options.footprint.cluster_kind
+            == data::chart::kline::footprint::ClusterKind::Compact
+        {
             COMPACT_SPACING_PX
         } else {
             FOOTPRINT_SPACING_PX
@@ -3422,7 +3633,9 @@ impl KlineChart {
             .any(|instance| {
                 matches!(
                     instance.kind.as_str(),
-                    "core.vaynex-volume-bubbles" | "core.vaynex-order-flow" | "core.vaynex-flow-marks"
+                    "core.vaynex-volume-bubbles"
+                        | "core.vaynex-order-flow"
+                        | "core.vaynex-flow-marks"
                 )
             });
         requirements
@@ -3496,7 +3709,10 @@ impl KlineChart {
             .iter()
             .filter_map(|id| IndicatorId::parse(id).ok())
             .map(|kind| {
-                data::chart::kline::IndicatorInstance::new(IndicatorInstanceId::default_for(&kind), kind)
+                data::chart::kline::IndicatorInstance::new(
+                    IndicatorInstanceId::default_for(&kind),
+                    kind,
+                )
             })
             .collect();
         settings.options.footprint.visible = footprint;
@@ -3548,9 +3764,15 @@ impl KlineChart {
                 32 => Some(fp.with_mode(M::Pro)),
                 33 => Some(fp.with_mode(M::Institutional)),
                 34 => Some(fp.with_mode(M::Custom)),
-                35 => Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::BidAskDelta)),
-                36 => Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::Imbalance)),
-                37 => Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::Heatmap)),
+                35 => Some(
+                    fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::BidAskDelta),
+                ),
+                36 => Some(
+                    fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::Imbalance),
+                ),
+                37 => {
+                    Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::Heatmap))
+                }
                 _ => None,
             };
             match config {
@@ -3561,7 +3783,9 @@ impl KlineChart {
             }
             return;
         }
-        use data::chart::kline::drawing::{DrawingAnchor, DrawingObject, DrawingX, LevelsKind, PointsKind};
+        use data::chart::kline::drawing::{
+            DrawingAnchor, DrawingObject, DrawingX, LevelsKind, PointsKind,
+        };
         let Some(series) = self.data.series().first() else {
             return;
         };
@@ -3579,14 +3803,21 @@ impl KlineChart {
             return;
         };
         let panel_id = panel.id;
-        let scale = data::chart::value::PanelValueScale::new(panel.value_precision, Some(series.ticker_info));
+        let scale = data::chart::value::PanelValueScale::new(
+            panel.value_precision,
+            Some(series.ticker_info),
+        );
         // (bars back, high?) -> the bar's high or low
         let at = |back: usize, high: bool| {
             let bar = bars[n - 1 - back];
             DrawingAnchor {
                 panel_id,
                 x: DrawingX::Time(bar.time),
-                y_unit: scale.value_to_unit(if high { bar.high.to_f64() } else { bar.low.to_f64() }),
+                y_unit: scale.value_to_unit(if high {
+                    bar.high.to_f64()
+                } else {
+                    bar.low.to_f64()
+                }),
             }
         };
         // the swing extreme in a window of bars back
@@ -3605,65 +3836,233 @@ impl KlineChart {
         };
         let up = bars[n - 1].close.to_f64() > bars[n - 120].close.to_f64();
         let mut objects: Vec<(DrawingObject, data::chart::kline::DrawingTool)> = Vec::new();
-        let points = |kind: PointsKind, pts: Vec<DrawingAnchor>| DrawingObject::Points { kind, points: pts, text: String::new() };
+        let points = |kind: PointsKind, pts: Vec<DrawingAnchor>| DrawingObject::Points {
+            kind,
+            points: pts,
+            text: String::new(),
+        };
         use data::chart::kline::DrawingTool as T;
         match set {
             1 => {
                 // fib (labels right), Elliott impulse, text, ray
                 let (lo, hi) = (swing(60, 35, false), swing(35, 12, true));
-                let (a, b) = if up { (lo, hi) } else { (swing(60, 35, true), swing(35, 12, false)) };
-                objects.push((DrawingObject::Levels { start: a, end: b, kind: LevelsKind::Fib, target: None }, T::FibRetracement));
+                let (a, b) = if up {
+                    (lo, hi)
+                } else {
+                    (swing(60, 35, true), swing(35, 12, false))
+                };
+                objects.push((
+                    DrawingObject::Levels {
+                        start: a,
+                        end: b,
+                        kind: LevelsKind::Fib,
+                        target: None,
+                    },
+                    T::FibRetracement,
+                ));
                 let mut wave = Vec::new();
-                for (i, (from, to)) in [(115, 106), (106, 98), (98, 88), (88, 78), (78, 70), (70, 62)].iter().enumerate() {
+                for (i, (from, to)) in [
+                    (115, 106),
+                    (106, 98),
+                    (98, 88),
+                    (88, 78),
+                    (78, 70),
+                    (70, 62),
+                ]
+                .iter()
+                .enumerate()
+                {
                     wave.push(swing(*from, *to, (i % 2 == 1) == up));
                 }
                 objects.push((points(PointsKind::ElliottImpulse, wave), T::ElliottImpulse));
                 objects.push((
-                    DrawingObject::Points { kind: PointsKind::Text, points: vec![at(70, true)], text: "VAYNEX note".to_owned() },
+                    DrawingObject::Points {
+                        kind: PointsKind::Text,
+                        points: vec![at(70, true)],
+                        text: "VAYNEX note".to_owned(),
+                    },
                     T::Text,
                 ));
-                objects.push((DrawingObject::Trendline { start: swing(150, 135, false), end: swing(110, 90, false) }, T::Ray));
+                objects.push((
+                    DrawingObject::Trendline {
+                        start: swing(150, 135, false),
+                        end: swing(110, 90, false),
+                    },
+                    T::Ray,
+                ));
             }
             2 => {
                 // XABCD, parallel channel, pitchfork, fib extension
                 let mut x = Vec::new();
-                for (i, (from, to)) in [(110, 100), (100, 92), (92, 84), (84, 76), (76, 66)].iter().enumerate() {
+                for (i, (from, to)) in [(110, 100), (100, 92), (92, 84), (84, 76), (76, 66)]
+                    .iter()
+                    .enumerate()
+                {
                     x.push(swing(*from, *to, i % 2 == 1));
                 }
                 objects.push((points(PointsKind::Xabcd, x), T::XabcdPattern));
                 objects.push((
-                    points(PointsKind::ParallelChannel, vec![swing(60, 52, false), swing(40, 30, false), swing(52, 42, true)]),
+                    points(
+                        PointsKind::ParallelChannel,
+                        vec![
+                            swing(60, 52, false),
+                            swing(40, 30, false),
+                            swing(52, 42, true),
+                        ],
+                    ),
                     T::ParallelChannel,
                 ));
                 objects.push((
-                    points(PointsKind::FibExtension, vec![swing(50, 40, false), swing(40, 30, true), swing(30, 20, false)]),
+                    points(
+                        PointsKind::FibExtension,
+                        vec![
+                            swing(50, 40, false),
+                            swing(40, 30, true),
+                            swing(30, 20, false),
+                        ],
+                    ),
                     T::FibExtension,
                 ));
             }
             5 => {
                 // fib channel, fib time zone, speed fan, trend-based fib time
-                objects.push((points(PointsKind::FibChannel, vec![swing(150, 140, false), swing(120, 110, false), swing(140, 125, true)]), T::FibChannel));
-                objects.push((points(PointsKind::FibTimeZone, vec![at(100, true), at(97, true)]), T::FibTimeZone));
-                objects.push((points(PointsKind::FibSpeedFan, vec![swing(70, 60, !up), swing(45, 30, up)]), T::FibSpeedFan));
-                objects.push((points(PointsKind::TrendFibTime, vec![swing(30, 24, false), swing(24, 18, true), swing(18, 12, false)]), T::TrendFibTime));
+                objects.push((
+                    points(
+                        PointsKind::FibChannel,
+                        vec![
+                            swing(150, 140, false),
+                            swing(120, 110, false),
+                            swing(140, 125, true),
+                        ],
+                    ),
+                    T::FibChannel,
+                ));
+                objects.push((
+                    points(PointsKind::FibTimeZone, vec![at(100, true), at(97, true)]),
+                    T::FibTimeZone,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::FibSpeedFan,
+                        vec![swing(70, 60, !up), swing(45, 30, up)],
+                    ),
+                    T::FibSpeedFan,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::TrendFibTime,
+                        vec![
+                            swing(30, 24, false),
+                            swing(24, 18, true),
+                            swing(18, 12, false),
+                        ],
+                    ),
+                    T::TrendFibTime,
+                ));
             }
             6 => {
                 // fib circles, speed arcs, pitchfan, gann box, gann fan
-                objects.push((points(PointsKind::FibCircles, vec![swing(150, 140, false), swing(135, 125, true)]), T::FibCircles));
-                objects.push((points(PointsKind::FibSpeedArcs, vec![swing(110, 100, false), swing(95, 85, true)]), T::FibSpeedArcs));
-                objects.push((points(PointsKind::Pitchfan, vec![swing(80, 72, false), swing(72, 64, true), swing(64, 56, false)]), T::Pitchfan));
-                objects.push((points(PointsKind::GannBox, vec![swing(50, 44, false), swing(36, 30, true)]), T::GannBox));
-                objects.push((points(PointsKind::GannFan, vec![swing(28, 22, false), swing(12, 6, true)]), T::GannFan));
+                objects.push((
+                    points(
+                        PointsKind::FibCircles,
+                        vec![swing(150, 140, false), swing(135, 125, true)],
+                    ),
+                    T::FibCircles,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::FibSpeedArcs,
+                        vec![swing(110, 100, false), swing(95, 85, true)],
+                    ),
+                    T::FibSpeedArcs,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::Pitchfan,
+                        vec![
+                            swing(80, 72, false),
+                            swing(72, 64, true),
+                            swing(64, 56, false),
+                        ],
+                    ),
+                    T::Pitchfan,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::GannBox,
+                        vec![swing(50, 44, false), swing(36, 30, true)],
+                    ),
+                    T::GannBox,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::GannFan,
+                        vec![swing(28, 22, false), swing(12, 6, true)],
+                    ),
+                    T::GannFan,
+                ));
             }
             7 => {
                 // lines and channels
-                objects.push((points(PointsKind::RegressionTrend, vec![at(100, true), at(70, true)]), T::RegressionTrend));
-                objects.push((points(PointsKind::FlatTopBottom, vec![swing(68, 62, false), swing(56, 50, false), swing(62, 52, true)]), T::FlatTopBottom));
-                objects.push((points(PointsKind::DisjointChannel, vec![swing(48, 44, true), swing(40, 36, true), swing(48, 44, false), swing(40, 36, false)]), T::DisjointChannel));
-                objects.push((points(PointsKind::SchiffPitchfork, vec![swing(34, 30, false), swing(30, 24, true), swing(24, 18, false)]), T::SchiffPitchfork));
-                objects.push((points(PointsKind::ModifiedSchiffPitchfork, vec![swing(20, 16, true), swing(16, 12, false), swing(12, 8, true)]), T::ModifiedSchiffPitchfork));
                 objects.push((
-                    DrawingObject::HorizontalLine { panel_id, y_unit: at(90, true).y_unit, x: at(90, true).x, ray: true },
+                    points(
+                        PointsKind::RegressionTrend,
+                        vec![at(100, true), at(70, true)],
+                    ),
+                    T::RegressionTrend,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::FlatTopBottom,
+                        vec![
+                            swing(68, 62, false),
+                            swing(56, 50, false),
+                            swing(62, 52, true),
+                        ],
+                    ),
+                    T::FlatTopBottom,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::DisjointChannel,
+                        vec![
+                            swing(48, 44, true),
+                            swing(40, 36, true),
+                            swing(48, 44, false),
+                            swing(40, 36, false),
+                        ],
+                    ),
+                    T::DisjointChannel,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::SchiffPitchfork,
+                        vec![
+                            swing(34, 30, false),
+                            swing(30, 24, true),
+                            swing(24, 18, false),
+                        ],
+                    ),
+                    T::SchiffPitchfork,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::ModifiedSchiffPitchfork,
+                        vec![
+                            swing(20, 16, true),
+                            swing(16, 12, false),
+                            swing(12, 8, true),
+                        ],
+                    ),
+                    T::ModifiedSchiffPitchfork,
+                ));
+                objects.push((
+                    DrawingObject::HorizontalLine {
+                        panel_id,
+                        y_unit: at(90, true).y_unit,
+                        x: at(90, true).x,
+                        ray: true,
+                    },
                     T::HorizontalLine,
                 ));
             }
@@ -3677,43 +4076,157 @@ impl KlineChart {
                         })
                         .collect::<Vec<_>>()
                 };
-                objects.push((points(PointsKind::Cypher, leg(160, 5, 8, false)), T::CypherPattern));
-                objects.push((points(PointsKind::TrianglePattern, leg(115, 4, 8, true)), T::TrianglePattern));
-                objects.push((points(PointsKind::ThreeDrives, leg(80, 7, 5, false)), T::ThreeDrives));
-                objects.push((points(PointsKind::ElliottDoubleCombo, leg(42, 4, 6, true)), T::ElliottDoubleCombo));
-                objects.push((points(PointsKind::ElliottTripleCombo, leg(150, 6, 4, true)), T::ElliottTripleCombo));
+                objects.push((
+                    points(PointsKind::Cypher, leg(160, 5, 8, false)),
+                    T::CypherPattern,
+                ));
+                objects.push((
+                    points(PointsKind::TrianglePattern, leg(115, 4, 8, true)),
+                    T::TrianglePattern,
+                ));
+                objects.push((
+                    points(PointsKind::ThreeDrives, leg(80, 7, 5, false)),
+                    T::ThreeDrives,
+                ));
+                objects.push((
+                    points(PointsKind::ElliottDoubleCombo, leg(42, 4, 6, true)),
+                    T::ElliottDoubleCombo,
+                ));
+                objects.push((
+                    points(PointsKind::ElliottTripleCombo, leg(150, 6, 4, true)),
+                    T::ElliottTripleCombo,
+                ));
             }
             9 => {
                 // info line, trend angle, cross line, gann square (cycles: set 10)
-                objects.push((points(PointsKind::InfoLine, vec![swing(80, 70, true), swing(60, 50, false)]), T::InfoLine));
-                objects.push((points(PointsKind::TrendAngle, vec![swing(50, 44, true), swing(40, 30, false)]), T::TrendAngle));
-                objects.push((points(PointsKind::Crossline, vec![at(25, true)]), T::Crossline));
-                objects.push((points(PointsKind::GannSquare, vec![swing(35, 30, false), swing(20, 10, true)]), T::GannSquare));
+                objects.push((
+                    points(
+                        PointsKind::InfoLine,
+                        vec![swing(80, 70, true), swing(60, 50, false)],
+                    ),
+                    T::InfoLine,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::TrendAngle,
+                        vec![swing(50, 44, true), swing(40, 30, false)],
+                    ),
+                    T::TrendAngle,
+                ));
+                objects.push((
+                    points(PointsKind::Crossline, vec![at(25, true)]),
+                    T::Crossline,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::GannSquare,
+                        vec![swing(35, 30, false), swing(20, 10, true)],
+                    ),
+                    T::GannSquare,
+                ));
             }
             11 => {
                 // drawings with their bell on: a horizontal line at the price (fires on the next cross), a
                 // rectangle, a trend ray
                 let last = bars[n - 1];
-                let above = DrawingAnchor { panel_id, x: DrawingX::Time(last.time), y_unit: scale.value_to_unit(last.close.to_f64()) };
-                objects.push((DrawingObject::HorizontalLine { panel_id, y_unit: above.y_unit, x: above.x, ray: false }, T::HorizontalLine));
-                objects.push((DrawingObject::Box { start: swing(60, 50, true), end: swing(40, 30, false), extend_right: true }, T::Box));
-                objects.push((DrawingObject::Trendline { start: swing(80, 60, true), end: swing(40, 20, true) }, T::Ray));
+                let above = DrawingAnchor {
+                    panel_id,
+                    x: DrawingX::Time(last.time),
+                    y_unit: scale.value_to_unit(last.close.to_f64()),
+                };
+                objects.push((
+                    DrawingObject::HorizontalLine {
+                        panel_id,
+                        y_unit: above.y_unit,
+                        x: above.x,
+                        ray: false,
+                    },
+                    T::HorizontalLine,
+                ));
+                objects.push((
+                    DrawingObject::Box {
+                        start: swing(60, 50, true),
+                        end: swing(40, 30, false),
+                        extend_right: true,
+                    },
+                    T::Box,
+                ));
+                objects.push((
+                    DrawingObject::Trendline {
+                        start: swing(80, 60, true),
+                        end: swing(40, 20, true),
+                    },
+                    T::Ray,
+                ));
             }
             12 => {
-                objects.push((points(PointsKind::FibSpiral, vec![swing(60, 50, false), swing(50, 40, true)]), T::FibSpiral));
-                objects.push((points(PointsKind::FibWedge, vec![swing(110, 95, false), swing(80, 70, true), swing(70, 60, false)]), T::FibWedge));
-                objects.push((points(PointsKind::GannSquareFixed, vec![swing(40, 34, false), swing(26, 20, true)]), T::GannSquareFixed));
-                objects.push((points(PointsKind::InsidePitchfork, vec![swing(30, 25, true), swing(25, 18, false), swing(18, 10, true)]), T::InsidePitchfork));
+                objects.push((
+                    points(
+                        PointsKind::FibSpiral,
+                        vec![swing(60, 50, false), swing(50, 40, true)],
+                    ),
+                    T::FibSpiral,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::FibWedge,
+                        vec![
+                            swing(110, 95, false),
+                            swing(80, 70, true),
+                            swing(70, 60, false),
+                        ],
+                    ),
+                    T::FibWedge,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::GannSquareFixed,
+                        vec![swing(40, 34, false), swing(26, 20, true)],
+                    ),
+                    T::GannSquareFixed,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::InsidePitchfork,
+                        vec![
+                            swing(30, 25, true),
+                            swing(25, 18, false),
+                            swing(18, 10, true),
+                        ],
+                    ),
+                    T::InsidePitchfork,
+                ));
             }
             10 => {
-                objects.push((points(PointsKind::CyclicLines, vec![at(80, true), at(68, true)]), T::CyclicLines));
-                objects.push((points(PointsKind::TimeCycles, vec![swing(80, 70, false), at(60, false)]), T::TimeCycles));
-                objects.push((points(PointsKind::SineLine, vec![swing(60, 50, true), swing(50, 40, false)]), T::SineLine));
+                objects.push((
+                    points(PointsKind::CyclicLines, vec![at(80, true), at(68, true)]),
+                    T::CyclicLines,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::TimeCycles,
+                        vec![swing(80, 70, false), at(60, false)],
+                    ),
+                    T::TimeCycles,
+                ));
+                objects.push((
+                    points(
+                        PointsKind::SineLine,
+                        vec![swing(60, 50, true), swing(50, 40, false)],
+                    ),
+                    T::SineLine,
+                ));
             }
             4 => {
                 // fixed range volume profile and TPO
-                objects.push((points(PointsKind::VolumeProfile, vec![at(110, true), at(62, true)]), T::FixedRangeVolumeProfile));
-                objects.push((points(PointsKind::Tpo, vec![at(55, true), at(8, true)]), T::FixedRangeTpo));
+                objects.push((
+                    points(PointsKind::VolumeProfile, vec![at(110, true), at(62, true)]),
+                    T::FixedRangeVolumeProfile,
+                ));
+                objects.push((
+                    points(PointsKind::Tpo, vec![at(55, true), at(8, true)]),
+                    T::FixedRangeTpo,
+                ));
             }
             _ => {
                 // Wyckoff accumulation labels, H&S, Elliott correction
@@ -3723,13 +4236,19 @@ impl KlineChart {
                     let from = 150 - i * 12;
                     w.push(swing(from, from - 11, *high));
                 }
-                objects.push((points(PointsKind::WyckoffAccumulation, w), T::WyckoffAccumulation));
+                objects.push((
+                    points(PointsKind::WyckoffAccumulation, w),
+                    T::WyckoffAccumulation,
+                ));
                 let mut hs = Vec::new();
                 for i in 0..7 {
                     let from = 40 - i * 5;
                     hs.push(swing(from + 4, from.saturating_sub(1).max(1), i % 2 == 1));
                 }
-                objects.push((points(PointsKind::HeadAndShoulders, hs), T::HeadAndShoulders));
+                objects.push((
+                    points(PointsKind::HeadAndShoulders, hs),
+                    T::HeadAndShoulders,
+                ));
             }
         }
         // VAYNEX_DEBUG_OPACITY=N: the sample drawings and every indicator at N %
@@ -3801,18 +4320,30 @@ impl KlineChart {
 
     /// "VAYNEX DOM (order book)" is on the chart: it streams the full book.
     fn dom_book_wanted(&self) -> bool {
-        self.indicators.instances.instances().iter().any(|instance| {
-            instance.kind.as_str() == crate::widget::chart::kline::dom_histogram::ID
-        })
+        self.indicators
+            .instances
+            .instances()
+            .iter()
+            .any(|instance| {
+                instance.kind.as_str() == crate::widget::chart::kline::dom_histogram::ID
+            })
     }
 
     /// A new book from the depth stream (VAYNEX DOM); redraws a few times a second at most.
-    pub fn insert_depth(&mut self, depth: &std::sync::Arc<exchange::depth::Depth>, update_t: UnixMs) {
+    pub fn insert_depth(
+        &mut self,
+        depth: &std::sync::Arc<exchange::depth::Depth>,
+        update_t: UnixMs,
+    ) {
         if !self.dom_book_wanted() {
             self.dom_book = None;
             return;
         }
-        if self.dom_book.get_or_insert_default().on_depth(depth, update_t) {
+        if self
+            .dom_book
+            .get_or_insert_default()
+            .on_depth(depth, update_t)
+        {
             self.render_invalidation.request_data_redraw();
             self.redraw_data_if_due(Instant::now());
         }
@@ -3830,7 +4361,9 @@ impl KlineChart {
     pub fn desired_streams(&self) -> Vec<StreamKind> {
         let mut streams = self.desired_streams_inner();
         if self.dom_book_wanted() {
-            streams.push(crate::screen::dashboard::book_stream(self.data.base_ticker()));
+            streams.push(crate::screen::dashboard::book_stream(
+                self.data.base_ticker(),
+            ));
         }
         streams
     }
@@ -4059,10 +4592,24 @@ pub enum AlertLineCommand {
 #[derive(Clone)]
 enum ContextMenu {
     /// `alert_at`: the price under the click ("Add alert at …"), None off the price chart.
-    Chart { footprint_visible: bool, oi_zones: bool, alert_at: Option<String>, log: bool, inverted: bool },
-    Indicator { id: IndicatorInstanceId, name: String, visible: bool },
-    Drawing { locked: bool },
-    AlertLine { on: bool },
+    Chart {
+        footprint_visible: bool,
+        oi_zones: bool,
+        alert_at: Option<String>,
+        log: bool,
+        inverted: bool,
+    },
+    Indicator {
+        id: IndicatorInstanceId,
+        name: String,
+        visible: bool,
+    },
+    Drawing {
+        locked: bool,
+    },
+    AlertLine {
+        on: bool,
+    },
 }
 
 /// TradingView-style right-click menu. A transparent layer behind it closes the menu on any
@@ -4078,8 +4625,16 @@ fn context_menu_overlay<'a>(at: iced::Point, menu: ContextMenu) -> iced::Element
     };
     let (width, height) = (240.0_f32, rows * 29.0 + separators * 5.0 + 10.0);
     iced::widget::responsive(move |size| {
-        let x = if at.x + width > size.width { (at.x - width).max(0.0) } else { at.x };
-        let y = if at.y + height > size.height { (size.height - height).max(0.0) } else { at.y };
+        let x = if at.x + width > size.width {
+            (at.x - width).max(0.0)
+        } else {
+            at.x
+        };
+        let y = if at.y + height > size.height {
+            (size.height - height).max(0.0)
+        } else {
+            at.y
+        };
         context_menu_at(iced::Point::new(x, y), menu.clone())
     })
     .into()
@@ -4111,15 +4666,29 @@ fn context_menu_at<'a>(at: iced::Point, menu: ContextMenu) -> iced::Element<'a, 
     };
 
     let entries = match menu {
-        ContextMenu::Chart { footprint_visible, oi_zones, alert_at, log, inverted } => column![
+        ContextMenu::Chart {
+            footprint_visible,
+            oi_zones,
+            alert_at,
+            log,
+            inverted,
+        } => column![
             item("Reset chart view", "", ContextAction::ResetView),
             item("Zoom to area (drag a box)", "", ContextAction::ZoomBox),
             separator(),
             match &alert_at {
                 Some(price) => iced::Element::from(column![
                     item(&format!("Copy price {price}"), "", ContextAction::CopyPrice),
-                    item(&format!("🔔 Add alert at {price}"), "", ContextAction::AddAlert),
-                    item(&format!("Horizontal line at {price}"), "", ContextAction::HorizontalLine),
+                    item(
+                        &format!("🔔 Add alert at {price}"),
+                        "",
+                        ContextAction::AddAlert
+                    ),
+                    item(
+                        &format!("Horizontal line at {price}"),
+                        "",
+                        ContextAction::HorizontalLine
+                    ),
                     separator(),
                 ]),
                 None => space::vertical().height(0).into(),
@@ -4129,22 +4698,50 @@ fn context_menu_at<'a>(at: iced::Point, menu: ContextMenu) -> iced::Element<'a, 
             item("Candle colours & style…", "", ContextAction::CandleSettings),
             separator(),
             item("Auto-fit price scale", "", ContextAction::AutoFit),
-            item(if log { "✓ Log scale" } else { "Log scale" }, "", ContextAction::LogScale),
-            item(if inverted { "✓ Invert scale" } else { "Invert scale" }, "", ContextAction::InvertScale),
             item(
-                if crate::widget::chart::kline::sync::grid_visible() { "Hide grid" } else { "Show grid" },
+                if log { "✓ Log scale" } else { "Log scale" },
+                "",
+                ContextAction::LogScale
+            ),
+            item(
+                if inverted {
+                    "✓ Invert scale"
+                } else {
+                    "Invert scale"
+                },
+                "",
+                ContextAction::InvertScale
+            ),
+            item(
+                if crate::widget::chart::kline::sync::grid_visible() {
+                    "Hide grid"
+                } else {
+                    "Show grid"
+                },
                 "",
                 ContextAction::ToggleGrid,
             ),
             separator(),
-            item("Hide / show all indicators", "", ContextAction::ToggleIndicators),
             item(
-                if footprint_visible { "Hide footprint" } else { "Show footprint" },
+                "Hide / show all indicators",
+                "",
+                ContextAction::ToggleIndicators
+            ),
+            item(
+                if footprint_visible {
+                    "Hide footprint"
+                } else {
+                    "Show footprint"
+                },
                 "",
                 ContextAction::ToggleFootprint,
             ),
             item(
-                if oi_zones { "Hide OI zones" } else { "Show OI zones" },
+                if oi_zones {
+                    "Hide OI zones"
+                } else {
+                    "Show OI zones"
+                },
                 "",
                 ContextAction::ToggleOiZones,
             ),
@@ -4173,14 +4770,22 @@ fn context_menu_at<'a>(at: iced::Point, menu: ContextMenu) -> iced::Element<'a, 
             item("Clone", "Ctrl+D", ContextAction::DrawingClone),
             item("Copy", "Ctrl+C", ContextAction::DrawingCopy),
             separator(),
-            item(if locked { "Unlock" } else { "Lock" }, "", ContextAction::DrawingToggleLock),
+            item(
+                if locked { "Unlock" } else { "Lock" },
+                "",
+                ContextAction::DrawingToggleLock
+            ),
             item("Hide", "", ContextAction::DrawingHide),
             separator(),
             item("Delete", "Del", ContextAction::DrawingDelete),
         ],
         ContextMenu::AlertLine { on } => column![
             item("Remove alert", "Del", ContextAction::AlertRemove),
-            item(if on { "Disable" } else { "Enable" }, "", ContextAction::AlertToggle),
+            item(
+                if on { "Disable" } else { "Enable" },
+                "",
+                ContextAction::AlertToggle
+            ),
             separator(),
             item("Settings…", "", ContextAction::AlertSettings),
         ],
@@ -4218,13 +4823,22 @@ pub enum SettingsTab {
 pub fn settings_tabs<'a>(active: SettingsTab) -> iced::Element<'a, Message> {
     let tab = |label: &'static str, tab: SettingsTab| {
         let on = tab == active;
-        iced::widget::button(iced::widget::text(label).size(12).width(iced::Length::Fill).align_x(iced::Alignment::Center))
-            .width(iced::Length::Fill)
-            .padding([4, 4])
-            .style(move |theme, status| style::button::top_bar(theme, status, on))
-            .on_press(Message::SettingsTab(tab))
+        iced::widget::button(
+            iced::widget::text(label)
+                .size(12)
+                .width(iced::Length::Fill)
+                .align_x(iced::Alignment::Center),
+        )
+        .width(iced::Length::Fill)
+        .padding([4, 4])
+        .style(move |theme, status| style::button::top_bar(theme, status, on))
+        .on_press(Message::SettingsTab(tab))
     };
-    iced::widget::row![tab("Chart", SettingsTab::Chart), tab("Candles", SettingsTab::Candles), tab("Footprint", SettingsTab::Footprint)]
-        .spacing(4)
-        .into()
+    iced::widget::row![
+        tab("Chart", SettingsTab::Chart),
+        tab("Candles", SettingsTab::Candles),
+        tab("Footprint", SettingsTab::Footprint)
+    ]
+    .spacing(4)
+    .into()
 }

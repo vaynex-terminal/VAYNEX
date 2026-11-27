@@ -26,11 +26,13 @@ struct Day {
 type Days = Arc<Vec<Day>>;
 
 /// One download at a time per symbol, shared by every chart that asks meanwhile.
-static STORE: LazyLock<tokio::sync::Mutex<HashMap<&'static str, Days>>> = LazyLock::new(Default::default);
+static STORE: LazyLock<tokio::sync::Mutex<HashMap<&'static str, Days>>> =
+    LazyLock::new(Default::default);
 
 /// A symbol made at run time ("BTC-USD"), kept for the program's life (a handful of coins).
 pub fn intern(symbol: &str) -> &'static str {
-    static NAMES: LazyLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> = LazyLock::new(Default::default);
+    static NAMES: LazyLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
+        LazyLock::new(Default::default);
     let mut names = NAMES.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(name) = names.get(symbol) {
         return name;
@@ -58,7 +60,8 @@ fn bundled(symbol: &str) -> Option<Vec<Day>> {
     while at < raw.len() {
         let len = usize::from(raw[at]);
         let name = raw.get(at + 1..at + 1 + len)?;
-        let count = u32::from_le_bytes(raw.get(at + 1 + len..at + 5 + len)?.try_into().ok()?) as usize;
+        let count =
+            u32::from_le_bytes(raw.get(at + 1 + len..at + 5 + len)?.try_into().ok()?) as usize;
         let start = at + 5 + len;
         let end = start + count * 48;
         if name == symbol.as_bytes() {
@@ -70,8 +73,15 @@ fn bundled(symbol: &str) -> Option<Vec<Day>> {
 }
 
 fn cache_path(symbol: &str) -> Option<std::path::PathBuf> {
-    let safe: String = symbol.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    Some(super::data_dir()?.join("market_data/yahoo").join(format!("{safe}_1d.bin")))
+    let safe: String = symbol
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    Some(
+        super::data_dir()?
+            .join("market_data/yahoo")
+            .join(format!("{safe}_1d.bin")),
+    )
 }
 
 fn encode(days: &[Day]) -> Vec<u8> {
@@ -107,9 +117,20 @@ fn parse(reply: &serde_json::Value) -> Option<Vec<Day>> {
     let offset = result.get("meta")?.get("gmtoffset")?.as_i64().unwrap_or(0);
     let times = result.get("timestamp")?.as_array()?;
     let quote = result.get("indicators")?.get("quote")?.get(0)?;
-    let column = |name: &str| quote.get(name).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let (open, high, low, close, volume) =
-        (column("open"), column("high"), column("low"), column("close"), column("volume"));
+    let column = |name: &str| {
+        quote
+            .get(name)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (open, high, low, close, volume) = (
+        column("open"),
+        column("high"),
+        column("low"),
+        column("close"),
+        column("volume"),
+    );
     let mut out = Vec::with_capacity(times.len());
     for (i, t) in times.iter().enumerate() {
         let (Some(t), Some(o), Some(h), Some(l), Some(c)) = (
@@ -126,10 +147,21 @@ fn parse(reply: &serde_json::Value) -> Option<Vec<Day>> {
         }
         let local = u64::try_from(t + offset).unwrap_or(0) * 1000;
         let day = local - local % DAY_MS;
-        let v = volume.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+        let v = volume
+            .get(i)
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .max(0.0);
         match out.last_mut() {
             Some(Day { time, .. }) if *time == day => {}
-            _ => out.push(Day { time: day, open: o, high: h.max(o).max(c), low: l.min(o).min(c), close: c, volume: v }),
+            _ => out.push(Day {
+                time: day,
+                open: o,
+                high: h.max(o).max(c),
+                low: l.min(o).min(c),
+                close: c,
+                volume: v,
+            }),
         }
     }
     Some(out)
@@ -153,7 +185,9 @@ async fn download(symbol: &str) -> Result<Vec<Day>, String> {
         return Err(format!("HTTP {} for {symbol}", reply.status()));
     }
     let json: serde_json::Value = reply.json().await.map_err(|e| e.to_string())?;
-    parse(&json).filter(|d| !d.is_empty()).ok_or_else(|| format!("no days for {symbol}"))
+    parse(&json)
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| format!("no days for {symbol}"))
 }
 
 /// Every day of `symbol` up to now: from memory, the data folder or one download. The kept
@@ -184,7 +218,10 @@ async fn days(symbol: &'static str, needed_until: u64) -> Result<Days, AdapterEr
     }
     let days = download(symbol).await.map_err(|err| {
         log::warn!("Yahoo {symbol}: {err}");
-        AdapterError::FetchError(crate::error::FetchError::new(err, "Yahoo daily history did not load."))
+        AdapterError::FetchError(crate::error::FetchError::new(
+            err,
+            "Yahoo daily history did not load.",
+        ))
     })?;
     if let Some(path) = cache_path(symbol) {
         if let Some(dir) = path.parent() {
@@ -199,7 +236,13 @@ async fn days(symbol: &'static str, needed_until: u64) -> Result<Days, AdapterEr
 }
 
 /// D1 / W1 / MN1 bars of `symbol` keyed in `[from, to)` (UTC days, Binance's week and month).
-pub async fn klines(symbol: &'static str, timeframe: Timeframe, from: u64, to: u64, tick: f32) -> Result<Vec<Kline>, AdapterError> {
+pub async fn klines(
+    symbol: &'static str,
+    timeframe: Timeframe,
+    from: u64,
+    to: u64,
+    tick: f32,
+) -> Result<Vec<Kline>, AdapterError> {
     let all = days(symbol, to.min(crate::clock::now_ms())).await?;
     let mut out: Vec<Day> = Vec::new();
     for d in all.iter() {
@@ -262,7 +305,11 @@ mod tests {
         assert!(nvda.len() > 6_000);
         // NVDA listed on Binance 2026-03-26: the packed days reach it
         assert!(nvda.last().unwrap().time >= 1_774_483_200_000);
-        let close_2025_04_01 = nvda.iter().find(|d| d.time == 1_743_465_600_000).unwrap().close;
+        let close_2025_04_01 = nvda
+            .iter()
+            .find(|d| d.time == 1_743_465_600_000)
+            .unwrap()
+            .close;
         assert!((close_2025_04_01 - 110.15).abs() < 0.01);
         assert!(bundled("^N225").is_some() && bundled("NOPE").is_none());
     }

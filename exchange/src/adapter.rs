@@ -1,16 +1,16 @@
 pub mod aggtrades;
 mod client;
+pub mod convert;
 pub mod dukascopy;
-pub mod yahoo;
 pub mod history_prefetch;
-pub mod spot_backfill;
-pub mod liquidations;
 mod http;
 mod hub;
-pub mod convert;
 mod limiter;
+pub mod liquidations;
 pub mod proxy;
+pub mod spot_backfill;
 mod ws;
+pub mod yahoo;
 
 use super::Timeframe;
 pub use super::error::{AdapterError, FetchError};
@@ -428,19 +428,14 @@ impl Exchange {
     /// open: UTC midnight for crypto, 17:00 New York for broker FX / CFD quotes.
     pub fn trading_day(&self) -> crate::TradingDay {
         match self {
-            Exchange::Mt5Cfd | Exchange::DukascopySpot => {
-                crate::TradingDay::NewYorkClose
-            }
+            Exchange::Mt5Cfd | Exchange::DukascopySpot => crate::TradingDay::NewYorkClose,
             _ => crate::TradingDay::Utc,
         }
     }
 
     /// Bid quotes of an FX / CFD market (no order book, no trade prints, closed at weekends).
     pub fn is_quote_feed(&self) -> bool {
-        matches!(
-            self,
-            Exchange::Mt5Cfd | Exchange::DukascopySpot
-        )
+        matches!(self, Exchange::Mt5Cfd | Exchange::DukascopySpot)
     }
 
     pub const ALL: [Exchange; 16] = [
@@ -485,8 +480,7 @@ impl Exchange {
             | Exchange::OkexSpot
             | Exchange::MexcSpot
             | Exchange::Mt5Cfd
-            | Exchange::DukascopySpot
-            => MarketKind::Spot,
+            | Exchange::DukascopySpot => MarketKind::Spot,
         }
     }
 

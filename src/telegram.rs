@@ -71,7 +71,11 @@ fn shared() -> &'static Mutex<Shared> {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        Mutex::new(Shared { config, status: Status::Idle, reminded: Vec::new() })
+        Mutex::new(Shared {
+            config,
+            status: Status::Idle,
+            reminded: Vec::new(),
+        })
     })
 }
 
@@ -84,11 +88,17 @@ fn save(config: &Config) {
 }
 
 pub fn config() -> Config {
-    shared().lock().map(|s| s.config.clone()).unwrap_or_default()
+    shared()
+        .lock()
+        .map(|s| s.config.clone())
+        .unwrap_or_default()
 }
 
 pub fn status() -> Status {
-    shared().lock().map(|s| s.status.clone()).unwrap_or(Status::Idle)
+    shared()
+        .lock()
+        .map(|s| s.status.clone())
+        .unwrap_or(Status::Idle)
 }
 
 fn set_status(status: Status) {
@@ -122,7 +132,9 @@ fn worker() -> &'static Mutex<Sender<Job>> {
     static WORKER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     WORKER.get_or_init(|| {
         let (tx, rx) = channel();
-        let _ = std::thread::Builder::new().name("vaynex-telegram".into()).spawn(move || run(rx));
+        let _ = std::thread::Builder::new()
+            .name("vaynex-telegram".into())
+            .spawn(move || run(rx));
         Mutex::new(tx)
     })
 }
@@ -197,7 +209,10 @@ pub fn check_news(timezone: data::UserTimezone) {
         }
         s.reminded.push(key);
         let at = timezone
-            .format_with_kind(event.time_ms, data::config::timezone::TimeLabelKind::Custom("%H:%M"))
+            .format_with_kind(
+                event.time_ms,
+                data::config::timezone::TimeLabelKind::Custom("%H:%M"),
+            )
             .unwrap_or_default();
         let title = format!(
             "📅 {} {} at {at} (in {} min)",
@@ -206,7 +221,10 @@ pub fn check_news(timezone: data::UserTimezone) {
             (event.time_ms - now + 59_999) / 60_000
         );
         let body = if !event.forecast.is_empty() || !event.previous.is_empty() {
-            format!("Forecast {}  ·  Previous {}", event.forecast, event.previous)
+            format!(
+                "Forecast {}  ·  Previous {}",
+                event.forecast, event.previous
+            )
         } else {
             "High-impact release".to_owned()
         };
@@ -297,11 +315,19 @@ async fn call<T: serde::de::DeserializeOwned>(
 }
 
 fn run(rx: Receiver<Job>) {
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        set_status(Status::Error("could not start the network runtime".to_owned()));
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        set_status(Status::Error(
+            "could not start the network runtime".to_owned(),
+        ));
         return;
     };
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(40)).build() else {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(40))
+        .build()
+    else {
         return;
     };
     for job in rx {
@@ -317,7 +343,8 @@ fn run(rx: Receiver<Job>) {
                     ));
                     continue;
                 }
-                match runtime.block_on(call::<Bot>(&client, &token, "getMe", serde_json::json!({}))) {
+                match runtime.block_on(call::<Bot>(&client, &token, "getMe", serde_json::json!({})))
+                {
                     Ok(bot) => {
                         update_config(|c| {
                             c.token = token;
@@ -333,7 +360,10 @@ fn run(rx: Receiver<Job>) {
                 }
             }
             Job::Connect => {
-                let token = shared().lock().map(|s| s.config.token.clone()).unwrap_or_default();
+                let token = shared()
+                    .lock()
+                    .map(|s| s.config.token.clone())
+                    .unwrap_or_default();
                 if token.is_empty() {
                     set_status(Status::Error("paste the bot token first".to_owned()));
                     continue;
@@ -345,7 +375,8 @@ fn run(rx: Receiver<Job>) {
                 let mut failure = None;
                 while started.elapsed() < CONNECT_WAIT && found.is_none() {
                     let body = serde_json::json!({ "offset": offset, "timeout": 20, "allowed_updates": ["message"] });
-                    match runtime.block_on(call::<Vec<Update>>(&client, &token, "getUpdates", body)) {
+                    match runtime.block_on(call::<Vec<Update>>(&client, &token, "getUpdates", body))
+                    {
                         Ok(updates) => {
                             for update in updates {
                                 offset = offset.max(update.update_id + 1);
@@ -399,7 +430,12 @@ fn run(rx: Receiver<Job>) {
                     continue;
                 };
                 let body = serde_json::json!({ "chat_id": chat_id, "text": text, "disable_web_page_preview": true });
-                match runtime.block_on(call::<serde_json::Value>(&client, &config.token, "sendMessage", body)) {
+                match runtime.block_on(call::<serde_json::Value>(
+                    &client,
+                    &config.token,
+                    "sendMessage",
+                    body,
+                )) {
                     Ok(_) => {
                         if status() == Status::Sending {
                             set_status(Status::Done("Test message sent".to_owned()));

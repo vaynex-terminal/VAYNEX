@@ -85,7 +85,11 @@ impl Alerts {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         let next_id = active.iter().map(|a| a.id).max().unwrap_or(0);
-        Self { active, next_id, drawing_state: HashMap::new() }
+        Self {
+            active,
+            next_id,
+            drawing_state: HashMap::new(),
+        }
     }
 
     fn save(&self) {
@@ -100,7 +104,12 @@ impl Alerts {
     }
 
     /// Feed the latest price and the drawings with their bell on; returns what fired.
-    pub fn on_drawings(&mut self, ticker: &Ticker, last: f64, targets: &[DrawingTarget]) -> Vec<FiredDrawing> {
+    pub fn on_drawings(
+        &mut self,
+        ticker: &Ticker,
+        last: f64,
+        targets: &[DrawingTarget],
+    ) -> Vec<FiredDrawing> {
         self.on_drawings_at(ticker, last, targets, Instant::now())
     }
 
@@ -122,23 +131,56 @@ impl Alerts {
             let checks: Vec<(u8, i8, i8, String)> = match target.shape {
                 Shape::Line(price) => {
                     // reaching the level counts as crossing it, from either side
-                    let was = self.drawing_state.get(&(*ticker, target.id, 0)).map_or(0, |s| s.side);
+                    let was = self
+                        .drawing_state
+                        .get(&(*ticker, target.id, 0))
+                        .map_or(0, |s| s.side);
                     let side = match was {
                         1 if last <= price => -1,
                         -1 if last >= price => 1,
-                        0 => if last >= price { 1 } else { -1 },
+                        0 => {
+                            if last >= price {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
                         same => same,
                     };
-                    let way = if side > 0 { "up through" } else { "down through" };
-                    vec![(0, side, side, format!("{} crossed {way} {} at {price:.2}", symbol, target.name))]
+                    let way = if side > 0 {
+                        "up through"
+                    } else {
+                        "down through"
+                    };
+                    vec![(
+                        0,
+                        side,
+                        side,
+                        format!("{} crossed {way} {} at {price:.2}", symbol, target.name),
+                    )]
                 }
                 Shape::Zone { low, high } => {
                     let inside = if last >= low && last <= high { 1 } else { -1 };
-                    vec![(0, inside, 1, format!("{} entered {} {low:.2} - {high:.2}", symbol, target.name))]
+                    vec![(
+                        0,
+                        inside,
+                        1,
+                        format!("{} entered {} {low:.2} - {high:.2}", symbol, target.name),
+                    )]
                 }
                 Shape::Channel { low, high } => vec![
-                    (0, if last > high { 1 } else { -1 }, 1, format!("{symbol} broke above {} top {high:.2}", target.name)),
-                    (1, if last < low { 1 } else { -1 }, 1, format!("{symbol} broke below {} bottom {low:.2}", target.name)),
+                    (
+                        0,
+                        if last > high { 1 } else { -1 },
+                        1,
+                        format!("{symbol} broke above {} top {high:.2}", target.name),
+                    ),
+                    (
+                        1,
+                        if last < low { 1 } else { -1 },
+                        1,
+                        format!("{symbol} broke below {} bottom {low:.2}", target.name),
+                    ),
                 ],
             };
             for (edge, side, fires_on, text) in checks {
@@ -149,16 +191,23 @@ impl Alerts {
                 let changed = entry.side != 0 && entry.side != side && !moved;
                 entry.side = side;
                 entry.revision = target.revision;
-                let last_fired = if side > 0 { &mut entry.fired_up } else { &mut entry.fired_down };
+                let last_fired = if side > 0 {
+                    &mut entry.fired_up
+                } else {
+                    &mut entry.fired_down
+                };
                 let cooled = last_fired.is_none_or(|at| now.duration_since(at) >= DRAWING_COOLDOWN);
                 if changed && side == fires_on && cooled {
                     *last_fired = Some(now);
-                    fired.push(FiredDrawing { text: format!("{text} (last {last:.2})") });
+                    fired.push(FiredDrawing {
+                        text: format!("{text} (last {last:.2})"),
+                    });
                 }
             }
         }
         // a bell turned off (or the drawing deleted) starts fresh when turned on again
-        self.drawing_state.retain(|key, _| key.0 != *ticker || seen.contains(key));
+        self.drawing_state
+            .retain(|key, _| key.0 != *ticker || seen.contains(key));
         fired
     }
 
@@ -228,7 +277,10 @@ mod tests {
         let t = Ticker::new("XAUUSDT", Exchange::BinanceLinear);
         let mut alerts = Alerts::default();
         alerts.add(t, 3880.0);
-        assert!(alerts.on_price(&t, 3885.0).is_empty(), "first price only arms it");
+        assert!(
+            alerts.on_price(&t, 3885.0).is_empty(),
+            "first price only arms it"
+        );
         assert!(alerts.on_price(&t, 3881.0).is_empty());
         let fired = alerts.on_price(&t, 3879.5);
         assert_eq!(fired.len(), 1);
@@ -236,7 +288,12 @@ mod tests {
     }
 
     fn line(id: u64, price: f64, revision: u64) -> [DrawingTarget; 1] {
-        [DrawingTarget { id, name: "alert", shape: Shape::Line(price), revision }]
+        [DrawingTarget {
+            id,
+            name: "alert",
+            shape: Shape::Line(price),
+            revision,
+        }]
     }
 
     #[test]
@@ -246,12 +303,21 @@ mod tests {
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
         let level = line(7, 3546.95, 1);
-        assert!(alerts.on_drawings_at(&t, 3540.0, &level, at(0)).is_empty(), "first price only arms it");
-        assert!(alerts.on_drawings_at(&t, 3546.0, &level, at(1)).is_empty(), "below: quiet");
+        assert!(
+            alerts.on_drawings_at(&t, 3540.0, &level, at(0)).is_empty(),
+            "first price only arms it"
+        );
+        assert!(
+            alerts.on_drawings_at(&t, 3546.0, &level, at(1)).is_empty(),
+            "below: quiet"
+        );
         let up = alerts.on_drawings_at(&t, 3546.95, &level, at(2));
         assert_eq!(up.len(), 1, "reaching the level from below fires");
         assert!(up[0].text.contains("up through"));
-        assert!(alerts.on_drawings_at(&t, 3550.0, &level, at(3)).is_empty(), "staying above: once only");
+        assert!(
+            alerts.on_drawings_at(&t, 3550.0, &level, at(3)).is_empty(),
+            "staying above: once only"
+        );
         assert!(alerts.on_drawings_at(&t, 3560.0, &level, at(4)).is_empty());
         let down = alerts.on_drawings_at(&t, 3545.0, &level, at(5));
         assert_eq!(down.len(), 1, "crossing back down fires too");
@@ -259,7 +325,11 @@ mod tests {
         // chopping right after: the same direction waits for the cooldown
         assert!(alerts.on_drawings_at(&t, 3548.0, &level, at(6)).is_empty());
         assert!(alerts.on_drawings_at(&t, 3545.0, &level, at(7)).is_empty());
-        assert_eq!(alerts.on_drawings_at(&t, 3547.0, &level, at(200)).len(), 1, "after the cooldown it fires again");
+        assert_eq!(
+            alerts.on_drawings_at(&t, 3547.0, &level, at(200)).len(),
+            1,
+            "after the cooldown it fires again"
+        );
     }
 
     #[test]
@@ -267,28 +337,80 @@ mod tests {
         let t = Ticker::new("XAUUSDT", Exchange::BinanceLinear);
         let mut alerts = Alerts::default();
         let now = Instant::now();
-        assert!(alerts.on_drawings_at(&t, 3550.0, &line(1, 3540.0, 1), now).is_empty());
+        assert!(
+            alerts
+                .on_drawings_at(&t, 3550.0, &line(1, 3540.0, 1), now)
+                .is_empty()
+        );
         // dragged above the price: the side changed, but nothing crossed
-        assert!(alerts.on_drawings_at(&t, 3550.0, &line(1, 3560.0, 2), now).is_empty());
-        assert!(alerts.on_drawings_at(&t, 3555.0, &line(1, 3560.0, 2), now).is_empty());
-        assert_eq!(alerts.on_drawings_at(&t, 3561.0, &line(1, 3560.0, 2), now).len(), 1, "then a real cross fires");
+        assert!(
+            alerts
+                .on_drawings_at(&t, 3550.0, &line(1, 3560.0, 2), now)
+                .is_empty()
+        );
+        assert!(
+            alerts
+                .on_drawings_at(&t, 3555.0, &line(1, 3560.0, 2), now)
+                .is_empty()
+        );
+        assert_eq!(
+            alerts
+                .on_drawings_at(&t, 3561.0, &line(1, 3560.0, 2), now)
+                .len(),
+            1,
+            "then a real cross fires"
+        );
     }
 
     #[test]
     fn drawing_alerts() {
         let t = Ticker::new("XAUUSDT", Exchange::BinanceLinear);
         let mut alerts = Alerts::default();
-        let line = [DrawingTarget { id: 1, name: "trend line", shape: Shape::Line(3880.0), revision: 0 }];
-        assert!(alerts.on_drawings(&t, 3870.0, &line).is_empty(), "first price only arms it");
+        let line = [DrawingTarget {
+            id: 1,
+            name: "trend line",
+            shape: Shape::Line(3880.0),
+            revision: 0,
+        }];
+        assert!(
+            alerts.on_drawings(&t, 3870.0, &line).is_empty(),
+            "first price only arms it"
+        );
         assert_eq!(alerts.on_drawings(&t, 3881.0, &line).len(), 1, "crossed up");
-        assert!(alerts.on_drawings(&t, 3882.0, &line).is_empty(), "still above: quiet");
-        let zone = [DrawingTarget { id: 2, name: "rectangle", shape: Shape::Zone { low: 3800.0, high: 3810.0 }, revision: 0 }];
+        assert!(
+            alerts.on_drawings(&t, 3882.0, &line).is_empty(),
+            "still above: quiet"
+        );
+        let zone = [DrawingTarget {
+            id: 2,
+            name: "rectangle",
+            shape: Shape::Zone {
+                low: 3800.0,
+                high: 3810.0,
+            },
+            revision: 0,
+        }];
         assert!(alerts.on_drawings(&t, 3790.0, &zone).is_empty());
         assert_eq!(alerts.on_drawings(&t, 3805.0, &zone).len(), 1, "entered");
-        let channel = [DrawingTarget { id: 3, name: "channel", shape: Shape::Channel { low: 3700.0, high: 3750.0 }, revision: 0 }];
+        let channel = [DrawingTarget {
+            id: 3,
+            name: "channel",
+            shape: Shape::Channel {
+                low: 3700.0,
+                high: 3750.0,
+            },
+            revision: 0,
+        }];
         assert!(alerts.on_drawings(&t, 3720.0, &channel).is_empty());
-        assert!(alerts.on_drawings(&t, 3740.0, &channel).is_empty(), "inside: quiet");
-        assert_eq!(alerts.on_drawings(&t, 3699.0, &channel).len(), 1, "broke below");
+        assert!(
+            alerts.on_drawings(&t, 3740.0, &channel).is_empty(),
+            "inside: quiet"
+        );
+        assert_eq!(
+            alerts.on_drawings(&t, 3699.0, &channel).len(),
+            1,
+            "broke below"
+        );
     }
 
     #[test]

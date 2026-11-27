@@ -67,7 +67,10 @@ pub fn view<'a>() -> Element<'a, Message> {
     let strike_level = if v.strike_min_pct <= 0.0 {
         "all strikes".to_string()
     } else {
-        format!("≥ {:.0}% of the heaviest strike on screen", v.strike_min_pct)
+        format!(
+            "≥ {:.0}% of the heaviest strike on screen",
+            v.strike_min_pct
+        )
     };
 
     let body = column![
@@ -152,10 +155,12 @@ pub fn view<'a>() -> Element<'a, Message> {
     .spacing(8)
     .width(300);
 
-    let panel = container(iced::widget::scrollable(container(body).padding(iced::Padding::ZERO.right(10))))
-        .padding(14)
-        .max_height(680)
-        .style(style::context_menu);
+    let panel = container(iced::widget::scrollable(
+        container(body).padding(iced::Padding::ZERO.right(10)),
+    ))
+    .padding(14)
+    .max_height(680)
+    .style(style::context_menu);
     // top right, under the top bar and the tab strip
     container(opaque(panel))
         .width(Length::Fill)

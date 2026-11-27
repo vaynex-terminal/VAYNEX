@@ -1,31 +1,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod updater;
-mod chart_image;
-mod dom_levels;
-mod liquidations;
-mod audio;
-mod connector;
-mod deferred;
-mod docking;
-mod layout;
-mod logger;
-mod modal;
 mod alert_channels;
 mod alert_sound;
 mod alerts;
+mod audio;
 mod calendar_feed;
-mod telegram;
-mod trade_recorder;
+mod chart_image;
 mod clock_sync;
+mod connector;
+mod deferred;
+mod docking;
+mod dom_levels;
 mod htf_feed;
 mod kline_cache;
+mod layout;
+mod liquidations;
+mod logger;
+mod modal;
 mod notify;
 mod oi_zones;
-mod spot_flow;
 mod screen;
+mod spot_flow;
 mod style;
+mod telegram;
 mod theme;
+mod trade_recorder;
+mod updater;
 mod version;
 mod widget;
 mod window;
@@ -115,13 +115,15 @@ fn main() {
 }
 
 /// The time frame of the chart the Bookmap workspace replaced, to go back to it.
-static TF_BEFORE_BOOKMAP: std::sync::Mutex<Option<exchange::Timeframe>> = std::sync::Mutex::new(None);
+static TF_BEFORE_BOOKMAP: std::sync::Mutex<Option<exchange::Timeframe>> =
+    std::sync::Mutex::new(None);
 /// The single chart (indicators, drawings, settings, time frame) "Bookmap" replaced, put back by
 /// "Candles" / "Footprint".
 static CHART_BEFORE_BOOKMAP: std::sync::Mutex<Option<data::Pane>> = std::sync::Mutex::new(None);
 /// Charts of split layouts switched to Bookmap one pane at a time, by pane.
-static PANES_BEFORE_BOOKMAP: std::sync::Mutex<Vec<(window::Id, iced::widget::pane_grid::Pane, data::Pane)>> =
-    std::sync::Mutex::new(Vec::new());
+static PANES_BEFORE_BOOKMAP: std::sync::Mutex<
+    Vec<(window::Id, iced::widget::pane_grid::Pane, data::Pane)>,
+> = std::sync::Mutex::new(Vec::new());
 
 struct Flowsurface {
     main_window: window::Window,
@@ -318,9 +320,10 @@ impl Flowsurface {
         let debug_open = std::env::var("VAYNEX_DEBUG_OPEN")
             .ok()
             .and_then(|what| {
-                use screen::topbar::{ChartKind, Message as Top};
                 use dashboard::template::Template;
-                let template = |t| Message::Layouts(modal::layout_manager::Message::ApplyTemplate(t));
+                use screen::topbar::{ChartKind, Message as Top};
+                let template =
+                    |t| Message::Layouts(modal::layout_manager::Message::ApplyTemplate(t));
                 let message = match what.as_str() {
                     "indicators" => Message::TopBar(Top::Indicators),
                     "layouts" => Message::TopBar(Top::Layouts),
@@ -341,8 +344,12 @@ impl Flowsurface {
                     "bookmap" => template(Template::Bookmap),
                     "light" => Message::TopBar(Top::ToggleTheme),
                     "candlesfp" => template(Template::CandlesFootprint),
-                    search if search.starts_with("search:") => Message::DebugSearch(search["search:".len()..].to_owned()),
-                    "calendar" => Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(Some(data::sidebar::Menu::Calendar))),
+                    search if search.starts_with("search:") => {
+                        Message::DebugSearch(search["search:".len()..].to_owned())
+                    }
+                    "calendar" => Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(
+                        Some(data::sidebar::Menu::Calendar),
+                    )),
                     _ => return None,
                 };
                 // VAYNEX_DEBUG_OPEN_SECS delays it (default 8 s)
@@ -370,7 +377,10 @@ impl Flowsurface {
             });
         }
         // VAYNEX_DEBUG_REPLAY_SECS: the top bar's Replay that many seconds after start
-        let debug_open = match std::env::var("VAYNEX_DEBUG_REPLAY_SECS").ok().and_then(|s| s.parse::<u64>().ok()) {
+        let debug_open = match std::env::var("VAYNEX_DEBUG_REPLAY_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
             Some(secs) => Task::batch([
                 debug_open,
                 Task::perform(
@@ -471,7 +481,10 @@ impl Flowsurface {
                         } else if symbol == exchange::adapter::convert::SYMBOL {
                             exchange::adapter::convert::ticker()
                         } else {
-                            exchange::Ticker::new(symbol, exchange::adapter::Exchange::BinanceLinear)
+                            exchange::Ticker::new(
+                                symbol,
+                                exchange::adapter::Exchange::BinanceLinear,
+                            )
                         };
                         Some((ticker, secs.parse::<f32>().ok()?))
                     })
@@ -487,7 +500,9 @@ impl Flowsurface {
                             },
                             move |()| {
                                 Message::Sidebar(screen::sidebar::Message::TickersTable(
-                                    screen::sidebar::tickers_table::Message::TickerSelected(ticker, None),
+                                    screen::sidebar::tickers_table::Message::TickerSelected(
+                                        ticker, None,
+                                    ),
                                 ))
                             },
                         )
@@ -506,7 +521,9 @@ impl Flowsurface {
                         async move {
                             let (tx, rx) = tokio::sync::oneshot::channel();
                             std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(4000 + 1500 * i as u64));
+                                std::thread::sleep(std::time::Duration::from_millis(
+                                    4000 + 1500 * i as u64,
+                                ));
                                 let _ = tx.send(());
                             });
                             let _ = rx.await;
@@ -516,14 +533,21 @@ impl Flowsurface {
                 }))
             })
             .unwrap_or_else(Task::none);
-        let debug_open =
-            Task::batch([debug_open, debug_indicators, debug_tf, debug_light, debug_switch, debug_tabs]);
+        let debug_open = Task::batch([
+            debug_open,
+            debug_indicators,
+            debug_tf,
+            debug_light,
+            debug_switch,
+            debug_tabs,
+        ]);
 
         (
             state,
-            open_main_window
-                .chain(load_layout)
-                .chain(Task::batch([launch_sidebar.map(Message::Sidebar), debug_open])),
+            open_main_window.chain(load_layout).chain(Task::batch([
+                launch_sidebar.map(Message::Sidebar),
+                debug_open,
+            ])),
         )
     }
 
@@ -550,13 +574,26 @@ impl Flowsurface {
                     return Task::none();
                 };
                 // the other tabs keep their candles and footprints live
-                for layout in self.layout_manager.layouts.iter_mut().filter(|l| l.id.unique != active) {
+                for layout in self
+                    .layout_manager
+                    .layouts
+                    .iter_mut()
+                    .filter(|l| l.id.unique != active)
+                {
                     match &event {
                         exchange::Event::TradesReceived(stream, update_t, buffer) => {
-                            let _ = layout.dashboard.ingest_live_trades(stream, buffer, *update_t, main_window_id);
+                            let _ = layout.dashboard.ingest_live_trades(
+                                stream,
+                                buffer,
+                                *update_t,
+                                main_window_id,
+                            );
                         }
                         exchange::Event::KlineReceived(stream, kline) => {
-                            let _ = layout.dashboard.ingest_live_kline(stream, kline, main_window_id);
+                            let _ =
+                                layout
+                                    .dashboard
+                                    .ingest_live_kline(stream, kline, main_window_id);
                         }
                         _ => {}
                     }
@@ -569,7 +606,8 @@ impl Flowsurface {
                         // again (the ones built while the connection was down are fixed at once)
                         if self.dropped_streams.remove(&format!("{streams:?}")) {
                             log::info!("a stream reconnected: its charts top up their last bars");
-                            self.active_dashboard_mut().on_streams_reconnected(&streams, main_window_id);
+                            self.active_dashboard_mut()
+                                .on_streams_reconnected(&streams, main_window_id);
                         }
                     }
                     exchange::Event::Disconnected(streams, reason) => {
@@ -586,13 +624,23 @@ impl Flowsurface {
                             debug_drop::Phase::Dropped => return Task::none(),
                             debug_drop::Phase::Reconnect => {
                                 log::info!("debug drop: trades are back, the charts refill");
-                                self.active_dashboard_mut().on_streams_reconnected(std::slice::from_ref(&stream), main_window_id);
+                                self.active_dashboard_mut().on_streams_reconnected(
+                                    std::slice::from_ref(&stream),
+                                    main_window_id,
+                                );
                             }
-                            debug_drop::Phase::Check => self.active_dashboard_mut().debug_footprint_check(main_window_id),
+                            debug_drop::Phase::Check => self
+                                .active_dashboard_mut()
+                                .debug_footprint_check(main_window_id),
                             debug_drop::Phase::Normal => {}
                         }
                         let ticker_info = stream.ticker_info();
-                        if !self.sidebar.tickers_table.favorited_tickers.contains(&ticker_info.ticker) {
+                        if !self
+                            .sidebar
+                            .tickers_table
+                            .favorited_tickers
+                            .contains(&ticker_info.ticker)
+                        {
                             trade_recorder::record(&ticker_info, &buffer);
                         }
                         let dashboard = self.active_dashboard_mut();
@@ -617,12 +665,14 @@ impl Flowsurface {
             }
             Message::Tick(now) => {
                 if perf_timing() {
-                    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+                    static LAST: std::sync::Mutex<Option<std::time::Instant>> =
+                        std::sync::Mutex::new(None);
                     if let Ok(mut last) = LAST.lock() {
                         if let Some(prev) = last.replace(now) {
                             let gap = now.duration_since(prev).as_secs_f64() * 1000.0;
                             if gap > 100.0 {
-                                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                                static N: std::sync::atomic::AtomicU64 =
+                                    std::sync::atomic::AtomicU64::new(0);
                                 log::info!(
                                     "perf long frame gap {gap:.0} ms (tick {})",
                                     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -679,7 +729,10 @@ impl Flowsurface {
                     if asked || first_start {
                         Task::batch([
                             task,
-                            Task::perform(exchange::adapter::history_prefetch::run(), Message::HistoryReady),
+                            Task::perform(
+                                exchange::adapter::history_prefetch::run(),
+                                Message::HistoryReady,
+                            ),
                         ])
                     } else {
                         task
@@ -714,12 +767,15 @@ impl Flowsurface {
             Message::TabPopout(id) => return self.tab_popout(id),
             Message::TabSelect(id) => {
                 if self.layout_manager.active_layout_id().map(|l| l.unique) != Some(id) {
-                    return self.update(Message::Layouts(modal::layout_manager::Message::SelectActive(id)));
+                    return self.update(Message::Layouts(
+                        modal::layout_manager::Message::SelectActive(id),
+                    ));
                 }
             }
             Message::TabAdd => {
                 // a new tab opens on a chart, with symbol search up so the symbol is picked at once
-                let switch = self.update(Message::Layouts(modal::layout_manager::Message::AddLayout));
+                let switch =
+                    self.update(Message::Layouts(modal::layout_manager::Message::AddLayout));
                 let search = Task::perform(
                     async {
                         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -746,10 +802,13 @@ impl Flowsurface {
                         .iter()
                         .position(|layout| layout.id.unique == id)
                         .unwrap_or(0);
-                    let neighbour = self.layout_manager.layouts[if index > 0 { index - 1 } else { 1 }]
-                        .id
-                        .unique;
-                    task = self.update(Message::Layouts(modal::layout_manager::Message::SelectActive(neighbour)));
+                    let neighbour = self.layout_manager.layouts
+                        [if index > 0 { index - 1 } else { 1 }]
+                    .id
+                    .unique;
+                    task = self.update(Message::Layouts(
+                        modal::layout_manager::Message::SelectActive(neighbour),
+                    ));
                 }
                 let _ = self
                     .layout_manager
@@ -821,7 +880,8 @@ impl Flowsurface {
             }
             Message::Dashboard {
                 layout_id: None,
-                event: dashboard::Message::Pane(window, dashboard::pane::Message::SymbolPressed(pane)),
+                event:
+                    dashboard::Message::Pane(window, dashboard::pane::Message::SymbolPressed(pane)),
             } => {
                 self.dock_start(docking::Source::Pane(window, pane));
                 if let Some(drag) = self.dock.as_mut() {
@@ -833,12 +893,16 @@ impl Flowsurface {
                 layout_id: id,
                 event: msg,
             } => {
-                if let dashboard::Message::Pane(window, dashboard::pane::Message::PaneDragged(drag)) = &msg {
+                if let dashboard::Message::Pane(
+                    window,
+                    dashboard::pane::Message::PaneDragged(drag),
+                ) = &msg
+                {
                     // dropped in the middle of the main window: a whole tab of its own
                     if let iced::widget::pane_grid::DragEvent::Dropped { pane, .. } = drag
-                        && let Some(dragged) = self
-                            .dock
-                            .filter(|d| d.moved && d.source == docking::Source::Pane(*window, *pane))
+                        && let Some(dragged) = self.dock.filter(|d| {
+                            d.moved && d.source == docking::Source::Pane(*window, *pane)
+                        })
                         && let target @ docking::Target::FullTab { .. } = self.dock_target(&dragged)
                     {
                         let source = docking::Source::Pane(*window, *pane);
@@ -950,7 +1014,10 @@ impl Flowsurface {
                     }
                     Some(dashboard::Event::BackAsTab(window, pane)) => {
                         let end = self.layout_manager.layouts.len();
-                        self.dock_apply(docking::Source::Pane(window, pane), docking::Target::Strip(end))
+                        self.dock_apply(
+                            docking::Source::Pane(window, pane),
+                            docking::Target::Strip(end),
+                        )
                     }
                     Some(dashboard::Event::RequestPalette) => {
                         let theme = self.theme.current().clone();
@@ -998,15 +1065,12 @@ impl Flowsurface {
                 match action {
                     Some(modal::layout_manager::Action::ApplyTemplate(template)) => {
                         let target = self.top_bar_target();
-                        let ticker = target
-                            .ticker
-                            .map(|info| info.ticker)
-                            .unwrap_or_else(|| {
-                                exchange::Ticker::new(
-                                    dashboard::DEFAULT_SYMBOL,
-                                    exchange::adapter::Exchange::BinanceLinear,
-                                )
-                            });
+                        let ticker = target.ticker.map(|info| info.ticker).unwrap_or_else(|| {
+                            exchange::Ticker::new(
+                                dashboard::DEFAULT_SYMBOL,
+                                exchange::adapter::Exchange::BinanceLinear,
+                            )
+                        });
                         let timeframe = match target.basis {
                             Some(data::chart::Basis::Time(tf)) => tf,
                             _ => exchange::Timeframe::M5,
@@ -1018,7 +1082,8 @@ impl Flowsurface {
                         self.sidebar.set_menu(None);
                         return self.map_dashboard_task(task, None);
                     }
-                    Some(modal::layout_manager::Action::Select(layout)) if previous_layout == Some(layout) => {}
+                    Some(modal::layout_manager::Action::Select(layout))
+                        if previous_layout == Some(layout) => {}
                     Some(modal::layout_manager::Action::Select(layout))
                         if window::MULTI_WINDOW_SUPPORTED && previous_layout.is_some() =>
                     {
@@ -1118,7 +1183,9 @@ impl Flowsurface {
                 return task;
             }
             Message::Calendar(message) => {
-                if let Some(modal::calendar::Action::OpenUrl(url)) = modal::calendar::update(message) {
+                if let Some(modal::calendar::Action::OpenUrl(url)) =
+                    modal::calendar::update(message)
+                {
                     self.open_url(url);
                 }
             }
@@ -1153,7 +1220,9 @@ impl Flowsurface {
             Message::HistoryReady((loaded, failed)) => {
                 if failed == 0 {
                     let _ = std::fs::write(data::data_path(Some("history-ready")), b"ok");
-                    self.notifications.push(Toast::info(format!("Chart history ready: {loaded} markets downloaded.")));
+                    self.notifications.push(Toast::info(format!(
+                        "Chart history ready: {loaded} markets downloaded."
+                    )));
                 } else {
                     self.notifications.push(Toast::warn(format!(
                         "Chart history: {loaded} markets downloaded, {failed} did not load (the rest loads when you open them; it is tried again next start)."
@@ -1193,11 +1262,14 @@ impl Flowsurface {
                             return task.map(Message::Sidebar);
                         }
                     }
-                    Some(Action::Updater(message)) => return self.update(Message::Updater(message)),
+                    Some(Action::Updater(message)) => {
+                        return self.update(Message::Updater(message));
+                    }
                     Some(Action::OpenChartSettings) => {
                         // one settings place at a time: the app's closes, the chart's opens
                         self.sidebar.set_menu(None);
-                        return self.update(Message::TopBar(screen::topbar::Message::ChartSettings));
+                        return self
+                            .update(Message::TopBar(screen::topbar::Message::ChartSettings));
                     }
                     Some(Action::OpenDataFolder) => {
                         if let Err(err) = data::open_data_folder() {
@@ -1317,10 +1389,14 @@ impl Flowsurface {
                     A::NtfyOpenApp => self.open_url(alert_channels::NTFY_APP_URL),
                     A::SoundImport => {
                         return Task::perform(alert_sound::pick_and_import(), |result| {
-                            Message::AlertDialog(screen::alert_dialog::Message::SoundImported(result))
+                            Message::AlertDialog(screen::alert_dialog::Message::SoundImported(
+                                result,
+                            ))
                         });
                     }
-                    A::OpenGmailAppPasswords => self.open_url(alert_channels::GMAIL_APP_PASSWORDS_URL),
+                    A::OpenGmailAppPasswords => {
+                        self.open_url(alert_channels::GMAIL_APP_PASSWORDS_URL)
+                    }
                     A::Test(_)
                     | A::Desktop(_)
                     | A::News(_)
@@ -1400,14 +1476,20 @@ impl Flowsurface {
                     }
                     S::Select(ticker) => {
                         self.symbol_search = None;
-                        return self.update(Message::Sidebar(screen::sidebar::Message::TickersTable(
-                            screen::sidebar::tickers_table::Message::TickerSelected(ticker, None),
-                        )));
+                        return self.update(Message::Sidebar(
+                            screen::sidebar::Message::TickersTable(
+                                screen::sidebar::tickers_table::Message::TickerSelected(
+                                    ticker, None,
+                                ),
+                            ),
+                        ));
                     }
                     S::ToggleFavorite(ticker) => {
-                        return self.update(Message::Sidebar(screen::sidebar::Message::TickersTable(
-                            screen::sidebar::tickers_table::Message::FavoriteTicker(ticker),
-                        )));
+                        return self.update(Message::Sidebar(
+                            screen::sidebar::Message::TickersTable(
+                                screen::sidebar::tickers_table::Message::FavoriteTicker(ticker),
+                            ),
+                        ));
                     }
                 }
             }
@@ -1424,7 +1506,9 @@ impl Flowsurface {
                         Some(n) => n
                             .parse::<usize>()
                             .ok()
-                            .and_then(|n| data::chart::kline::studies::KlineStudy::ALL.get(n).copied())
+                            .and_then(|n| {
+                                data::chart::kline::studies::KlineStudy::ALL.get(n).copied()
+                            })
                             .map(Browser::ToggleStudy),
                         None => data::chart::kline::IndicatorId::parse(id)
                             .ok()
@@ -1466,7 +1550,10 @@ impl Flowsurface {
                         self.network_editor = NetworkEditor::new(&self.network);
                     }
                     Some(screen::sidebar::Action::MenuChanged(Some(sidebar::Menu::Calendar))) => {
-                        return Task::batch([task.map(Message::Sidebar), modal::calendar::scroll_to_now()]);
+                        return Task::batch([
+                            task.map(Message::Sidebar),
+                            modal::calendar::scroll_to_now(),
+                        ]);
                     }
                     Some(screen::sidebar::Action::MenuChanged(Some(sidebar::Menu::Settings))) => {
                         // one settings place at a time: the charts' settings panels close
@@ -1628,17 +1715,20 @@ impl Flowsurface {
                         .active_dashboard()
                         .alert_lines()
                         .into_iter()
-                        .map(|(pane, id, ticker, price, on)| screen::alert_dialog::LineRow {
-                            pane,
-                            id,
-                            symbol: ticker.display_symbol_and_type().0,
-                            price,
-                            on,
-                        })
+                        .map(
+                            |(pane, id, ticker, price, on)| screen::alert_dialog::LineRow {
+                                pane,
+                                id,
+                                symbol: ticker.display_symbol_and_type().0,
+                                price,
+                                on,
+                            },
+                        )
                         .collect();
                     iced::widget::stack![
                         base,
-                        screen::alert_dialog::view(state, lines, snapshot).map(Message::AlertDialog)
+                        screen::alert_dialog::view(state, lines, snapshot)
+                            .map(Message::AlertDialog)
                     ]
                     .into()
                 }
@@ -1649,8 +1739,11 @@ impl Flowsurface {
                 Some((done, total, label)) => {
                     let card = iced::widget::container(
                         iced::widget::column![
-                            iced::widget::text("Downloading chart history (once)").size(12.5).font(style::UI_BOLD),
-                            iced::widget::progress_bar(0.0..=total.max(1) as f32, done as f32).girth(6),
+                            iced::widget::text("Downloading chart history (once)")
+                                .size(12.5)
+                                .font(style::UI_BOLD),
+                            iced::widget::progress_bar(0.0..=total.max(1) as f32, done as f32)
+                                .girth(6),
                             iced::widget::text(format!("{done} / {total}  ·  {label}")).size(11.5),
                         ]
                         .spacing(6)
@@ -1665,7 +1758,11 @@ impl Flowsurface {
                             .height(iced::Length::Fill)
                             .align_x(Alignment::Start)
                             .align_y(Alignment::End)
-                            .padding(iced::Padding { left: 60.0, bottom: 40.0, ..iced::Padding::ZERO })
+                            .padding(iced::Padding {
+                                left: 60.0,
+                                bottom: 40.0,
+                                ..iced::Padding::ZERO
+                            })
                     ]
                     .into()
                 }
@@ -1676,7 +1773,8 @@ impl Flowsurface {
                 None => base,
             };
             let base: Element<'_, Message> = if self.oi_settings_open {
-                iced::widget::stack![base, screen::oi_settings::view().map(Message::OiSettings)].into()
+                iced::widget::stack![base, screen::oi_settings::view().map(Message::OiSettings)]
+                    .into()
             } else {
                 base
             };
@@ -1725,7 +1823,8 @@ impl Flowsurface {
             .into()
         };
 
-        let content: Element<'_, Message> = iced::widget::stack![content, self.dock_zones(id)].into();
+        let content: Element<'_, Message> =
+            iced::widget::stack![content, self.dock_zones(id)].into();
 
         toast::Manager::new(
             content,
@@ -1746,7 +1845,12 @@ impl Flowsurface {
     /// Chart tabs, TradingView-style: one per layout, named after its main chart's symbol.
     /// A tab's title: the symbol of its chart ("BTCUSDT · Binance"), else the layout's name.
     pub(crate) fn tab_title(&self, id: uuid::Uuid) -> String {
-        let Some(layout) = self.layout_manager.layouts.iter().find(|l| l.id.unique == id) else {
+        let Some(layout) = self
+            .layout_manager
+            .layouts
+            .iter()
+            .find(|l| l.id.unique == id)
+        else {
             return String::new();
         };
         let named = |ticker: exchange::Ticker| {
@@ -1789,7 +1893,9 @@ impl Flowsurface {
                     })
                 })
                 .unwrap_or_else(|| layout.id.name.clone());
-            let mut content = row![text(title).size(12)].spacing(8).align_y(Alignment::Center);
+            let mut content = row![text(title).size(12)]
+                .spacing(8)
+                .align_y(Alignment::Center);
             if closable {
                 content = content.push(
                     button(text("×").size(13))
@@ -1799,47 +1905,62 @@ impl Flowsurface {
                 );
             }
             if selected {
-                content = content.push(
-                    iced::widget::tooltip(
-                        button(text("⧉").size(12))
-                            .padding([0, 4])
-                            .style(|theme, status| style::button::transparent(theme, status, false))
-                            .on_press(Message::TabPopout(id)),
-                        container(text("Open in a new window (the tab moves there)").size(11.5))
-                            .padding([4, 8])
-                            .style(style::tooltip),
-                        iced::widget::tooltip::Position::Bottom,
-                    ),
-                );
+                content = content.push(iced::widget::tooltip(
+                    button(text("⧉").size(12))
+                        .padding([0, 4])
+                        .style(|theme, status| style::button::transparent(theme, status, false))
+                        .on_press(Message::TabPopout(id)),
+                    container(text("Open in a new window (the tab moves there)").size(11.5))
+                        .padding([4, 8])
+                        .style(style::tooltip),
+                    iced::widget::tooltip::Position::Bottom,
+                ));
             }
             // a click selects, a drag moves the tab (docking.rs)
-            let dragging = self.dock.is_some_and(|drag| drag.moved && drag.source == docking::Source::Tab(id));
-            let tab = iced::widget::mouse_area(
-                    container(content)
-                        .padding([4, 10])
-                        .style(move |theme: &iced::Theme| {
-                            let p = theme.extended_palette();
-                            container::Style {
-                                background: Some(
-                                    if selected || dragging { p.background.strong.color } else { p.background.weak.color }
-                                        .scale_alpha(if selected { 1.0 } else { 0.5 })
-                                        .into(),
-                                ),
-                                border: iced::Border {
-                                    color: if selected { p.primary.base.color } else { iced::Color::TRANSPARENT },
-                                    width: 1.0,
-                                    radius: 4.0.into(),
-                                },
-                                text_color: Some(p.background.base.text),
-                                ..Default::default()
+            let dragging = self
+                .dock
+                .is_some_and(|drag| drag.moved && drag.source == docking::Source::Tab(id));
+            let tab = iced::widget::mouse_area(container(content).padding([4, 10]).style(
+                move |theme: &iced::Theme| {
+                    let p = theme.extended_palette();
+                    container::Style {
+                        background: Some(
+                            if selected || dragging {
+                                p.background.strong.color
+                            } else {
+                                p.background.weak.color
                             }
-                        }),
-                )
-                .on_press(Message::TabPress(id))
-                .interaction(if dragging { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Pointer });
+                            .scale_alpha(if selected { 1.0 } else { 0.5 })
+                            .into(),
+                        ),
+                        border: iced::Border {
+                            color: if selected {
+                                p.primary.base.color
+                            } else {
+                                iced::Color::TRANSPARENT
+                            },
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        text_color: Some(p.background.base.text),
+                        ..Default::default()
+                    }
+                },
+            ))
+            .on_press(Message::TabPress(id))
+            .interaction(if dragging {
+                iced::mouse::Interaction::Grabbing
+            } else {
+                iced::mouse::Interaction::Pointer
+            });
             let tab = iced::widget::tooltip(
-                iced::widget::stack![tab, crate::widget::dock::probe(crate::widget::dock::Key::Tab(id))],
-                container(text(docking::tab_tip()).size(11.5)).padding([4, 8]).style(style::tooltip),
+                iced::widget::stack![
+                    tab,
+                    crate::widget::dock::probe(crate::widget::dock::Key::Tab(id))
+                ],
+                container(text(docking::tab_tip()).size(11.5))
+                    .padding([4, 8])
+                    .style(style::tooltip),
                 iced::widget::tooltip::Position::Bottom,
             )
             .delay(std::time::Duration::from_millis(900));
@@ -1888,9 +2009,17 @@ impl Flowsurface {
         // the watchlist's markets without exchange trade history, recorded in the background
         let recorder = if trade_recorder::enabled() {
             let infos = self.sidebar.tickers_info();
-            let mut by_exchange: std::collections::BTreeMap<String, (exchange::adapter::Exchange, Vec<exchange::TickerInfo>)> =
-                Default::default();
-            let mut favorites: Vec<_> = self.sidebar.tickers_table.favorited_tickers.iter().copied().collect();
+            let mut by_exchange: std::collections::BTreeMap<
+                String,
+                (exchange::adapter::Exchange, Vec<exchange::TickerInfo>),
+            > = Default::default();
+            let mut favorites: Vec<_> = self
+                .sidebar
+                .tickers_table
+                .favorited_tickers
+                .iter()
+                .copied()
+                .collect();
             favorites.sort_by_key(|t| t.to_full_symbol_and_type().0);
             for ticker in favorites {
                 // Binance USD-M (and the gold CFD made from it) is listened to as well: its
@@ -1914,7 +2043,14 @@ impl Flowsurface {
                 let summary: String = by_exchange
                     .values()
                     .map(|(exchange, tickers)| {
-                        format!("{exchange:?}: {}", tickers.iter().map(|t| t.ticker.to_string()).collect::<Vec<_>>().join(", "))
+                        format!(
+                            "{exchange:?}: {}",
+                            tickers
+                                .iter()
+                                .map(|t| t.ticker.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(" | ");
@@ -1932,11 +2068,15 @@ impl Flowsurface {
                     None,
                     exchange::PushFrequency::ServerDefault,
                 );
-                Subscription::run_with((self.data_sources.exchange.clone(), config), |data| data.0.trade_stream(&data.1))
-                    .filter_map(|event| match event {
-                        exchange::Event::TradesReceived(stream, _, trades) => Some(Message::RecorderTrades(stream, trades)),
-                        _ => None,
-                    })
+                Subscription::run_with((self.data_sources.exchange.clone(), config), |data| {
+                    data.0.trade_stream(&data.1)
+                })
+                .filter_map(|event| match event {
+                    exchange::Event::TradesReceived(stream, _, trades) => {
+                        Some(Message::RecorderTrades(stream, trades))
+                    }
+                    _ => None,
+                })
             }))
         } else {
             Subscription::none()
@@ -1983,13 +2123,16 @@ impl Flowsurface {
             return Subscription::none();
         };
         let mut streams = self.active_dashboard().streams.clone();
-        for layout in self.layout_manager.layouts.iter().filter(|l| l.id.unique != active) {
+        for layout in self
+            .layout_manager
+            .layouts
+            .iter()
+            .filter(|l| l.id.unique != active)
+        {
             streams.extend(
-                layout
-                    .dashboard
-                    .streams
-                    .iter()
-                    .filter(|stream| !matches!(stream, exchange::adapter::StreamKind::Depth { .. })),
+                layout.dashboard.streams.iter().filter(|stream| {
+                    !matches!(stream, exchange::adapter::StreamKind::Depth { .. })
+                }),
             );
         }
         Dashboard::market_subscriptions(&streams, &self.data_sources.exchange)
@@ -2040,7 +2183,11 @@ impl Flowsurface {
                     "ALERT  {} crossed {:.2}  (last {:.2})",
                     fired.symbol, fired.price, fired.last
                 )));
-                let direction = if fired.last >= fired.price { "up through" } else { "down through" };
+                let direction = if fired.last >= fired.price {
+                    "up through"
+                } else {
+                    "down through"
+                };
                 alert_channels::alert(
                     &format!("🔔 {} crossed {direction} {:.2}", fired.symbol, fired.price),
                     &format!("Last price {:.2}", fired.last),
@@ -2050,10 +2197,16 @@ impl Flowsurface {
         for (ticker, last, targets) in self.active_dashboard().drawing_alert_targets() {
             for fired in store.on_drawings(&ticker, last, &targets) {
                 log::info!("drawing alert: {}", fired.text);
-                self.notifications.push(Toast::warn(format!("ALERT  {}", fired.text)));
+                self.notifications
+                    .push(Toast::warn(format!("ALERT  {}", fired.text)));
                 let (title, body) = fired.text.rsplit_once(" (last ").map_or_else(
                     || (fired.text.clone(), String::new()),
-                    |(title, last)| (title.to_owned(), format!("Last price {}", last.trim_end_matches(')'))),
+                    |(title, last)| {
+                        (
+                            title.to_owned(),
+                            format!("Last price {}", last.trim_end_matches(')')),
+                        )
+                    },
                 );
                 alert_channels::alert(&format!("🔔 {title}"), &body);
             }
@@ -2084,12 +2237,12 @@ impl Flowsurface {
         };
 
         match message {
-            Top::Layouts => self.update(Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(
-                Some(sidebar::Menu::Layout),
-            ))),
-            Top::Settings => self.update(Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(
-                Some(sidebar::Menu::Settings),
-            ))),
+            Top::Layouts => self.update(Message::Sidebar(
+                screen::sidebar::Message::ToggleSidebarMenu(Some(sidebar::Menu::Layout)),
+            )),
+            Top::Settings => self.update(Message::Sidebar(
+                screen::sidebar::Message::ToggleSidebarMenu(Some(sidebar::Menu::Settings)),
+            )),
             Top::ToggleTheme => {
                 let next = if data::config::theme::is_light_theme(self.theme.current()) {
                     iced_core::Theme::Custom(data::config::theme::default_theme().into())
@@ -2114,25 +2267,31 @@ impl Flowsurface {
             Top::PineEditor => match target {
                 Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(
                     pane,
-                    dashboard::pane::Event::KlineInteraction(dashboard::pane::content::kline::Message::OpenPineEditor),
+                    dashboard::pane::Event::KlineInteraction(
+                        dashboard::pane::content::kline::Message::OpenPineEditor,
+                    ),
                 ))),
                 None => Task::none(),
             },
             Top::ChartSettings => match target {
                 Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(
                     pane,
-                    dashboard::pane::Event::KlineInteraction(dashboard::pane::content::kline::Message::ContextMenu(
-                        dashboard::pane::content::kline::ContextAction::ChartSettings,
-                    )),
+                    dashboard::pane::Event::KlineInteraction(
+                        dashboard::pane::content::kline::Message::ContextMenu(
+                            dashboard::pane::content::kline::ContextAction::ChartSettings,
+                        ),
+                    ),
                 ))),
                 None => Task::none(),
             },
             Top::Replay => match target {
                 Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(
                     pane,
-                    dashboard::pane::Event::KlineInteraction(dashboard::pane::content::kline::Message::ContextMenu(
-                        dashboard::pane::content::kline::ContextAction::ReplayToggle,
-                    )),
+                    dashboard::pane::Event::KlineInteraction(
+                        dashboard::pane::content::kline::Message::ContextMenu(
+                            dashboard::pane::content::kline::ContextAction::ReplayToggle,
+                        ),
+                    ),
                 ))),
                 None => Task::none(),
             },
@@ -2171,17 +2330,19 @@ impl Flowsurface {
             Top::Templates => {
                 self.templates_menu = match self.templates_menu {
                     Some(_) => None,
-                    None => self.templates_status().map(|_| screen::templates_menu::State::default()),
+                    None => self
+                        .templates_status()
+                        .map(|_| screen::templates_menu::State::default()),
                 };
                 Task::none()
             }
             Top::Indicators => match target {
-                Some((_, pane)) => self.update(pane_message(
-                    dashboard::pane::Message::ToggleInspector(
+                Some((_, pane)) => {
+                    self.update(pane_message(dashboard::pane::Message::ToggleInspector(
                         pane,
                         dashboard::pane::InspectorPage::Indicators,
-                    ),
-                )),
+                    )))
+                }
                 None => Task::none(),
             },
             Top::Chart(kind) => {
@@ -2192,8 +2353,10 @@ impl Flowsurface {
                 let Some(ticker_info) = current.ticker else {
                     return Task::none();
                 };
-                let is_kline =
-                    matches!(current.chart, Some(ChartKind::Candles | ChartKind::Footprint));
+                let is_kline = matches!(
+                    current.chart,
+                    Some(ChartKind::Candles | ChartKind::Footprint)
+                );
                 let wants_footprint = kind == ChartKind::Footprint;
                 let has_footprint = current.chart == Some(ChartKind::Footprint);
                 log::debug!("top bar chart {kind:?}: current {:?}", current.chart);
@@ -2203,7 +2366,10 @@ impl Flowsurface {
                 // time frame it had. Layouts the user split themselves only change the one pane.
                 let main = self.main_window.id;
                 let ticker = ticker_info.ticker;
-                if kind == ChartKind::Heatmap && is_kline && self.active_dashboard().panes.len() == 1 {
+                if kind == ChartKind::Heatmap
+                    && is_kline
+                    && self.active_dashboard().panes.len() == 1
+                {
                     let timeframe = match current.basis {
                         Some(data::chart::Basis::Time(tf)) => tf,
                         _ => exchange::Timeframe::M5,
@@ -2234,26 +2400,42 @@ impl Flowsurface {
                         .and_then(|before| *before)
                         .unwrap_or(exchange::Timeframe::M5);
                     // the chart from before, with its indicators and drawings
-                    let saved = CHART_BEFORE_BOOKMAP.lock().ok().and_then(|mut saved| saved.take());
+                    let saved = CHART_BEFORE_BOOKMAP
+                        .lock()
+                        .ok()
+                        .and_then(|mut saved| saved.take());
                     if let Some(saved) = saved {
                         let saved_ticker = match &saved {
-                            data::Pane::KlineChart { stream_type, .. } => stream_type.iter().find_map(|s| match s {
-                                data::stream::PersistStreamKind::Kline { ticker, .. } => Some(*ticker),
-                                _ => None,
-                            }),
+                            data::Pane::KlineChart { stream_type, .. } => {
+                                stream_type.iter().find_map(|s| match s {
+                                    data::stream::PersistStreamKind::Kline { ticker, .. } => {
+                                        Some(*ticker)
+                                    }
+                                    _ => None,
+                                })
+                            }
                             _ => None,
                         };
                         let task = self.active_dashboard_mut().apply_pane(saved, main);
                         let mut tasks = vec![self.map_dashboard_task(task, None)];
                         // the symbol was changed in the Bookmap workspace: the chart follows
                         if saved_ticker.is_some_and(|t| t != ticker) {
-                            tasks.push(self.update(Message::Sidebar(screen::sidebar::Message::TickersTable(
-                                screen::sidebar::tickers_table::Message::TickerSelected(ticker, None),
-                            ))));
+                            tasks.push(self.update(Message::Sidebar(
+                                screen::sidebar::Message::TickersTable(
+                                    screen::sidebar::tickers_table::Message::TickerSelected(
+                                        ticker, None,
+                                    ),
+                                ),
+                            )));
                         }
                         if wants_footprint != has_footprint_before(&self.active_dashboard().panes) {
                             // footprint on / off as asked
-                            let first = self.active_dashboard().panes.iter().next().map(|(pane, _)| *pane);
+                            let first = self
+                                .active_dashboard()
+                                .panes
+                                .iter()
+                                .next()
+                                .map(|(pane, _)| *pane);
                             if let Some(pane) = first {
                                 tasks.push(self.update(Message::Dashboard {
                                     layout_id: None,
@@ -2762,15 +2944,24 @@ impl Flowsurface {
 /// Alerts live outside the app struct so every chart can draw its levels.
 /// Whether the restored chart shows its footprint (its saved layout says so).
 fn has_footprint_before(panes: &iced::widget::pane_grid::State<dashboard::pane::State>) -> bool {
-    panes.iter().next().is_some_and(|(_, state)| match &state.content {
-        dashboard::pane::Content::Kline { chart: Some(chart), .. } => chart.footprint_visible(),
-        dashboard::pane::Content::Kline { layout: Some(layout), .. } => layout.settings.options.footprint.visible,
-        _ => false,
-    })
+    panes
+        .iter()
+        .next()
+        .is_some_and(|(_, state)| match &state.content {
+            dashboard::pane::Content::Kline {
+                chart: Some(chart), ..
+            } => chart.footprint_visible(),
+            dashboard::pane::Content::Kline {
+                layout: Some(layout),
+                ..
+            } => layout.settings.options.footprint.visible,
+            _ => false,
+        })
 }
 
 fn alerts_store() -> &'static std::sync::Mutex<alerts::Alerts> {
-    static STORE: std::sync::OnceLock<std::sync::Mutex<alerts::Alerts>> = std::sync::OnceLock::new();
+    static STORE: std::sync::OnceLock<std::sync::Mutex<alerts::Alerts>> =
+        std::sync::OnceLock::new();
     STORE.get_or_init(|| std::sync::Mutex::new(alerts::Alerts::load()))
 }
 
@@ -2803,7 +2994,12 @@ fn perf_note_ms(acc: &std::sync::Mutex<(u32, f64, f64)>, what: &str, ms: f64) {
         f.1 += ms;
         f.2 = f.2.max(ms);
         if f.0 >= 120 {
-            log::info!("perf {what}: {} calls, avg {:.2} ms, max {:.2} ms", f.0, f.1 / f64::from(f.0), f.2);
+            log::info!(
+                "perf {what}: {} calls, avg {:.2} ms, max {:.2} ms",
+                f.0,
+                f.1 / f64::from(f.0),
+                f.2
+            );
             *f = (0, 0.0, 0.0);
         }
     }
@@ -2834,7 +3030,9 @@ mod debug_drop {
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
     pub fn phase() -> Phase {
-        let Ok(mut guard) = STATE.lock() else { return Phase::Normal };
+        let Ok(mut guard) = STATE.lock() else {
+            return Phase::Normal;
+        };
         if guard.is_none() {
             let Some((a, b)) = std::env::var("VAYNEX_DEBUG_DROP").ok().and_then(|v| {
                 let (a, b) = v.split_once(':')?;
@@ -2850,14 +3048,17 @@ mod debug_drop {
                 checked: false,
             });
         }
-        let Some(state) = guard.as_mut() else { return Phase::Normal };
+        let Some(state) = guard.as_mut() else {
+            return Phase::Normal;
+        };
         let t = state.started.elapsed();
         if t >= state.from && t < state.until {
             Phase::Dropped
         } else if t >= state.until && !state.reconnected {
             state.reconnected = true;
             Phase::Reconnect
-        } else if state.reconnected && !state.checked && t >= state.until + Duration::from_secs(60) {
+        } else if state.reconnected && !state.checked && t >= state.until + Duration::from_secs(60)
+        {
             state.checked = true;
             Phase::Check
         } else {

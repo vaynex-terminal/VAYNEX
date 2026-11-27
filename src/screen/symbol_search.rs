@@ -6,8 +6,7 @@ use crate::screen::symbols::Category;
 use crate::style::{self, Icon, icon_text};
 use exchange::Ticker;
 use iced::widget::{
-    button, center, column, container, mouse_area, opaque, row, scrollable, space, text,
-    text_input,
+    button, center, column, container, mouse_area, opaque, row, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Element, Length, Theme};
 
@@ -44,13 +43,16 @@ impl State {
 pub fn view<'a>(state: &'a State, table: &'a TickersTable) -> Element<'a, Message> {
     let search = row![
         icon_text(Icon::Search, 16).style(style::text_color::muted),
-        text_input("Symbol, name or exchange (e.g. XAU, gold, BTC)", &state.query)
-            .id(state.input_id.clone())
-            .on_input(Message::Query)
-            .on_submit(Message::Submit)
-            .size(16)
-            .padding(8)
-            .style(|theme, status| style::validated_text_input(theme, status, true)),
+        text_input(
+            "Symbol, name or exchange (e.g. XAU, gold, BTC)",
+            &state.query
+        )
+        .id(state.input_id.clone())
+        .on_input(Message::Query)
+        .on_submit(Message::Submit)
+        .size(16)
+        .padding(8)
+        .style(|theme, status| style::validated_text_input(theme, status, true)),
         button(icon_text(Icon::Close, 12))
             .padding([6, 8])
             .style(|theme, status| style::button::transparent(theme, status, false))
@@ -75,8 +77,11 @@ pub fn view<'a>(state: &'a State, table: &'a TickersTable) -> Element<'a, Messag
     let mut list = column![].spacing(1);
     if hits.is_empty() {
         list = list.push(
-            container(text("No symbols match. Try another name or category.").style(style::text_color::muted))
-                .padding(20),
+            container(
+                text("No symbols match. Try another name or category.")
+                    .style(style::text_color::muted),
+            )
+            .padding(20),
         );
     }
     for hit in hits {
@@ -88,7 +93,9 @@ pub fn view<'a>(state: &'a State, table: &'a TickersTable) -> Element<'a, Messag
         chips,
         scrollable::Scrollable::with_direction(
             list,
-            scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(6).scroller_width(4)),
+            scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(6).scroller_width(4)
+            ),
         )
         .style(style::scroll_bar)
         .height(Length::Fill),
@@ -101,22 +108,30 @@ pub fn view<'a>(state: &'a State, table: &'a TickersTable) -> Element<'a, Messag
         .padding(16)
         .style(style::context_menu);
 
-    mouse_area(center(opaque(dialog)).style(|_theme: &Theme| container::Style {
-        background: Some(iced::Color::BLACK.scale_alpha(0.45).into()),
-        ..Default::default()
-    }))
+    mouse_area(
+        center(opaque(dialog)).style(|_theme: &Theme| container::Style {
+            background: Some(iced::Color::BLACK.scale_alpha(0.45).into()),
+            ..Default::default()
+        }),
+    )
     .on_press(Message::Close)
     .into()
 }
 
 fn hit_row<'a>(hit: SearchHit) -> Element<'a, Message> {
     let negative = hit.change_pct < 0.0;
-    let star = if hit.favorited { Icon::StarFilled } else { Icon::Star };
+    let star = if hit.favorited {
+        Icon::StarFilled
+    } else {
+        Icon::Star
+    };
     let ticker = hit.ticker;
 
     let left = column![
         row![
-            text(hit.info.symbol.clone()).size(14).font(style::UI_SEMIBOLD),
+            text(hit.info.symbol.clone())
+                .size(14)
+                .font(style::UI_SEMIBOLD),
             container(text(hit.info.contract.to_uppercase()).size(9.5))
                 .padding([1, 5])
                 .style(style::venue_badge),
@@ -126,7 +141,9 @@ fn hit_row<'a>(hit: SearchHit) -> Element<'a, Message> {
         ]
         .spacing(6)
         .align_y(Alignment::Center),
-        text(hit.info.description.clone()).size(12).style(style::text_color::muted),
+        text(hit.info.description.clone())
+            .size(12)
+            .style(style::text_color::muted),
     ]
     .spacing(2)
     .width(Length::Fill);

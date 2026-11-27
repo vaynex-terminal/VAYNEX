@@ -117,9 +117,14 @@ impl PlotRenderer<'_> {
                             .indicators
                             .panel_indicator_visible(indicator_panel.panel_index, value_id)
                         {
-                            marks.draw_indicator_regions(frame, value_id, Some(panel_plot), |value| {
-                                scene.map_indicator_plot(indicator_panel.panel_index, value)
-                            });
+                            marks.draw_indicator_regions(
+                                frame,
+                                value_id,
+                                Some(panel_plot),
+                                |value| {
+                                    scene.map_indicator_plot(indicator_panel.panel_index, value)
+                                },
+                            );
                         }
                     }
                     for layer in &structural_layers {
@@ -263,9 +268,14 @@ impl PlotRenderer<'_> {
                                     scene.map_primary_plot_with_anchor(value, base_series_anchor)
                                 },
                             );
-                            marks.draw_pine_drawings(frame, output.instance_id, primary_plot, |value| {
-                                scene.map_primary_plot_with_anchor(value, base_series_anchor)
-                            });
+                            marks.draw_pine_drawings(
+                                frame,
+                                output.instance_id,
+                                primary_plot,
+                                |value| {
+                                    scene.map_primary_plot_with_anchor(value, base_series_anchor)
+                                },
+                            );
                         }
                     }
                 });
@@ -417,7 +427,13 @@ impl PlotRenderer<'_> {
         if layer == CanvasLayer::PriceBars
             && matches!(primary_plot_detail, PrimaryPlotDetail::FootprintZoomedOut)
         {
-            self.footprints.fill_footprint_zoomed_out(frame, scene, palette, generated_accents, pixels);
+            self.footprints.fill_footprint_zoomed_out(
+                frame,
+                scene,
+                palette,
+                generated_accents,
+                pixels,
+            );
         }
 
         if layer == CanvasLayer::PriceBars

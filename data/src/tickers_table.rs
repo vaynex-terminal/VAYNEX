@@ -20,7 +20,13 @@ pub struct Settings {
 
 /// Indices, silver, oil and EUR/USD on the watchlist: the busiest venue of each.
 pub fn traditional_defaults() -> Vec<Ticker> {
-    let hl = |name: &str| Ticker::new_with_display(name, Exchange::HyperliquidLinear, Some(&format!("{name}USDC")));
+    let hl = |name: &str| {
+        Ticker::new_with_display(
+            name,
+            Exchange::HyperliquidLinear,
+            Some(&format!("{name}USDC")),
+        )
+    };
     vec![
         hl("xyz:XYZ100"),
         hl("xyz:SP500"),
@@ -37,7 +43,13 @@ pub fn traditional_defaults() -> Vec<Ticker> {
 pub fn watchlist_defaults() -> Vec<Ticker> {
     let binance = |s: &str| Ticker::new(s, Exchange::BinanceLinear);
     let bybit = |s: &str| Ticker::new(s, Exchange::BybitLinear);
-    let hl = |name: &str| Ticker::new_with_display(name, Exchange::HyperliquidLinear, Some(&format!("{name}USDC")));
+    let hl = |name: &str| {
+        Ticker::new_with_display(
+            name,
+            Exchange::HyperliquidLinear,
+            Some(&format!("{name}USDC")),
+        )
+    };
     vec![
         // gold & metals
         exchange::adapter::convert::ticker(),

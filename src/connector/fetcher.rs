@@ -961,13 +961,19 @@ const DAY_MS: u64 = 86_400_000;
 const ARCHIVE_TRADES: u128 = 40_000;
 
 /// The daily file of `day`, once a run: `None` when it is not published yet (or failed).
-async fn archive_day(info: TickerInfo, day: u64) -> Option<Vec<exchange::adapter::aggtrades::AggTrade>> {
+async fn archive_day(
+    info: TickerInfo,
+    day: u64,
+) -> Option<Vec<exchange::adapter::aggtrades::AggTrade>> {
     use std::sync::Mutex;
     // days found missing, so they are not asked for again for a while
-    static MISSING: Mutex<Vec<(exchange::Ticker, u64, std::time::Instant)>> = Mutex::new(Vec::new());
+    static MISSING: Mutex<Vec<(exchange::Ticker, u64, std::time::Instant)>> =
+        Mutex::new(Vec::new());
     let ticker = exchange::adapter::aggtrades::source_info(info).ticker;
     if let Ok(missing) = MISSING.lock()
-        && missing.iter().any(|(t, d, at)| *t == ticker && *d == day && at.elapsed().as_secs() < 1800)
+        && missing
+            .iter()
+            .any(|(t, d, at)| *t == ticker && *d == day && at.elapsed().as_secs() < 1800)
     {
         return None;
     }
@@ -1024,7 +1030,9 @@ async fn page_walk(
     let upper = match stop_id {
         Some(id) => Some(id),
         None => {
-            let page = handles.fetch_agg_trades(ticker_info, AggFrom::Time(stop_time.saturating_sub(5_000))).await?;
+            let page = handles
+                .fetch_agg_trades(ticker_info, AggFrom::Time(stop_time.saturating_sub(5_000)))
+                .await?;
             pages += 1;
             match page.iter().find(|t| t.time >= stop_time) {
                 Some(t) => Some(t.id),
@@ -1041,7 +1049,9 @@ async fn page_walk(
         let mut hi = upper;
         while hi > lo_id {
             let start = hi.saturating_sub(aggtrades::PAGE_LIMIT as u64).max(lo_id);
-            let page = handles.fetch_agg_trades(ticker_info, AggFrom::Id(start)).await?;
+            let page = handles
+                .fetch_agg_trades(ticker_info, AggFrom::Id(start))
+                .await?;
             pages += 1;
             if page.is_empty() {
                 break;
@@ -1058,7 +1068,11 @@ async fn page_walk(
                         && t.time >= lo_time
                 })
                 .collect();
-            let shown: Vec<_> = new.iter().filter(|t| t.time >= shown_from).copied().collect();
+            let shown: Vec<_> = new
+                .iter()
+                .filter(|t| t.time >= shown_from)
+                .copied()
+                .collect();
             fetched += new.len();
             agg::keep(source, new);
             let trades = aggtrades::to_trades(ticker_info, &shown);
@@ -1092,7 +1106,11 @@ async fn page_walk(
         if let Some(last) = new.last() {
             cursor = AggFrom::Id(last.id + 1);
         }
-        let shown: Vec<_> = new.iter().filter(|t| t.time >= shown_from).copied().collect();
+        let shown: Vec<_> = new
+            .iter()
+            .filter(|t| t.time >= shown_from)
+            .copied()
+            .collect();
         fetched += new.len();
         agg::keep(source, new);
         let trades = aggtrades::to_trades(ticker_info, &shown);
@@ -1155,7 +1173,10 @@ async fn fetch_binance_kept(
             if let Some(p) = previous
                 && t.id > p.id + 1
             {
-                gaps.push(TradeGap { after: Some(at(&p)), before: Some(at(t)) });
+                gaps.push(TradeGap {
+                    after: Some(at(&p)),
+                    before: Some(at(t)),
+                });
             }
             previous = Some(*t);
         }
@@ -1163,7 +1184,10 @@ async fn fetch_binance_kept(
         if let (Some(older), Some(newer)) = (newest, first)
             && newer.id > older.id + 1
         {
-            gaps.push(TradeGap { after: Some(at(&older)), before: Some(at(&newer)) });
+            gaps.push(TradeGap {
+                after: Some(at(&older)),
+                before: Some(at(&newer)),
+            });
         }
         if last.is_none() {
             last = newest;
@@ -1179,15 +1203,24 @@ async fn fetch_binance_kept(
     match (first, last) {
         (Some(first), Some(last)) => {
             if !prev.is_some_and(|p| p.id + 1 == first.id) {
-                gaps.push(TradeGap { after: prev.as_ref().map(at), before: Some(at(&first)) });
+                gaps.push(TradeGap {
+                    after: prev.as_ref().map(at),
+                    before: Some(at(&first)),
+                });
             }
             if !next.is_some_and(|n| n.id == last.id + 1) {
-                gaps.push(TradeGap { after: Some(at(&last)), before: next.as_ref().map(at) });
+                gaps.push(TradeGap {
+                    after: Some(at(&last)),
+                    before: next.as_ref().map(at),
+                });
             }
         }
         _ => {
             if !prev.zip(next).is_some_and(|(p, n)| p.id + 1 == n.id) {
-                gaps.push(TradeGap { after: prev.as_ref().map(at), before: next.as_ref().map(at) });
+                gaps.push(TradeGap {
+                    after: prev.as_ref().map(at),
+                    before: next.as_ref().map(at),
+                });
             }
         }
     }
@@ -1200,7 +1233,8 @@ async fn fetch_binance_kept(
     //    bars fill from the live one backwards without skipping any.
     let now = exchange::clock::now_ms();
     let today = now - now % DAY_MS;
-    let (mut sent, mut pages, mut fetched, mut archived, mut day_files) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut sent, mut pages, mut fetched, mut archived, mut day_files) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut had_data = false;
     let mut upper = to;
     let mut upper_min_id: Option<u64> = None;
@@ -1209,7 +1243,16 @@ async fn fetch_binance_kept(
         let g_end = gap.before.map_or(to, |(_, t)| t.min(to));
         // the kept stretch above the hole
         if let Some(before) = gap.before {
-            let n = send_kept(&source, ticker_info, g_end, upper, Some(before.0), upper_min_id.map(|id| id.saturating_sub(1)), progress).await;
+            let n = send_kept(
+                &source,
+                ticker_info,
+                g_end,
+                upper,
+                Some(before.0),
+                upper_min_id.map(|id| id.saturating_sub(1)),
+                progress,
+            )
+            .await;
             sent += n;
             had_data |= n > 0;
         }
@@ -1218,13 +1261,17 @@ async fn fetch_binance_kept(
         let after_id = gap.after.map(|(id, _)| id);
         let stop_id = gap.before.map(|(id, _)| id);
         // the past days of the hole that come from their day file (from 3 hours, or busy)
-        let missing = gap.after.zip(gap.before).map(|((a, _), (b, _))| b.saturating_sub(a + 1));
+        let missing = gap
+            .after
+            .zip(gap.before)
+            .map(|((a, _), (b, _))| b.saturating_sub(a + 1));
         let mut file_days: Vec<u64> = Vec::new();
         let mut d = g_start - g_start % DAY_MS;
         while d < g_end.min(today) {
             let span = g_end.min(d + DAY_MS) - g_start.max(d);
             let busy = missing.is_some_and(|m| {
-                m as u128 * span as u128 / g_end.saturating_sub(g_start).max(1) as u128 >= ARCHIVE_TRADES
+                m as u128 * span as u128 / g_end.saturating_sub(g_start).max(1) as u128
+                    >= ARCHIVE_TRADES
             });
             if span >= ARCHIVE_GAP_MS || busy {
                 file_days.push(d);
@@ -1239,7 +1286,17 @@ async fn fetch_binance_kept(
             _ => AggFrom::Time(from),
         };
         if tail_from.is_none_or(|t| t < g_end) {
-            let (_, n, p, data) = page_walk(handles, ticker_info, &source, tail_cursor, stop_id, g_end, from, progress).await?;
+            let (_, n, p, data) = page_walk(
+                handles,
+                ticker_info,
+                &source,
+                tail_cursor,
+                stop_id,
+                g_end,
+                from,
+                progress,
+            )
+            .await?;
             fetched += n;
             pages += p;
             had_data |= data;
@@ -1254,10 +1311,17 @@ async fn fetch_binance_kept(
                     let new: Vec<_> = file
                         .into_iter()
                         .filter(|t| t.time >= day_start && t.time < day_end)
-                        .filter(|t| after_id.is_none_or(|id| t.id > id) && stop_id.is_none_or(|id| t.id < id))
+                        .filter(|t| {
+                            after_id.is_none_or(|id| t.id > id)
+                                && stop_id.is_none_or(|id| t.id < id)
+                        })
                         .collect();
                     archived += new.len();
-                    let shown: Vec<_> = new.iter().filter(|t| t.time >= from && t.time < to).copied().collect();
+                    let shown: Vec<_> = new
+                        .iter()
+                        .filter(|t| t.time >= from && t.time < to)
+                        .copied()
+                        .collect();
                     for chunk in shown.rchunks(50_000) {
                         let trades = aggtrades::to_trades(ticker_info, chunk);
                         if !trades.is_empty() {
@@ -1275,7 +1339,17 @@ async fn fetch_binance_kept(
                     } else {
                         AggFrom::Time(d)
                     };
-                    let (_, n, p, data) = page_walk(handles, ticker_info, &source, cursor, stop_id, day_end, from, progress).await?;
+                    let (_, n, p, data) = page_walk(
+                        handles,
+                        ticker_info,
+                        &source,
+                        cursor,
+                        stop_id,
+                        day_end,
+                        from,
+                        progress,
+                    )
+                    .await?;
                     fetched += n;
                     pages += p;
                     had_data |= data;
@@ -1287,7 +1361,17 @@ async fn fetch_binance_kept(
             && oldest_file > g_start
         {
             let cursor = after_id.map_or(AggFrom::Time(from), |id| AggFrom::Id(id + 1));
-            let (_, n, p, data) = page_walk(handles, ticker_info, &source, cursor, None, oldest_file, from, progress).await?;
+            let (_, n, p, data) = page_walk(
+                handles,
+                ticker_info,
+                &source,
+                cursor,
+                None,
+                oldest_file,
+                from,
+                progress,
+            )
+            .await?;
             fetched += n;
             pages += p;
             had_data |= data;
@@ -1300,7 +1384,16 @@ async fn fetch_binance_kept(
     }
     // the oldest kept stretch
     if upper > from {
-        let n = send_kept(&source, ticker_info, from, upper, None, upper_min_id.map(|id| id.saturating_sub(1)), progress).await;
+        let n = send_kept(
+            &source,
+            ticker_info,
+            from,
+            upper,
+            None,
+            upper_min_id.map(|id| id.saturating_sub(1)),
+            progress,
+        )
+        .await;
         sent += n;
         had_data |= n > 0;
     }
@@ -1384,7 +1477,11 @@ pub fn fetch_trades_paged(
                 }
             } else if crate::trade_recorder::needs_recording(ticker_info.exchange()) {
                 // the exchange keeps no trade history: what VAYNEX recorded, newest day first
-                let days = crate::trade_recorder::days_newest_first(&ticker_info.ticker, from_time, to_time);
+                let days = crate::trade_recorder::days_newest_first(
+                    &ticker_info.ticker,
+                    from_time,
+                    to_time,
+                );
                 for day in days {
                     had_data = true;
                     for chunk in day.chunks(50_000) {
@@ -1407,9 +1504,15 @@ pub fn fetch_trades_paged(
                 .await?;
                 break;
             } else {
-                had_data =
-                    fetch_time_windows(&handles, ticker_info, from_time, to_time, &data_path, &mut progress)
-                        .await?;
+                had_data = fetch_time_windows(
+                    &handles,
+                    ticker_info,
+                    from_time,
+                    to_time,
+                    &data_path,
+                    &mut progress,
+                )
+                .await?;
                 break;
             }
 

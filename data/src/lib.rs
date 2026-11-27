@@ -1,11 +1,11 @@
 pub mod aggr;
-pub mod calendar;
-pub mod market_hours;
 pub mod audio;
+pub mod calendar;
 pub mod chart;
 pub mod config;
 pub mod layout;
 pub mod log;
+pub mod market_hours;
 pub mod metadata;
 pub mod panel;
 pub mod stream;
@@ -284,9 +284,16 @@ pub fn htf_key(ticker_info: &exchange::TickerInfo) -> u64 {
 
 /// 1 = gold (XAU / PAXG / XAUT / GOLD), 2 = bitcoin, 0 = other (InstrumentContext::asset).
 pub fn asset_code(ticker_info: &exchange::TickerInfo) -> u8 {
-    let symbol = ticker_info.ticker.display_symbol_and_type().0.to_ascii_uppercase();
+    let symbol = ticker_info
+        .ticker
+        .display_symbol_and_type()
+        .0
+        .to_ascii_uppercase();
     let symbol = symbol.rsplit(':').next().unwrap_or(&symbol);
-    if ["XAU", "PAXG", "GOLD"].iter().any(|g| symbol.starts_with(g)) {
+    if ["XAU", "PAXG", "GOLD"]
+        .iter()
+        .any(|g| symbol.starts_with(g))
+    {
         1
     } else if symbol.starts_with("BTC") || symbol.starts_with("XBT") {
         2

@@ -301,7 +301,11 @@ impl LayoutManager {
     pub fn view(&self) -> Element<'_, Message> {
         let mut content = column![].spacing(8);
 
-        content = content.push(text("Split the window").size(13).style(style::text_color::title));
+        content = content.push(
+            text("Split the window")
+                .size(13)
+                .style(style::text_color::title),
+        );
         content = content.push(template_grid());
         content = content.push(
             container(space::horizontal())
@@ -309,7 +313,11 @@ impl LayoutManager {
                 .width(iced::Length::Fill)
                 .style(style::top_bar_divider),
         );
-        content = content.push(text("Saved layouts").size(13).style(style::text_color::title));
+        content = content.push(
+            text("Saved layouts")
+                .size(13)
+                .style(style::text_color::title),
+        );
 
         let is_edit_mode = self.edit_mode != Editing::None;
 
@@ -503,9 +511,13 @@ fn template_grid<'a>() -> Element<'a, Message> {
     let tile = |template: Template| -> Element<'a, Message> {
         button(
             column![
-                iced::widget::canvas(TemplateThumb(template)).width(86).height(54),
+                iced::widget::canvas(TemplateThumb(template))
+                    .width(86)
+                    .height(54),
                 text(template.label()).size(12),
-                text(template.hint()).size(10).style(style::text_color::muted),
+                text(template.hint())
+                    .size(10)
+                    .style(style::text_color::muted),
             ]
             .spacing(4)
             .width(92),
@@ -581,12 +593,18 @@ impl<M> iced::widget::canvas::Program<M> for TemplateThumb {
                         let fx = rect_pos.x + 3.0 + (size.width - 6.0) * i as f32 / n as f32;
                         let wave = if i % 2 == 0 { 0.35 } else { 0.6 };
                         let fy = rect_pos.y + size.height * (wave - 0.1 * i as f32 / n as f32);
-                        if i == 0 { b.move_to(Point::new(fx, fy)) } else { b.line_to(Point::new(fx, fy)) }
+                        if i == 0 {
+                            b.move_to(Point::new(fx, fy))
+                        } else {
+                            b.line_to(Point::new(fx, fy))
+                        }
                     }
                 });
                 frame.stroke(
                     &line,
-                    Stroke::default().with_color(palette.primary.base.color).with_width(1.2),
+                    Stroke::default()
+                        .with_color(palette.primary.base.color)
+                        .with_width(1.2),
                 );
             }
         }

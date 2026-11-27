@@ -14,9 +14,10 @@ pub const BUNDLED: bool = cfg!(feature = "bundled-history");
 
 /// The markets whose old days come from Yahoo (as the packed bundle).
 pub const YAHOO: [&str; 29] = [
-    "SI=F", "TSLA", "AMZN", "NVDA", "META", "GOOGL", "AAPL", "MSFT", "^NDX", "^GSPC", "^N225", "^DJI", "CL=F", "BZ=F", "NG=F",
-    "EURUSD=X", "GBPUSD=X", "JPY=X", "AUDUSD=X", "BRLUSD=X", "CADUSD=X", "CHFUSD=X", "JPYUSD=X", "TRYUSD=X", "USDBRL=X",
-    "BTC-USD", "ETH-USD", "XRP-USD", "SOL-USD",
+    "SI=F", "TSLA", "AMZN", "NVDA", "META", "GOOGL", "AAPL", "MSFT", "^NDX", "^GSPC", "^N225",
+    "^DJI", "CL=F", "BZ=F", "NG=F", "EURUSD=X", "GBPUSD=X", "JPY=X", "AUDUSD=X", "BRLUSD=X",
+    "CADUSD=X", "CHFUSD=X", "JPYUSD=X", "TRYUSD=X", "USDBRL=X", "BTC-USD", "ETH-USD", "XRP-USD",
+    "SOL-USD",
 ];
 
 /// The download's progress, for the progress card.
@@ -57,17 +58,23 @@ pub fn progress() -> Option<(usize, usize, String)> {
 /// pause, so neither source sees a burst.
 pub async fn run() -> (usize, usize) {
     let now = crate::clock::now_ms();
-    let year_now = chrono::DateTime::from_timestamp_millis(now as i64).map_or(2026, |d| chrono::Datelike::year(&d));
+    let year_now = chrono::DateTime::from_timestamp_millis(now as i64)
+        .map_or(2026, |d| chrono::Datelike::year(&d));
     // finished years only (one day file each); the running year loads with the chart itself
     let gold_years: Vec<i32> = (super::dukascopy::GOLD.first_year as i32..year_now).collect();
-    PROGRESS.total.store(YAHOO.len() + gold_years.len(), Ordering::Relaxed);
+    PROGRESS
+        .total
+        .store(YAHOO.len() + gold_years.len(), Ordering::Relaxed);
     PROGRESS.done.store(0, Ordering::Relaxed);
     PROGRESS.failed.store(0, Ordering::Relaxed);
     PROGRESS.running.store(true, Ordering::Relaxed);
 
     for symbol in YAHOO {
         set_label(symbol);
-        if super::yahoo::klines(symbol, Timeframe::D1, 0, now, 0.01).await.is_err() {
+        if super::yahoo::klines(symbol, Timeframe::D1, 0, now, 0.01)
+            .await
+            .is_err()
+        {
             PROGRESS.failed.fetch_add(1, Ordering::Relaxed);
         }
         PROGRESS.done.fetch_add(1, Ordering::Relaxed);
@@ -81,9 +88,15 @@ pub async fn run() -> (usize, usize) {
         let to = chrono::NaiveDate::from_ymd_opt(year + 1, 1, 1)
             .and_then(|d| d.and_hms_opt(0, 0, 0))
             .map_or(now, |d| (d.and_utc().timestamp_millis() as u64).min(now));
-        if super::dukascopy::klines_of(super::dukascopy::GOLD, Timeframe::D1, from, to, crate::TradingDay::Utc)
-            .await
-            .is_err()
+        if super::dukascopy::klines_of(
+            super::dukascopy::GOLD,
+            Timeframe::D1,
+            from,
+            to,
+            crate::TradingDay::Utc,
+        )
+        .await
+        .is_err()
         {
             PROGRESS.failed.fetch_add(1, Ordering::Relaxed);
         }

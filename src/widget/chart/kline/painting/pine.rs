@@ -8,9 +8,7 @@ use data::chart::kline::LineStrokeStyle;
 use data::chart::kline::series::KlineSeries;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, Size};
-use indicator_engine::{
-    DrawAlign, DrawDash, DrawLabel, DrawTable, DrawX, LabelAnchor, LabelStyle,
-};
+use indicator_engine::{DrawAlign, DrawDash, DrawLabel, DrawTable, DrawX, LabelAnchor, LabelStyle};
 
 fn stroke_style(dash: DrawDash) -> LineStrokeStyle {
     match dash {
@@ -77,14 +75,21 @@ impl XMap<'_, '_> {
     }
 
     fn x(&self, x: DrawX) -> Option<f32> {
-        let index = if x.time { self.index_of_time(x.value as f64)? } else { (x.value + self.shift) as f64 };
+        let index = if x.time {
+            self.index_of_time(x.value as f64)?
+        } else {
+            (x.value + self.shift) as f64
+        };
         if self.count == 0 {
             return None;
         }
         let last = self.count - 1;
         let base = (index.floor().max(0.0) as usize).min(last);
         let base_unit = self.unit(base)?;
-        let step = match (self.unit(base + 1), base.checked_sub(1).and_then(|b| self.unit(b))) {
+        let step = match (
+            self.unit(base + 1),
+            base.checked_sub(1).and_then(|b| self.unit(b)),
+        ) {
             (Some(next), _) => next - base_unit,
             (None, Some(previous)) => base_unit - previous,
             _ => 1.0,
@@ -130,7 +135,13 @@ impl<'a> MarkRenderer<'a> {
                 }
             }
         };
-        let xmap = XMap { renderer: self, series, count, shift, interval };
+        let xmap = XMap {
+            renderer: self,
+            series,
+            count,
+            shift,
+            interval,
+        };
         let (left_edge, right_edge) = (plot.x, plot.x + plot.width);
 
         for poly in &set.polylines {
@@ -157,12 +168,24 @@ impl<'a> MarkRenderer<'a> {
             if let Some(color) = poly.color
                 && poly.width > 0.0
             {
-                frame.stroke(&path, indicator_line_stroke(poly.width, stroke_style(poly.dash), resolve_indicator_color(color)));
+                frame.stroke(
+                    &path,
+                    indicator_line_stroke(
+                        poly.width,
+                        stroke_style(poly.dash),
+                        resolve_indicator_color(color),
+                    ),
+                );
             }
         }
 
         for b in &set.boxes {
-            let (Some(mut x0), Some(mut x1), Some(y0), Some(y1)) = (xmap.x(b.left), xmap.x(b.right), map_y(b.top), map_y(b.bottom)) else {
+            let (Some(mut x0), Some(mut x1), Some(y0), Some(y1)) = (
+                xmap.x(b.left),
+                xmap.x(b.right),
+                map_y(b.top),
+                map_y(b.bottom),
+            ) else {
                 continue;
             };
             if x1 < x0 {
@@ -175,18 +198,38 @@ impl<'a> MarkRenderer<'a> {
                 x1 = right_edge;
             }
             let (top, bottom) = (y0.min(y1), y0.max(y1));
-            let rect = Rectangle { x: x0, y: top, width: (x1 - x0).max(0.5), height: (bottom - top).max(0.5) };
+            let rect = Rectangle {
+                x: x0,
+                y: top,
+                width: (x1 - x0).max(0.5),
+                height: (bottom - top).max(0.5),
+            };
             if let Some(bg) = b.bg {
-                frame.fill_rectangle(Point::new(rect.x, rect.y), Size::new(rect.width, rect.height), resolve_indicator_color(bg));
+                frame.fill_rectangle(
+                    Point::new(rect.x, rect.y),
+                    Size::new(rect.width, rect.height),
+                    resolve_indicator_color(bg),
+                );
             }
             if let Some(border) = b.border {
                 frame.stroke(
-                    &canvas::Path::rectangle(Point::new(rect.x, rect.y), Size::new(rect.width, rect.height)),
-                    indicator_line_stroke(b.border_width.max(1.0), stroke_style(b.border_dash), resolve_indicator_color(border)),
+                    &canvas::Path::rectangle(
+                        Point::new(rect.x, rect.y),
+                        Size::new(rect.width, rect.height),
+                    ),
+                    indicator_line_stroke(
+                        b.border_width.max(1.0),
+                        stroke_style(b.border_dash),
+                        resolve_indicator_color(border),
+                    ),
                 );
             }
             if !b.text.is_empty() {
-                let size = if b.text_size > 0.0 { b.text_size } else { (rect.height * 0.7).clamp(6.0, 14.0) };
+                let size = if b.text_size > 0.0 {
+                    b.text_size
+                } else {
+                    (rect.height * 0.7).clamp(6.0, 14.0)
+                };
                 let x = match b.halign {
                     DrawAlign::Left => rect.x + 3.0,
                     DrawAlign::Right => rect.x + rect.width - 3.0,
@@ -200,7 +243,9 @@ impl<'a> MarkRenderer<'a> {
                 frame.fill_text(canvas::Text {
                     content: b.text.clone(),
                     position: Point::new(x, y),
-                    color: b.text_color.map_or(iced::Color::BLACK, resolve_indicator_color),
+                    color: b
+                        .text_color
+                        .map_or(iced::Color::BLACK, resolve_indicator_color),
                     size: size.into(),
                     font: if b.mono { style::MONO } else { style::UI },
                     align_x: match b.halign {
@@ -221,14 +266,27 @@ impl<'a> MarkRenderer<'a> {
         }
 
         for line in &set.lines {
-            let (Some(x1), Some(y1), Some(x2), Some(y2)) = (xmap.x(line.x1), map_y(line.y1), xmap.x(line.x2), map_y(line.y2)) else {
+            let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                xmap.x(line.x1),
+                map_y(line.y1),
+                xmap.x(line.x2),
+                map_y(line.y2),
+            ) else {
                 continue;
             };
             let (mut a, mut b) = (Point::new(x1, y1), Point::new(x2, y2));
             let dx = b.x - a.x;
-            let slope = if dx.abs() > f32::EPSILON { (b.y - a.y) / dx } else { 0.0 };
+            let slope = if dx.abs() > f32::EPSILON {
+                (b.y - a.y) / dx
+            } else {
+                0.0
+            };
             if line.extend_right && dx.abs() > f32::EPSILON {
-                let (from, target) = if dx > 0.0 { (a, right_edge) } else { (a, left_edge) };
+                let (from, target) = if dx > 0.0 {
+                    (a, right_edge)
+                } else {
+                    (a, left_edge)
+                };
                 b = Point::new(target, from.y + slope * (target - from.x));
             }
             if line.extend_left && dx.abs() > f32::EPSILON {
@@ -236,7 +294,10 @@ impl<'a> MarkRenderer<'a> {
                 a = Point::new(target, y1 + slope * (target - x1));
             }
             let color = resolve_indicator_color(line.color);
-            frame.stroke(&canvas::Path::line(a, b), indicator_line_stroke(line.width.max(0.5), stroke_style(line.dash), color));
+            frame.stroke(
+                &canvas::Path::line(a, b),
+                indicator_line_stroke(line.width.max(0.5), stroke_style(line.dash), color),
+            );
             for (at, from, enabled) in [(b, a, line.arrow_end), (a, b, line.arrow_start)] {
                 if !enabled {
                     continue;
@@ -245,8 +306,14 @@ impl<'a> MarkRenderer<'a> {
                 let size = 6.0 + line.width;
                 let head = canvas::Path::new(|p| {
                     p.move_to(at);
-                    p.line_to(Point::new(at.x - size * (angle - 0.45).cos(), at.y - size * (angle - 0.45).sin()));
-                    p.line_to(Point::new(at.x - size * (angle + 0.45).cos(), at.y - size * (angle + 0.45).sin()));
+                    p.line_to(Point::new(
+                        at.x - size * (angle - 0.45).cos(),
+                        at.y - size * (angle - 0.45).sin(),
+                    ));
+                    p.line_to(Point::new(
+                        at.x - size * (angle + 0.45).cos(),
+                        at.y - size * (angle + 0.45).sin(),
+                    ));
                     p.close();
                 });
                 frame.fill(&head, color);
@@ -258,13 +325,28 @@ impl<'a> MarkRenderer<'a> {
             let y = match label.anchor {
                 LabelAnchor::Price => map_y(label.y),
                 LabelAnchor::AboveBar | LabelAnchor::BelowBar => {
-                    let index = if label.x.time { xmap.index_of_time(label.x.value as f64).map(|i| i.round() as i64) } else { Some(label.x.value + shift) };
+                    let index = if label.x.time {
+                        xmap.index_of_time(label.x.value as f64)
+                            .map(|i| i.round() as i64)
+                    } else {
+                        Some(label.x.value + shift)
+                    };
                     index
                         .and_then(|i| usize::try_from(i).ok())
                         .and_then(|i| series.point_at(i))
                         .and_then(|p| {
-                            let price = if label.anchor == LabelAnchor::AboveBar { p.kline.high.to_f64() } else { p.kline.low.to_f64() };
-                            map_y(price).map(|y| if label.anchor == LabelAnchor::AboveBar { y - 4.0 } else { y + 4.0 })
+                            let price = if label.anchor == LabelAnchor::AboveBar {
+                                p.kline.high.to_f64()
+                            } else {
+                                p.kline.low.to_f64()
+                            };
+                            map_y(price).map(|y| {
+                                if label.anchor == LabelAnchor::AboveBar {
+                                    y - 4.0
+                                } else {
+                                    y + 4.0
+                                }
+                            })
                         })
                 }
             };
@@ -279,7 +361,9 @@ impl<'a> MarkRenderer<'a> {
 
     fn draw_pine_label(&self, frame: &mut PaintInputs, label: &DrawLabel, at: Point) {
         let size = if label.size > 0.0 { label.size } else { 12.0 };
-        let text_color = label.text_color.map_or(iced::Color::WHITE, resolve_indicator_color);
+        let text_color = label
+            .text_color
+            .map_or(iced::Color::WHITE, resolve_indicator_color);
         let bg = label.bg.map(resolve_indicator_color);
         let pad = 3.0;
         let w = text_width(&label.text, size, label.mono) + 2.0 * pad;
@@ -291,7 +375,9 @@ impl<'a> MarkRenderer<'a> {
             LabelStyle::LabelUp => (at.x - w / 2.0, at.y + pointer, Some('u')),
             LabelStyle::LabelLeft => (at.x + pointer, at.y - h / 2.0, Some('l')),
             LabelStyle::LabelRight => (at.x - pointer - w, at.y - h / 2.0, Some('r')),
-            LabelStyle::LabelCenter | LabelStyle::None | LabelStyle::TextOutline => (at.x - w / 2.0, at.y - h / 2.0, None),
+            LabelStyle::LabelCenter | LabelStyle::None | LabelStyle::TextOutline => {
+                (at.x - w / 2.0, at.y - h / 2.0, None)
+            }
             LabelStyle::LabelUpperLeft => (at.x, at.y, None),
             LabelStyle::LabelLowerLeft => (at.x, at.y - h, None),
             LabelStyle::LabelUpperRight => (at.x - w, at.y, None),
@@ -302,7 +388,10 @@ impl<'a> MarkRenderer<'a> {
                 let r = size * 0.45;
                 let path = match shape {
                     LabelStyle::Circle => canvas::Path::circle(at, r),
-                    LabelStyle::Square => canvas::Path::rectangle(Point::new(at.x - r, at.y - r), Size::new(2.0 * r, 2.0 * r)),
+                    LabelStyle::Square => canvas::Path::rectangle(
+                        Point::new(at.x - r, at.y - r),
+                        Size::new(2.0 * r, 2.0 * r),
+                    ),
                     LabelStyle::TriangleUp | LabelStyle::ArrowUp => canvas::Path::new(|p| {
                         p.move_to(Point::new(at.x, at.y - r));
                         p.line_to(Point::new(at.x + r, at.y + r));
@@ -324,7 +413,10 @@ impl<'a> MarkRenderer<'a> {
                     }),
                 };
                 if matches!(shape, LabelStyle::XCross | LabelStyle::Cross) {
-                    frame.stroke(&path, indicator_line_stroke(1.5, LineStrokeStyle::Solid, color));
+                    frame.stroke(
+                        &path,
+                        indicator_line_stroke(1.5, LineStrokeStyle::Solid, color),
+                    );
                 } else {
                     frame.fill(&path, color);
                 }
@@ -332,12 +424,24 @@ impl<'a> MarkRenderer<'a> {
                     let below = matches!(shape, LabelStyle::TriangleUp | LabelStyle::ArrowUp);
                     frame.fill_text(canvas::Text {
                         content: label.text.clone(),
-                        position: Point::new(at.x, if below { at.y + r + 2.0 } else { at.y - r - 2.0 }),
+                        position: Point::new(
+                            at.x,
+                            if below {
+                                at.y + r + 2.0
+                            } else {
+                                at.y - r - 2.0
+                            },
+                        ),
                         color: text_color,
                         size: size.into(),
                         font: if label.mono { style::MONO } else { style::UI },
                         align_x: iced::Alignment::Center.into(),
-                        align_y: if below { iced::Alignment::Start } else { iced::Alignment::End }.into(),
+                        align_y: if below {
+                            iced::Alignment::Start
+                        } else {
+                            iced::Alignment::End
+                        }
+                        .into(),
                         ..Default::default()
                     });
                 }
@@ -345,7 +449,10 @@ impl<'a> MarkRenderer<'a> {
             }
         };
         if let Some(bg) = bg {
-            frame.fill(&canvas::Path::rounded_rectangle(Point::new(bx, by), Size::new(w, h), 3.0.into()), bg);
+            frame.fill(
+                &canvas::Path::rounded_rectangle(Point::new(bx, by), Size::new(w, h), 3.0.into()),
+                bg,
+            );
             if let Some(side) = pointer_side {
                 let tri = canvas::Path::new(|p| match side {
                     'd' => {
@@ -399,8 +506,16 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
     let mut heights = vec![0f32; table.rows];
     for cell in &table.cells {
         let size = if cell.size > 0.0 { cell.size } else { 12.0 };
-        let w = if cell.width > 0.0 { plot.width * cell.width / 100.0 } else { text_width(&cell.text, size, cell.mono) + 2.0 * pad_x };
-        let h = if cell.height > 0.0 { plot.height * cell.height / 100.0 } else { text_height(&cell.text, size) + 4.0 };
+        let w = if cell.width > 0.0 {
+            plot.width * cell.width / 100.0
+        } else {
+            text_width(&cell.text, size, cell.mono) + 2.0 * pad_x
+        };
+        let h = if cell.height > 0.0 {
+            plot.height * cell.height / 100.0
+        } else {
+            text_height(&cell.text, size) + 4.0
+        };
         if cell.columns == 1 {
             widths[cell.column] = widths[cell.column].max(w);
         }
@@ -425,7 +540,11 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
         _ => plot.y + plot.height - total_h - margin,
     };
     if let Some(bg) = table.bg {
-        frame.fill_rectangle(Point::new(x0, y0), Size::new(total_w, total_h), resolve_indicator_color(bg));
+        frame.fill_rectangle(
+            Point::new(x0, y0),
+            Size::new(total_w, total_h),
+            resolve_indicator_color(bg),
+        );
     }
     let col_x = |c: usize| x0 + widths[..c].iter().sum::<f32>();
     let row_y = |r: usize| y0 + heights[..r].iter().sum::<f32>();
@@ -435,14 +554,22 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
         let w = col_x((cell.column + cell.columns).min(table.columns)) - x;
         let h = row_y((cell.row + cell.rows).min(table.rows)) - y;
         if let Some(bg) = cell.bg {
-            frame.fill_rectangle(Point::new(x, y), Size::new(w, h), resolve_indicator_color(bg));
+            frame.fill_rectangle(
+                Point::new(x, y),
+                Size::new(w, h),
+                resolve_indicator_color(bg),
+            );
         }
         if let Some(border) = table.border_color
             && table.border_width > 0.0
         {
             frame.stroke(
                 &canvas::Path::rectangle(Point::new(x, y), Size::new(w, h)),
-                indicator_line_stroke(table.border_width, LineStrokeStyle::Solid, resolve_indicator_color(border)),
+                indicator_line_stroke(
+                    table.border_width,
+                    LineStrokeStyle::Solid,
+                    resolve_indicator_color(border),
+                ),
             );
         }
         if cell.text.is_empty() {
@@ -457,7 +584,9 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
         frame.fill_text(canvas::Text {
             content: cell.text.clone(),
             position: Point::new(tx, y + h / 2.0),
-            color: cell.text_color.map_or(iced::Color::BLACK, resolve_indicator_color),
+            color: cell
+                .text_color
+                .map_or(iced::Color::BLACK, resolve_indicator_color),
             size: size.into(),
             font: if cell.mono { style::MONO } else { style::UI },
             align_x: align.into(),
@@ -470,7 +599,11 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
     {
         frame.stroke(
             &canvas::Path::rectangle(Point::new(x0, y0), Size::new(total_w, total_h)),
-            indicator_line_stroke(table.frame_width, LineStrokeStyle::Solid, resolve_indicator_color(frame_color)),
+            indicator_line_stroke(
+                table.frame_width,
+                LineStrokeStyle::Solid,
+                resolve_indicator_color(frame_color),
+            ),
         );
     }
 }

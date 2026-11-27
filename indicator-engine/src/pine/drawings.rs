@@ -127,7 +127,12 @@ pub struct DrawState {
 }
 
 impl DrawState {
-    pub fn new(max_lines: usize, max_labels: usize, max_boxes: usize, max_polylines: usize) -> Self {
+    pub fn new(
+        max_lines: usize,
+        max_labels: usize,
+        max_boxes: usize,
+        max_polylines: usize,
+    ) -> Self {
         Self {
             lines: VecDeque::new(),
             labels: VecDeque::new(),
@@ -184,7 +189,13 @@ impl DrawState {
         }
         mark_deleted(heap, id);
         self.dirty = true;
-        for list in [&mut self.lines, &mut self.labels, &mut self.boxes, &mut self.polylines, &mut self.linefills] {
+        for list in [
+            &mut self.lines,
+            &mut self.labels,
+            &mut self.boxes,
+            &mut self.polylines,
+            &mut self.linefills,
+        ] {
             if let Some(position) = list.iter().position(|x| *x == id) {
                 list.remove(position);
                 return;
@@ -201,9 +212,15 @@ impl DrawState {
             {
                 let (dash, arrow_start, arrow_end) = dash_of(line.style);
                 set.lines.push(DrawLine {
-                    x1: DrawX { value: line.x1, time: line.xtime },
+                    x1: DrawX {
+                        value: line.x1,
+                        time: line.xtime,
+                    },
                     y1: line.y1,
-                    x2: DrawX { value: line.x2, time: line.xtime },
+                    x2: DrawX {
+                        value: line.x2,
+                        time: line.xtime,
+                    },
                     y2: line.y2,
                     extend_left: line.extend & 1 != 0,
                     extend_right: line.extend & 2 != 0,
@@ -218,16 +235,41 @@ impl DrawState {
         for id in &self.linefills {
             if let Some(Obj::Linefill(fill)) = heap.get(*id)
                 && let Some(color) = fill.color.filter(|c| c >> 24 != 0)
-                && let (Some(Obj::Line(a)), Some(Obj::Line(b))) = (heap.get(fill.line1), heap.get(fill.line2))
+                && let (Some(Obj::Line(a)), Some(Obj::Line(b))) =
+                    (heap.get(fill.line1), heap.get(fill.line2))
                 && !a.deleted
                 && !b.deleted
             {
                 set.polylines.push(DrawPolyline {
                     points: vec![
-                        (DrawX { value: a.x1, time: a.xtime }, a.y1),
-                        (DrawX { value: a.x2, time: a.xtime }, a.y2),
-                        (DrawX { value: b.x2, time: b.xtime }, b.y2),
-                        (DrawX { value: b.x1, time: b.xtime }, b.y1),
+                        (
+                            DrawX {
+                                value: a.x1,
+                                time: a.xtime,
+                            },
+                            a.y1,
+                        ),
+                        (
+                            DrawX {
+                                value: a.x2,
+                                time: a.xtime,
+                            },
+                            a.y2,
+                        ),
+                        (
+                            DrawX {
+                                value: b.x2,
+                                time: b.xtime,
+                            },
+                            b.y2,
+                        ),
+                        (
+                            DrawX {
+                                value: b.x1,
+                                time: b.xtime,
+                            },
+                            b.y1,
+                        ),
                     ],
                     closed: true,
                     color: None,
@@ -240,11 +282,20 @@ impl DrawState {
         for id in &self.boxes {
             if let Some(Obj::Box(b)) = heap.get(*id) {
                 set.boxes.push(DrawBox {
-                    left: DrawX { value: b.left, time: b.xtime },
+                    left: DrawX {
+                        value: b.left,
+                        time: b.xtime,
+                    },
                     top: b.top,
-                    right: DrawX { value: b.right, time: b.xtime },
+                    right: DrawX {
+                        value: b.right,
+                        time: b.xtime,
+                    },
                     bottom: b.bottom,
-                    border: b.border.filter(|c| c >> 24 != 0 && b.border_width > 0.0).map(Color),
+                    border: b
+                        .border
+                        .filter(|c| c >> 24 != 0 && b.border_width > 0.0)
+                        .map(Color),
                     border_width: b.border_width,
                     border_dash: dash_of(b.border_style).0,
                     extend_left: b.extend & 1 != 0,
@@ -262,7 +313,19 @@ impl DrawState {
         for id in &self.polylines {
             if let Some(Obj::Polyline(p)) = heap.get(*id) {
                 set.polylines.push(DrawPolyline {
-                    points: p.points.iter().map(|(x, y)| (DrawX { value: *x, time: p.xtime }, *y)).collect(),
+                    points: p
+                        .points
+                        .iter()
+                        .map(|(x, y)| {
+                            (
+                                DrawX {
+                                    value: *x,
+                                    time: p.xtime,
+                                },
+                                *y,
+                            )
+                        })
+                        .collect(),
                     closed: p.closed,
                     color: p.color.filter(|c| c >> 24 != 0).map(Color),
                     fill: p.fill.filter(|c| c >> 24 != 0).map(Color),
@@ -274,7 +337,10 @@ impl DrawState {
         for id in &self.labels {
             if let Some(Obj::Label(l)) = heap.get(*id) {
                 set.labels.push(DrawLabel {
-                    x: DrawX { value: l.x, time: l.xtime },
+                    x: DrawX {
+                        value: l.x,
+                        time: l.xtime,
+                    },
                     y: l.y,
                     anchor: l.anchor,
                     text: l.text.clone(),
@@ -292,7 +358,9 @@ impl DrawState {
                 let mut cells = Vec::new();
                 for row in 0..t.rows {
                     for column in 0..t.columns {
-                        let Some(Some(cell)) = t.cells.get(row * t.columns + column) else { continue };
+                        let Some(Some(cell)) = t.cells.get(row * t.columns + column) else {
+                            continue;
+                        };
                         let (columns, rows) = t
                             .merges
                             .iter()

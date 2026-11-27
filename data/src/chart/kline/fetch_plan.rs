@@ -311,7 +311,10 @@ pub fn visible_window(
             .clamp(i64::MIN as f64, i64::MAX as f64) as i64;
         let right = max_seen.offset_by_timeframe(timeframe, right_units);
         let span = i64::try_from(span_units).unwrap_or(i64::MAX);
-        return Some((right.offset_by_timeframe(timeframe, span.saturating_neg()), right));
+        return Some((
+            right.offset_by_timeframe(timeframe, span.saturating_neg()),
+            right,
+        ));
     }
 
     let dt = timeframe.to_milliseconds().max(1);

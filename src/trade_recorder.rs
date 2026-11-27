@@ -11,9 +11,9 @@
 pub mod agg;
 
 use exchange::adapter::Exchange;
-use exchange::{Ticker, TickerInfo, Trade, UnixMs};
 use exchange::unit::price::Price;
 use exchange::unit::qty::Qty;
+use exchange::{Ticker, TickerInfo, Trade, UnixMs};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -31,7 +31,10 @@ const OFF_MARKER: &str = "trade-recorder-off";
 
 /// Read the switch (off when the marker file exists).
 pub fn init() {
-    ENABLED.store(!data::data_path(Some(OFF_MARKER)).exists(), Ordering::Relaxed);
+    ENABLED.store(
+        !data::data_path(Some(OFF_MARKER)).exists(),
+        Ordering::Relaxed,
+    );
     agg::install();
 }
 
@@ -75,7 +78,13 @@ fn market_dir(ticker: &Ticker) -> PathBuf {
     let (symbol, _) = ticker.to_full_symbol_and_type();
     let safe: String = format!("{:?}_{symbol}", ticker.exchange)
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     root().join(safe)
 }
@@ -91,7 +100,11 @@ fn encode(trade: &Trade, out: &mut Vec<u8>) {
     out.extend_from_slice(&trade.price.to_f64().to_le_bytes());
     let qty = trade.qty.to_f64();
     let price = trade.price.to_f64();
-    let base = if quote_mode() && price > 0.0 { qty / price } else { qty };
+    let base = if quote_mode() && price > 0.0 {
+        qty / price
+    } else {
+        qty
+    };
     out.extend_from_slice(&base.to_le_bytes());
     out.push(u8::from(trade.is_sell));
 }
@@ -114,61 +127,65 @@ fn writer() -> &'static Mutex<Sender<(Ticker, Vec<Trade>)>> {
     static WRITER: OnceLock<Mutex<Sender<(Ticker, Vec<Trade>)>>> = OnceLock::new();
     WRITER.get_or_init(|| {
         let (tx, rx) = channel::<(Ticker, Vec<Trade>)>();
-        let _ = std::thread::Builder::new().name("vaynex-trade-recorder".into()).spawn(move || {
-            prune();
-            let mut files: HashMap<(Ticker, u64), std::fs::File> = HashMap::new();
-            // newest recorded trade time per market: a stream (re)connecting replays recent
-            // trades (Hyperliquid sends a snapshot), those must not be written twice
-            let mut last_time: HashMap<Ticker, u64> = HashMap::new();
-            let session_start = exchange::clock::now_ms().saturating_sub(5_000);
-            for (ticker, trades) in rx {
-                let newest_written = *last_time
-                    .entry(ticker)
-                    .or_insert_with(|| newest_recorded(&ticker).unwrap_or(0));
-                // trades from before this session (the replay on connect is only the last few,
-                // not all of them) would give old bars a thin, wrong footprint: left out
-                let trades: Vec<Trade> = trades
-                    .into_iter()
-                    .filter(|t| t.time.as_u64() > newest_written && t.time.as_u64() >= session_start)
-                    .collect();
-                if let Some(newest) = trades.iter().map(|t| t.time.as_u64()).max() {
-                    last_time.insert(ticker, newest);
-                }
-                let mut by_day: HashMap<u64, Vec<u8>> = HashMap::new();
-                for trade in &trades {
-                    let day = trade.time.as_u64() - trade.time.as_u64() % DAY_MS;
-                    encode(trade, by_day.entry(day).or_default());
-                }
-                for (day, bytes) in by_day {
-                    let file = match files.entry((ticker, day)) {
-                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => {
-                            let dir = market_dir(&ticker);
-                            let _ = std::fs::create_dir_all(&dir);
-                            match std::fs::OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(dir.join(format!("{}.bin", day_name(day))))
-                            {
-                                Ok(file) => e.insert(file),
-                                Err(err) => {
-                                    log::warn!("trade recorder: {err}");
-                                    continue;
+        let _ = std::thread::Builder::new()
+            .name("vaynex-trade-recorder".into())
+            .spawn(move || {
+                prune();
+                let mut files: HashMap<(Ticker, u64), std::fs::File> = HashMap::new();
+                // newest recorded trade time per market: a stream (re)connecting replays recent
+                // trades (Hyperliquid sends a snapshot), those must not be written twice
+                let mut last_time: HashMap<Ticker, u64> = HashMap::new();
+                let session_start = exchange::clock::now_ms().saturating_sub(5_000);
+                for (ticker, trades) in rx {
+                    let newest_written = *last_time
+                        .entry(ticker)
+                        .or_insert_with(|| newest_recorded(&ticker).unwrap_or(0));
+                    // trades from before this session (the replay on connect is only the last few,
+                    // not all of them) would give old bars a thin, wrong footprint: left out
+                    let trades: Vec<Trade> = trades
+                        .into_iter()
+                        .filter(|t| {
+                            t.time.as_u64() > newest_written && t.time.as_u64() >= session_start
+                        })
+                        .collect();
+                    if let Some(newest) = trades.iter().map(|t| t.time.as_u64()).max() {
+                        last_time.insert(ticker, newest);
+                    }
+                    let mut by_day: HashMap<u64, Vec<u8>> = HashMap::new();
+                    for trade in &trades {
+                        let day = trade.time.as_u64() - trade.time.as_u64() % DAY_MS;
+                        encode(trade, by_day.entry(day).or_default());
+                    }
+                    for (day, bytes) in by_day {
+                        let file = match files.entry((ticker, day)) {
+                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                let dir = market_dir(&ticker);
+                                let _ = std::fs::create_dir_all(&dir);
+                                match std::fs::OpenOptions::new()
+                                    .create(true)
+                                    .append(true)
+                                    .open(dir.join(format!("{}.bin", day_name(day))))
+                                {
+                                    Ok(file) => e.insert(file),
+                                    Err(err) => {
+                                        log::warn!("trade recorder: {err}");
+                                        continue;
+                                    }
                                 }
                             }
+                        };
+                        if let Err(err) = file.write_all(&bytes) {
+                            log::warn!("trade recorder: {err}");
                         }
-                    };
-                    if let Err(err) = file.write_all(&bytes) {
-                        log::warn!("trade recorder: {err}");
+                    }
+                    // keep only today's and yesterday's files open
+                    if files.len() > 64 {
+                        let newest = files.keys().map(|(_, d)| *d).max().unwrap_or(0);
+                        files.retain(|(_, d), _| *d + DAY_MS >= newest);
                     }
                 }
-                // keep only today's and yesterday's files open
-                if files.len() > 64 {
-                    let newest = files.keys().map(|(_, d)| *d).max().unwrap_or(0);
-                    files.retain(|(_, d), _| *d + DAY_MS >= newest);
-                }
-            }
-        });
+            });
         Mutex::new(tx)
     })
 }
@@ -190,7 +207,11 @@ fn newest_recorded(ticker: &Ticker) -> Option<u64> {
     for day in [today, today - DAY_MS] {
         let path = market_dir(ticker).join(format!("{}.bin", day_name(day)));
         if let Ok(bytes) = std::fs::read(&path) {
-            let newest = bytes.chunks_exact(RECORD_BYTES).filter_map(decode).map(|t| t.time.as_u64()).max();
+            let newest = bytes
+                .chunks_exact(RECORD_BYTES)
+                .filter_map(decode)
+                .map(|t| t.time.as_u64())
+                .max();
             if newest.is_some() {
                 return newest;
             }
@@ -213,7 +234,11 @@ fn prune() {
             continue;
         };
         for day in days.flatten() {
-            let name = day.file_name().to_string_lossy().trim_end_matches(".bin").to_owned();
+            let name = day
+                .file_name()
+                .to_string_lossy()
+                .trim_end_matches(".bin")
+                .to_owned();
             if name.len() == 10 && name < oldest_kept {
                 let _ = std::fs::remove_file(day.path());
             }
@@ -238,7 +263,10 @@ pub fn days_newest_first(ticker: &Ticker, from: UnixMs, to: UnixMs) -> Vec<Vec<T
     loop {
         let path = dir.join(format!("{}.bin", day_name(day)));
         let mut bytes = Vec::new();
-        if std::fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() {
+        if std::fs::File::open(&path)
+            .and_then(|mut f| f.read_to_end(&mut bytes))
+            .is_ok()
+        {
             let mut trades: Vec<Trade> = bytes
                 .chunks_exact(RECORD_BYTES)
                 .filter_map(decode)

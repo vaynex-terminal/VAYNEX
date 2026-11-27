@@ -88,7 +88,9 @@ pub struct Event {
 impl Event {
     /// A release with figures (not a speech, holiday or all-day item).
     pub fn has_figures(&self) -> bool {
-        !self.all_day && self.impact != Impact::Holiday && !(self.forecast.is_empty() && self.previous.is_empty())
+        !self.all_day
+            && self.impact != Impact::Holiday
+            && !(self.forecast.is_empty() && self.previous.is_empty())
     }
 
     /// Released, with figures, and Forex Factory has not published the actual yet.
@@ -182,7 +184,13 @@ pub fn events() -> Vec<Event> {
 pub fn chart_events() -> Vec<Event> {
     store()
         .read()
-        .map(|s| s.events.iter().filter(|e| s.filters.marks_on_chart(e)).cloned().collect())
+        .map(|s| {
+            s.events
+                .iter()
+                .filter(|e| s.filters.marks_on_chart(e))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -196,7 +204,10 @@ pub fn fetched_ms() -> i64 {
 }
 
 pub fn filters() -> Filters {
-    store().read().map(|s| s.filters.clone()).unwrap_or_default()
+    store()
+        .read()
+        .map(|s| s.filters.clone())
+        .unwrap_or_default()
 }
 
 pub fn set_filters(filters: Filters) {
@@ -214,7 +225,11 @@ pub fn merge_week(mut week: Vec<Event>, now_ms: i64) {
         return;
     };
     for event in week.iter_mut().filter(|e| e.actual.is_empty()) {
-        if let Some(old) = s.events.iter().find(|old| old.same_release(event) && !old.actual.is_empty()) {
+        if let Some(old) = s
+            .events
+            .iter()
+            .find(|old| old.same_release(event) && !old.actual.is_empty())
+        {
             event.actual = old.actual.clone();
             event.revised = old.revised.clone();
             event.surprise = old.surprise;
@@ -225,12 +240,16 @@ pub fn merge_week(mut week: Vec<Event>, now_ms: i64) {
         week.iter().map(|e| e.time_ms).max(),
     ) {
         let day = 86_400_000;
-        let (from, to) = (first - first.rem_euclid(day), last - last.rem_euclid(day) + day);
+        let (from, to) = (
+            first - first.rem_euclid(day),
+            last - last.rem_euclid(day) + day,
+        );
         s.events.retain(|e| e.time_ms < from || e.time_ms >= to);
     }
     s.events.extend(week);
     s.events.retain(|e| e.time_ms >= now_ms - KEEP_MS);
-    s.events.sort_by(|a, b| a.time_ms.cmp(&b.time_ms).then(a.country.cmp(&b.country)));
+    s.events
+        .sort_by(|a, b| a.time_ms.cmp(&b.time_ms).then(a.country.cmp(&b.country)));
     s.events.dedup();
     s.fetched_ms = now_ms;
     s.version += 1;
@@ -251,8 +270,13 @@ pub fn merge_actuals(released: &[Event]) -> usize {
         if web.actual.is_empty() {
             continue;
         }
-        let surprise = if web.surprise != 0 { web.surprise } else { surprise_of(event, &web.actual) };
-        if event.actual != web.actual || event.revised != web.revised || event.surprise != surprise {
+        let surprise = if web.surprise != 0 {
+            web.surprise
+        } else {
+            surprise_of(event, &web.actual)
+        };
+        if event.actual != web.actual || event.revised != web.revised || event.surprise != surprise
+        {
             event.actual = web.actual.clone();
             event.revised = web.revised.clone();
             event.surprise = surprise;
@@ -293,7 +317,10 @@ fn surprise_of(event: &Event, actual: &str) -> i8 {
 
 /// "0.4%", "-39.3K", "1.30M", "-0.77T", "<0.10%" -> the number (with the K / M / B / T scale).
 pub fn parse_figure(text: &str) -> Option<f64> {
-    let t = text.trim().trim_start_matches(['<', '>']).trim_end_matches('%');
+    let t = text
+        .trim()
+        .trim_start_matches(['<', '>'])
+        .trim_end_matches('%');
     let (num, scale) = match t.chars().last()? {
         'K' => (&t[..t.len() - 1], 1e3),
         'M' => (&t[..t.len() - 1], 1e6),
@@ -301,7 +328,10 @@ pub fn parse_figure(text: &str) -> Option<f64> {
         'T' => (&t[..t.len() - 1], 1e12),
         _ => (t, 1.0),
     };
-    num.trim_end_matches('%').parse::<f64>().ok().map(|n| n * scale)
+    num.trim_end_matches('%')
+        .parse::<f64>()
+        .ok()
+        .map(|n| n * scale)
 }
 
 #[derive(Deserialize)]
@@ -337,9 +367,16 @@ struct WebEvent {
 /// Parse Forex Factory's web calendar page: the page script holds the week as
 /// `calendarComponentStates[1] = { days: [ {..., "events": [...]}, ... ], ...}`.
 pub fn parse_web(html: &str) -> Result<Vec<Event>, String> {
-    let state = html.find("calendarComponentStates[1]").ok_or("no calendar data in the page")?;
-    let days = html[state..].find("days:").ok_or("no calendar days in the page")? + state + "days:".len();
-    let mut stream = serde_json::Deserializer::from_str(html[days..].trim_start()).into_iter::<Vec<WebDay>>();
+    let state = html
+        .find("calendarComponentStates[1]")
+        .ok_or("no calendar data in the page")?;
+    let days = html[state..]
+        .find("days:")
+        .ok_or("no calendar days in the page")?
+        + state
+        + "days:".len();
+    let mut stream =
+        serde_json::Deserializer::from_str(html[days..].trim_start()).into_iter::<Vec<WebDay>>();
     let days = stream
         .next()
         .ok_or("empty calendar data")?
@@ -418,8 +455,13 @@ fn parse_time(text: &str) -> Option<i64> {
         return None;
     }
     let num = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
-    let date = chrono::NaiveDate::from_ymd_opt(num(0, 4)? as i32, num(5, 7)? as u32, num(8, 10)? as u32)?;
-    let time = date.and_hms_opt(num(11, 13)? as u32, num(14, 16)? as u32, num(17, 19)? as u32)?;
+    let date =
+        chrono::NaiveDate::from_ymd_opt(num(0, 4)? as i32, num(5, 7)? as u32, num(8, 10)? as u32)?;
+    let time = date.and_hms_opt(
+        num(11, 13)? as u32,
+        num(14, 16)? as u32,
+        num(17, 19)? as u32,
+    )?;
     let sign = match b[19] {
         b'+' => 1,
         b'-' => -1,
@@ -480,7 +522,14 @@ otherState: {}};</script>"#;
         assert_eq!(events.len(), 3);
         assert_eq!(events[0].title, "Core Retail Sales m/m");
         assert_eq!(events[0].time_ms, 1_794_922_200_000);
-        assert_eq!((events[0].actual.as_str(), events[0].revised.as_str(), events[0].surprise), ("0.6%", "1.1%", 1));
+        assert_eq!(
+            (
+                events[0].actual.as_str(),
+                events[0].revised.as_str(),
+                events[0].surprise
+            ),
+            ("0.6%", "1.1%", 1)
+        );
         assert_eq!(events[1].surprise, -1);
         assert!(events[2].all_day && events[2].impact == Impact::Holiday);
         assert!(parse_web("<html>blocked</html>").is_err());

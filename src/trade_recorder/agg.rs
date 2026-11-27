@@ -232,7 +232,8 @@ fn encode_frame(trades: &[AggTrade], out: &mut Vec<u8>) {
 fn decode_frames(bytes: &[u8], out: &mut Vec<AggTrade>) {
     let mut at = 0;
     while at + 4 <= bytes.len() {
-        let len = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+        let len =
+            u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
         at += 4;
         let Some(payload) = bytes.get(at..at + len) else {
             break; // cut off by a crash
@@ -271,7 +272,11 @@ fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
         } else {
             price += unzigzag(read_varint(p, &mut at)?);
             let q_side = read_varint(p, &mut at)?;
-            (price as f64 / ps, (q_side >> 1) as f64 / qs, q_side & 1 == 1)
+            (
+                price as f64 / ps,
+                (q_side >> 1) as f64 / qs,
+                q_side & 1 == 1,
+            )
         };
         trades.push(AggTrade {
             id,
@@ -294,7 +299,11 @@ fn prune(root: &Path) {
     let suffix = format!(".{EXT}");
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
     for market in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        for day in std::fs::read_dir(market.path()).into_iter().flatten().flatten() {
+        for day in std::fs::read_dir(market.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = day.file_name().to_string_lossy().into_owned();
             let Some(stem) = name.split('.').next().filter(|s| s.len() == 10) else {
                 continue;
@@ -324,7 +333,11 @@ fn prune(root: &Path) {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
-            log::info!("trade recorder: over {} MB, deleted {}", SIZE_CAP >> 20, path.display());
+            log::info!(
+                "trade recorder: over {} MB, deleted {}",
+                SIZE_CAP >> 20,
+                path.display()
+            );
             total -= size;
         }
     }
@@ -335,7 +348,13 @@ mod tests {
     use super::*;
 
     fn t(id: u64, time: u64, price: f64, qty: f64, is_sell: bool) -> AggTrade {
-        AggTrade { id, time, price, qty, is_sell }
+        AggTrade {
+            id,
+            time,
+            price,
+            qty,
+            is_sell,
+        }
     }
 
     #[test]

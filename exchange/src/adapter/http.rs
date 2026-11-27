@@ -363,9 +363,8 @@ where
         loop {
             if let Some(command) = held.take() {
                 let market = match &command {
-                    FetchCommand::Trades { ticker, .. } | FetchCommand::AggTrades { ticker, .. } => {
-                        Some(ticker.market_type())
-                    }
+                    FetchCommand::Trades { ticker, .. }
+                    | FetchCommand::AggTrades { ticker, .. } => Some(ticker.market_type()),
                     _ => None,
                 };
                 if let Some(wait) = market.and_then(|market| worker.background_wait(market)) {
@@ -393,7 +392,10 @@ where
         }
     });
     RequestPort::with_low_priority(sender, low_sender, |command: &FetchCommand<M>| {
-        matches!(command, FetchCommand::Trades { .. } | FetchCommand::AggTrades { .. })
+        matches!(
+            command,
+            FetchCommand::Trades { .. } | FetchCommand::AggTrades { .. }
+        )
     })
 }
 
@@ -461,7 +463,11 @@ where
             let result = handler.fetch_trades(ticker, from_time, data_path).await;
             let _ = reply.send(result);
         }
-        FetchCommand::AggTrades { ticker, from, reply } => {
+        FetchCommand::AggTrades {
+            ticker,
+            from,
+            reply,
+        } => {
             let result = handler.fetch_agg_trades(ticker, from).await;
             let _ = reply.send(result);
         }

@@ -376,8 +376,22 @@ impl ProfileAccumulator {
             };
             self.add_volume(
                 price,
-                Qty::from_units(up_row_volume + if i128::from(index) < up_remainder { 1 } else { 0 }),
-                Qty::from_units(down_row_volume + if i128::from(index) < down_remainder { 1 } else { 0 }),
+                Qty::from_units(
+                    up_row_volume
+                        + if i128::from(index) < up_remainder {
+                            1
+                        } else {
+                            0
+                        },
+                ),
+                Qty::from_units(
+                    down_row_volume
+                        + if i128::from(index) < down_remainder {
+                            1
+                        } else {
+                            0
+                        },
+                ),
             );
         }
     }

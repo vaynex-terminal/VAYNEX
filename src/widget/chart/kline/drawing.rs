@@ -46,9 +46,9 @@ impl AxisBadgeFilter {
 }
 
 pub use data::chart::kline::drawing::{
-    AxisLabelAnchor, LevelsKind, DrawingAnchor, DrawingColor, DrawingDraft, DrawingDragOperation,
+    AxisLabelAnchor, DrawingAnchor, DrawingColor, DrawingDraft, DrawingDragOperation,
     DrawingDragTarget, DrawingEntity, DrawingHandleKind, DrawingId, DrawingMeasure, DrawingObject,
-    DrawingSnapshot, DrawingStyle, DrawingTool, DrawingX, KlineWidgetDrawingEvent,
+    DrawingSnapshot, DrawingStyle, DrawingTool, DrawingX, KlineWidgetDrawingEvent, LevelsKind,
     MAX_DRAWING_STROKE_WIDTH, MIN_DRAWING_STROKE_WIDTH, MeasureState,
 };
 
@@ -74,7 +74,11 @@ fn iced_color(
 
 /// Alert lines: amber while on, grey when switched off.
 fn alert_line_color(on: bool) -> iced::Color {
-    if on { iced::Color::from_rgb8(255, 152, 0) } else { iced::Color::from_rgb8(128, 132, 145) }
+    if on {
+        iced::Color::from_rgb8(255, 152, 0)
+    } else {
+        iced::Color::from_rgb8(128, 132, 145)
+    }
 }
 
 fn intersect_bounds(a: Rectangle, b: Rectangle) -> Option<Rectangle> {
@@ -381,10 +385,13 @@ impl DrawingView<'_> {
         let start_point = self.anchor_to_overlay_point(start)?;
         let end_point = self.anchor_to_overlay_point(end)?;
         // ray / extended line: continue past the points to the plot's edges
-        let (far_start, far_end) =
-            points::extend_segment(start_point, end_point, style.extend_left, style.extend_right);
-        let (visible_start, visible_end) =
-            clip_segment_to_bounds(far_start, far_end, clip_bounds)?;
+        let (far_start, far_end) = points::extend_segment(
+            start_point,
+            end_point,
+            style.extend_left,
+            style.extend_right,
+        );
+        let (visible_start, visible_end) = clip_segment_to_bounds(far_start, far_end, clip_bounds)?;
 
         Some((
             start_point,
@@ -487,8 +494,18 @@ impl DrawingView<'_> {
 
     /// A fib retracement is picked on its level lines or the line between its two points, not
     /// anywhere inside its span (that left no room to drag the chart under a big fib).
-    fn fib_hit(&self, start: DrawingAnchor, end: DrawingAnchor, style: DrawingStyle, point: Point, tolerance: f32) -> bool {
-        let (Some(a), Some(b)) = (self.anchor_to_overlay_point(start), self.anchor_to_overlay_point(end)) else {
+    fn fib_hit(
+        &self,
+        start: DrawingAnchor,
+        end: DrawingAnchor,
+        style: DrawingStyle,
+        point: Point,
+        tolerance: f32,
+    ) -> bool {
+        let (Some(a), Some(b)) = (
+            self.anchor_to_overlay_point(start),
+            self.anchor_to_overlay_point(end),
+        ) else {
             return false;
         };
         if point_segment_distance(point, a, b) <= tolerance {
@@ -503,7 +520,11 @@ impl DrawingView<'_> {
             return false;
         };
         let (a, b) = if style.fib.reverse { (b, a) } else { (a, b) };
-        let left = if style.extend_left { bounds.x } else { a.x.min(b.x) };
+        let left = if style.extend_left {
+            bounds.x
+        } else {
+            a.x.min(b.x)
+        };
         let right = if style.extend_right {
             bounds.x + bounds.width
         } else {
@@ -538,7 +559,10 @@ impl DrawingView<'_> {
                 (a.y.min(b.y).min(t.y), a.y.max(b.y).max(t.y))
             }
         };
-        Some(Rectangle::new(Point::new(left, top), Size::new(right - left, bottom - top)))
+        Some(Rectangle::new(
+            Point::new(left, top),
+            Size::new(right - left, bottom - top),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -576,7 +600,12 @@ impl DrawingView<'_> {
         let left = a.x.min(b.x);
         let right = a.x.max(b.x).max(left + LEVELS_MIN_WIDTH_PX);
         let line_color = iced_color(style.stroke_color, palette, generated_accents);
-        let text = |frame: &mut PaintInputs, content: String, x: f32, y: f32, color: iced::Color, align: iced::Alignment| {
+        let text = |frame: &mut PaintInputs,
+                    content: String,
+                    x: f32,
+                    y: f32,
+                    color: iced::Color,
+                    align: iced::Alignment| {
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(x, y),
@@ -602,7 +631,11 @@ impl DrawingView<'_> {
                 let y_at = |level: f32| b.y + (a.y - b.y) * level;
                 let price_at = |level: f64| price_b + (price_a - price_b) * level;
                 let left = if style.extend_left { bounds.x } else { left };
-                let right = if style.extend_right { bounds.x + bounds.width } else { right };
+                let right = if style.extend_right {
+                    bounds.x + bounds.width
+                } else {
+                    right
+                };
                 if fib.background {
                     let gold_top = y_at(0.786).min(y_at(0.618));
                     let gold_bottom = y_at(0.786).max(y_at(0.618));
@@ -616,11 +649,18 @@ impl DrawingView<'_> {
                 for level in fib.active() {
                     let y = y_at(level as f32);
                     let key = (level - 0.618).abs() < 1e-6 || (level - 0.786).abs() < 1e-6;
-                    let color = if key { palette.warning.base.color } else { line_color };
+                    let color = if key {
+                        palette.warning.base.color
+                    } else {
+                        line_color
+                    };
                     frame.stroke(
                         &canvas::Path::line(Point::new(left, y), Point::new(right, y)),
                         canvas::Stroke {
-                            line_dash: canvas::LineDash { segments: dash, offset: 0 },
+                            line_dash: canvas::LineDash {
+                                segments: dash,
+                                offset: 0,
+                            },
                             ..Default::default()
                         }
                         .with_color(color.scale_alpha(0.9))
@@ -688,7 +728,13 @@ impl DrawingView<'_> {
                         canvas::Stroke::default().with_color(color).with_width(1.0),
                     );
                 }
-                let pct = |p: f64| if price_a.abs() > 1e-12 { (p - price_a) / price_a * 100.0 } else { 0.0 };
+                let pct = |p: f64| {
+                    if price_a.abs() > 1e-12 {
+                        (p - price_a) / price_a * 100.0
+                    } else {
+                        0.0
+                    }
+                };
                 let mid = (left + right) / 2.0;
                 if let Some(account) = super::sync::replay_account() {
                     // Bar Replay: the box speaks in the practice account's money
@@ -698,31 +744,54 @@ impl DrawingView<'_> {
                         None => 0.0,
                     };
                     let (loss_cash, win_cash) = (units * risk, units * reward);
-                    let of_balance = |cash: f64| if account.balance > 0.0 { cash / account.balance * 100.0 } else { 0.0 };
-                    let chip = |frame: &mut PaintInputs, content: String, y: f32, color: iced::Color| {
-                        let w = content.chars().count() as f32 * 6.3 + 14.0;
-                        let rect = canvas::Path::rounded_rectangle(Point::new(mid - w / 2.0, y - 8.0), Size::new(w, 16.0), 4.0.into());
-                        frame.fill(&rect, color);
-                        frame.fill_text(canvas::Text {
-                            content,
-                            position: Point::new(mid, y),
-                            color: iced::Color::WHITE,
-                            size: 10.5.into(),
-                            align_x: iced::Alignment::Center.into(),
-                            align_y: iced::Alignment::Center.into(),
-                            font: crate::style::MONO,
-                            ..Default::default()
-                        });
+                    let of_balance = |cash: f64| {
+                        if account.balance > 0.0 {
+                            cash / account.balance * 100.0
+                        } else {
+                            0.0
+                        }
                     };
+                    let chip =
+                        |frame: &mut PaintInputs, content: String, y: f32, color: iced::Color| {
+                            let w = content.chars().count() as f32 * 6.3 + 14.0;
+                            let rect = canvas::Path::rounded_rectangle(
+                                Point::new(mid - w / 2.0, y - 8.0),
+                                Size::new(w, 16.0),
+                                4.0.into(),
+                            );
+                            frame.fill(&rect, color);
+                            frame.fill_text(canvas::Text {
+                                content,
+                                position: Point::new(mid, y),
+                                color: iced::Color::WHITE,
+                                size: 10.5.into(),
+                                align_x: iced::Alignment::Center.into(),
+                                align_y: iced::Alignment::Center.into(),
+                                font: crate::style::MONO,
+                                ..Default::default()
+                            });
+                        };
                     chip(
                         frame,
-                        format!("TP {} · {} · +${:.2} · +{:.2}%", fmt(target_price), fmt(reward), win_cash, of_balance(win_cash)),
+                        format!(
+                            "TP {} · {} · +${:.2} · +{:.2}%",
+                            fmt(target_price),
+                            fmt(reward),
+                            win_cash,
+                            of_balance(win_cash)
+                        ),
                         target_y + if target_y < entry_y { -10.0 } else { 10.0 },
                         profit,
                     );
                     chip(
                         frame,
-                        format!("SL {} · {} · -${:.2} · -{:.2}%", fmt(stop_price), fmt(risk), loss_cash, of_balance(loss_cash)),
+                        format!(
+                            "SL {} · {} · -${:.2} · -{:.2}%",
+                            fmt(stop_price),
+                            fmt(risk),
+                            loss_cash,
+                            of_balance(loss_cash)
+                        ),
                         stop_y + if stop_y > entry_y { 10.0 } else { -10.0 },
                         loss,
                     );
@@ -738,14 +807,24 @@ impl DrawingView<'_> {
                     );
                     // the Place order button beside the box
                     let bottom = entry_y.max(stop_y).max(target_y);
-                    let button = Rectangle::new(Point::new(right + 6.0, bottom - 20.0), Size::new(92.0, 20.0));
+                    let button = Rectangle::new(
+                        Point::new(right + 6.0, bottom - 20.0),
+                        Size::new(92.0, 20.0),
+                    );
                     frame.fill(
-                        &canvas::Path::rounded_rectangle(button.position(), button.size(), 4.0.into()),
+                        &canvas::Path::rounded_rectangle(
+                            button.position(),
+                            button.size(),
+                            4.0.into(),
+                        ),
                         iced::Color::from_rgb8(22, 163, 74),
                     );
                     frame.fill_text(canvas::Text {
                         content: "\u{2197} Place order".to_owned(),
-                        position: Point::new(button.x + button.width / 2.0, button.y + button.height / 2.0),
+                        position: Point::new(
+                            button.x + button.width / 2.0,
+                            button.y + button.height / 2.0,
+                        ),
                         color: iced::Color::WHITE,
                         size: 11.0.into(),
                         align_x: iced::Alignment::Center.into(),
@@ -770,7 +849,12 @@ impl DrawingView<'_> {
                 );
                 text(
                     frame,
-                    format!("Stop {}  ({:+.2}%, {})", fmt(stop_price), pct(stop_price), fmt(risk)),
+                    format!(
+                        "Stop {}  ({:+.2}%, {})",
+                        fmt(stop_price),
+                        pct(stop_price),
+                        fmt(risk)
+                    ),
                     mid,
                     stop_y + TEXT_SIZE + 3.0,
                     loss,
@@ -1714,10 +1798,17 @@ impl DrawingView<'_> {
         selected: bool,
         pixels: PixelGeometry,
     ) {
-        let DrawingObject::HorizontalLine { panel_id, y_unit, x, ray } = drawing.object else {
+        let DrawingObject::HorizontalLine {
+            panel_id,
+            y_unit,
+            x,
+            ray,
+        } = drawing.object
+        else {
             return;
         };
-        let Some((bounds, y, start_x)) = self.drawing_horizontal_line_geometry(panel_id, y_unit, x, ray)
+        let Some((bounds, y, start_x)) =
+            self.drawing_horizontal_line_geometry(panel_id, y_unit, x, ray)
         else {
             return;
         };
@@ -1725,19 +1816,29 @@ impl DrawingView<'_> {
         let (width, width_phys) = pixels.quantized_stroke_width(if selected { 2.0 } else { 1.4 });
         let y = pixels.snap_stroke_center_y(y, width_phys);
         let stroke = canvas::Stroke {
-            line_dash: canvas::LineDash { segments: &[6.0, 4.0], offset: 0 },
+            line_dash: canvas::LineDash {
+                segments: &[6.0, 4.0],
+                offset: 0,
+            },
             ..Default::default()
         }
         .with_color(color)
         .with_width(width);
         let price = self.format_y_label(panel_id, y_unit).unwrap_or_default();
-        let content = if drawing.alert { format!("🔔 Alert {price}") } else { format!("🔕 Alert {price} (off)") };
+        let content = if drawing.alert {
+            format!("🔔 Alert {price}")
+        } else {
+            format!("🔕 Alert {price} (off)")
+        };
         let tag_h = 18.0;
         let tag_w = content.chars().count() as f32 * 6.6 + 14.0;
         let tag_x = start_x.max(bounds.x) + 8.0;
         frame.with_clip(bounds, |frame| {
             frame.stroke(
-                &canvas::Path::line(Point::new(start_x, y), Point::new(bounds.x + bounds.width, y)),
+                &canvas::Path::line(
+                    Point::new(start_x, y),
+                    Point::new(bounds.x + bounds.width, y),
+                ),
                 stroke,
             );
             // a dark box (the light theme turns it light) with an alert-coloured border
@@ -1747,7 +1848,10 @@ impl DrawingView<'_> {
                 3.0.into(),
             );
             frame.fill(&tag, iced::Color::from_rgba8(20, 22, 30, 0.92));
-            frame.stroke(&tag, canvas::Stroke::default().with_color(color).with_width(1.0));
+            frame.stroke(
+                &tag,
+                canvas::Stroke::default().with_color(color).with_width(1.0),
+            );
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(tag_x + 7.0, y),
@@ -1762,10 +1866,23 @@ impl DrawingView<'_> {
 
     /// Every horizontal line's price on the price axis, in the line's colour (TradingView's
     /// "price label"), not only the selected one's.
-    pub(super) fn fill_horizontal_line_badges(&self, frame: &mut PreparedChrome, palette: &Extended, filter: &mut AxisBadgeFilter) {
+    pub(super) fn fill_horizontal_line_badges(
+        &self,
+        frame: &mut PreparedChrome,
+        palette: &Extended,
+        filter: &mut AxisBadgeFilter,
+    ) {
         let accents = LAST_ACCENTS.with(std::cell::Cell::get);
-        for drawing in self.snapshot.entities.iter().filter(|d| !d.alert_line && d.visible) {
-            let DrawingObject::HorizontalLine { panel_id, y_unit, .. } = drawing.object else {
+        for drawing in self
+            .snapshot
+            .entities
+            .iter()
+            .filter(|d| !d.alert_line && d.visible)
+        {
+            let DrawingObject::HorizontalLine {
+                panel_id, y_unit, ..
+            } = drawing.object
+            else {
                 continue;
             };
             if self.snapshot.selected_drawings.contains(&drawing.id) {
@@ -1796,9 +1913,21 @@ impl DrawingView<'_> {
     }
 
     /// The alert lines' prices on the price axis, in the alert colour.
-    pub(super) fn fill_alert_line_badges(&self, frame: &mut PreparedChrome, filter: &mut AxisBadgeFilter) {
-        for drawing in self.snapshot.entities.iter().filter(|d| d.alert_line && d.visible) {
-            let DrawingObject::HorizontalLine { panel_id, y_unit, .. } = drawing.object else {
+    pub(super) fn fill_alert_line_badges(
+        &self,
+        frame: &mut PreparedChrome,
+        filter: &mut AxisBadgeFilter,
+    ) {
+        for drawing in self
+            .snapshot
+            .entities
+            .iter()
+            .filter(|d| d.alert_line && d.visible)
+        {
+            let DrawingObject::HorizontalLine {
+                panel_id, y_unit, ..
+            } = drawing.object
+            else {
                 continue;
             };
             let (Some(y), Some(text), Some(panel_index)) = (

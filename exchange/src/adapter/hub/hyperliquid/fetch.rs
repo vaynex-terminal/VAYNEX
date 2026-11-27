@@ -610,7 +610,11 @@ pub(super) async fn fetch_klines_page(
         // Pages are fetched as daily candles: cap by days, end on a bucket boundary.
         let end = kline_page_end(from, to, Timeframe::D1, MAX_KLINE_BARS - 100)?;
         let aligned = UnixMs::new(timeframe.bucket_start(end.as_u64()));
-        if end < to && aligned > from { aligned } else { end }
+        if end < to && aligned > from {
+            aligned
+        } else {
+            end
+        }
     } else {
         kline_page_end(from, to, timeframe, MAX_KLINE_BARS)?
     };

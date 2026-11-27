@@ -71,7 +71,10 @@ pub fn start() {
         let _ = std::thread::Builder::new()
             .name("vaynex-calendar".into())
             .spawn(|| {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
                     log::error!("economic calendar: could not start the network runtime");
                     return;
                 };
@@ -103,7 +106,11 @@ pub fn start() {
                         let result = runtime.block_on(fetch(&client));
                         FETCHING.store(false, Ordering::Relaxed);
                         // a failed fetch is retried in five minutes
-                        due_in = if result.is_ok() { REFRESH } else { Duration::from_secs(300) };
+                        due_in = if result.is_ok() {
+                            REFRESH
+                        } else {
+                            Duration::from_secs(300)
+                        };
                         if let Ok(mut error) = LAST_ERROR.lock() {
                             *error = result.err();
                             if let Some(err) = error.as_ref() {
@@ -126,10 +133,15 @@ pub fn start() {
                         last_actuals = Some(Instant::now());
                         match result {
                             Ok(changed) => {
-                                ACTUALS_OK_MS.store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
+                                ACTUALS_OK_MS.store(
+                                    chrono::Utc::now().timestamp_millis(),
+                                    Ordering::Relaxed,
+                                );
                                 actuals_paused_until = None;
                                 if changed > 0 {
-                                    log::info!("economic calendar: {changed} actual figures updated");
+                                    log::info!(
+                                        "economic calendar: {changed} actual figures updated"
+                                    );
                                 }
                                 if let Ok(mut error) = ACTUALS_ERROR.lock() {
                                     *error = None;
@@ -159,21 +171,26 @@ fn actuals_due(last: Option<Instant>) -> bool {
     let now = chrono::Utc::now().timestamp_millis();
     let events = data::calendar::events();
     let just_released = events.iter().any(|e| {
-        matches!(e.impact, data::calendar::Impact::High | data::calendar::Impact::Medium)
-            && e.awaits_actual(now - ACTUAL_DELAY_MS)
+        matches!(
+            e.impact,
+            data::calendar::Impact::High | data::calendar::Impact::Medium
+        ) && e.awaits_actual(now - ACTUAL_DELAY_MS)
             && e.time_ms >= now - ACTUAL_WINDOW_MS
     });
     if just_released {
         return true;
     }
-    let missing = events.iter().any(|e| e.awaits_actual(now) && e.time_ms >= now - 86_400_000);
+    let missing = events
+        .iter()
+        .any(|e| e.awaits_actual(now) && e.time_ms >= now - 86_400_000);
     missing && last.is_none_or(|at| at.elapsed() >= REFRESH)
 }
 
 async fn fetch_actuals(client: &reqwest::Client) -> Result<usize, String> {
     let html = get(client, data::calendar::WEB_THIS_WEEK).await?;
-    let released = data::calendar::parse_web(&html)
-        .map_err(|_| "forexfactory.com did not return the calendar (blocked or changed)".to_owned())?;
+    let released = data::calendar::parse_web(&html).map_err(|_| {
+        "forexfactory.com did not return the calendar (blocked or changed)".to_owned()
+    })?;
     Ok(data::calendar::merge_actuals(&released))
 }
 
@@ -188,12 +205,19 @@ async fn fetch(client: &reqwest::Client) -> Result<(), String> {
     {
         data::calendar::merge_week(events, now_ms);
     }
-    log::info!("economic calendar updated ({} events)", data::calendar::events().len());
+    log::info!(
+        "economic calendar updated ({} events)",
+        data::calendar::events().len()
+    );
     Ok(())
 }
 
 async fn get(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let response = client.get(url).send().await.map_err(|e| format!("network error: {e}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("network error: {e}"))?;
     let status = response.status();
     if !status.is_success() {
         return Err(if status == reqwest::StatusCode::TOO_MANY_REQUESTS {

@@ -270,7 +270,11 @@ pub fn order_blocks(
     };
     // ADR0 = today's range + the last 13 completed days, / 14
     let stored = |tf_ms: u64| data::htf::bars(htf_key, tf_ms);
-    let days = merged_bars(klines, 86_400_000, stored(86_400_000).as_deref().map(Vec::as_slice));
+    let days = merged_bars(
+        klines,
+        86_400_000,
+        stored(86_400_000).as_deref().map(Vec::as_slice),
+    );
     let adr0 = if days.len() >= 14 {
         days[days.len() - 14..]
             .iter()
@@ -327,7 +331,11 @@ pub fn order_blocks(
                     names.push(raw[j].5);
                 }
                 fresh &= raw[j].4;
-                dist = if side > 0 { dist.min(raw[j].1) } else { dist.max(raw[j].1) };
+                dist = if side > 0 {
+                    dist.min(raw[j].1)
+                } else {
+                    dist.max(raw[j].1)
+                };
                 start = start.min(raw[j].3);
             }
         }
@@ -355,15 +363,19 @@ mod tests {
     use super::*;
 
     fn bar(time: u64, open: f64, high: f64, low: f64, close: f64) -> Bar {
-        Bar { time, open, high, low, close }
+        Bar {
+            time,
+            open,
+            high,
+            low,
+            close,
+        }
     }
 
     #[test]
     fn bullish_order_block_is_the_last_down_candle_before_displacement() {
         // 40 quiet bars around 100, a down candle sweeping the lows, then a strong rally
-        let mut bars: Vec<Bar> = (0..40)
-            .map(|i| bar(i, 100.0, 100.5, 99.5, 100.0))
-            .collect();
+        let mut bars: Vec<Bar> = (0..40).map(|i| bar(i, 100.0, 100.5, 99.5, 100.0)).collect();
         bars.push(bar(40, 100.0, 100.2, 99.0, 99.2)); // the order block (down candle, new low)
         bars.push(bar(41, 100.3, 101.5, 100.3, 101.4)); // displacement, gapping above the block
         bars.push(bar(42, 101.4, 102.5, 101.3, 102.4));
@@ -376,9 +388,7 @@ mod tests {
 
     #[test]
     fn touched_order_block_is_not_fresh() {
-        let mut bars: Vec<Bar> = (0..40)
-            .map(|i| bar(i, 100.0, 100.5, 99.5, 100.0))
-            .collect();
+        let mut bars: Vec<Bar> = (0..40).map(|i| bar(i, 100.0, 100.5, 99.5, 100.0)).collect();
         bars.push(bar(40, 100.0, 100.2, 99.0, 99.2));
         bars.push(bar(41, 100.3, 101.5, 100.3, 101.4));
         bars.push(bar(42, 101.4, 102.5, 101.3, 102.4));
@@ -389,6 +399,9 @@ mod tests {
             fresh_only: false,
             ..ObSettings::default()
         };
-        assert_eq!(collect(&bars, 103.0, all), vec![(100.2, 99.0, 1, 40, false)]);
+        assert_eq!(
+            collect(&bars, 103.0, all),
+            vec![(100.2, 99.0, 1, 40, false)]
+        );
     }
 }

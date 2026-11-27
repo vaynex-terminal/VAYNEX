@@ -2,7 +2,9 @@
 //! the OI in BTC, the same unit as Deribit, Bybit and OKX. The OI endpoint answers one expiry at
 //! a time, so the expiries come from the mark prices (which also carry each contract's IV).
 
-use super::deribit::{OptionRow, atm_iv, flip_from_rows, rows_in_horizon, strikes_in_horizon, sum_strikes};
+use super::deribit::{
+    OptionRow, atm_iv, flip_from_rows, rows_in_horizon, strikes_in_horizon, sum_strikes,
+};
 use super::{DAY_MS, HORIZON_DAYS, Snapshot, days_from_civil, num};
 use serde_json::Value;
 
@@ -34,7 +36,12 @@ fn parse_symbol(symbol: &str) -> Option<(f64, f64, bool, &str)> {
         "P" => false,
         _ => return None,
     };
-    Some((days as f64 * DAY_MS + 8.0 * 3_600_000.0, strike.parse().ok()?, is_call, date))
+    Some((
+        days as f64 * DAY_MS + 8.0 * 3_600_000.0,
+        strike.parse().ok()?,
+        is_call,
+        date,
+    ))
 }
 
 pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
@@ -57,15 +64,24 @@ pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, St
     }
     let mut rows = Vec::new();
     for date in dates {
-        let oi = get(client, &format!("openInterest?underlyingAsset=BTC&expiration={date}")).await?;
+        let oi = get(
+            client,
+            &format!("openInterest?underlyingAsset=BTC&expiration={date}"),
+        )
+        .await?;
         rows.extend(parse_open_interest(&oi, &ivs));
     }
     let index = get(client, "index?underlying=BTCUSDT").await?;
-    let reference = num(&index, "indexPrice").filter(|p| *p > 0.0).ok_or("no index price")?;
+    let reference = num(&index, "indexPrice")
+        .filter(|p| *p > 0.0)
+        .ok_or("no index price")?;
     snapshot(&rows, reference, now_ms)
 }
 
-fn parse_open_interest(value: &Value, ivs: &std::collections::HashMap<&str, f64>) -> Vec<OptionRow> {
+fn parse_open_interest(
+    value: &Value,
+    ivs: &std::collections::HashMap<&str, f64>,
+) -> Vec<OptionRow> {
     value
         .as_array()
         .into_iter()
@@ -109,7 +125,10 @@ mod tests {
     fn parses_open_interest() {
         let (exp, strike, call, date) = parse_symbol("BTC-261127-71000-C").unwrap();
         assert_eq!((strike, call, date), (71_000.0, true, "261127"));
-        assert_eq!(exp, (days_from_civil(2026, 11, 27) as f64 + 8.0 / 24.0) * DAY_MS);
+        assert_eq!(
+            exp,
+            (days_from_civil(2026, 11, 27) as f64 + 8.0 / 24.0) * DAY_MS
+        );
         assert!(parse_symbol("XAU-261120-3575-C").is_none());
         let json = r#"[{"symbol":"BTC-261127-71000-C","sumOpenInterest":"82.66","sumOpenInterestUsd":"5310691.88","timestamp":"1"},
             {"symbol":"BTC-261127-60000-P","sumOpenInterest":"140.5","sumOpenInterestUsd":"1","timestamp":"1"}]"#;

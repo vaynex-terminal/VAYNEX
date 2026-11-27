@@ -101,7 +101,10 @@ impl DrawingView<'_> {
             }
             PointsKind::FibExtension if pts.len() >= 3 => {
                 if let Some(rect) = self.fib_extension_rect(points, &pts, style) {
-                    segments.push((Point::new(rect.x, rect.y), Point::new(rect.x + rect.width, rect.y)));
+                    segments.push((
+                        Point::new(rect.x, rect.y),
+                        Point::new(rect.x + rect.width, rect.y),
+                    ));
                     segments.push((
                         Point::new(rect.x, rect.y + rect.height),
                         Point::new(rect.x + rect.width, rect.y + rect.height),
@@ -112,15 +115,24 @@ impl DrawingView<'_> {
                 if let Some((_, bounds)) = self.points_bounds(points) {
                     let p = pts[0];
                     segments = vec![
-                        (Point::new(bounds.x, p.y), Point::new(bounds.x + bounds.width, p.y)),
-                        (Point::new(p.x, bounds.y), Point::new(p.x, bounds.y + bounds.height)),
+                        (
+                            Point::new(bounds.x, p.y),
+                            Point::new(bounds.x + bounds.width, p.y),
+                        ),
+                        (
+                            Point::new(p.x, bounds.y),
+                            Point::new(p.x, bounds.y + bounds.height),
+                        ),
                     ];
                 }
             }
             PointsKind::Text => {
                 let rect = text_rect(&pts[0], style, text_len(""));
                 segments = vec![
-                    (Point::new(rect.x, rect.y), Point::new(rect.x + rect.width, rect.y)),
+                    (
+                        Point::new(rect.x, rect.y),
+                        Point::new(rect.x + rect.width, rect.y),
+                    ),
                     (
                         Point::new(rect.x, rect.y + rect.height / 2.0),
                         Point::new(rect.x + rect.width, rect.y + rect.height / 2.0),
@@ -140,7 +152,10 @@ impl DrawingView<'_> {
     fn profile_rect(&self, points: &[DrawingAnchor]) -> Option<Rectangle> {
         let pts = self.points_overlay(points)?;
         let (bars, _) = self.range_bars(points)?;
-        let hi = bars.iter().map(|k| k.high.to_f64()).fold(f64::MIN, f64::max);
+        let hi = bars
+            .iter()
+            .map(|k| k.high.to_f64())
+            .fold(f64::MIN, f64::max);
         let lo = bars.iter().map(|k| k.low.to_f64()).fold(f64::MAX, f64::min);
         let (panel_index, _) = self.points_bounds(points)?;
         let scale = self.context.coordinates.panel_value_scale(panel_index);
@@ -148,7 +163,10 @@ impl DrawingView<'_> {
         let y_lo = self.y_overlay_for_value(points[0].panel_id, scale.value_to_unit(lo))?;
         let left = pts[0].x.min(pts[pts.len() - 1].x);
         let right = pts[0].x.max(pts[pts.len() - 1].x);
-        Some(Rectangle::new(Point::new(left, y_hi), Size::new((right - left).max(2.0), (y_lo - y_hi).max(2.0))))
+        Some(Rectangle::new(
+            Point::new(left, y_hi),
+            Size::new((right - left).max(2.0), (y_lo - y_hi).max(2.0)),
+        ))
     }
 
     /// The chart's bars between the drawing's first and last point (time charts), and the bar
@@ -172,7 +190,10 @@ impl DrawingView<'_> {
             .filter(|d| *d > 0)
             .min()
             .unwrap_or(60_000);
-        let bars: Vec<exchange::Kline> = all.into_iter().filter(|k| k.time >= from && k.time <= to).collect();
+        let bars: Vec<exchange::Kline> = all
+            .into_iter()
+            .filter(|k| k.time >= from && k.time <= to)
+            .collect();
         (!bars.is_empty()).then_some((bars, step))
     }
 
@@ -186,7 +207,10 @@ impl DrawingView<'_> {
         tolerance: f32,
     ) -> bool {
         if kind == PointsKind::Text {
-            let Some(anchor) = points.first().and_then(|a| self.anchor_to_overlay_point(*a)) else {
+            let Some(anchor) = points
+                .first()
+                .and_then(|a| self.anchor_to_overlay_point(*a))
+            else {
                 return false;
             };
             let rect = text_rect(&anchor, style, text_len(text));
@@ -241,7 +265,11 @@ impl DrawingView<'_> {
         style.fib.active().any(|level| {
             self.y_overlay_for_value(points[2].panel_id, scale.value_to_unit(c + (b - a) * level))
                 .is_some_and(|y| {
-                    point_segment_distance(point, Point::new(rect.x, y), Point::new(rect.x + rect.width, y)) <= tolerance
+                    point_segment_distance(
+                        point,
+                        Point::new(rect.x, y),
+                        Point::new(rect.x + rect.width, y),
+                    ) <= tolerance
                 })
         })
     }
@@ -274,7 +302,10 @@ impl DrawingView<'_> {
             return None;
         }
         let (left, right) = fib_extension_x(pts, style, bounds);
-        Some(Rectangle::new(Point::new(left, top), Size::new(right - left, (bottom - top).max(1.0))))
+        Some(Rectangle::new(
+            Point::new(left, top),
+            Size::new(right - left, (bottom - top).max(1.0)),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -303,12 +334,17 @@ impl DrawingView<'_> {
             .fill_color
             .map(|fill| iced_color(fill, palette, generated_accents));
         let width = stroke.width;
-        let dashed = |alpha: f32| canvas::Stroke {
-            line_dash: canvas::LineDash { segments: &[4.0, 4.0], offset: 0 },
-            ..Default::default()
-        }
-        .with_color(color.scale_alpha(alpha))
-        .with_width(1.0);
+        let dashed = |alpha: f32| {
+            canvas::Stroke {
+                line_dash: canvas::LineDash {
+                    segments: &[4.0, 4.0],
+                    offset: 0,
+                },
+                ..Default::default()
+            }
+            .with_color(color.scale_alpha(alpha))
+            .with_width(1.0)
+        };
         let scale = self.context.coordinates.panel_value_scale(panel_index);
         let fmt = |v: f64| {
             self.context
@@ -322,14 +358,24 @@ impl DrawingView<'_> {
         let bottom_edge = bounds.y + bounds.height;
         let bar_px = self.context.scene.logical_bar_spacing().max(0.5);
 
-        let put = |frame: &mut PaintInputs, content: String, at: Point, above: bool, color: iced::Color, size: f32| {
+        let put = |frame: &mut PaintInputs,
+                   content: String,
+                   at: Point,
+                   above: bool,
+                   color: iced::Color,
+                   size: f32| {
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(at.x, if above { at.y - 6.0 } else { at.y + 6.0 }),
                 color,
                 size: size.into(),
                 align_x: iced::Alignment::Center.into(),
-                align_y: if above { iced::Alignment::End } else { iced::Alignment::Start }.into(),
+                align_y: if above {
+                    iced::Alignment::End
+                } else {
+                    iced::Alignment::Start
+                }
+                .into(),
                 font: style::MONO,
                 ..Default::default()
             });
@@ -373,35 +419,57 @@ impl DrawingView<'_> {
         };
         // labels of the many-line tools (fans, time zones, grids) skip a spot already taken
         let taken = std::cell::RefCell::new(Vec::<Rectangle>::new());
-        let note_free = |frame: &mut PaintInputs, content: String, at: Point, color: iced::Color| {
-            let w = content.chars().count() as f32 * 6.4 + 4.0;
-            let rect = Rectangle::new(Point::new(at.x - w / 2.0, at.y - 6.5), Size::new(w, 13.0));
-            let mut taken = taken.borrow_mut();
-            if taken.iter().any(|other| other.intersects(&rect)) {
-                return;
-            }
-            taken.push(rect);
-            note(frame, content, at, color);
-        };
+        let note_free =
+            |frame: &mut PaintInputs, content: String, at: Point, color: iced::Color| {
+                let w = content.chars().count() as f32 * 6.4 + 4.0;
+                let rect =
+                    Rectangle::new(Point::new(at.x - w / 2.0, at.y - 6.5), Size::new(w, 13.0));
+                let mut taken = taken.borrow_mut();
+                if taken.iter().any(|other| other.intersects(&rect)) {
+                    return;
+                }
+                taken.push(rect);
+                note(frame, content, at, color);
+            };
         let labels = kind.labels();
         let draw_labels = |frame: &mut PaintInputs, color: iced::Color| {
             for (i, label) in labels.iter().enumerate().take(pts.len()) {
                 if !label.is_empty() {
-                    put(frame, (*label).to_owned(), pts[i], is_high(&pts, i), color, size);
+                    put(
+                        frame,
+                        (*label).to_owned(),
+                        pts[i],
+                        is_high(&pts, i),
+                        color,
+                        size,
+                    );
                 }
             }
         };
 
         if matches!(kind, PointsKind::VolumeProfile | PointsKind::Tpo) {
             frame.with_clip(bounds, |frame| {
-                self.draw_range_profile(frame, kind, points, &pts, style, color, palette, panel_index);
+                self.draw_range_profile(
+                    frame,
+                    kind,
+                    points,
+                    &pts,
+                    style,
+                    color,
+                    palette,
+                    panel_index,
+                );
             });
             return;
         }
         frame.with_clip(bounds, |frame| match kind {
             PointsKind::Text => {
                 frame.fill_text(canvas::Text {
-                    content: if text.is_empty() { "Text".to_owned() } else { text.to_owned() },
+                    content: if text.is_empty() {
+                        "Text".to_owned()
+                    } else {
+                        text.to_owned()
+                    },
                     position: pts[0],
                     color,
                     size: size.into(),
@@ -414,8 +482,14 @@ impl DrawingView<'_> {
 
             PointsKind::Crossline => {
                 let p = pts[0];
-                frame.stroke(&canvas::Path::line(Point::new(bounds.x, p.y), Point::new(right_edge, p.y)), stroke);
-                frame.stroke(&canvas::Path::line(Point::new(p.x, bounds.y), Point::new(p.x, bottom_edge)), stroke);
+                frame.stroke(
+                    &canvas::Path::line(Point::new(bounds.x, p.y), Point::new(right_edge, p.y)),
+                    stroke,
+                );
+                frame.stroke(
+                    &canvas::Path::line(Point::new(p.x, bounds.y), Point::new(p.x, bottom_edge)),
+                    stroke,
+                );
             }
             PointsKind::InfoLine | PointsKind::TrendAngle => {
                 if pts.len() < 2 {
@@ -427,7 +501,10 @@ impl DrawingView<'_> {
                 let degrees = -theta.to_degrees();
                 if kind == PointsKind::TrendAngle {
                     let dir = if b.x >= a.x { 1.0 } else { -1.0 };
-                    frame.stroke(&canvas::Path::line(a, Point::new(a.x + dir * 60.0, a.y)), dashed(0.7));
+                    frame.stroke(
+                        &canvas::Path::line(a, Point::new(a.x + dir * 60.0, a.y)),
+                        dashed(0.7),
+                    );
                     let start = if dir > 0.0 { 0.0 } else { std::f32::consts::PI };
                     frame.stroke(
                         &canvas::Path::new(|path| {
@@ -438,35 +515,82 @@ impl DrawingView<'_> {
                                 end_angle: iced::Radians(theta),
                             });
                         }),
-                        canvas::Stroke::default().with_color(color.scale_alpha(0.8)).with_width(1.0),
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.8))
+                            .with_width(1.0),
                     );
-                    note_free(frame, format!("{degrees:.1}°"), Point::new(a.x + dir * 70.0, a.y + if theta < 0.0 { -10.0 } else { 10.0 }), color);
+                    note_free(
+                        frame,
+                        format!("{degrees:.1}°"),
+                        Point::new(
+                            a.x + dir * 70.0,
+                            a.y + if theta < 0.0 { -10.0 } else { 10.0 },
+                        ),
+                        color,
+                    );
                 } else {
-                    let (pa, pb) = (scale.unit_to_value(points[0].y_unit), scale.unit_to_value(points[1].y_unit));
+                    let (pa, pb) = (
+                        scale.unit_to_value(points[0].y_unit),
+                        scale.unit_to_value(points[1].y_unit),
+                    );
                     let change = pb - pa;
-                    let pct = if pa.abs() > 1e-12 { 100.0 * change / pa } else { 0.0 };
+                    let pct = if pa.abs() > 1e-12 {
+                        100.0 * change / pa
+                    } else {
+                        0.0
+                    };
                     let bars = ((b.x - a.x) / bar_px).round() as i64;
                     let span = match (points[0].x, points[1].x) {
-                        (data::chart::kline::drawing::DrawingX::Time(t0), data::chart::kline::drawing::DrawingX::Time(t1)) => {
+                        (
+                            data::chart::kline::drawing::DrawingX::Time(t0),
+                            data::chart::kline::drawing::DrawingX::Time(t1),
+                        ) => {
                             let ms = t1.as_u64().abs_diff(t0.as_u64());
-                            let (d, h, m) = (ms / 86_400_000, ms % 86_400_000 / 3_600_000, ms % 3_600_000 / 60_000);
-                            if d > 0 { format!("{d}d {h}h") } else if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
+                            let (d, h, m) = (
+                                ms / 86_400_000,
+                                ms % 86_400_000 / 3_600_000,
+                                ms % 3_600_000 / 60_000,
+                            );
+                            if d > 0 {
+                                format!("{d}d {h}h")
+                            } else if h > 0 {
+                                format!("{h}h {m}m")
+                            } else {
+                                format!("{m}m")
+                            }
                         }
                         _ => String::new(),
                     };
                     let lines = [
-                        format!("{}{} ({pct:+.2}%)", if change >= 0.0 { "+" } else { "-" }, fmt(change.abs())),
+                        format!(
+                            "{}{} ({pct:+.2}%)",
+                            if change >= 0.0 { "+" } else { "-" },
+                            fmt(change.abs())
+                        ),
                         format!("{bars} bars, {span}"),
                         format!("{degrees:.1}°"),
                     ];
                     let at = Point::new(b.x + 8.0, b.y);
-                    let w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * 6.4 + 10.0;
-                    frame.fill_rectangle(Point::new(at.x - 4.0, at.y - 22.0), Size::new(w, 44.0), palette.background.base.color.scale_alpha(0.88));
+                    let w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * 6.4
+                        + 10.0;
+                    frame.fill_rectangle(
+                        Point::new(at.x - 4.0, at.y - 22.0),
+                        Size::new(w, 44.0),
+                        palette.background.base.color.scale_alpha(0.88),
+                    );
                     for (i, line) in lines.into_iter().enumerate() {
                         frame.fill_text(canvas::Text {
                             content: line,
                             position: Point::new(at.x, at.y - 14.0 + i as f32 * 14.0),
-                            color: if i == 0 { if change >= 0.0 { palette.success.base.color } else { palette.danger.base.color } } else { text_color },
+                            color: if i == 0 {
+                                if change >= 0.0 {
+                                    palette.success.base.color
+                                } else {
+                                    palette.danger.base.color
+                                }
+                            } else {
+                                text_color
+                            },
                             size: 10.5.into(),
                             align_y: iced::Alignment::Center.into(),
                             font: style::MONO,
@@ -494,21 +618,41 @@ impl DrawingView<'_> {
                     sxx += x * x;
                 }
                 let den = n * sxx - sx * sx;
-                let slope = if den != 0.0 { (n * sxy - sx * sy) / den } else { 0.0 };
+                let slope = if den != 0.0 {
+                    (n * sxy - sx * sy) / den
+                } else {
+                    0.0
+                };
                 let intercept = (sy - slope * sx) / n;
-                let sd = (bars.iter().enumerate().map(|(i, k)| (k.close.to_f64() - (intercept + slope * i as f64)).powi(2)).sum::<f64>() / n).sqrt();
-                let x_of = |bar: &exchange::Kline| self.x_overlay_for_anchor(data::chart::kline::drawing::DrawingX::Time(bar.time));
+                let sd = (bars
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| (k.close.to_f64() - (intercept + slope * i as f64)).powi(2))
+                    .sum::<f64>()
+                    / n)
+                    .sqrt();
+                let x_of = |bar: &exchange::Kline| {
+                    self.x_overlay_for_anchor(data::chart::kline::drawing::DrawingX::Time(bar.time))
+                };
                 let (Some(x0), Some(x1)) = (x_of(&bars[0]), x_of(&bars[bars.len() - 1])) else {
                     return;
                 };
                 let last = n - 1.0;
                 let line_at = |offset: f64| -> Option<(Point, Point)> {
-                    let y0 = self.y_overlay_for_value(points[0].panel_id, scale.value_to_unit(intercept + offset))?;
-                    let y1 = self.y_overlay_for_value(points[0].panel_id, scale.value_to_unit(intercept + slope * last + offset))?;
+                    let y0 = self.y_overlay_for_value(
+                        points[0].panel_id,
+                        scale.value_to_unit(intercept + offset),
+                    )?;
+                    let y1 = self.y_overlay_for_value(
+                        points[0].panel_id,
+                        scale.value_to_unit(intercept + slope * last + offset),
+                    )?;
                     let (a, b) = (Point::new(x0, y0), Point::new(x1, y1));
                     Some(extend_segment(a, b, style.extend_left, style.extend_right))
                 };
-                let (Some(mid), Some(up), Some(down)) = (line_at(0.0), line_at(2.0 * sd), line_at(-2.0 * sd)) else {
+                let (Some(mid), Some(up), Some(down)) =
+                    (line_at(0.0), line_at(2.0 * sd), line_at(-2.0 * sd))
+                else {
                     return;
                 };
                 if let Some(fill) = fill {
@@ -542,7 +686,9 @@ impl DrawingView<'_> {
                 frame.stroke(&canvas::Path::line(pts[0], pts[1]), stroke);
                 frame.stroke(&canvas::Path::line(pts[2], pts[3]), stroke);
             }
-            PointsKind::SchiffPitchfork | PointsKind::ModifiedSchiffPitchfork | PointsKind::InsidePitchfork => {
+            PointsKind::SchiffPitchfork
+            | PointsKind::ModifiedSchiffPitchfork
+            | PointsKind::InsidePitchfork => {
                 if pts.len() < 3 {
                     polyline(frame, &pts, stroke);
                     return;
@@ -584,10 +730,24 @@ impl DrawingView<'_> {
                         style.extend_right,
                     );
                     let key = (level - 0.618).abs() < 1e-6 || (level - 1.0).abs() < 1e-6;
-                    let c = if key { palette.warning.base.color } else { color };
-                    frame.stroke(&canvas::Path::line(a, b), canvas::Stroke::default().with_color(c.scale_alpha(0.9)).with_width(1.0));
+                    let c = if key {
+                        palette.warning.base.color
+                    } else {
+                        color
+                    };
+                    frame.stroke(
+                        &canvas::Path::line(a, b),
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.9))
+                            .with_width(1.0),
+                    );
                     let end = if pts[1].x >= pts[0].x { b } else { a };
-                    note_free(frame, data::chart::kline::drawing::trim_number(level), Point::new(end.x.min(right_edge - 20.0) + 14.0, end.y), c);
+                    note_free(
+                        frame,
+                        data::chart::kline::drawing::trim_number(level),
+                        Point::new(end.x.min(right_edge - 20.0) + 14.0, end.y),
+                        c,
+                    );
                 }
             }
             PointsKind::FibTimeZone | PointsKind::CyclicLines => {
@@ -600,7 +760,9 @@ impl DrawingView<'_> {
                     return;
                 }
                 let steps: Vec<f32> = if kind == PointsKind::FibTimeZone {
-                    vec![0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0, 89.0, 144.0, 233.0]
+                    vec![
+                        0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0, 89.0, 144.0, 233.0,
+                    ]
                 } else {
                     (0..400).map(|k| k as f32).collect()
                 };
@@ -609,9 +771,17 @@ impl DrawingView<'_> {
                     if (dx > 0.0 && x > right_edge) || (dx < 0.0 && x < bounds.x) {
                         break;
                     }
-                    frame.stroke(&canvas::Path::line(Point::new(x, bounds.y), Point::new(x, bottom_edge)), stroke);
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(x, bounds.y), Point::new(x, bottom_edge)),
+                        stroke,
+                    );
                     if kind == PointsKind::FibTimeZone {
-                        note_free(frame, format!("{k}"), Point::new(x + 8.0, bounds.y + 10.0), color);
+                        note_free(
+                            frame,
+                            format!("{k}"),
+                            Point::new(x + 8.0, bounds.y + 10.0),
+                            color,
+                        );
                     }
                 }
             }
@@ -621,15 +791,32 @@ impl DrawingView<'_> {
                     return;
                 }
                 let dx = pts[1].x - pts[0].x;
-                for level in [0.0f32, 0.382, 0.5, 0.618, 1.0, 1.382, 1.618, 2.0, 2.382, 2.618, 3.0, 3.618, 4.236] {
+                for level in [
+                    0.0f32, 0.382, 0.5, 0.618, 1.0, 1.382, 1.618, 2.0, 2.382, 2.618, 3.0, 3.618,
+                    4.236,
+                ] {
                     let x = pts[2].x + dx * level;
                     if x < bounds.x || x > right_edge {
                         continue;
                     }
                     let key = (level - 1.0).abs() < 1e-6 || (level - 1.618).abs() < 1e-6;
-                    let c = if key { palette.warning.base.color } else { color };
-                    frame.stroke(&canvas::Path::line(Point::new(x, bounds.y), Point::new(x, bottom_edge)), canvas::Stroke::default().with_color(c.scale_alpha(0.8)).with_width(1.0));
-                    note_free(frame, data::chart::kline::drawing::trim_number(level as f64), Point::new(x + 12.0, bottom_edge - 10.0), c);
+                    let c = if key {
+                        palette.warning.base.color
+                    } else {
+                        color
+                    };
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(x, bounds.y), Point::new(x, bottom_edge)),
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.8))
+                            .with_width(1.0),
+                    );
+                    note_free(
+                        frame,
+                        data::chart::kline::drawing::trim_number(level as f64),
+                        Point::new(x + 12.0, bottom_edge - 10.0),
+                        c,
+                    );
                 }
             }
             PointsKind::FibSpeedFan | PointsKind::GannFan => {
@@ -641,12 +828,24 @@ impl DrawingView<'_> {
                 let mut lines: Vec<(Point, String)> = Vec::new();
                 if kind == PointsKind::FibSpeedFan {
                     for r in [0.25f32, 0.382, 0.5, 0.618, 0.75, 1.0] {
-                        lines.push((Point::new(e.x, o.y + dy * r), data::chart::kline::drawing::trim_number(r as f64)));
+                        lines.push((
+                            Point::new(e.x, o.y + dy * r),
+                            data::chart::kline::drawing::trim_number(r as f64),
+                        ));
                         if r < 1.0 {
-                            lines.push((Point::new(o.x + dx * r, e.y), data::chart::kline::drawing::trim_number(r as f64)));
+                            lines.push((
+                                Point::new(o.x + dx * r, e.y),
+                                data::chart::kline::drawing::trim_number(r as f64),
+                            ));
                         }
                     }
-                    frame.stroke(&canvas::Path::rectangle(Point::new(o.x.min(e.x), o.y.min(e.y)), Size::new(dx.abs(), dy.abs())), dashed(0.4));
+                    frame.stroke(
+                        &canvas::Path::rectangle(
+                            Point::new(o.x.min(e.x), o.y.min(e.y)),
+                            Size::new(dx.abs(), dy.abs()),
+                        ),
+                        dashed(0.4),
+                    );
                 } else {
                     for k in [8.0f32, 4.0, 3.0, 2.0] {
                         lines.push((Point::new(o.x + dx, o.y + dy / k), format!("1x{k}")));
@@ -659,7 +858,16 @@ impl DrawingView<'_> {
                 for (target, name) in lines {
                     let (a, b) = ray(o, target);
                     let one = name == "1" || name == "1x1";
-                    frame.stroke(&canvas::Path::line(a, b), if one { stroke } else { canvas::Stroke::default().with_color(color.scale_alpha(0.75)).with_width(1.0) });
+                    frame.stroke(
+                        &canvas::Path::line(a, b),
+                        if one {
+                            stroke
+                        } else {
+                            canvas::Stroke::default()
+                                .with_color(color.scale_alpha(0.75))
+                                .with_width(1.0)
+                        },
+                    );
                     note_free(frame, name, Point::new(target.x + 10.0, target.y), color);
                 }
             }
@@ -686,7 +894,11 @@ impl DrawingView<'_> {
                 };
                 for level in levels {
                     let key = (*level - 0.618).abs() < 1e-6 || (*level - 1.0).abs() < 1e-6;
-                    let c = if key { palette.warning.base.color } else { color };
+                    let c = if key {
+                        palette.warning.base.color
+                    } else {
+                        color
+                    };
                     let path = canvas::Path::new(|path| {
                         if kind == PointsKind::FibCircles {
                             path.circle(o, r * level);
@@ -699,9 +911,23 @@ impl DrawingView<'_> {
                             });
                         }
                     });
-                    frame.stroke(&path, canvas::Stroke::default().with_color(c.scale_alpha(0.85)).with_width(1.0));
-                    let label_y = if e.y <= o.y { o.y - r * level } else { o.y + r * level };
-                    note_free(frame, data::chart::kline::drawing::trim_number(*level as f64), Point::new(o.x, label_y), c);
+                    frame.stroke(
+                        &path,
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.85))
+                            .with_width(1.0),
+                    );
+                    let label_y = if e.y <= o.y {
+                        o.y - r * level
+                    } else {
+                        o.y + r * level
+                    };
+                    note_free(
+                        frame,
+                        data::chart::kline::drawing::trim_number(*level as f64),
+                        Point::new(o.x, label_y),
+                        c,
+                    );
                 }
             }
             PointsKind::Pitchfan => {
@@ -715,8 +941,22 @@ impl DrawingView<'_> {
                     let t = Point::new(p1.x + (p2.x - p1.x) * r, p1.y + (p2.y - p1.y) * r);
                     let (a, b) = ray(o, t);
                     let key = (r - 0.5).abs() < 1e-6;
-                    frame.stroke(&canvas::Path::line(a, b), if key { stroke } else { canvas::Stroke::default().with_color(color.scale_alpha(0.7)).with_width(1.0) });
-                    note_free(frame, data::chart::kline::drawing::trim_number(r as f64), Point::new(t.x + 12.0, t.y), color);
+                    frame.stroke(
+                        &canvas::Path::line(a, b),
+                        if key {
+                            stroke
+                        } else {
+                            canvas::Stroke::default()
+                                .with_color(color.scale_alpha(0.7))
+                                .with_width(1.0)
+                        },
+                    );
+                    note_free(
+                        frame,
+                        data::chart::kline::drawing::trim_number(r as f64),
+                        Point::new(t.x + 12.0, t.y),
+                        color,
+                    );
                 }
             }
             PointsKind::GannBox | PointsKind::GannSquare => {
@@ -732,22 +972,49 @@ impl DrawingView<'_> {
                     &[0.0, 0.25, 0.5, 0.75, 1.0]
                 };
                 if let Some(fill) = fill {
-                    frame.fill_rectangle(Point::new(left, top), Size::new(right - left, bottom - top), fill.scale_alpha(0.5));
+                    frame.fill_rectangle(
+                        Point::new(left, top),
+                        Size::new(right - left, bottom - top),
+                        fill.scale_alpha(0.5),
+                    );
                 }
                 for level in levels {
                     let x = left + (right - left) * level;
                     let y = top + (bottom - top) * level;
                     let edge = *level == 0.0 || *level == 1.0;
-                    let st = if edge { stroke } else { canvas::Stroke::default().with_color(color.scale_alpha(0.55)).with_width(1.0) };
-                    frame.stroke(&canvas::Path::line(Point::new(x, top), Point::new(x, bottom)), st);
-                    frame.stroke(&canvas::Path::line(Point::new(left, y), Point::new(right, y)), st);
+                    let st = if edge {
+                        stroke
+                    } else {
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.55))
+                            .with_width(1.0)
+                    };
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(x, top), Point::new(x, bottom)),
+                        st,
+                    );
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(left, y), Point::new(right, y)),
+                        st,
+                    );
                     if kind == PointsKind::GannBox && !edge {
-                        note_free(frame, data::chart::kline::drawing::trim_number(*level as f64), Point::new(x, top - 8.0), color);
+                        note_free(
+                            frame,
+                            data::chart::kline::drawing::trim_number(*level as f64),
+                            Point::new(x, top - 8.0),
+                            color,
+                        );
                     }
                 }
                 if kind == PointsKind::GannSquare {
-                    frame.stroke(&canvas::Path::line(Point::new(left, top), Point::new(right, bottom)), dashed(0.8));
-                    frame.stroke(&canvas::Path::line(Point::new(left, bottom), Point::new(right, top)), dashed(0.8));
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(left, top), Point::new(right, bottom)),
+                        dashed(0.8),
+                    );
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(left, bottom), Point::new(right, top)),
+                        dashed(0.8),
+                    );
                 }
             }
             PointsKind::TrianglePattern | PointsKind::ThreeDrives => {
@@ -768,7 +1035,9 @@ impl DrawingView<'_> {
                     for (a, b) in [(1usize, 3usize), (3, 5)] {
                         if b < pts.len() {
                             frame.stroke(&canvas::Path::line(pts[a], pts[b]), dashed(0.6));
-                            if let Some(r) = ratio(units[b] - units[b - 1], units[b - 1] - units[b - 2]) {
+                            if let Some(r) =
+                                ratio(units[b] - units[b - 1], units[b - 1] - units[b - 2])
+                            {
                                 note_free(frame, format!("{r:.3}"), mid(pts[a], pts[b]), color);
                             }
                         }
@@ -803,7 +1072,10 @@ impl DrawingView<'_> {
                         stroke,
                     );
                 }
-                frame.stroke(&canvas::Path::line(Point::new(pts[0].x, base), Point::new(right_edge, base)), dashed(0.4));
+                frame.stroke(
+                    &canvas::Path::line(Point::new(pts[0].x, base), Point::new(right_edge, base)),
+                    dashed(0.4),
+                );
             }
             PointsKind::FibSpiral => {
                 // golden spiral (growth phi per quarter turn) from the center through the second point
@@ -853,13 +1125,25 @@ impl DrawingView<'_> {
                     return;
                 }
                 let (ang_a, ang_b) = ((a.y - o.y).atan2(a.x - o.x), (b.y - o.y).atan2(b.x - o.x));
-                let (start, end) = if ang_a <= ang_b { (ang_a, ang_b) } else { (ang_b, ang_a) };
-                let (start, end) = if end - start > std::f32::consts::PI { (end, start + 2.0 * std::f32::consts::PI) } else { (start, end) };
+                let (start, end) = if ang_a <= ang_b {
+                    (ang_a, ang_b)
+                } else {
+                    (ang_b, ang_a)
+                };
+                let (start, end) = if end - start > std::f32::consts::PI {
+                    (end, start + 2.0 * std::f32::consts::PI)
+                } else {
+                    (start, end)
+                };
                 frame.stroke(&canvas::Path::line(o, a), stroke);
                 frame.stroke(&canvas::Path::line(o, b), stroke);
                 for level in [0.236f32, 0.382, 0.5, 0.618, 0.786, 1.0] {
                     let key = (level - 0.618).abs() < 1e-6 || (level - 1.0).abs() < 1e-6;
-                    let c = if key { palette.warning.base.color } else { color };
+                    let c = if key {
+                        palette.warning.base.color
+                    } else {
+                        color
+                    };
                     frame.stroke(
                         &canvas::Path::new(|path| {
                             path.arc(canvas::path::Arc {
@@ -869,13 +1153,18 @@ impl DrawingView<'_> {
                                 end_angle: iced::Radians(end),
                             });
                         }),
-                        canvas::Stroke::default().with_color(c.scale_alpha(0.85)).with_width(1.0),
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.85))
+                            .with_width(1.0),
                     );
                     let mid_angle = (start + end) / 2.0;
                     note_free(
                         frame,
                         data::chart::kline::drawing::trim_number(f64::from(level)),
-                        Point::new(o.x + r * level * mid_angle.cos(), o.y + r * level * mid_angle.sin()),
+                        Point::new(
+                            o.x + r * level * mid_angle.cos(),
+                            o.y + r * level * mid_angle.sin(),
+                        ),
                         c,
                     );
                 }
@@ -890,16 +1179,44 @@ impl DrawingView<'_> {
                 let left = o.x.min(e.x);
                 let top = if e.y <= o.y { o.y - side } else { o.y };
                 if let Some(fill) = fill {
-                    frame.fill_rectangle(Point::new(left, top), Size::new(side, side), fill.scale_alpha(0.5));
+                    frame.fill_rectangle(
+                        Point::new(left, top),
+                        Size::new(side, side),
+                        fill.scale_alpha(0.5),
+                    );
                 }
                 for level in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
                     let edge = level == 0.0 || level == 1.0;
-                    let st = if edge { stroke } else { canvas::Stroke::default().with_color(color.scale_alpha(0.55)).with_width(1.0) };
-                    frame.stroke(&canvas::Path::line(Point::new(left + side * level, top), Point::new(left + side * level, top + side)), st);
-                    frame.stroke(&canvas::Path::line(Point::new(left, top + side * level), Point::new(left + side, top + side * level)), st);
+                    let st = if edge {
+                        stroke
+                    } else {
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.55))
+                            .with_width(1.0)
+                    };
+                    frame.stroke(
+                        &canvas::Path::line(
+                            Point::new(left + side * level, top),
+                            Point::new(left + side * level, top + side),
+                        ),
+                        st,
+                    );
+                    frame.stroke(
+                        &canvas::Path::line(
+                            Point::new(left, top + side * level),
+                            Point::new(left + side, top + side * level),
+                        ),
+                        st,
+                    );
                 }
-                frame.stroke(&canvas::Path::line(Point::new(left, top + side), Point::new(left + side, top)), dashed(0.8));
-                frame.stroke(&canvas::Path::line(Point::new(left, top), Point::new(left + side, top + side)), dashed(0.8));
+                frame.stroke(
+                    &canvas::Path::line(Point::new(left, top + side), Point::new(left + side, top)),
+                    dashed(0.8),
+                );
+                frame.stroke(
+                    &canvas::Path::line(Point::new(left, top), Point::new(left + side, top + side)),
+                    dashed(0.8),
+                );
             }
             PointsKind::SineLine => {
                 if pts.len() < 2 {
@@ -938,7 +1255,12 @@ impl DrawingView<'_> {
                 frame.stroke(&canvas::Path::line(a, b), stroke);
                 let angle = (b.y - a.y).atan2(b.x - a.x);
                 let head = 10.0 + width * 2.0;
-                let wing = |da: f32| Point::new(b.x - head * (angle + da).cos(), b.y - head * (angle + da).sin());
+                let wing = |da: f32| {
+                    Point::new(
+                        b.x - head * (angle + da).cos(),
+                        b.y - head * (angle + da).sin(),
+                    )
+                };
                 polygon(frame, &[b, wing(0.42), wing(-0.42)], color);
             }
             PointsKind::ParallelChannel => {
@@ -955,7 +1277,10 @@ impl DrawingView<'_> {
                 frame.stroke(&canvas::Path::line(a, b), stroke);
                 frame.stroke(&canvas::Path::line(a2, b2), stroke);
                 frame.stroke(
-                    &canvas::Path::line(Point::new(a.x, a.y + dy / 2.0), Point::new(b.x, b.y + dy / 2.0)),
+                    &canvas::Path::line(
+                        Point::new(a.x, a.y + dy / 2.0),
+                        Point::new(b.x, b.y + dy / 2.0),
+                    ),
                     dashed(0.7),
                 );
             }
@@ -995,11 +1320,17 @@ impl DrawingView<'_> {
                 levels.sort_by(f64::total_cmp);
                 for level in levels {
                     let price = c + (b - a) * level;
-                    let Some(y) = self.y_overlay_for_value(points[2].panel_id, scale.value_to_unit(price)) else {
+                    let Some(y) =
+                        self.y_overlay_for_value(points[2].panel_id, scale.value_to_unit(price))
+                    else {
                         continue;
                     };
                     let key = (level - 1.618).abs() < 1e-6 || (level - 1.0).abs() < 1e-6;
-                    let level_color = if key { palette.warning.base.color } else { color };
+                    let level_color = if key {
+                        palette.warning.base.color
+                    } else {
+                        color
+                    };
                     if fib.background
                         && let Some(p) = prev
                     {
@@ -1012,12 +1343,25 @@ impl DrawingView<'_> {
                     prev = Some(y);
                     frame.stroke(
                         &canvas::Path::line(Point::new(left, y), Point::new(right, y)),
-                        canvas::Stroke { line_dash: stroke.line_dash, ..Default::default() }
-                            .with_color(level_color.scale_alpha(0.9))
-                            .with_width(if key { 1.4 } else { 1.0 }),
+                        canvas::Stroke {
+                            line_dash: stroke.line_dash,
+                            ..Default::default()
+                        }
+                        .with_color(level_color.scale_alpha(0.9))
+                        .with_width(if key { 1.4 } else { 1.0 }),
                     );
                     let content = fib.label(level, fib.show_prices.then(|| fmt(price)));
-                    fib_label(frame, content, left, right, y, fib.labels_right, style.extend_right, bounds, level_color);
+                    fib_label(
+                        frame,
+                        content,
+                        left,
+                        right,
+                        y,
+                        fib.labels_right,
+                        style.extend_right,
+                        bounds,
+                        level_color,
+                    );
                 }
             }
             PointsKind::Xabcd | PointsKind::Cypher | PointsKind::Abcd => {
@@ -1040,7 +1384,12 @@ impl DrawingView<'_> {
                     // (from, to, numerator leg a, b, denominator leg a, b)
                     &[(0, 2, 1, 2, 0, 1), (1, 3, 2, 3, 1, 2)]
                 } else {
-                    &[(0, 2, 1, 2, 0, 1), (1, 3, 2, 3, 1, 2), (2, 4, 3, 4, 2, 3), (0, 4, 1, 4, 0, 1)]
+                    &[
+                        (0, 2, 1, 2, 0, 1),
+                        (1, 3, 2, 3, 1, 2),
+                        (2, 4, 3, 4, 2, 3),
+                        (0, 4, 1, 4, 0, 1),
+                    ]
                 };
                 for &(from, to, n0, n1, d0, d1) in pairs {
                     if to >= pts.len() {
@@ -1055,7 +1404,11 @@ impl DrawingView<'_> {
                 // the harmonic the drawn ratios fit, from the same table as the indicator
                 if !abcd && units.len() == 5 {
                     let name = crate::widget::chart::kline::patterns::classify(
-                        units.iter().map(|u| *u as f64).collect::<Vec<_>>().as_slice(),
+                        units
+                            .iter()
+                            .map(|u| *u as f64)
+                            .collect::<Vec<_>>()
+                            .as_slice(),
                     );
                     let d = pts[4];
                     let high = is_high(&pts, 4);
@@ -1063,14 +1416,43 @@ impl DrawingView<'_> {
                         Some(name) => format!("{name} ratios"),
                         None => "no classic harmonic fits".to_owned(),
                     };
-                    put(frame, text, Point::new(d.x, if high { d.y - size - 6.0 } else { d.y + size + 6.0 }), high, color, 10.5);
+                    put(
+                        frame,
+                        text,
+                        Point::new(
+                            d.x,
+                            if high {
+                                d.y - size - 6.0
+                            } else {
+                                d.y + size + 6.0
+                            },
+                        ),
+                        high,
+                        color,
+                        10.5,
+                    );
                 }
-                if abcd && units.len() == 4
+                if abcd
+                    && units.len() == 4
                     && let Some(r) = ratio(units[3] - units[2], units[1] - units[0])
                 {
                     let d = pts[3];
                     let high = is_high(&pts, 3);
-                    put(frame, format!("CD = {r:.2} AB"), Point::new(d.x, if high { d.y - size - 6.0 } else { d.y + size + 6.0 }), high, color, 10.5);
+                    put(
+                        frame,
+                        format!("CD = {r:.2} AB"),
+                        Point::new(
+                            d.x,
+                            if high {
+                                d.y - size - 6.0
+                            } else {
+                                d.y + size + 6.0
+                            },
+                        ),
+                        high,
+                        color,
+                        10.5,
+                    );
                 }
             }
             PointsKind::HeadAndShoulders => {
@@ -1086,13 +1468,22 @@ impl DrawingView<'_> {
                     let (a, b) = (pts[2], pts[4]);
                     let x0 = pts[0].x;
                     let x1 = pts.last().map_or(b.x, |p| p.x).max(b.x);
-                    let slope = if (b.x - a.x).abs() > 1e-3 { (b.y - a.y) / (b.x - a.x) } else { 0.0 };
+                    let slope = if (b.x - a.x).abs() > 1e-3 {
+                        (b.y - a.y) / (b.x - a.x)
+                    } else {
+                        0.0
+                    };
                     let y = |x: f32| a.y + slope * (x - a.x);
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y(x0)), Point::new(x1, y(x1))),
                         dashed(0.9),
                     );
-                    note(frame, "Neckline".to_owned(), Point::new(x1 + 30.0, y(x1)), color);
+                    note(
+                        frame,
+                        "Neckline".to_owned(),
+                        Point::new(x1 + 30.0, y(x1)),
+                        color,
+                    );
                 }
                 draw_labels(frame, color);
             }
@@ -1116,13 +1507,21 @@ impl DrawingView<'_> {
                     let highest = pts.iter().map(|p| p.y).fold(f32::MAX, f32::min);
                     let x = (pts[0].x + pts[pts.len() - 1].x) / 2.0;
                     let below = lowest + size + 40.0 < bounds.y + bounds.height;
-                    let y = if below { lowest + size + 14.0 } else { highest - size - 30.0 };
+                    let y = if below {
+                        lowest + size + 14.0
+                    } else {
+                        highest - size - 30.0
+                    };
                     note(frame, line1, Point::new(x, y), color);
                     note(
                         frame,
                         line2,
                         Point::new(x, y + 13.0),
-                        if ok { palette.success.base.color } else { palette.danger.base.color },
+                        if ok {
+                            palette.success.base.color
+                        } else {
+                            palette.danger.base.color
+                        },
                     );
                 }
             }
@@ -1146,7 +1545,10 @@ impl DrawingView<'_> {
                         color.scale_alpha(0.05),
                     );
                     for y in [top, bottom] {
-                        frame.stroke(&canvas::Path::line(Point::new(x0, y), Point::new(x1, y)), stroke);
+                        frame.stroke(
+                            &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
+                            stroke,
+                        );
                     }
                     let (top_name, bottom_name) = if accumulation {
                         ("AR high · creek", "SC low · support")
@@ -1158,7 +1560,10 @@ impl DrawingView<'_> {
                         (bottom, bottom_name, units[1].min(units[2])),
                     ] {
                         frame.fill_text(canvas::Text {
-                            content: format!("{name} {}", fmt(scale.unit_to_value(data::chart::kline::YUnit(value)))),
+                            content: format!(
+                                "{name} {}",
+                                fmt(scale.unit_to_value(data::chart::kline::YUnit(value)))
+                            ),
                             position: Point::new(x1 - 4.0, y - 3.0),
                             color: color.scale_alpha(0.85),
                             size: 10.0.into(),
@@ -1169,7 +1574,11 @@ impl DrawingView<'_> {
                         });
                     }
                     // phases A-E: where each starts in the schematic
-                    let starts: [usize; 5] = if accumulation { [0, 3, 4, 5, 8] } else { [0, 3, 5, 6, 8] };
+                    let starts: [usize; 5] = if accumulation {
+                        [0, 3, 4, 5, 8]
+                    } else {
+                        [0, 3, 5, 6, 8]
+                    };
                     let band_y = bottom + 16.0;
                     for (phase, &start) in starts.iter().enumerate() {
                         if start >= pts.len() {
@@ -1182,9 +1591,15 @@ impl DrawingView<'_> {
                             .map_or(x1, |p| p.x);
                         if phase > 0 {
                             frame.stroke(
-                                &canvas::Path::line(Point::new(from, top), Point::new(from, band_y + 8.0)),
+                                &canvas::Path::line(
+                                    Point::new(from, top),
+                                    Point::new(from, band_y + 8.0),
+                                ),
                                 canvas::Stroke {
-                                    line_dash: canvas::LineDash { segments: &[1.5, 3.0], offset: 0 },
+                                    line_dash: canvas::LineDash {
+                                        segments: &[1.5, 3.0],
+                                        offset: 0,
+                                    },
                                     ..Default::default()
                                 }
                                 .with_color(color.scale_alpha(0.55))
@@ -1235,8 +1650,15 @@ impl DrawingView<'_> {
         let scale = self.context.coordinates.panel_value_scale(panel_index);
         let panel_id = points[0].panel_id;
         let y_of = |price: f64| self.y_overlay_for_value(panel_id, scale.value_to_unit(price));
-        let fmt = |v: f64| self.context.coordinates.format_panel_axis_value(panel_index, v, 0.01);
-        let hi = bars.iter().map(|k| k.high.to_f64()).fold(f64::MIN, f64::max);
+        let fmt = |v: f64| {
+            self.context
+                .coordinates
+                .format_panel_axis_value(panel_index, v, 0.01)
+        };
+        let hi = bars
+            .iter()
+            .map(|k| k.high.to_f64())
+            .fold(f64::MIN, f64::max);
         let lo = bars.iter().map(|k| k.low.to_f64()).fold(f64::MAX, f64::min);
         let (Some(y_hi), Some(y_lo)) = (y_of(hi), y_of(lo)) else {
             return;
@@ -1258,7 +1680,9 @@ impl DrawingView<'_> {
         let rows = match (kind, opts.layout, opts.row_size) {
             (PointsKind::Tpo, ..) => ((px / 9.0) as usize).clamp(12, 120),
             (_, _, 0) => ((px / 6.0) as usize).clamp(12, 120),
-            (_, data::chart::kline::drawing::RowLayout::NumberOfRows, n) => (n as usize).clamp(2, 1000),
+            (_, data::chart::kline::drawing::RowLayout::NumberOfRows, n) => {
+                (n as usize).clamp(2, 1000)
+            }
             (_, data::chart::kline::drawing::RowLayout::TicksPerRow, n) => {
                 (((hi - lo) / (tick * f64::from(n))).ceil() as usize).clamp(1, 2000)
             }
@@ -1274,7 +1698,10 @@ impl DrawingView<'_> {
         frame.stroke(
             &canvas::Path::rectangle(Point::new(left, y_hi), Size::new(right - left, y_lo - y_hi)),
             canvas::Stroke {
-                line_dash: canvas::LineDash { segments: &[3.0, 3.0], offset: 0 },
+                line_dash: canvas::LineDash {
+                    segments: &[3.0, 3.0],
+                    offset: 0,
+                },
                 ..Default::default()
             }
             .with_color(color.scale_alpha(0.45))
@@ -1293,7 +1720,11 @@ impl DrawingView<'_> {
                         exchange::Volume::BuySell(b, s) => (b.to_f64(), s.to_f64()),
                         exchange::Volume::TotalOnly(v) => {
                             let v = v.to_f64();
-                            if k.close >= k.open { (v, 0.0) } else { (0.0, v) }
+                            if k.close >= k.open {
+                                (v, 0.0)
+                            } else {
+                                (0.0, v)
+                            }
                         }
                     };
                     for r in r0..=r1 {
@@ -1302,18 +1733,30 @@ impl DrawingView<'_> {
                     }
                 }
                 let totals: Vec<f64> = (0..rows).map(|r| buy[r] + sell[r]).collect();
-                let (va, poc) = value_area_pct(&totals, f64::from(opts.value_area.clamp(1, 100)) / 100.0);
+                let (va, poc) =
+                    value_area_pct(&totals, f64::from(opts.value_area.clamp(1, 100)) / 100.0);
                 let width = (right - left) * f32::from(opts.width.clamp(5, 100)) / 100.0;
                 // the rows grow from the left edge, or from the right edge leftwards
-                let at = |x: f32, w: f32| if opts.right_side { right - x - w } else { left + x };
+                let at = |x: f32, w: f32| {
+                    if opts.right_side {
+                        right - x - w
+                    } else {
+                        left + x
+                    }
+                };
                 use data::chart::kline::drawing::ProfileVolume;
                 let max = match opts.volume {
-                    ProfileVolume::Delta => (0..rows).map(|r| (buy[r] - sell[r]).abs()).fold(0.0, f64::max),
+                    ProfileVolume::Delta => (0..rows)
+                        .map(|r| (buy[r] - sell[r]).abs())
+                        .fold(0.0, f64::max),
                     _ => totals.iter().copied().fold(0.0, f64::max),
                 }
                 .max(1e-12);
                 for r in 0..rows {
-                    let (Some(y0), Some(y1)) = (y_of(lo + r as f64 * row_h), y_of(lo + (r + 1) as f64 * row_h)) else {
+                    let (Some(y0), Some(y1)) = (
+                        y_of(lo + r as f64 * row_h),
+                        y_of(lo + (r + 1) as f64 * row_h),
+                    ) else {
                         continue;
                     };
                     let top = y1.min(y0) + 0.5;
@@ -1324,18 +1767,34 @@ impl DrawingView<'_> {
                         ProfileVolume::UpDown => {
                             let wb = (buy[r] / max) as f32 * width;
                             let ws = (sell[r] / max) as f32 * width;
-                            frame.fill_rectangle(Point::new(at(0.0, wb), top), Size::new(wb, h), green.scale_alpha(alpha));
-                            frame.fill_rectangle(Point::new(at(wb, ws), top), Size::new(ws, h), red.scale_alpha(alpha));
+                            frame.fill_rectangle(
+                                Point::new(at(0.0, wb), top),
+                                Size::new(wb, h),
+                                green.scale_alpha(alpha),
+                            );
+                            frame.fill_rectangle(
+                                Point::new(at(wb, ws), top),
+                                Size::new(ws, h),
+                                red.scale_alpha(alpha),
+                            );
                         }
                         ProfileVolume::Total => {
                             let w = (totals[r] / max) as f32 * width;
-                            frame.fill_rectangle(Point::new(at(0.0, w), top), Size::new(w, h), color.scale_alpha(alpha * 0.8));
+                            frame.fill_rectangle(
+                                Point::new(at(0.0, w), top),
+                                Size::new(w, h),
+                                color.scale_alpha(alpha * 0.8),
+                            );
                         }
                         ProfileVolume::Delta => {
                             let d = buy[r] - sell[r];
                             let w = (d.abs() / max) as f32 * width;
                             let c = if d >= 0.0 { green } else { red };
-                            frame.fill_rectangle(Point::new(at(0.0, w), top), Size::new(w, h), c.scale_alpha(alpha));
+                            frame.fill_rectangle(
+                                Point::new(at(0.0, w), top),
+                                Size::new(w, h),
+                                c.scale_alpha(alpha),
+                            );
                         }
                     }
                 }
@@ -1380,9 +1839,16 @@ impl DrawingView<'_> {
                 );
                 let max_cells = (((right - left) / cell_w) as usize).max(1);
                 // initial balance: the first two periods' range, a bar on the left edge
-                let ib = period_ranges.iter().take(2).filter(|r| r.0 != usize::MAX).fold((usize::MAX, 0), |a, r| (a.0.min(r.0), a.1.max(r.1)));
+                let ib = period_ranges
+                    .iter()
+                    .take(2)
+                    .filter(|r| r.0 != usize::MAX)
+                    .fold((usize::MAX, 0), |a, r| (a.0.min(r.0), a.1.max(r.1)));
                 if ib.0 != usize::MAX
-                    && let (Some(y0), Some(y1)) = (y_of(lo + ib.0 as f64 * row_h), y_of(lo + (ib.1 + 1) as f64 * row_h))
+                    && let (Some(y0), Some(y1)) = (
+                        y_of(lo + ib.0 as f64 * row_h),
+                        y_of(lo + (ib.1 + 1) as f64 * row_h),
+                    )
                 {
                     frame.fill_rectangle(
                         Point::new(left - 4.0, y1.min(y0)),
@@ -1400,7 +1866,8 @@ impl DrawingView<'_> {
                     for (n, &period_index) in letters[r].iter().take(max_cells).enumerate() {
                         // colour runs from cool (early periods) to warm (late) like TradingView
                         let t = period_index as f32 / periods as f32;
-                        let mut c = iced::Color::from_rgb(0.35 + 0.6 * t, 0.65 - 0.25 * t, 0.95 - 0.7 * t);
+                        let mut c =
+                            iced::Color::from_rgb(0.35 + 0.6 * t, 0.65 - 0.25 * t, 0.95 - 0.7 * t);
                         if !inside {
                             c = c.scale_alpha(0.55);
                         }
@@ -1465,17 +1932,29 @@ impl DrawingView<'_> {
                 frame.stroke(
                     &canvas::Path::line(Point::new(left, y), Point::new(line_end, y)),
                     canvas::Stroke {
-                        line_dash: canvas::LineDash { segments: &[4.0, 3.0], offset: 0 },
+                        line_dash: canvas::LineDash {
+                            segments: &[4.0, 3.0],
+                            offset: 0,
+                        },
                         ..Default::default()
                     }
                     .with_color(line_color.scale_alpha(0.75))
                     .with_width(1.0),
                 );
-                label(frame, y, format!("{name} {}", fmt(price)), line_color.scale_alpha(0.85));
+                label(
+                    frame,
+                    y,
+                    format!("{name} {}", fmt(price)),
+                    line_color.scale_alpha(0.85),
+                );
             }
         }
         let summary = if kind == PointsKind::VolumeProfile {
-            format!("Vol {} · {} bars", super::super::goldflow_profiles::kfmt(total), bars.len())
+            format!(
+                "Vol {} · {} bars",
+                super::super::goldflow_profiles::kfmt(total),
+                bars.len()
+            )
         } else {
             format!("{} TPO · {} periods", total as u64, tpo_periods)
         };
@@ -1532,13 +2011,25 @@ fn channel_offset(a: Point, b: Point, c: Point) -> f32 {
 
 fn fib_extension_x(pts: &[Point], style: DrawingStyle, bounds: Rectangle) -> (f32, f32) {
     let span = (pts[1].x - pts[0].x).abs().max(120.0);
-    let left = if style.extend_left { bounds.x } else { pts[2].x };
-    let right = if style.extend_right { bounds.x + bounds.width } else { pts[2].x + span };
+    let left = if style.extend_left {
+        bounds.x
+    } else {
+        pts[2].x
+    };
+    let right = if style.extend_right {
+        bounds.x + bounds.width
+    } else {
+        pts[2].x + span
+    };
     (left, right)
 }
 
 fn text_len(text: &str) -> usize {
-    if text.is_empty() { 4 } else { text.chars().count() }
+    if text.is_empty() {
+        4
+    } else {
+        text.chars().count()
+    }
 }
 
 fn text_rect(at: &Point, style: DrawingStyle, chars: usize) -> Rectangle {
@@ -1567,12 +2058,27 @@ pub(super) fn fib_label(
     }
     let (x, align_x, align_y, y) = if labels_right {
         if extended_right || right + 90.0 > bounds.x + bounds.width {
-            (right.min(bounds.x + bounds.width) - 4.0, iced::Alignment::End, iced::Alignment::End, y - 2.0)
+            (
+                right.min(bounds.x + bounds.width) - 4.0,
+                iced::Alignment::End,
+                iced::Alignment::End,
+                y - 2.0,
+            )
         } else {
-            (right + 5.0, iced::Alignment::Start, iced::Alignment::Center, y)
+            (
+                right + 5.0,
+                iced::Alignment::Start,
+                iced::Alignment::Center,
+                y,
+            )
         }
     } else {
-        (left + 4.0, iced::Alignment::Start, iced::Alignment::End, y - 2.0)
+        (
+            left + 4.0,
+            iced::Alignment::Start,
+            iced::Alignment::End,
+            y - 2.0,
+        )
     };
     frame.fill_text(canvas::Text {
         content,
@@ -1593,7 +2099,8 @@ fn elliott_check(kind: PointsKind, u: &[i64]) -> Option<(String, String, bool)> 
         PointsKind::ElliottImpulse if u.len() == 6 => {
             let up = u[1] > u[0];
             let s = if up { 1.0 } else { -1.0 };
-            let (w1, w2, w3, w4, w5) = (leg(1) * s, -leg(2) * s, leg(3) * s, -leg(4) * s, leg(5) * s);
+            let (w1, w2, w3, w4, w5) =
+                (leg(1) * s, -leg(2) * s, leg(3) * s, -leg(4) * s, leg(5) * s);
             let mut broken = Vec::new();
             if w1 <= 0.0 || w2 <= 0.0 || w3 <= 0.0 || w4 <= 0.0 || w5 <= 0.0 {
                 broken.push("waves must alternate");
@@ -1628,7 +2135,11 @@ fn elliott_check(kind: PointsKind, u: &[i64]) -> Option<(String, String, bool)> 
                 return None;
             }
             let alternates = a * b < 0.0 && b * c < 0.0;
-            let line1 = format!("B {:.1}% of A · C {:.2}xA", 100.0 * (b / a).abs(), (c / a).abs());
+            let line1 = format!(
+                "B {:.1}% of A · C {:.2}xA",
+                100.0 * (b / a).abs(),
+                (c / a).abs()
+            );
             let shape = if (b / a).abs() > 1.0 {
                 "expanded flat / irregular"
             } else if (b / a).abs() >= 0.9 {
@@ -1638,7 +2149,11 @@ fn elliott_check(kind: PointsKind, u: &[i64]) -> Option<(String, String, bool)> 
             };
             Some((
                 line1,
-                if alternates { shape.to_owned() } else { "A, B, C must alternate".to_owned() },
+                if alternates {
+                    shape.to_owned()
+                } else {
+                    "A, B, C must alternate".to_owned()
+                },
                 alternates,
             ))
         }
@@ -1647,7 +2162,11 @@ fn elliott_check(kind: PointsKind, u: &[i64]) -> Option<(String, String, bool)> 
             let contracting = legs.windows(2).skip(1).all(|w| w[1] <= w[0]);
             let alternates = (2..6).all(|i| leg(i) * leg(i - 1) < 0.0);
             Some((
-                format!("C {:.0}% of A · E {:.0}% of C", 100.0 * legs[2] / legs[0].max(1e-9), 100.0 * legs[4] / legs[2].max(1e-9)),
+                format!(
+                    "C {:.0}% of A · E {:.0}% of C",
+                    100.0 * legs[2] / legs[0].max(1e-9),
+                    100.0 * legs[4] / legs[2].max(1e-9)
+                ),
                 if !alternates {
                     "legs must alternate".to_owned()
                 } else if contracting {

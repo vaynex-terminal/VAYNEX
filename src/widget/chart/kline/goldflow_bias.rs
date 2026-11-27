@@ -50,7 +50,11 @@ impl BiasRow {
             -1 => ("▼ SELL", "▼"),
             _ => ("— flat", "—"),
         };
-        let arrows = if self.dir() == 0 { "—".to_owned() } else { arrow.repeat(arrows) };
+        let arrows = if self.dir() == 0 {
+            "—".to_owned()
+        } else {
+            arrow.repeat(arrows)
+        };
         format!("{}  {tag}  {arrows:<5} {flow:+.2}", self.name)
     }
 
@@ -77,7 +81,11 @@ fn flow(bars: &[Bar]) -> Option<f64> {
     }
     let n = bars.len();
     let d = ema[n - 1] - ema[n - 4];
-    let a = bars[n - 15..n - 1].iter().map(|b| b.high - b.low).sum::<f64>() / 14.0;
+    let a = bars[n - 15..n - 1]
+        .iter()
+        .map(|b| b.high - b.low)
+        .sum::<f64>()
+        / 14.0;
     (a > 0.0).then_some(d / a)
 }
 
@@ -87,7 +95,10 @@ pub fn rows(klines: &[Kline], htf_key: u64) -> Vec<BiasRow> {
         .map(|(tf_ms, name)| {
             let stored = data::htf::bars(htf_key, *tf_ms);
             let bars = merged_bars(klines, *tf_ms, stored.as_deref().map(Vec::as_slice));
-            BiasRow { name, flow: flow(&bars) }
+            BiasRow {
+                name,
+                flow: flow(&bars),
+            }
         })
         .collect()
 }
@@ -118,12 +129,21 @@ mod tests {
         let bars: Vec<Bar> = (0..120)
             .map(|i| {
                 let c = 100.0 + i as f64 * 0.5;
-                Bar { time: i, open: c, high: c + 0.5, low: c - 0.5, close: c }
+                Bar {
+                    time: i,
+                    open: c,
+                    high: c + 0.5,
+                    low: c - 0.5,
+                    close: c,
+                }
             })
             .collect();
         let f = flow(&bars).unwrap();
         assert!(f > 1.2, "{f}");
-        let row = BiasRow { name: "M5 ", flow: Some(f) };
+        let row = BiasRow {
+            name: "M5 ",
+            flow: Some(f),
+        };
         assert!(row.text().contains("▲ BUY"));
         assert!(row.text().contains("▲▲▲▲▲"));
         assert_eq!(flow(&bars[..30]), None);

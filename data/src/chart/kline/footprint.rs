@@ -90,8 +90,16 @@ pub struct KlineTrades {
 }
 
 /// Size tiers (quote value, $) the big trades of a bar are summed by.
-pub const BIG_FLOW_TIERS: [f64; 8] =
-    [10_000.0, 25_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0, 1_000_000.0, 5_000_000.0];
+pub const BIG_FLOW_TIERS: [f64; 8] = [
+    10_000.0,
+    25_000.0,
+    50_000.0,
+    100_000.0,
+    250_000.0,
+    500_000.0,
+    1_000_000.0,
+    5_000_000.0,
+];
 
 /// Per tier: the value of the trades at least that big, bought and sold aggressively.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -108,7 +116,11 @@ impl BigFlow {
         } else {
             qty * trade.price.to_f64()
         };
-        let side = if trade.is_sell { &mut self.sell } else { &mut self.buy };
+        let side = if trade.is_sell {
+            &mut self.sell
+        } else {
+            &mut self.buy
+        };
         for (tier, sum) in BIG_FLOW_TIERS.iter().zip(side.iter_mut()) {
             if value < *tier {
                 break;

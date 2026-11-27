@@ -302,7 +302,11 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                         let depth_w = self
                             .geometry
                             .map_or(0.0, |g| g.depth_profile_max_width_world);
-                        let start = if depth_w > 0.0 { depth_w * 1.04 } else { left_edge_world };
+                        let start = if depth_w > 0.0 {
+                            depth_w * 1.04
+                        } else {
+                            left_edge_world
+                        };
                         let volume_profile_end_world_x = start + volume_profile_max_w_world;
 
                         let end_px_x = self
@@ -554,7 +558,11 @@ impl<'a> OverlayCanvas<'a> {
         let camera = &self.scene.camera;
         let now_rel = self.scene.params.origin_x();
         let col_w = self.scene.params.column_width_world();
-        let mut marks: Vec<_> = self.bubble_marks.iter().filter(|m| m.radius_px >= min_radius).collect();
+        let mut marks: Vec<_> = self
+            .bubble_marks
+            .iter()
+            .filter(|m| m.radius_px >= min_radius)
+            .collect();
         marks.sort_by(|a, b| (b.qty * b.price).total_cmp(&(a.qty * a.price)));
         let mut taken: Vec<Rectangle> = Vec::new();
         for mark in marks.into_iter().take(400) {
@@ -573,15 +581,27 @@ impl<'a> OverlayCanvas<'a> {
                 Point::new(x + mark.radius_px + 2.0, y - TEXT_PX * 0.5 - 1.0),
                 iced::Size::new(width, TEXT_PX + 2.0),
             );
-            if rect.x < 0.0 || rect.x + rect.width > bounds.width || rect.y < 0.0 || rect.y + rect.height > bounds.height {
+            if rect.x < 0.0
+                || rect.x + rect.width > bounds.width
+                || rect.y < 0.0
+                || rect.y + rect.height > bounds.height
+            {
                 continue;
             }
             if taken.iter().any(|t| t.intersects(&rect)) {
                 continue;
             }
             taken.push(rect);
-            frame.fill_rectangle(rect.position(), rect.size(), palette.background.base.color.scale_alpha(0.6));
-            let color = if mark.buy { palette.success.strong.color } else { palette.danger.strong.color };
+            frame.fill_rectangle(
+                rect.position(),
+                rect.size(),
+                palette.background.base.color.scale_alpha(0.6),
+            );
+            let color = if mark.buy {
+                palette.success.strong.color
+            } else {
+                palette.danger.strong.color
+            };
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(rect.x + 2.0, y),
@@ -645,10 +665,18 @@ impl<'a> OverlayCanvas<'a> {
             let text = format!("{name} {imbalance:+.0}%");
             let w = 11.0 * 6.6 + 8.0;
             let at = Point::new(x0 + 2.0, y);
-            frame.fill_rectangle(at, iced::Size::new(w, 15.0), palette.background.base.color.scale_alpha(0.8));
+            frame.fill_rectangle(
+                at,
+                iced::Size::new(w, 15.0),
+                palette.background.base.color.scale_alpha(0.8),
+            );
             // the buy share as a bar under the text
             let buy_w = (w * (buy / total) as f32).clamp(0.0, w);
-            frame.fill_rectangle(Point::new(at.x, at.y + 13.0), iced::Size::new(buy_w, 2.0), palette.success.base.color);
+            frame.fill_rectangle(
+                Point::new(at.x, at.y + 13.0),
+                iced::Size::new(buy_w, 2.0),
+                palette.success.base.color,
+            );
             frame.fill_rectangle(
                 Point::new(at.x + buy_w, at.y + 13.0),
                 iced::Size::new(w - buy_w, 2.0),

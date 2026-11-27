@@ -48,16 +48,23 @@ impl CircleInstance {
         let x_frac = (columns.max(1) - 1) as f32 * 0.5;
         let y_world = w.y_center_for_price_texture_aligned(price, base_price, step, y_anchor);
         let total = buy + sell;
-        let t = (total / max_qty.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0).sqrt() as f32;
+        let t = (total / max_qty.max(f64::MIN_POSITIVE))
+            .clamp(0.0, 1.0)
+            .sqrt() as f32;
         let scale = trade_size_scale.map_or(1.0, |pct| (pct as f32 / 100.0).max(0.0));
-        let radius_px = Self::BUBBLE_R_MIN_PX + t * (Self::R_MAX_PX - Self::BUBBLE_R_MIN_PX) * scale;
+        let radius_px =
+            Self::BUBBLE_R_MIN_PX + t * (Self::R_MAX_PX - Self::BUBBLE_R_MIN_PX) * scale;
         let rgba = |rgb: [f32; 3]| [rgb[0], rgb[1], rgb[2], Self::BUBBLE_ALPHA];
         Self {
             y_world,
             x_bin_rel,
             x_frac,
             radius_px,
-            buy_frac: if total > 0.0 { (buy / total) as f32 } else { 1.0 },
+            buy_frac: if total > 0.0 {
+                (buy / total) as f32
+            } else {
+                1.0
+            },
             color: rgba(palette.buy_rgb),
             sell_color: rgba(palette.sell_rgb),
         }

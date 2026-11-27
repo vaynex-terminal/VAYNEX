@@ -16,7 +16,6 @@ use iced::{
     },
 };
 
-pub mod tool_icon;
 pub mod chart;
 pub mod color_picker;
 pub mod column_drag;
@@ -27,6 +26,7 @@ pub mod multi_split;
 pub mod series_editor;
 pub mod study_configurator;
 pub mod toast;
+pub mod tool_icon;
 
 pub const PANE_CONTROL_BTN_HEIGHT: f32 = 26.0;
 

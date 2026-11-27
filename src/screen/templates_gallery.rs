@@ -83,7 +83,12 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::OrderFlow,
         name: "Order flow",
         description: "Footprint with its statistics table (delta, delta %, CVD, liquidations), big-volume bubbles with their $ value and the order-flow reads.",
-        indicators: &["core.volume", "core.vaynex-volume-bubbles", "core.vaynex-order-flow", "core.cumulative-volume-delta"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-volume-bubbles",
+            "core.vaynex-order-flow",
+            "core.cumulative-volume-delta",
+        ],
         footprint: true,
         preset: None,
     },
@@ -91,7 +96,12 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::OrderFlow,
         name: "Book and tape",
         description: "Where the resting size sits and where it traded: DOM book histogram, DOM levels history and volume bubbles.",
-        indicators: &["core.volume", "core.vaynex-dom-book", "core.vaynex-dom-levels", "core.vaynex-volume-bubbles"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-dom-book",
+            "core.vaynex-dom-levels",
+            "core.vaynex-volume-bubbles",
+        ],
         footprint: false,
         preset: None,
     },
@@ -99,7 +109,13 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::Scalping,
         name: "Scalping 1m",
         description: "VWAP bands, session killzones, volume bubbles and CVD: fast reads for 1-5 minute charts.",
-        indicators: &["core.volume", "core.vaynex-vwap-bands", "core.vaynex-killzones", "core.vaynex-volume-bubbles", "core.cumulative-volume-delta"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-vwap-bands",
+            "core.vaynex-killzones",
+            "core.vaynex-volume-bubbles",
+            "core.cumulative-volume-delta",
+        ],
         footprint: false,
         preset: None,
     },
@@ -115,7 +131,13 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::DayTrading,
         name: "Day trading levels",
         description: "Daily zones, ADR ladder, sessions and VWAP: the day's map of where price may react.",
-        indicators: &["core.volume", "core.vaynex-daily-zones", "core.vaynex-adr-ladder", "core.vaynex-sessions", "core.vwap"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-daily-zones",
+            "core.vaynex-adr-ladder",
+            "core.vaynex-sessions",
+            "core.vwap",
+        ],
         footprint: false,
         preset: None,
     },
@@ -123,7 +145,13 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::DayTrading,
         name: "Smart money",
         description: "Order blocks, fair value gaps and the smart-money structure, with the trend bias table.",
-        indicators: &["core.volume", "core.vaynex-order-blocks", "core.vaynex-fair-value-gaps", "core.smart-money-concepts", "core.vaynex-trend-bias"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-order-blocks",
+            "core.vaynex-fair-value-gaps",
+            "core.smart-money-concepts",
+            "core.vaynex-trend-bias",
+        ],
         footprint: false,
         preset: None,
     },
@@ -131,7 +159,13 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::Swing,
         name: "Swing profiles",
         description: "Market profile and swing profile with swing S/R and the auto Fibonacci: the bigger picture on H1-D1.",
-        indicators: &["core.volume", "core.vaynex-market-profile", "core.vaynex-swing-profile", "core.vaynex-swing-sr", "core.vaynex-auto-fib"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-market-profile",
+            "core.vaynex-swing-profile",
+            "core.vaynex-swing-sr",
+            "core.vaynex-auto-fib",
+        ],
         footprint: false,
         preset: None,
     },
@@ -139,7 +173,12 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::Swing,
         name: "Wyckoff and waves",
         description: "Wyckoff schematics, Weis waves and Elliott waves for reading the phase of a move.",
-        indicators: &["core.volume", "core.vaynex-wyckoff", "core.vaynex-weis-wave", "core.elliott-wave"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-wyckoff",
+            "core.vaynex-weis-wave",
+            "core.elliott-wave",
+        ],
         footprint: false,
         preset: None,
     },
@@ -147,7 +186,11 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::Derivatives,
         name: "Options: expected move + GEX",
         description: "What the options market expects (BTC and gold): the expected-move cone with the day / week 1-2 sd levels, call / put walls, max pain and the dealer-flow flip, the GEX profile per strike by the price axis, and Flow Marks (net big trades per bar). Best on 15m-1h.",
-        indicators: &["core.vaynex-expected-move", "core.vaynex-gex-profile", "core.vaynex-flow-marks"],
+        indicators: &[
+            "core.vaynex-expected-move",
+            "core.vaynex-gex-profile",
+            "core.vaynex-flow-marks",
+        ],
         footprint: false,
         preset: None,
     },
@@ -163,7 +206,11 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::OrderFlow,
         name: "Spot & Perp CVD",
         description: "Spot buying against perpetual (leveraged) buying: the two CVDs side by side, with Flow Marks for the big trades. Spot from Binance spot (BTC, ETH... ; PAXG for gold). Best on 15m-1h.",
-        indicators: &["core.volume", "core.vaynex-spot-perp-cvd", "core.vaynex-flow-marks"],
+        indicators: &[
+            "core.volume",
+            "core.vaynex-spot-perp-cvd",
+            "core.vaynex-flow-marks",
+        ],
         footprint: false,
         preset: None,
     },
@@ -171,7 +218,13 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::Derivatives,
         name: "Derivatives dashboard",
         description: "Open interest, liquidation heatmap, CVD and the options' expected move (perpetual futures). Turn on OI Zones for the option zones too.",
-        indicators: &["core.volume", "core.open-interest", "core.vaynex-liquidation-heatmap", "core.cumulative-volume-delta", "core.vaynex-expected-move"],
+        indicators: &[
+            "core.volume",
+            "core.open-interest",
+            "core.vaynex-liquidation-heatmap",
+            "core.cumulative-volume-delta",
+            "core.vaynex-expected-move",
+        ],
         footprint: false,
         preset: None,
     },
@@ -179,7 +232,10 @@ pub const BUILTINS: &[Builtin] = &[
         category: Category::Derivatives,
         name: "Liquidations and flow",
         description: "Liquidation heatmap with the footprint's LIQ row and volume bubbles: where leverage gets flushed.",
-        indicators: &["core.vaynex-liquidation-heatmap", "core.vaynex-volume-bubbles"],
+        indicators: &[
+            "core.vaynex-liquidation-heatmap",
+            "core.vaynex-volume-bubbles",
+        ],
         footprint: true,
         preset: None,
     },
@@ -209,14 +265,22 @@ mod tests {
     fn every_builtin_names_real_indicators() {
         for template in BUILTINS {
             for id in template.indicators {
-                assert!(data::chart::kline::IndicatorId::parse(id).is_ok(), "{}: {id}", template.name);
+                assert!(
+                    data::chart::kline::IndicatorId::parse(id).is_ok(),
+                    "{}: {id}",
+                    template.name
+                );
             }
         }
         for template in BUILTINS.iter().filter_map(|t| t.preset) {
             assert!(data::layout::presets::parse_template(template, "t").is_ok());
         }
         for category in Category::ALL {
-            assert!(BUILTINS.iter().any(|t| t.category == category), "{}", category.label());
+            assert!(
+                BUILTINS.iter().any(|t| t.category == category),
+                "{}",
+                category.label()
+            );
         }
     }
 }

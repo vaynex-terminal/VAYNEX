@@ -6,8 +6,7 @@ use crate::style::{self, Icon, icon_text};
 use crate::widget::inspector::{InspectorContent, InspectorSection};
 use data::chart::kline::IndicatorId;
 use data::chart::kline::{
-    IndicatorUnsupportedReason, KlineStudy, StudyDataSource,
-    indicators::all_indicators,
+    IndicatorUnsupportedReason, KlineStudy, StudyDataSource, indicators::all_indicators,
 };
 use iced::{
     Alignment, Element, Length,
@@ -125,7 +124,12 @@ impl ViewState {
 
         // a search shows every match: folded categories open while searching
         let searching = !self.search_query.trim().is_empty();
-        let available_column = available_column(available_indicators, available_studies, &self.expanded, searching);
+        let available_column = available_column(
+            available_indicators,
+            available_studies,
+            &self.expanded,
+            searching,
+        );
 
         let search = text_input("Search indicators and studies...", self.search_query())
             .style(|theme, status| style::validated_text_input(theme, status, true))
@@ -199,19 +203,37 @@ impl Category {
             return Self::Vaynex;
         }
         match name {
-            "moving-averages" | "ema-ribbon" | "supertrend" | "ichimoku" | "parabolic-sar"
-            | "adaptive-moving-average" | "ma-cross"
+            "moving-averages"
+            | "ema-ribbon"
+            | "supertrend"
+            | "ichimoku"
+            | "parabolic-sar"
+            | "adaptive-moving-average"
+            | "ma-cross"
             | "heikin-ashi" => Self::Trend,
-            "rsi" | "macd" | "stochastic" | "stochastic-divergence" | "cci" | "williams-r" | "mfi" | "adx"
-            | "squeeze-momentum" | "wavetrend" => {
-                Self::Oscillators
-            }
+            "rsi"
+            | "macd"
+            | "stochastic"
+            | "stochastic-divergence"
+            | "cci"
+            | "williams-r"
+            | "mfi"
+            | "adx"
+            | "squeeze-momentum"
+            | "wavetrend" => Self::Oscillators,
             "bollinger-bands" | "keltner-channels" | "donchian-channels" | "atr" => {
                 Self::Volatility
             }
-            "volume" | "obv" | "cumulative-volume-delta" | "bar-analysis" | "open-interest"
-            | "vwap" | "anchored-vwap" => Self::VolumeFlow,
-            "pivot-points" | "sr-multitime" | "smart-money-concepts" | "critical-zones" => Self::Levels,
+            "volume"
+            | "obv"
+            | "cumulative-volume-delta"
+            | "bar-analysis"
+            | "open-interest"
+            | "vwap"
+            | "anchored-vwap" => Self::VolumeFlow,
+            "pivot-points" | "sr-multitime" | "smart-money-concepts" | "critical-zones" => {
+                Self::Levels
+            }
             _ => Self::Other,
         }
     }
@@ -232,17 +254,27 @@ impl Category {
 
 /// The starred indicators (TradingView's favourites), kept in the data folder, one id a line.
 fn favorites() -> std::sync::MutexGuard<'static, Option<std::collections::BTreeSet<String>>> {
-    static FAVORITES: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> = std::sync::Mutex::new(None);
+    static FAVORITES: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> =
+        std::sync::Mutex::new(None);
     let mut slot = FAVORITES.lock().unwrap_or_else(|p| p.into_inner());
     if slot.is_none() {
-        let text = std::fs::read_to_string(data::data_path(Some("indicator-favorites.txt"))).unwrap_or_default();
-        *slot = Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect());
+        let text = std::fs::read_to_string(data::data_path(Some("indicator-favorites.txt")))
+            .unwrap_or_default();
+        *slot = Some(
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        );
     }
     slot
 }
 
 fn is_favorite(id: &data::chart::kline::IndicatorId) -> bool {
-    favorites().as_ref().is_some_and(|f| f.contains(&id.to_string()))
+    favorites()
+        .as_ref()
+        .is_some_and(|f| f.contains(&id.to_string()))
 }
 
 pub(super) fn toggle_favorite(id: &data::chart::kline::IndicatorId) {
@@ -265,11 +297,22 @@ const OPEN_BY_DEFAULT: [&str; 2] = ["On chart", "Favorites"];
 fn fold_title(label: &'static str, count: usize, folded: bool) -> Element<'static, BrowserMessage> {
     button(
         row![
-            icon_text(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 10),
+            icon_text(
+                if folded {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                },
+                10
+            ),
             iced::widget::text(label).size(12.5),
-            iced::widget::text(format!("{count}")).size(11).style(|theme: &iced::Theme| {
-                iced::widget::text::Style { color: Some(theme.extended_palette().background.weak.text) }
-            }),
+            iced::widget::text(format!("{count}"))
+                .size(11)
+                .style(|theme: &iced::Theme| {
+                    iced::widget::text::Style {
+                        color: Some(theme.extended_palette().background.weak.text),
+                    }
+                }),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -286,9 +329,8 @@ fn available_column(
     expanded: &std::collections::BTreeSet<&'static str>,
     searching: bool,
 ) -> Element<'static, BrowserMessage> {
-    let folded_now = |label: &str| {
-        !searching && (expanded.contains(label) == OPEN_BY_DEFAULT.contains(&label))
-    };
+    let folded_now =
+        |label: &str| !searching && (expanded.contains(label) == OPEN_BY_DEFAULT.contains(&label));
     let mut sections = Vec::new();
 
     // On chart: everything active, one click to remove (studies) or add another (indicators).
@@ -312,9 +354,16 @@ fn available_column(
     if !active_rows.is_empty() {
         let count = active_rows.len();
         let folded = folded_now("On chart");
-        let mut body = iced::widget::Column::new().spacing(2).width(Length::Fill).push(fold_title("On chart", count, folded));
+        let mut body = iced::widget::Column::new()
+            .spacing(2)
+            .width(Length::Fill)
+            .push(fold_title("On chart", count, folded));
         if !folded {
-            body = body.push(iced::widget::Column::with_children(active_rows).spacing(2).width(Length::Fill));
+            body = body.push(
+                iced::widget::Column::with_children(active_rows)
+                    .spacing(2)
+                    .width(Length::Fill),
+            );
         }
         sections.push(InspectorSection::new(iced::widget::text("").size(1), body));
     }
@@ -324,15 +373,26 @@ fn available_column(
         .iter()
         .filter(|available| is_favorite(&available.indicator))
         .map(|available| {
-            indicator_row(available.indicator.clone(), available.unavailable_reason, available.active_count)
+            indicator_row(
+                available.indicator.clone(),
+                available.unavailable_reason,
+                available.active_count,
+            )
         })
         .collect();
     if !favorite_rows.is_empty() {
         let count = favorite_rows.len();
         let folded = folded_now("Favorites");
-        let mut body = iced::widget::Column::new().spacing(2).width(Length::Fill).push(fold_title("Favorites", count, folded));
+        let mut body = iced::widget::Column::new()
+            .spacing(2)
+            .width(Length::Fill)
+            .push(fold_title("Favorites", count, folded));
         if !folded {
-            body = body.push(iced::widget::Column::with_children(favorite_rows).spacing(2).width(Length::Fill));
+            body = body.push(
+                iced::widget::Column::with_children(favorite_rows)
+                    .spacing(2)
+                    .width(Length::Fill),
+            );
         }
         sections.push(InspectorSection::new(iced::widget::text("").size(1), body));
     }
@@ -348,8 +408,12 @@ fn available_column(
 
     // every category in one compact list: a fold row each, its indicators when opened
     let mut list = iced::widget::Column::new().spacing(1).width(Length::Fill);
-    let block = |title: Element<'static, BrowserMessage>, rows: Vec<Element<'static, BrowserMessage>>| {
-        let mut block = iced::widget::Column::new().spacing(2).width(Length::Fill).push(title);
+    let block = |title: Element<'static, BrowserMessage>,
+                 rows: Vec<Element<'static, BrowserMessage>>| {
+        let mut block = iced::widget::Column::new()
+            .spacing(2)
+            .width(Length::Fill)
+            .push(title);
         if !rows.is_empty() {
             block = block.push(
                 iced::widget::Column::with_children(rows)
@@ -397,7 +461,9 @@ fn available_column(
     }
 
     let header: Element<'static, BrowserMessage> = row![
-        iced::widget::text("Indicators").size(12.5).font(style::UI_BOLD),
+        iced::widget::text("Indicators")
+            .size(12.5)
+            .font(style::UI_BOLD),
         space::horizontal(),
         iced::widget::tooltip(
             button(iced::widget::text("+").size(14))
@@ -414,17 +480,22 @@ fn available_column(
     .into();
     let import = iced::widget::tooltip(
         button(
-            row![icon_text(Icon::ChevronRight, 10), iced::widget::text("Import Pine Script…").size(12.5)]
-                .spacing(6)
-                .align_y(Alignment::Center),
+            row![
+                icon_text(Icon::ChevronRight, 10),
+                iced::widget::text("Import Pine Script…").size(12.5)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
         .width(Length::Fill)
         .padding([4, 6])
         .style(|theme, status| style::button::transparent(theme, status, false))
         .on_press(BrowserMessage::OpenPineImport),
-        container(iced::widget::text("Paste a TradingView indicator (//@version=5 or 6) and run it on this chart"))
-            .style(style::tooltip)
-            .padding(8),
+        container(iced::widget::text(
+            "Paste a TradingView indicator (//@version=5 or 6) and run it on this chart",
+        ))
+        .style(style::tooltip)
+        .padding(8),
         Position::Bottom,
     );
     let list = column![import, list].spacing(4).width(Length::Fill);
@@ -488,7 +559,10 @@ fn indicator_row(
         .trim_end_matches('.');
     let short = if first.chars().count() > 64 {
         let cut: String = first.chars().take(64).collect();
-        let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head).to_owned();
+        let cut = cut
+            .rsplit_once(' ')
+            .map_or(cut.as_str(), |(head, _)| head)
+            .to_owned();
         format!("{cut}…")
     } else {
         first.to_owned()
@@ -496,13 +570,24 @@ fn indicator_row(
 
     let starred = is_favorite(&indicator);
     let star = iced::widget::tooltip(
-        button(icon_text(if starred { Icon::StarFilled } else { Icon::Star }, 11))
-            .padding([0, 2])
-            .style(|theme, status| style::button::transparent(theme, status, false))
-            .on_press(BrowserMessage::ToggleFavorite(indicator.clone())),
-        container(iced::widget::text(if starred { "Remove from favorites" } else { "Add to favorites" }))
-            .style(style::tooltip)
-            .padding(6),
+        button(icon_text(
+            if starred {
+                Icon::StarFilled
+            } else {
+                Icon::Star
+            },
+            11,
+        ))
+        .padding([0, 2])
+        .style(|theme, status| style::button::transparent(theme, status, false))
+        .on_press(BrowserMessage::ToggleFavorite(indicator.clone())),
+        container(iced::widget::text(if starred {
+            "Remove from favorites"
+        } else {
+            "Add to favorites"
+        }))
+        .style(style::tooltip)
+        .padding(6),
         Position::Left,
     );
     let mut title_row = row![
@@ -518,7 +603,8 @@ fn indicator_row(
 
     let mut text_col = column![title_row].spacing(1).width(Length::Fill);
     if !short.is_empty() {
-        text_col = text_col.push(crate::widget::text::muted(short).size(crate::style::text_size::SMALL));
+        text_col =
+            text_col.push(crate::widget::text::muted(short).size(crate::style::text_size::SMALL));
     }
 
     let content = row![check_box(active), text_col]

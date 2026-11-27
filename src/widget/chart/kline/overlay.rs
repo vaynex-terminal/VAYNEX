@@ -148,7 +148,10 @@ impl OverlayView<'_> {
                         let (width, width_phys) = pixels.quantized_stroke_width(1.0);
                         let gx = pixels.snap_x_for_stroke(x, width_phys);
                         frame.stroke(
-                            &canvas::Path::line(Point::new(gx, plot.y), Point::new(gx, plot.y + plot.height)),
+                            &canvas::Path::line(
+                                Point::new(gx, plot.y),
+                                Point::new(gx, plot.y + plot.height),
+                            ),
                             style::dashed_line_from_palette(palette)
                                 .with_color(palette.background.base.text.scale_alpha(0.45))
                                 .with_width(width),
@@ -356,8 +359,10 @@ impl OverlayView<'_> {
             &mut badge_filter,
             pixels,
         );
-        self.drawing.fill_alert_line_badges(&mut after_timer, &mut badge_filter);
-        self.drawing.fill_horizontal_line_badges(&mut after_timer, palette, &mut badge_filter);
+        self.drawing
+            .fill_alert_line_badges(&mut after_timer, &mut badge_filter);
+        self.drawing
+            .fill_horizontal_line_badges(&mut after_timer, palette, &mut badge_filter);
         CountdownVariant {
             timer_length: timer_text.map_or(0, str::len),
             before_timer,

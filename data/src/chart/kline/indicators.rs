@@ -26,8 +26,8 @@ pub use core::runtime::IndicatorHost;
 
 pub use loader::{
     IndicatorCatalogPaths, import_pine_script, initialize_indicator_catalog,
-    initialize_indicator_catalog_with_paths, pine_scripts, pine_source, remove_indicator_source, update_pine_script,
-    write_indicator_source,
+    initialize_indicator_catalog_with_paths, pine_scripts, pine_source, remove_indicator_source,
+    update_pine_script, write_indicator_source,
 };
 pub(crate) use registry::install_catalog_with_bundled_diagnostics;
 pub use registry::{

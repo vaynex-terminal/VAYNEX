@@ -72,14 +72,22 @@ pub enum ContrastPreset {
 }
 
 impl ContrastPreset {
-    pub const ALL: [ContrastPreset; 4] =
-        [Self::ThinBook, Self::Balanced, Self::WallsOnly, Self::FullDetail];
+    pub const ALL: [ContrastPreset; 4] = [
+        Self::ThinBook,
+        Self::Balanced,
+        Self::WallsOnly,
+        Self::FullDetail,
+    ];
 
     /// (lower cutoff %, upper cutoff %, contrast)
     pub const fn values(self) -> (f32, f32, f32) {
         match self {
             Self::ThinBook => (15.0, 94.0, 1.0),
-            Self::Balanced => (DEFAULT_LOWER_CUTOFF_PCT, DEFAULT_UPPER_CUTOFF_PCT, DEFAULT_CONTRAST),
+            Self::Balanced => (
+                DEFAULT_LOWER_CUTOFF_PCT,
+                DEFAULT_UPPER_CUTOFF_PCT,
+                DEFAULT_CONTRAST,
+            ),
             Self::WallsOnly => (55.0, 99.0, 2.0),
             Self::FullDetail => (0.0, 90.0, 0.7),
         }
@@ -87,7 +95,12 @@ impl ContrastPreset {
 
     pub fn apply(self, config: Config) -> Config {
         let (lower_cutoff_pct, upper_cutoff_pct, contrast) = self.values();
-        Config { lower_cutoff_pct, upper_cutoff_pct, contrast, ..config }
+        Config {
+            lower_cutoff_pct,
+            upper_cutoff_pct,
+            contrast,
+            ..config
+        }
     }
 
     /// The preset the config matches, if any.
@@ -158,7 +171,11 @@ pub enum TradeBubbles {
 }
 
 impl TradeBubbles {
-    pub const ALL: [TradeBubbles; 3] = [TradeBubbles::Bookmap, TradeBubbles::PerLevel, TradeBubbles::Off];
+    pub const ALL: [TradeBubbles; 3] = [
+        TradeBubbles::Bookmap,
+        TradeBubbles::PerLevel,
+        TradeBubbles::Off,
+    ];
 }
 
 impl std::fmt::Display for TradeBubbles {
@@ -366,12 +383,20 @@ pub mod saved {
     }
 
     /// The order runs and trades as bytes.
-    pub fn encode(depth: &HistoricalDepth, trades: &crate::aggr::time::TimeSeries<HeatmapDataPoint>) -> Vec<u8> {
+    pub fn encode(
+        depth: &HistoricalDepth,
+        trades: &crate::aggr::time::TimeSeries<HeatmapDataPoint>,
+    ) -> Vec<u8> {
         let mut out = Vec::with_capacity(1 << 20);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&depth.aggr_time_ms().to_le_bytes());
         out.extend_from_slice(&depth.tick_size.units.to_le_bytes());
-        out.extend_from_slice(&depth.last_snapshot_time.map_or(0, UnixMs::as_u64).to_le_bytes());
+        out.extend_from_slice(
+            &depth
+                .last_snapshot_time
+                .map_or(0, UnixMs::as_u64)
+                .to_le_bytes(),
+        );
         out.extend_from_slice(&(depth.price_levels.len() as u32).to_le_bytes());
         for (price, runs) in &depth.price_levels {
             out.extend_from_slice(&price.units.to_le_bytes());
@@ -451,17 +476,33 @@ mod saved_tests {
 
     #[test]
     fn saved_history_round_trips() {
-        let tick = PriceStep { units: 1_000_000_000 };
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
         let basis = Basis::Time(Timeframe::MS100);
         let min_qty = MinQtySize::from(0.001_f32);
         let mut depth = HistoricalDepth::new(min_qty, tick, basis);
         depth.price_levels.insert(
-            Price { units: 3_870_000_000_000_00 },
-            vec![OrderRun { start_time: UnixMs::new(1_000), until_time: UnixMs::new(1_200), qty: Qty { units: 42 }, is_bid: true }],
+            Price {
+                units: 3_870_000_000_000_00,
+            },
+            vec![OrderRun {
+                start_time: UnixMs::new(1_000),
+                until_time: UnixMs::new(1_200),
+                qty: Qty { units: 42 },
+                is_bid: true,
+            }],
         );
         depth.last_snapshot_time = Some(UnixMs::new(1_200));
         let mut trades = crate::aggr::time::TimeSeries::<HeatmapDataPoint>::new(basis, tick);
-        let trade = exchange::Trade { time: UnixMs::new(1_100), is_sell: true, price: Price { units: 3_870_000_000_000_00 }, qty: Qty { units: 7 } };
+        let trade = exchange::Trade {
+            time: UnixMs::new(1_100),
+            is_sell: true,
+            price: Price {
+                units: 3_870_000_000_000_00,
+            },
+            qty: Qty { units: 7 },
+        };
         trades.ingest_trades_bucket(UnixMs::new(1_100), &[trade], tick);
         let bytes = saved::encode(&depth, &trades);
         let (back, columns) = saved::decode(&bytes, min_qty, tick, basis).unwrap();

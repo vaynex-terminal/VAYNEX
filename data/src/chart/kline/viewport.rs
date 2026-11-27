@@ -116,7 +116,14 @@ impl HorizontalWorld {
     }
 
     /// Zoom so the screen span between `a` and `b` (plot x) fills the plot: a box zoom.
-    pub fn zoom_to_span(self, current_right_unit: f32, a: f32, b: f32, origin: f32, plot_width: f32) -> Self {
+    pub fn zoom_to_span(
+        self,
+        current_right_unit: f32,
+        a: f32,
+        b: f32,
+        origin: f32,
+        plot_width: f32,
+    ) -> Self {
         let (left, right) = (a.min(b), a.max(b));
         let width = (right - left).max(4.0);
         let axis = self.axis_at_right_unit(current_right_unit);
@@ -354,7 +361,9 @@ impl XAxis {
     #[inline]
     pub fn unit_from_time(self, value: UnixMs) -> i64 {
         match self {
-            Self::Time { timeframe, anchor, .. } if timeframe.is_calendar() => {
+            Self::Time {
+                timeframe, anchor, ..
+            } if timeframe.is_calendar() => {
                 timeframe.buckets_between(anchor.as_u64(), value.as_u64())
             }
             Self::Time {
@@ -365,9 +374,13 @@ impl XAxis {
                 let week = WeekendGap::new(timeframe);
                 let step = timeframe.to_milliseconds().max(1) as i64;
                 let aligned = week.compress(value.floor_to(timeframe).as_u64() as i64);
-                aligned.saturating_sub(week.compress(anchor.as_u64() as i64)).div_euclid(step)
+                aligned
+                    .saturating_sub(week.compress(anchor.as_u64() as i64))
+                    .div_euclid(step)
             }
-            Self::Time { timeframe, anchor, .. } => {
+            Self::Time {
+                timeframe, anchor, ..
+            } => {
                 let aligned = ChartCoord::from_unix_ms(value.floor_to(timeframe)).get();
                 let anchor = ChartCoord::from_unix_ms(anchor).get();
                 let step = ChartStepMs::from_u64(timeframe.to_milliseconds().max(1)).get();
@@ -380,7 +393,9 @@ impl XAxis {
 
     pub fn unit_from_time_f32(self, value: UnixMs) -> Option<f32> {
         match self {
-            Self::Time { timeframe, anchor, .. } if timeframe.is_calendar() => {
+            Self::Time {
+                timeframe, anchor, ..
+            } if timeframe.is_calendar() => {
                 Some((calendar_units(timeframe, value) - calendar_units(timeframe, anchor)) as f32)
             }
             Self::Time {
@@ -393,7 +408,9 @@ impl XAxis {
                     - week.compress(anchor.as_u64() as i64)) as f64;
                 Some((delta_ms / timeframe.to_milliseconds().max(1) as f64) as f32)
             }
-            Self::Time { timeframe, anchor, .. } => {
+            Self::Time {
+                timeframe, anchor, ..
+            } => {
                 let delta_ms = value.as_u64() as f64 - anchor.as_u64() as f64;
                 Some((delta_ms / timeframe.to_milliseconds().max(1) as f64) as f32)
             }
@@ -403,7 +420,13 @@ impl XAxis {
 
     /// Whether the axis leaves out the weekend close.
     pub fn skips_weekends(self) -> bool {
-        matches!(self, Self::Time { skip_weekends: true, .. })
+        matches!(
+            self,
+            Self::Time {
+                skip_weekends: true,
+                ..
+            }
+        )
     }
 
     /// Whether `time` falls inside a weekend close the axis leaves out.
@@ -438,9 +461,9 @@ impl XAxis {
     #[inline]
     pub fn time_from_unit(self, unit: i64) -> Option<UnixMs> {
         match self {
-            Self::Time { timeframe, anchor, .. } if timeframe.is_calendar() => {
-                Some(anchor.offset_by_timeframe(timeframe, unit))
-            }
+            Self::Time {
+                timeframe, anchor, ..
+            } if timeframe.is_calendar() => Some(anchor.offset_by_timeframe(timeframe, unit)),
             Self::Time {
                 timeframe,
                 anchor,
@@ -451,7 +474,9 @@ impl XAxis {
                 let target = week.compress(anchor.as_u64() as i64) + unit.saturating_mul(step);
                 Some(UnixMs::new(week.expand(target).max(0) as u64))
             }
-            Self::Time { timeframe, anchor, .. } => {
+            Self::Time {
+                timeframe, anchor, ..
+            } => {
                 let step = i64::try_from(timeframe.to_milliseconds()).unwrap_or(i64::MAX);
                 Some(anchor.saturating_add_signed(unit.saturating_mul(step)))
             }
@@ -465,11 +490,13 @@ impl XAxis {
         }
 
         match self {
-            Self::Time { timeframe, anchor, .. } if timeframe.is_calendar() => {
+            Self::Time {
+                timeframe, anchor, ..
+            } if timeframe.is_calendar() => {
                 let target = calendar_units(timeframe, anchor) + f64::from(unit);
                 let index = target.floor();
-                let start = timeframe
-                    .bucket_start_at(index.clamp(i64::MIN as f64, i64::MAX as f64) as i64);
+                let start =
+                    timeframe.bucket_start_at(index.clamp(i64::MIN as f64, i64::MAX as f64) as i64);
                 let len = timeframe.bucket_len(start) as f64;
                 Some(UnixMs::new(
                     start.saturating_add(((target - index) * len).round() as u64),
@@ -486,7 +513,9 @@ impl XAxis {
                 let target = week.compress(anchor.as_u64() as i64) + offset;
                 Some(UnixMs::new(week.expand(target).max(0) as u64))
             }
-            Self::Time { timeframe, anchor, .. } => {
+            Self::Time {
+                timeframe, anchor, ..
+            } => {
                 let offset = (f64::from(unit) * timeframe.to_milliseconds() as f64).round();
                 let offset = offset.clamp(i64::MIN as f64, i64::MAX as f64) as i64;
                 Some(anchor.saturating_add_signed(offset))
@@ -726,14 +755,20 @@ mod calendar_axis_tests {
         assert_eq!(axis.unit_from_time(h(16, 0)), 0);
         assert_eq!(axis.time_from_unit(sunday), Some(h(15, 22)));
         assert_eq!(axis.time_from_unit(friday), Some(h(13, 21)));
-        assert_eq!(axis.unit_from_time(h(9, 0)) - axis.unit_from_time(h(10, 0)), -24);
+        assert_eq!(
+            axis.unit_from_time(h(9, 0)) - axis.unit_from_time(h(10, 0)),
+            -24
+        );
         // H4: Friday 20:00 then Sunday 20:00 (the bar holding the 22:00 open)
         let axis = XAxis::Time {
             timeframe: Timeframe::H4,
             anchor: h(16, 0),
             skip_weekends: true,
         };
-        assert_eq!(axis.unit_from_time(h(15, 20)) - axis.unit_from_time(h(13, 20)), 1);
+        assert_eq!(
+            axis.unit_from_time(h(15, 20)) - axis.unit_from_time(h(13, 20)),
+            1
+        );
         let f = axis.unit_from_time_f32(h(15, 20)).unwrap();
         assert!((f - axis.unit_from_time(h(15, 20)) as f32).abs() < 1e-3);
     }

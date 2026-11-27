@@ -343,11 +343,9 @@ impl TimeSeries<KlineDataPoint> {
 
                 // Trades of a bar start where it opens (before its key on New-York-day venues).
                 let bar = self.bar_time(gap_start.max(visible_earliest));
-                let fetch_from = UnixMs::new(
-                    self.interval
-                        .bucket_open_in(bar.as_u64(), self.trading_day),
-                )
-                .max(gap_start);
+                let fetch_from =
+                    UnixMs::new(self.interval.bucket_open_in(bar.as_u64(), self.trading_day))
+                        .max(gap_start);
 
                 let fetch_to = match first_t_after_gap {
                     Some(t) => t.saturating_sub(1),
@@ -459,15 +457,24 @@ mod trading_day_tests {
             &[],
         )
         .with_trading_day(TradingDay::NewYorkClose);
-        assert_eq!(series.bar_time(UnixMs::new(jul14 + 20 * hour)), UnixMs::new(jul14));
-        assert_eq!(series.bar_time(UnixMs::new(jul14 + 22 * hour)), UnixMs::new(jul14 + 24 * hour));
+        assert_eq!(
+            series.bar_time(UnixMs::new(jul14 + 20 * hour)),
+            UnixMs::new(jul14)
+        );
+        assert_eq!(
+            series.bar_time(UnixMs::new(jul14 + 22 * hour)),
+            UnixMs::new(jul14 + 24 * hour)
+        );
 
         let crypto = TimeSeries::<KlineDataPoint>::new(
             Timeframe::D1,
             PriceStep::from(MinTicksize::new(-2)),
             &[],
         );
-        assert_eq!(crypto.bar_time(UnixMs::new(jul14 + 22 * hour)), UnixMs::new(jul14));
+        assert_eq!(
+            crypto.bar_time(UnixMs::new(jul14 + 22 * hour)),
+            UnixMs::new(jul14)
+        );
     }
 }
 
@@ -476,8 +483,18 @@ mod trading_day_tests {
 /// shown one keeps history and every indicator on it still; a bar that really differs (built
 /// from a broken stream: other volume, high or low) is replaced.
 pub(crate) fn same_closed_bar(old: &exchange::Kline, new: &exchange::Kline) -> bool {
-    let (oo, oh, ol, oc) = (old.open.to_f64(), old.high.to_f64(), old.low.to_f64(), old.close.to_f64());
-    let (no, nh, nl, nc) = (new.open.to_f64(), new.high.to_f64(), new.low.to_f64(), new.close.to_f64());
+    let (oo, oh, ol, oc) = (
+        old.open.to_f64(),
+        old.high.to_f64(),
+        old.low.to_f64(),
+        old.close.to_f64(),
+    );
+    let (no, nh, nl, nc) = (
+        new.open.to_f64(),
+        new.high.to_f64(),
+        new.low.to_f64(),
+        new.close.to_f64(),
+    );
     let shift = nc - oc;
     let price = oc.abs().max(1e-9);
     let tolerance = price * 1e-6;
@@ -509,8 +526,17 @@ mod same_closed_bar_tests {
     #[test]
     fn an_offset_shift_is_the_same_bar_a_broken_bar_is_not() {
         let old = k(3600.0, 3605.0, 3598.0, 3602.0, 22.0);
-        assert!(same_closed_bar(&old, &k(3600.4, 3605.4, 3598.4, 3602.4, 22.0)));
-        assert!(!same_closed_bar(&old, &k(3600.0, 3605.0, 3596.0, 3602.0, 22.0)));
-        assert!(!same_closed_bar(&old, &k(3600.0, 3605.0, 3598.0, 3602.0, 25.0)));
+        assert!(same_closed_bar(
+            &old,
+            &k(3600.4, 3605.4, 3598.4, 3602.4, 22.0)
+        ));
+        assert!(!same_closed_bar(
+            &old,
+            &k(3600.0, 3605.0, 3596.0, 3602.0, 22.0)
+        ));
+        assert!(!same_closed_bar(
+            &old,
+            &k(3600.0, 3605.0, 3598.0, 3602.0, 25.0)
+        ));
     }
 }

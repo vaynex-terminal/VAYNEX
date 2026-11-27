@@ -182,7 +182,10 @@ impl HeatmapShader {
             self.depth_history.aggr_time_ms(),
             self.step.units,
         )
-        .replace(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')), "_");
+        .replace(
+            |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
+            "_",
+        );
         data::data_path(Some("heatmap")).join(name)
     }
 
@@ -215,13 +218,18 @@ impl HeatmapShader {
             self.indicators.ingest_trades(column, aggr);
         }
         if self.seed_history(depth, series) {
-            log::info!("heatmap: continued saved history of {}", self.ticker_info.ticker);
+            log::info!(
+                "heatmap: continued saved history of {}",
+                self.ticker_info.ticker
+            );
         }
     }
 
     /// Writes the history every minute (encoded here, written on a worker thread).
     fn save_if_due(&mut self) {
-        if self.last_saved.is_some_and(|t| t.elapsed() < SAVE_EVERY) || self.depth_history.is_empty() {
+        if self.last_saved.is_some_and(|t| t.elapsed() < SAVE_EVERY)
+            || self.depth_history.is_empty()
+        {
             return;
         }
         self.last_saved = Some(Instant::now());
@@ -467,13 +475,18 @@ impl HeatmapShader {
             depth_profile_max_qty: self.instances.depth_profile_scale_max_qty,
             depth_profile_rows: &self.instances.depth_profile_rows,
             bubble_marks: &self.instances.bubble_marks,
-            bubble_values: self
-                .config
-                .bubble_values
-                .then_some((self.config.bubble_value_min_px, self.config.bubble_value_quote)),
+            bubble_values: self.config.bubble_values.then_some((
+                self.config.bubble_value_min_px,
+                self.config.bubble_value_quote,
+            )),
             volume_balance: {
                 // buy / sell volume of the last minute of trades
-                let latest = self.trades.datapoints.keys().next_back().map(|t| t.as_u64());
+                let latest = self
+                    .trades
+                    .datapoints
+                    .keys()
+                    .next_back()
+                    .map(|t| t.as_u64());
                 latest.map(|latest| {
                     self.trades
                         .datapoints

@@ -3,8 +3,8 @@
 //! are missing, so only the gaps are fetched again), and turns them into chart trades with
 //! [`to_trades`].
 
-use crate::adapter::convert;
 use crate::adapter::MarketKind;
+use crate::adapter::convert;
 use crate::unit::price::Price;
 use crate::unit::qty::{QtyNormalization, RawQtyUnit, SizeUnit, volume_size_unit};
 use crate::{Ticker, TickerInfo, Trade};
@@ -121,14 +121,18 @@ pub async fn fetch_day_archive(
         .ok_or_else(|| AdapterError::ParseError("Invalid archive day".into()))?
         .format("%Y-%m-%d");
     let symbol = symbol.to_uppercase();
-    let url = format!("https://data.binance.vision/data/{path}/{symbol}/{symbol}-aggTrades-{date}.zip");
+    let url =
+        format!("https://data.binance.vision/data/{path}/{symbol}/{symbol}-aggTrades-{date}.zip");
 
     let resp = CLIENT.get(&url).send().await.map_err(AdapterError::from)?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(AdapterError::InvalidRequest(format!("{url}: {}", resp.status())));
+        return Err(AdapterError::InvalidRequest(format!(
+            "{url}: {}",
+            resp.status()
+        )));
     }
     let body = resp.bytes().await.map_err(AdapterError::from)?;
 
@@ -151,7 +155,13 @@ pub async fn fetch_day_archive(
                 let qty = cols.next()?.trim().parse::<f64>().ok()?;
                 let time = cols.nth(2)?.trim().parse::<u64>().ok()?;
                 let is_sell = cols.next()?.trim().eq_ignore_ascii_case("true");
-                Some(AggTrade { id, time, price, qty, is_sell })
+                Some(AggTrade {
+                    id,
+                    time,
+                    price,
+                    qty,
+                    is_sell,
+                })
             }));
         }
         trades.sort_by_key(|t| t.id);

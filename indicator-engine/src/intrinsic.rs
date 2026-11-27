@@ -287,12 +287,42 @@ impl IntrinsicRegistry {
         registry.register("math.round", math_abs(), IntrinsicEffects::PURE, eval_round);
         registry.register("math.log", math_abs(), IntrinsicEffects::PURE, eval_ln);
         registry.register("math.pow", math_pow(), IntrinsicEffects::PURE, eval_pow);
-        registry.register("time.shift", time_shift(), IntrinsicEffects::PURE, eval_time_shift);
-        registry.register("time.day", time_part(), IntrinsicEffects::PURE, eval_time_day);
-        registry.register("time.week", time_part(), IntrinsicEffects::PURE, eval_time_week);
-        registry.register("time.month", time_part(), IntrinsicEffects::PURE, eval_time_month);
-        registry.register("time.hour", time_part(), IntrinsicEffects::PURE, eval_time_hour);
-        registry.register("time.minute", time_part(), IntrinsicEffects::PURE, eval_time_minute);
+        registry.register(
+            "time.shift",
+            time_shift(),
+            IntrinsicEffects::PURE,
+            eval_time_shift,
+        );
+        registry.register(
+            "time.day",
+            time_part(),
+            IntrinsicEffects::PURE,
+            eval_time_day,
+        );
+        registry.register(
+            "time.week",
+            time_part(),
+            IntrinsicEffects::PURE,
+            eval_time_week,
+        );
+        registry.register(
+            "time.month",
+            time_part(),
+            IntrinsicEffects::PURE,
+            eval_time_month,
+        );
+        registry.register(
+            "time.hour",
+            time_part(),
+            IntrinsicEffects::PURE,
+            eval_time_hour,
+        );
+        registry.register(
+            "time.minute",
+            time_part(),
+            IntrinsicEffects::PURE,
+            eval_time_minute,
+        );
         registry.register(
             "time.dayofweek",
             time_part(),
@@ -1150,8 +1180,14 @@ mod vaynex_calendar_tests {
         let ms = 1_794_750_300_000;
         assert_eq!(day_index(&t(ms)), Some(20_772));
         assert_eq!(civil_year_month(20_772), (2026, 11));
-        assert_eq!(shifted_ms(&t(ms)).map(|m| m.rem_euclid(MS_PER_DAY) / MS_PER_HOUR), Some(13));
-        assert_eq!(day_index(&t(ms)).map(|d| (d + 3).rem_euclid(7) + 1), Some(7));
+        assert_eq!(
+            shifted_ms(&t(ms)).map(|m| m.rem_euclid(MS_PER_DAY) / MS_PER_HOUR),
+            Some(13)
+        );
+        assert_eq!(
+            day_index(&t(ms)).map(|d| (d + 3).rem_euclid(7) + 1),
+            Some(7)
+        );
         // 1970-01-05 was the first Monday: week index increments there
         assert_eq!((4_i64 + 3).div_euclid(7), 1);
         assert_eq!((3_i64 + 3).div_euclid(7), 0);
@@ -1340,7 +1376,11 @@ fn eval_htf_stat(
     let (Some(Value::String(tf)), Some(Value::String(field))) = (args.first(), args.get(1)) else {
         return Ok(Value::Na);
     };
-    let ago = |i: usize| args.get(i).and_then(Value::as_int).and_then(|v| usize::try_from(v).ok());
+    let ago = |i: usize| {
+        args.get(i)
+            .and_then(Value::as_int)
+            .and_then(|v| usize::try_from(v).ok())
+    };
     let (Some(from), Some(to)) = (ago(2), ago(3)) else {
         return Ok(Value::Na);
     };
@@ -1348,21 +1388,39 @@ fn eval_htf_stat(
     let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
         return Ok(Value::Na);
     };
-    Ok(crate::htf::range_values(&bars, context.bar_time, from, to, field)
-        .filter(|values| !values.is_empty())
-        .map_or(Value::Na, |values| Value::Float(stat(&values))))
+    Ok(
+        crate::htf::range_values(&bars, context.bar_time, from, to, field)
+            .filter(|values| !values.is_empty())
+            .map_or(Value::Na, |values| Value::Float(stat(&values))),
+    )
 }
 
-fn eval_htf_mean(context: &mut IntrinsicEvalContext<'_>, _site: CallSiteId, args: &[Value]) -> Result<Value, IntrinsicError> {
+fn eval_htf_mean(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
     eval_htf_stat(context, args, |v| v.iter().sum::<f64>() / v.len() as f64)
 }
 
-fn eval_htf_highest(context: &mut IntrinsicEvalContext<'_>, _site: CallSiteId, args: &[Value]) -> Result<Value, IntrinsicError> {
-    eval_htf_stat(context, args, |v| v.iter().copied().fold(f64::MIN, f64::max))
+fn eval_htf_highest(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    eval_htf_stat(context, args, |v| {
+        v.iter().copied().fold(f64::MIN, f64::max)
+    })
 }
 
-fn eval_htf_lowest(context: &mut IntrinsicEvalContext<'_>, _site: CallSiteId, args: &[Value]) -> Result<Value, IntrinsicError> {
-    eval_htf_stat(context, args, |v| v.iter().copied().fold(f64::MAX, f64::min))
+fn eval_htf_lowest(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    eval_htf_stat(context, args, |v| {
+        v.iter().copied().fold(f64::MAX, f64::min)
+    })
 }
 
 /// Calendar month (1-12, UTC) of a Unix-ms time (civil-from-days).
@@ -1388,10 +1446,12 @@ fn eval_str_fixed(
         .and_then(Value::as_int)
         .unwrap_or(2)
         .clamp(0, 10) as usize;
-    Ok(Value::String(match args.first().and_then(Value::as_float) {
-        Some(value) if value.is_finite() => format!("{value:.decimals$}"),
-        _ => "na".to_owned(),
-    }))
+    Ok(Value::String(
+        match args.first().and_then(Value::as_float) {
+            Some(value) if value.is_finite() => format!("{value:.decimals$}"),
+            _ => "na".to_owned(),
+        },
+    ))
 }
 
 fn eval_color_rgb(

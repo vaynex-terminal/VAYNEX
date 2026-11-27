@@ -62,8 +62,16 @@ mod tests {
             .expect("bundled")
             .source;
         for input in [
-            "width_pct", "grouping", "max_rows", "show_sizes", "big_mult", "show_events",
-            "color_mode", "bid_color", "ask_color", "opacity",
+            "width_pct",
+            "grouping",
+            "max_rows",
+            "show_sizes",
+            "big_mult",
+            "show_events",
+            "color_mode",
+            "bid_color",
+            "ask_color",
+            "opacity",
         ] {
             assert!(source.contains(&format!("{input} = input.")), "{input}");
         }

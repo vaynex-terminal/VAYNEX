@@ -55,7 +55,10 @@ pub fn indicator_opacity() -> u8 {
 pub fn set_indicator_opacity(percent: u8) {
     let percent = percent.clamp(20, 100);
     INDICATOR_OPACITY.store(percent, Ordering::Relaxed);
-    let _ = std::fs::write(data::data_path(Some(INDICATOR_OPACITY_FILE)), percent.to_string());
+    let _ = std::fs::write(
+        data::data_path(Some(INDICATOR_OPACITY_FILE)),
+        percent.to_string(),
+    );
     VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -115,14 +118,18 @@ pub fn candle_label(text: &str) -> String {
             rest.push(word);
         } else if let Some(c) = word.chars().find(|c| c.is_alphabetic()) {
             initials.extend(c.to_uppercase());
-        } else if !word.chars().all(|c| c.is_ascii_punctuation() || c == '\u{b7}') {
+        } else if !word
+            .chars()
+            .all(|c| c.is_ascii_punctuation() || c == '\u{b7}')
+        {
             // an arrow or a symbol: kept as it is
             rest.insert(0, word);
         }
     }
     let mut parts: Vec<String> = Vec::new();
-    let (symbols, numbers): (Vec<&str>, Vec<&str>) =
-        rest.into_iter().partition(|w| !w.chars().any(|c| c.is_ascii_digit()));
+    let (symbols, numbers): (Vec<&str>, Vec<&str>) = rest
+        .into_iter()
+        .partition(|w| !w.chars().any(|c| c.is_ascii_digit()));
     parts.extend(symbols.into_iter().map(str::to_owned));
     if !initials.is_empty() {
         parts.push(initials);
@@ -176,7 +183,10 @@ pub fn set_events_visible(on: bool) {
 }
 
 pub fn init() {
-    DATA_WINDOW.store(data::data_path(Some(DATA_WINDOW_MARKER)).exists(), Ordering::Relaxed);
+    DATA_WINDOW.store(
+        data::data_path(Some(DATA_WINDOW_MARKER)).exists(),
+        Ordering::Relaxed,
+    );
 }
 
 pub fn data_window() -> bool {

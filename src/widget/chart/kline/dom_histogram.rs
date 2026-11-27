@@ -109,7 +109,11 @@ impl DomBook {
         self.depth = Arc::clone(depth);
         self.updated = t;
         self.follow_walls(t);
-        while self.events.front().is_some_and(|e| e.at + EVENT_KEEP_MS < t) {
+        while self
+            .events
+            .front()
+            .is_some_and(|e| e.at + EVENT_KEEP_MS < t)
+        {
             self.events.pop_front();
         }
         if t.saturating_sub(self.last_redraw) >= REDRAW_EVERY_MS {
@@ -145,7 +149,13 @@ impl DomBook {
                     shown: wall.max_qty,
                     traded: wall.traded,
                 };
-                log::info!("dom: iceberg {} @{} traded {:.2} vs {:.2} shown", side(wall.is_bid), wall.price, wall.traded, wall.max_qty);
+                log::info!(
+                    "dom: iceberg {} @{} traded {:.2} vs {:.2} shown",
+                    side(wall.is_bid),
+                    wall.price,
+                    wall.traded,
+                    wall.max_qty
+                );
                 self.push_event(event);
             }
         }
@@ -196,9 +206,16 @@ impl DomBook {
         }
         let threshold = WALL_MULT * sum / n as f64;
         let distance_of = |price: f64, is_bid: bool| {
-            if is_bid { best_bid - price } else { price - best_ask }
+            if is_bid {
+                best_bid - price
+            } else {
+                price - best_ask
+            }
         };
-        let mut seen = |is_bid: bool, levels: &mut dyn Iterator<Item = (&exchange::unit::Price, &exchange::unit::qty::Qty)>| {
+        let mut seen = |is_bid: bool,
+                        levels: &mut dyn Iterator<
+            Item = (&exchange::unit::Price, &exchange::unit::qty::Qty),
+        >| {
             for (price, qty) in levels {
                 let p = price.to_f64();
                 if (p - mid).abs() > band {
@@ -237,7 +254,11 @@ impl DomBook {
                 continue;
             }
             let now_qty = book_qty(&depth, wall.price, wall.is_bid);
-            let crossed = if wall.is_bid { best_ask <= wall.price } else { best_bid >= wall.price };
+            let crossed = if wall.is_bid {
+                best_ask <= wall.price
+            } else {
+                best_bid >= wall.price
+            };
             if now_qty >= wall.max_qty * GONE_SHARE && !crossed {
                 wall.last_seen = t;
                 continue;
@@ -248,13 +269,23 @@ impl DomBook {
             let Some(wall) = self.walls.remove(&key) else {
                 continue;
             };
-            let crossed = if wall.is_bid { best_ask <= wall.price } else { best_bid >= wall.price };
+            let crossed = if wall.is_bid {
+                best_ask <= wall.price
+            } else {
+                best_bid >= wall.price
+            };
             let distance = distance_of(wall.price, wall.is_bid);
             // re-placed a few ticks away with about the same size: moved, not pulled
-            let levels = if wall.is_bid { &depth.bids } else { &depth.asks };
+            let levels = if wall.is_bid {
+                &depth.bids
+            } else {
+                &depth.asks
+            };
             let lo = exchange::unit::Price::from_f64(wall.price - near / 4.0);
             let hi = exchange::unit::Price::from_f64(wall.price + near / 4.0);
-            let moved = levels.range(lo..=hi).any(|(_, q)| q.to_f64() >= wall.max_qty * 0.5);
+            let moved = levels
+                .range(lo..=hi)
+                .any(|(_, q)| q.to_f64() >= wall.max_qty * 0.5);
             let pulled = !crossed
                 && !moved
                 && !wall.touched
@@ -265,7 +296,13 @@ impl DomBook {
                 && distance < wall.first_distance
                 && (wall.price - mid).abs() <= band;
             if pulled {
-                log::info!("dom: pulled {} @{} {:.2} shown, {:.2} away", side(wall.is_bid), wall.price, wall.max_qty, distance);
+                log::info!(
+                    "dom: pulled {} @{} {:.2} shown, {:.2} away",
+                    side(wall.is_bid),
+                    wall.price,
+                    wall.max_qty,
+                    distance
+                );
                 self.push_event(BookEvent {
                     kind: EventKind::Pulled,
                     price: wall.price,
@@ -303,9 +340,11 @@ struct Row {
 
 /// Row steps tried by "auto": 1, 2, 5, 10, 20, 25, 50 ... book steps.
 fn auto_multipliers() -> impl Iterator<Item = u64> {
-    [1u64, 2, 5].into_iter().chain(
-        (0..6).flat_map(|e| [10u64, 20, 25, 50].into_iter().map(move |m| m * 10u64.pow(e))),
-    )
+    [1u64, 2, 5].into_iter().chain((0..6).flat_map(|e| {
+        [10u64, 20, 25, 50]
+            .into_iter()
+            .map(move |m| m * 10u64.pow(e))
+    }))
 }
 
 impl KlineWidget<'_> {
@@ -370,7 +409,12 @@ impl KlineWidget<'_> {
         let opacity = (self.input_f64(ID, "opacity", 75.0).clamp(10.0, 100.0) / 100.0) as f32
             * if stale { 0.4 } else { 1.0 };
 
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
 
         // the book's own price step: the smallest gap between levels near the price
@@ -390,8 +434,13 @@ impl KlineWidget<'_> {
         };
         let book_step = gaps(&mut depth.bids.keys().rev().map(|p| p.to_f64()))
             .min(gaps(&mut depth.asks.keys().map(|p| p.to_f64())));
-        let book_step = if book_step == f64::MAX { (best_ask - best_bid).max(1e-9) } else { book_step };
-        let px_per_price = (y_of(best_bid) - y_of(best_bid + book_step * 100.0)).abs() as f64 / (book_step * 100.0);
+        let book_step = if book_step == f64::MAX {
+            (best_ask - best_bid).max(1e-9)
+        } else {
+            book_step
+        };
+        let px_per_price = (y_of(best_bid) - y_of(best_bid + book_step * 100.0)).abs() as f64
+            / (book_step * 100.0);
         if !px_per_price.is_finite() || px_per_price <= 0.0 {
             return;
         }
@@ -430,7 +479,11 @@ impl KlineWidget<'_> {
         let bucket = |p: f64, is_bid: bool| -> i64 {
             let k = p / step;
             // a hair of tolerance so a price on a row edge stays in its own row
-            if is_bid { (k + 1e-6).floor() as i64 } else { (k - 1e-6).ceil() as i64 }
+            if is_bid {
+                (k + 1e-6).floor() as i64
+            } else {
+                (k - 1e-6).ceil() as i64
+            }
         };
         let mut ask_rows: BTreeMap<i64, f64> = BTreeMap::new();
         for (p, q) in &depth.asks {
@@ -452,7 +505,11 @@ impl KlineWidget<'_> {
         // empty area past it reads as "no data", not as "no orders"
         let ask_edge = depth.asks.last_key_value().map(|(p, _)| p.to_f64());
         let bid_edge = depth.bids.first_key_value().map(|(p, _)| p.to_f64());
-        let icebergs: Vec<&Wall> = if show_events { book.icebergs().collect() } else { Vec::new() };
+        let icebergs: Vec<&Wall> = if show_events {
+            book.icebergs().collect()
+        } else {
+            Vec::new()
+        };
         let mut rows: Vec<Row> = Vec::with_capacity(ask_rows.len() + bid_rows.len());
         for (is_bid, map) in [(false, &ask_rows), (true, &bid_rows)] {
             for (&k, &qty) in map {
@@ -475,7 +532,16 @@ impl KlineWidget<'_> {
                     .iter()
                     .find(|w| w.is_bid == is_bid && w.price >= lo - 1e-9 && w.price <= hi + 1e-9)
                     .map(|w| (w.traded, w.max_qty));
-                rows.push(Row { lo, hi, qty, is_bid, top, height, big: false, iceberg });
+                rows.push(Row {
+                    lo,
+                    hi,
+                    qty,
+                    is_bid,
+                    top,
+                    height,
+                    big: false,
+                    iceberg,
+                });
             }
         }
         if rows.is_empty() {
@@ -547,7 +613,9 @@ impl KlineWidget<'_> {
                     frame.stroke_rectangle(
                         Point::new(right - length - 1.0, row.top - 1.0),
                         Size::new(length + 1.0, h + 2.0),
-                        canvas::Stroke::default().with_color(cyan.scale_alpha(0.6)).with_width(1.0),
+                        canvas::Stroke::default()
+                            .with_color(cyan.scale_alpha(0.6))
+                            .with_width(1.0),
                     );
                 }
             }
@@ -560,8 +628,13 @@ impl KlineWidget<'_> {
                 frame.stroke(
                     &canvas::Path::line(Point::new(right - full, y), Point::new(right, y)),
                     canvas::Stroke {
-                        line_dash: canvas::LineDash { segments: &[2.0, 4.0], offset: 0 },
-                        ..canvas::Stroke::default().with_color(color.scale_alpha(0.45)).with_width(1.0)
+                        line_dash: canvas::LineDash {
+                            segments: &[2.0, 4.0],
+                            offset: 0,
+                        },
+                        ..canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.45))
+                            .with_width(1.0)
                     },
                 );
             }
@@ -572,7 +645,10 @@ impl KlineWidget<'_> {
                 // walls pulled in the last two minutes: a faint dashed ghost of the size they
                 // showed, no text (the hover explains it)
                 let amber = iced::Color::from_rgb8(255, 200, 80);
-                let pulled: Vec<&BookEvent> = book.events().filter(|e| e.kind == EventKind::Pulled).collect();
+                let pulled: Vec<&BookEvent> = book
+                    .events()
+                    .filter(|e| e.kind == EventKind::Pulled)
+                    .collect();
                 for event in pulled.iter().rev().take(MAX_PULLED_SHOWN) {
                     let age = now.saturating_sub(event.at);
                     let fade = 1.0 - (age as f32 / EVENT_KEEP_MS as f32).clamp(0.0, 1.0);
@@ -583,10 +659,18 @@ impl KlineWidget<'_> {
                     let length = len_of(event.shown).min(full);
                     let h = row_px.max(3.0);
                     frame.stroke(
-                        &canvas::Path::rectangle(Point::new(right - length, y - h / 2.0), Size::new(length, h)),
+                        &canvas::Path::rectangle(
+                            Point::new(right - length, y - h / 2.0),
+                            Size::new(length, h),
+                        ),
                         canvas::Stroke {
-                            line_dash: canvas::LineDash { segments: &[3.0, 3.0], offset: 0 },
-                            ..canvas::Stroke::default().with_color(amber.scale_alpha(0.15 + 0.4 * fade)).with_width(1.0)
+                            line_dash: canvas::LineDash {
+                                segments: &[3.0, 3.0],
+                                offset: 0,
+                            },
+                            ..canvas::Stroke::default()
+                                .with_color(amber.scale_alpha(0.15 + 0.4 * fade))
+                                .with_width(1.0)
                         },
                     );
                 }
@@ -601,36 +685,69 @@ impl KlineWidget<'_> {
             return;
         };
         let at = Point::new(cursor.x_plot, cursor.y_plot);
-        if at.x < right - full - 40.0 || at.x > right || at.y < plot.y || at.y > plot.y + plot.height {
+        if at.x < right - full - 40.0
+            || at.x > right
+            || at.y < plot.y
+            || at.y > plot.y + plot.height
+        {
             return;
         }
         let pulled = show_events
             .then(|| {
-                book.events().filter(|e| e.kind == EventKind::Pulled).rev().take(MAX_PULLED_SHOWN).find(|e| {
-                    let y = y_of(e.price);
-                    (y - at.y).abs() <= (row_px / 2.0).max(3.0)
-                })
+                book.events()
+                    .filter(|e| e.kind == EventKind::Pulled)
+                    .rev()
+                    .take(MAX_PULLED_SHOWN)
+                    .find(|e| {
+                        let y = y_of(e.price);
+                        (y - at.y).abs() <= (row_px / 2.0).max(3.0)
+                    })
             })
             .flatten();
-        let row = rows.iter().find(|r| at.y >= r.top && at.y < r.top + r.height);
+        let row = rows
+            .iter()
+            .find(|r| at.y >= r.top && at.y < r.top + r.height);
         let ticker = self.series.first().map(|s| s.ticker_info.min_ticksize);
         let price_text = |p: f64| match ticker {
-            Some(ts) => exchange::unit::Price::from_f64(p).round_to_min_tick(ts).to_string(ts),
+            Some(ts) => exchange::unit::Price::from_f64(p)
+                .round_to_min_tick(ts)
+                .to_string(ts),
             None => format!("{p:.2}"),
         };
         let abbr = data::util::abbr_large_numbers;
         let lines: Vec<(String, iced::Color, f32)> = if let Some(event) = pulled {
             let ago = now.saturating_sub(event.at) / 1000;
             let (name, means) = if event.is_bid {
-                ("Bid pulled (spoof)", "Fake support: it was not meant to be filled.")
+                (
+                    "Bid pulled (spoof)",
+                    "Fake support: it was not meant to be filled.",
+                )
             } else {
-                ("Ask pulled (spoof)", "Fake resistance: it was not meant to be filled.")
+                (
+                    "Ask pulled (spoof)",
+                    "Fake resistance: it was not meant to be filled.",
+                )
             };
             vec![
-                (format!("{name} at {}", price_text(event.price)), iced::Color::from_rgb8(255, 200, 80), 11.0),
-                (format!("A {} wall was removed {ago} s ago as price came near,", abbr(event.shown)), text_color, 10.0),
+                (
+                    format!("{name} at {}", price_text(event.price)),
+                    iced::Color::from_rgb8(255, 200, 80),
+                    11.0,
+                ),
+                (
+                    format!(
+                        "A {} wall was removed {ago} s ago as price came near,",
+                        abbr(event.shown)
+                    ),
+                    text_color,
+                    10.0,
+                ),
                 ("without being traded.".to_string(), text_color, 10.0),
-                (format!("Means: {means}"), iced::Color::from_rgb8(180, 180, 190), 10.0),
+                (
+                    format!("Means: {means}"),
+                    iced::Color::from_rgb8(180, 180, 190),
+                    10.0,
+                ),
             ]
         } else if let Some(row) = row {
             let color = if row.is_bid { bid_color } else { ask_color };
@@ -642,7 +759,10 @@ impl KlineWidget<'_> {
             let (name, what) = if row.is_bid {
                 ("Bids", "Buy orders waiting here (resting, not yet traded).")
             } else {
-                ("Asks", "Sell orders waiting here (resting, not yet traded).")
+                (
+                    "Asks",
+                    "Sell orders waiting here (resting, not yet traded).",
+                )
             };
             let mut lines = vec![
                 (format!("{name} {range}: {}", abbr(row.qty)), color, 11.0),
@@ -658,7 +778,11 @@ impl KlineWidget<'_> {
             ];
             if let Some((traded, shown)) = row.iceberg {
                 lines.push((
-                    format!("ICEBERG: {} traded here vs {} ever shown, still there.", abbr(traded), abbr(shown)),
+                    format!(
+                        "ICEBERG: {} traded here vs {} ever shown, still there.",
+                        abbr(traded),
+                        abbr(shown)
+                    ),
                     iced::Color::from_rgb8(90, 200, 255),
                     10.0,
                 ));
@@ -674,7 +798,11 @@ impl KlineWidget<'_> {
                 lines.push((
                     format!(
                         "Means: a big wall. Price often {} here; if it is pulled",
-                        if row.is_bid { "stops falling" } else { "stops rising" }
+                        if row.is_bid {
+                            "stops falling"
+                        } else {
+                            "stops rising"
+                        }
                     ),
                     iced::Color::from_rgb8(180, 180, 190),
                     10.0,
@@ -692,31 +820,60 @@ impl KlineWidget<'_> {
                 ));
             }
             lines
-        } else if let Some(edge) = ask_edge.filter(|edge| at.y < y_of(*edge)).or(bid_edge.filter(|edge| at.y > y_of(*edge))) {
+        } else if let Some(edge) = ask_edge
+            .filter(|edge| at.y < y_of(*edge))
+            .or(bid_edge.filter(|edge| at.y > y_of(*edge)))
+        {
             vec![
-                (format!("End of the book at {}", price_text(edge)), iced::Color::from_rgb8(200, 200, 210), 11.0),
-                ("The exchange sends its nearest 1000 levels per side;".to_string(), text_color, 10.0),
-                ("no book data beyond this line (not: no orders).".to_string(), text_color, 10.0),
+                (
+                    format!("End of the book at {}", price_text(edge)),
+                    iced::Color::from_rgb8(200, 200, 210),
+                    11.0,
+                ),
+                (
+                    "The exchange sends its nearest 1000 levels per side;".to_string(),
+                    text_color,
+                    10.0,
+                ),
+                (
+                    "no book data beyond this line (not: no orders).".to_string(),
+                    text_color,
+                    10.0,
+                ),
             ]
         } else {
             return;
         };
-        let width = lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0) as f32 * 6.2 + 20.0;
+        let width =
+            lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0) as f32 * 6.2 + 20.0;
         let height = 16.0 * lines.len() as f32 + 10.0;
         // left of the mouse (the histogram is at the right edge), kept inside the chart
         let x = (at.x - width - 14.0).max(plot.x + 4.0);
-        let y = (at.y - height / 2.0).clamp(plot.y + 4.0, (plot.y + plot.height - height - 4.0).max(plot.y + 4.0));
+        let y = (at.y - height / 2.0).clamp(
+            plot.y + 4.0,
+            (plot.y + plot.height - height - 4.0).max(plot.y + 4.0),
+        );
         let border = lines[0].1;
         // the box at full strength (the indicator opacity would let the chart show through)
         painting::set_dim(false);
         let _full = painting::AlphaScope::new(1.0);
         frame.fill(
-            &canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 5.0.into()),
+            &canvas::Path::rounded_rectangle(
+                Point::new(x, y),
+                Size::new(width, height),
+                5.0.into(),
+            ),
             iced::Color::from_rgba8(20, 22, 30, 0.97),
         );
         frame.stroke(
-            &canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 5.0.into()),
-            canvas::Stroke::default().with_color(border.scale_alpha(0.7)).with_width(1.0),
+            &canvas::Path::rounded_rectangle(
+                Point::new(x, y),
+                Size::new(width, height),
+                5.0.into(),
+            ),
+            canvas::Stroke::default()
+                .with_color(border.scale_alpha(0.7))
+                .with_width(1.0),
         );
         for (i, (content, c, size)) in lines.into_iter().enumerate() {
             frame.fill_text(canvas::Text {
@@ -759,7 +916,16 @@ fn paint_sizes(
         }
         taken.push((top, bottom));
         let side = if row.is_bid { bid_color } else { ask_color };
-        let color = if biggest { iced::Color { r: 0.92 + 0.08 * side.r, g: 0.92 + 0.08 * side.g, b: 0.92 + 0.08 * side.b, a: 1.0 } } else { lighten(side) };
+        let color = if biggest {
+            iced::Color {
+                r: 0.92 + 0.08 * side.r,
+                g: 0.92 + 0.08 * side.g,
+                b: 0.92 + 0.08 * side.b,
+                a: 1.0,
+            }
+        } else {
+            lighten(side)
+        };
         frame.fill_text(canvas::Text {
             content: data::util::abbr_large_numbers(row.qty),
             position: Point::new(right - 3.0, centre),
@@ -768,7 +934,10 @@ fn paint_sizes(
             align_x: iced::Alignment::End.into(),
             align_y: iced::Alignment::Center.into(),
             font: if biggest {
-                iced::Font { weight: iced::font::Weight::Bold, ..style::MONO }
+                iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..style::MONO
+                }
             } else {
                 style::MONO
             },
@@ -794,8 +963,14 @@ mod tests {
 
     fn book(bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Arc<Depth> {
         Arc::new(Depth {
-            bids: bids.iter().map(|(p, q)| (Price::from_f64(*p), Qty::from_f64(*q))).collect(),
-            asks: asks.iter().map(|(p, q)| (Price::from_f64(*p), Qty::from_f64(*q))).collect(),
+            bids: bids
+                .iter()
+                .map(|(p, q)| (Price::from_f64(*p), Qty::from_f64(*q)))
+                .collect(),
+            asks: asks
+                .iter()
+                .map(|(p, q)| (Price::from_f64(*p), Qty::from_f64(*q)))
+                .collect(),
         })
     }
 
@@ -834,9 +1009,15 @@ mod tests {
         let mut dom = DomBook::default();
         for t in 0..30u64 {
             let mid = 99.9 - t as f64 * 0.025;
-            dom.on_depth(&ladder(mid, Some((98.5, 100.0)), None), UnixMs::new(1_000 + t * 500));
+            dom.on_depth(
+                &ladder(mid, Some((98.5, 100.0)), None),
+                UnixMs::new(1_000 + t * 500),
+            );
         }
-        dom.on_depth(&ladder(99.15, Some((98.6, 100.0)), None), UnixMs::new(16_000));
+        dom.on_depth(
+            &ladder(99.15, Some((98.6, 100.0)), None),
+            UnixMs::new(16_000),
+        );
         assert!(dom.events().next().is_none());
     }
 
@@ -845,7 +1026,10 @@ mod tests {
         let mut dom = DomBook::default();
         let wall = (100.0 + 0.5, 50.0);
         for t in 0..10u64 {
-            dom.on_depth(&ladder(100.0, None, Some(wall)), UnixMs::new(1_000 + t * 500));
+            dom.on_depth(
+                &ladder(100.0, None, Some(wall)),
+                UnixMs::new(1_000 + t * 500),
+            );
         }
         dom.on_trades(&[Trade {
             time: UnixMs::new(6_000),
@@ -862,7 +1046,10 @@ mod tests {
         let mut dom = DomBook::default();
         let wall = (100.0 - 0.3, 20.0);
         for t in 0..14u64 {
-            dom.on_depth(&ladder(100.0, Some(wall), None), UnixMs::new(1_000 + t * 500));
+            dom.on_depth(
+                &ladder(100.0, Some(wall), None),
+                UnixMs::new(1_000 + t * 500),
+            );
         }
         dom.on_trades(&[Trade {
             time: UnixMs::new(8_000),
@@ -879,7 +1066,9 @@ mod tests {
     fn redraws_are_throttled() {
         let mut dom = DomBook::default();
         let depth = ladder(100.0, None, None);
-        let asks: Vec<bool> = (0..10u64).map(|i| dom.on_depth(&depth, UnixMs::new(10_000 + i * 50))).collect();
+        let asks: Vec<bool> = (0..10u64)
+            .map(|i| dom.on_depth(&depth, UnixMs::new(10_000 + i * 50)))
+            .collect();
         assert_eq!(asks.iter().filter(|r| **r).count(), 4);
     }
 }

@@ -54,7 +54,11 @@ pub fn offset() -> f64 {
 }
 
 fn offset_file() -> Option<std::path::PathBuf> {
-    Some(super::data_dir()?.join("market_data").join("xauusd_cfd_offset.txt"))
+    Some(
+        super::data_dir()?
+            .join("market_data")
+            .join("xauusd_cfd_offset.txt"),
+    )
 }
 
 fn saved_offset() -> Option<f64> {
@@ -89,7 +93,9 @@ fn set_offset(value: f64) {
 /// While the CFD is closed and the offset not yet set from its close, set it now (the bars
 /// asked for next are shifted by it).
 async fn calibrate_if_closed() {
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     if CALIBRATED.load(Ordering::Relaxed) || !cfd_closed(now_ms) {
         return;
     }
@@ -116,7 +122,9 @@ async fn closed_offset(client: &reqwest::Client, now_ms: u64) -> Option<(f64, u6
     }
     let close = open_minute + MINUTE_MS;
     let (from, to) = (close - 11 * MINUTE_MS, close - MINUTE_MS);
-    let spot = super::dukascopy::klines_in(Timeframe::M1, from, to, crate::TradingDay::Utc).await.ok()?;
+    let spot = super::dukascopy::klines_in(Timeframe::M1, from, to, crate::TradingDay::Utc)
+        .await
+        .ok()?;
     let url = format!(
         "https://fapi.binance.com/fapi/v1/klines?symbol={SOURCE}&interval=1m&startTime={from}&endTime={}&limit=20",
         close - 1
@@ -168,7 +176,11 @@ pub fn is_live() -> bool {
 }
 
 /// (reference bid, Binance mid) from the two replies.
-fn sample(reference: &serde_json::Value, book: &serde_json::Value, now_ms: u64) -> Option<(f64, f64)> {
+fn sample(
+    reference: &serde_json::Value,
+    book: &serde_json::Value,
+    now_ms: u64,
+) -> Option<(f64, f64)> {
     let quote = reference.as_array()?.iter().find_map(|platform| {
         let ts = platform.get("ts")?.as_u64()?;
         // a stale quote (market closed) is no reference
@@ -281,14 +293,19 @@ fn us_dst(utc_ms: u64) -> bool {
     };
     let nth_sunday = |month: u32, nth: u32| {
         let first = chrono::NaiveDate::from_ymd_opt(t.year(), month, 1)?;
-        let shift = (7 + Weekday::Sun.num_days_from_monday() - first.weekday().num_days_from_monday()) % 7;
+        let shift =
+            (7 + Weekday::Sun.num_days_from_monday() - first.weekday().num_days_from_monday()) % 7;
         first.checked_add_days(chrono::Days::new(u64::from(shift + 7 * (nth - 1))))
     };
     let (Some(start), Some(end)) = (nth_sunday(3, 2), nth_sunday(11, 1)) else {
         return false;
     };
-    let start = start.and_hms_opt(7, 0, 0).map(|d| d.and_utc().timestamp_millis());
-    let end = end.and_hms_opt(6, 0, 0).map(|d| d.and_utc().timestamp_millis());
+    let start = start
+        .and_hms_opt(7, 0, 0)
+        .map(|d| d.and_utc().timestamp_millis());
+    let end = end
+        .and_hms_opt(6, 0, 0)
+        .map(|d| d.and_utc().timestamp_millis());
     matches!((start, end), (Some(s), Some(e)) if (s..e).contains(&(utc_ms as i64)))
 }
 
@@ -379,12 +396,17 @@ const MINUTE_MS: u64 = 60_000;
 /// 20 Nov 2026, ten times the usual volume) never happens on the spot, so it must not reach the
 /// CFD's candles.
 fn reference() -> &'static std::sync::Mutex<std::collections::BTreeMap<u64, (f32, f32)>> {
-    static RANGES: OnceLock<std::sync::Mutex<std::collections::BTreeMap<u64, (f32, f32)>>> = OnceLock::new();
+    static RANGES: OnceLock<std::sync::Mutex<std::collections::BTreeMap<u64, (f32, f32)>>> =
+        OnceLock::new();
     RANGES.get_or_init(|| std::sync::Mutex::new(load_reference()))
 }
 
 fn reference_file() -> Option<std::path::PathBuf> {
-    Some(super::data_dir()?.join("market_data").join("xauusd_cfd_reference.bin"))
+    Some(
+        super::data_dir()?
+            .join("market_data")
+            .join("xauusd_cfd_reference.bin"),
+    )
 }
 
 fn load_reference() -> std::collections::BTreeMap<u64, (f32, f32)> {
@@ -436,7 +458,10 @@ fn record_bid(now_ms: u64, bid: f64) {
         entry.0 = entry.0.min(bid);
         entry.1 = entry.1.max(bid);
         let keep_from = minute.saturating_sub(REFERENCE_KEEP_MS);
-        while ranges.first_key_value().is_some_and(|(m, _)| *m < keep_from) {
+        while ranges
+            .first_key_value()
+            .is_some_and(|(m, _)| *m < keep_from)
+        {
             ranges.pop_first();
         }
     }
@@ -448,11 +473,18 @@ static CLOSE_PRICE: std::sync::Mutex<Option<(u64, f64)>> = std::sync::Mutex::new
 /// The CFD's price while it is closed (the weekend): its close, the same as the chart's last
 /// bar. None while it trades (the live price comes from the feed then).
 pub fn closed_price() -> Option<f64> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     if !cfd_closed(now) {
         return None;
     }
-    CLOSE_PRICE.lock().ok().and_then(|c| *c).filter(|(at, _)| *at <= now && now - at < 4 * 86_400_000).map(|(_, p)| p)
+    CLOSE_PRICE
+        .lock()
+        .ok()
+        .and_then(|c| *c)
+        .filter(|(at, _)| *at <= now && now - at < 4 * 86_400_000)
+        .map(|(_, p)| p)
 }
 
 /// Swissquote's bid in a quote reply, when it is fresh.
@@ -522,7 +554,9 @@ pub fn start_reference() {
         let _ = std::thread::Builder::new()
             .name("vaynex-cfd-reference".into())
             .spawn(|| {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
                 else {
                     return;
                 };
@@ -534,7 +568,14 @@ pub fn start_reference() {
                 let mut last_save = std::time::Instant::now();
                 loop {
                     let reply: Option<serde_json::Value> = runtime.block_on(async {
-                        client.get(REFERENCE_URL).send().await.ok()?.json().await.ok()
+                        client
+                            .get(REFERENCE_URL)
+                            .send()
+                            .await
+                            .ok()?
+                            .json()
+                            .await
+                            .ok()
                     });
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -554,13 +595,20 @@ pub fn start_reference() {
 
 /// A chart's ticker info -> the market its trades come from (itself unless converted).
 pub fn source_of(info: TickerInfo) -> TickerInfo {
-    if is_convert(&info.ticker) { to_source(info) } else { info }
+    if is_convert(&info.ticker) {
+        to_source(info)
+    } else {
+        info
+    }
 }
 
 /// Source trades -> the converted symbol's (shifted by the offset now, none while closed).
 pub fn shift_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> Vec<Trade> {
     let by = offset_units(info);
-    trades.filter(|t| !cfd_closed(t.time.as_u64())).map(|t| shift_trade(t, by)).collect()
+    trades
+        .filter(|t| !cfd_closed(t.time.as_u64()))
+        .map(|t| shift_trade(t, by))
+        .collect()
 }
 
 fn shift_trade(mut t: Trade, by: i64) -> Trade {
@@ -570,8 +618,16 @@ fn shift_trade(mut t: Trade, by: i64) -> Trade {
 
 fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth {
     crate::depth::Depth {
-        bids: depth.bids.iter().map(|(p, q)| (shift(*p, by), *q)).collect(),
-        asks: depth.asks.iter().map(|(p, q)| (shift(*p, by), *q)).collect(),
+        bids: depth
+            .bids
+            .iter()
+            .map(|(p, q)| (shift(*p, by), *q))
+            .collect(),
+        asks: depth
+            .asks
+            .iter()
+            .map(|(p, q)| (shift(*p, by), *q))
+            .collect(),
     }
 }
 
@@ -596,10 +652,7 @@ fn with_info(kind: StreamKind, info: TickerInfo) -> StreamKind {
 
 /// Binance events for the source -> events for the converted symbol (and for the source too
 /// when it was asked for itself).
-fn map_events(
-    inner: BoxStream<'static, Event>,
-    want_source: bool,
-) -> BoxStream<'static, Event> {
+fn map_events(inner: BoxStream<'static, Event>, want_source: bool) -> BoxStream<'static, Event> {
     let remap_scope = move |scope: &Arc<[StreamKind]>| -> Arc<[StreamKind]> {
         let mut out = Vec::new();
         for kind in scope.iter() {
@@ -626,7 +679,9 @@ fn map_events(
                 Event::KlineReceived(kind, k) if is_source(&kind.ticker_info().ticker) => {
                     let info = kind.ticker_info();
                     let closed = match kind {
-                        StreamKind::Kline { timeframe, .. } => bar_closed(k.time.as_u64(), timeframe),
+                        StreamKind::Kline { timeframe, .. } => {
+                            bar_closed(k.time.as_u64(), timeframe)
+                        }
                         _ => cfd_closed(k.time.as_u64()),
                     };
                     if !closed {
@@ -656,15 +711,25 @@ fn map_events(
                         .filter(|t| !cfd_closed(t.time.as_u64()))
                         .map(|t| shift_trade(*t, by))
                         .collect();
-                    out.push(Event::TradesReceived(with_info(kind, to_convert(info)), time, shifted));
+                    out.push(Event::TradesReceived(
+                        with_info(kind, to_convert(info)),
+                        time,
+                        shifted,
+                    ));
                     if want_source {
                         out.push(Event::TradesReceived(kind, time, trades));
                     }
                 }
-                Event::DepthReceived(kind, time, depth) if is_source(&kind.ticker_info().ticker) => {
+                Event::DepthReceived(kind, time, depth)
+                    if is_source(&kind.ticker_info().ticker) =>
+                {
                     let info = kind.ticker_info();
                     let shifted = Arc::new(shift_depth(&depth, offset_units(&info)));
-                    out.push(Event::DepthReceived(with_info(kind, to_convert(info)), time, shifted));
+                    out.push(Event::DepthReceived(
+                        with_info(kind, to_convert(info)),
+                        time,
+                        shifted,
+                    ));
                     if want_source {
                         out.push(Event::DepthReceived(kind, time, depth));
                     }
@@ -688,7 +753,10 @@ async fn earlier_history(source: &[Kline], timeframe: Timeframe, from: u64, to: 
         return Vec::new();
     }
     match super::dukascopy::klines_in(timeframe, from, until, crate::TradingDay::Utc).await {
-        Ok(bars) => bars.into_iter().filter(|k| !bar_closed(k.time.as_u64(), timeframe)).collect(),
+        Ok(bars) => bars
+            .into_iter()
+            .filter(|k| !bar_closed(k.time.as_u64(), timeframe))
+            .collect(),
         Err(err) => {
             log::warn!("XAUUSD CFD: earlier history from Dukascopy failed: {err}");
             Vec::new()
@@ -699,11 +767,21 @@ async fn earlier_history(source: &[Kline], timeframe: Timeframe, from: u64, to: 
 /// A Binance market listed only recently (see `dukascopy::earlier_market`): before its first
 /// bar in `[from, to)` the chart continues with the same market's bars from Dukascopy (on UTC
 /// days, as Binance draws them). Their volume is the feed's own, not Binance's.
-async fn listed_late_history(ticker: &Ticker, source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+async fn listed_late_history(
+    ticker: &Ticker,
+    source: &[Kline],
+    timeframe: Timeframe,
+    from: u64,
+    to: u64,
+) -> Vec<Kline> {
     let Some((inst, listed, yahoo)) = super::dukascopy::earlier_market(ticker) else {
         return coin_earlier_history(ticker, source, timeframe, from, to).await;
     };
-    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to).min(listed);
+    let until = source
+        .first()
+        .map_or(to, |k| k.time.as_u64())
+        .min(to)
+        .min(listed);
     if until <= from {
         return Vec::new();
     }
@@ -713,22 +791,39 @@ async fn listed_late_history(ticker: &Ticker, source: &[Kline], timeframe: Timef
     // from Dukascopy's files.
     let mut fetch = match yahoo {
         Some(symbol) if matches!(timeframe, Timeframe::D1 | Timeframe::W1 | Timeframe::MN1) => {
-            tokio::spawn(super::yahoo::klines(symbol, timeframe, from, until, inst.tick))
+            tokio::spawn(super::yahoo::klines(
+                symbol, timeframe, from, until, inst.tick,
+            ))
         }
-        _ => tokio::spawn(super::dukascopy::klines_of(inst, timeframe, from, until, crate::TradingDay::Utc)),
+        _ => tokio::spawn(super::dukascopy::klines_of(
+            inst,
+            timeframe,
+            from,
+            until,
+            crate::TradingDay::Utc,
+        )),
     };
     match tokio::time::timeout(std::time::Duration::from_secs(10), &mut fetch).await {
         Ok(Ok(Ok(bars))) => bars,
         Ok(Err(err)) => {
-            log::warn!("{ticker}: earlier history from Dukascopy {} stopped: {err}", inst.code);
+            log::warn!(
+                "{ticker}: earlier history from Dukascopy {} stopped: {err}",
+                inst.code
+            );
             Vec::new()
         }
         Ok(Ok(Err(err))) => {
-            log::warn!("{ticker}: earlier history from Dukascopy {} failed: {err}", inst.code);
+            log::warn!(
+                "{ticker}: earlier history from Dukascopy {} failed: {err}",
+                inst.code
+            );
             Vec::new()
         }
         Err(_) => {
-            log::warn!("{ticker}: earlier history from Dukascopy {} is slow, shown without it", inst.code);
+            log::warn!(
+                "{ticker}: earlier history from Dukascopy {} is slow, shown without it",
+                inst.code
+            );
             Vec::new()
         }
     }
@@ -736,7 +831,13 @@ async fn listed_late_history(ticker: &Ticker, source: &[Kline], timeframe: Timef
 
 /// A Binance coin perpetual (listed 2019-2020): before its first bar the same coin's spot bars,
 /// and before those Yahoo's days (D / W / M). Never holds the perpetual's own bars back long.
-async fn coin_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+async fn coin_earlier_history(
+    ticker: &Ticker,
+    source: &[Kline],
+    timeframe: Timeframe,
+    from: u64,
+    to: u64,
+) -> Vec<Kline> {
     let Some((spot, yahoo)) = super::spot_backfill::coin_of(ticker) else {
         return forex_earlier_history(ticker, source, timeframe, from, to).await;
     };
@@ -748,7 +849,9 @@ async fn coin_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Time
     let tick: f32 = 0.000_000_01;
     let calendar = matches!(timeframe, Timeframe::D1 | Timeframe::W1 | Timeframe::MN1);
     let task = tokio::spawn(async move {
-        let spot_bars = super::spot_backfill::spot_klines(&spot, timeframe, from, until, tick).await.unwrap_or_default();
+        let spot_bars = super::spot_backfill::spot_klines(&spot, timeframe, from, until, tick)
+            .await
+            .unwrap_or_default();
         let spot_from = spot_bars.first().map_or(until, |k| k.time.as_u64());
         let mut out = Vec::new();
         if calendar && spot_from > from {
@@ -771,7 +874,13 @@ async fn coin_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Time
 
 /// A currency perpetual listed only recently (MEXC's from 2025): before its first bar, the pair's
 /// days from Yahoo (D / W / M; most pairs from 2003, the majors packed into the program).
-async fn forex_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+async fn forex_earlier_history(
+    ticker: &Ticker,
+    source: &[Kline],
+    timeframe: Timeframe,
+    from: u64,
+    to: u64,
+) -> Vec<Kline> {
     let Some(pair) = super::spot_backfill::forex_of(ticker) else {
         return Vec::new();
     };
@@ -787,7 +896,9 @@ async fn forex_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Tim
     match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {
         Ok(Ok(Ok(bars))) => bars,
         _ => {
-            log::warn!("{ticker}: earlier history from Yahoo {pair} is slow or missing, shown without it");
+            log::warn!(
+                "{ticker}: earlier history from Yahoo {pair} is slow or missing, shown without it"
+            );
             Vec::new()
         }
     }
@@ -804,28 +915,45 @@ impl AdapterHandles {
         let want_source = config.id.iter().any(|(i, _)| is_source(&i.ticker));
         let mut ids: Vec<(TickerInfo, Timeframe)> = Vec::new();
         for (info, tf) in &config.id {
-            let info = if is_convert(&info.ticker) { to_source(*info) } else { *info };
+            let info = if is_convert(&info.ticker) {
+                to_source(*info)
+            } else {
+                *info
+            };
             if !ids.contains(&(info, *tf)) {
                 ids.push((info, *tf));
             }
         }
-        let inner = self.kline_stream_inner(&StreamConfig { id: ids, ..config.clone() });
+        let inner = self.kline_stream_inner(&StreamConfig {
+            id: ids,
+            ..config.clone()
+        });
         map_events(inner, want_source)
     }
 
-    pub fn trade_stream(&self, config: &StreamConfig<Vec<TickerInfo>>) -> BoxStream<'static, Event> {
+    pub fn trade_stream(
+        &self,
+        config: &StreamConfig<Vec<TickerInfo>>,
+    ) -> BoxStream<'static, Event> {
         if !config.id.iter().any(|i| is_convert(&i.ticker)) {
             return self.trade_stream_inner(config);
         }
         let want_source = config.id.iter().any(|i| is_source(&i.ticker));
         let mut ids: Vec<TickerInfo> = Vec::new();
         for info in &config.id {
-            let info = if is_convert(&info.ticker) { to_source(*info) } else { *info };
+            let info = if is_convert(&info.ticker) {
+                to_source(*info)
+            } else {
+                *info
+            };
             if !ids.contains(&info) {
                 ids.push(info);
             }
         }
-        let inner = self.trade_stream_inner(&StreamConfig { id: ids, ..config.clone() });
+        let inner = self.trade_stream_inner(&StreamConfig {
+            id: ids,
+            ..config.clone()
+        });
         map_events(inner, want_source)
     }
 
@@ -881,11 +1009,18 @@ impl AdapterHandles {
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<Kline>, AdapterError> {
         if !is_convert(&ticker_info.ticker) {
-            let source = self.fetch_klines_inner(ticker_info, timeframe, range).await?;
+            let source = self
+                .fetch_klines_inner(ticker_info, timeframe, range)
+                .await?;
             if let Some((from, to)) = range {
-                let mut out =
-                    listed_late_history(&ticker_info.ticker, &source, timeframe, from.as_u64(), to.as_u64().saturating_add(1))
-                        .await;
+                let mut out = listed_late_history(
+                    &ticker_info.ticker,
+                    &source,
+                    timeframe,
+                    from.as_u64(),
+                    to.as_u64().saturating_add(1),
+                )
+                .await;
                 if !out.is_empty() {
                     out.extend(source);
                     return Ok(out);
@@ -900,8 +1035,13 @@ impl AdapterHandles {
             .await?;
         let mut out = match range {
             Some((from, to)) => {
-                earlier_history(&source, timeframe, from.as_u64(), to.as_u64().saturating_add(1))
-                    .await
+                earlier_history(
+                    &source,
+                    timeframe,
+                    from.as_u64(),
+                    to.as_u64().saturating_add(1),
+                )
+                .await
             }
             None => Vec::new(),
         };
@@ -922,10 +1062,17 @@ impl AdapterHandles {
         to: UnixMs,
     ) -> Result<KlinePage, AdapterError> {
         if !is_convert(&ticker_info.ticker) {
-            let mut page = self.fetch_klines_page_inner(ticker_info, timeframe, from, to).await?;
-            let earlier =
-                listed_late_history(&ticker_info.ticker, &page.data, timeframe, from.as_u64(), page.next_from.as_u64())
-                    .await;
+            let mut page = self
+                .fetch_klines_page_inner(ticker_info, timeframe, from, to)
+                .await?;
+            let earlier = listed_late_history(
+                &ticker_info.ticker,
+                &page.data,
+                timeframe,
+                from.as_u64(),
+                page.next_from.as_u64(),
+            )
+            .await;
             if !earlier.is_empty() {
                 page.data.splice(0..0, earlier);
             }
@@ -936,9 +1083,15 @@ impl AdapterHandles {
         let mut page = self
             .fetch_klines_page_inner(to_source(ticker_info), timeframe, from, to)
             .await?;
-        let earlier =
-            earlier_history(&page.data, timeframe, from.as_u64(), page.next_from.as_u64()).await;
-        page.data.retain(|k| !bar_closed(k.time.as_u64(), timeframe));
+        let earlier = earlier_history(
+            &page.data,
+            timeframe,
+            from.as_u64(),
+            page.next_from.as_u64(),
+        )
+        .await;
+        page.data
+            .retain(|k| !bar_closed(k.time.as_u64(), timeframe));
         for k in &mut page.data {
             *k = shift_kline(*k, by, timeframe);
         }
@@ -969,7 +1122,9 @@ impl AdapterHandles {
         data_path: Option<PathBuf>,
     ) -> Result<Vec<Trade>, AdapterError> {
         if !is_convert(&ticker_info.ticker) {
-            return self.fetch_trades_inner(ticker_info, from_time, data_path).await;
+            return self
+                .fetch_trades_inner(ticker_info, from_time, data_path)
+                .await;
         }
         let by = offset_units(&ticker_info);
         Ok(self
@@ -1015,19 +1170,31 @@ mod tests {
         };
         let capped = cap_wicks(k, Timeframe::M1);
         // 3567.0 - (2.0 + 0.25 * 2.5) = 3564.375: the 19-dollar spike is gone, the body stays
-        assert!((capped.low.to_f64() - 3564.375).abs() < 0.01, "{}", capped.low.to_f64());
+        assert!(
+            (capped.low.to_f64() - 3564.375).abs() < 0.01,
+            "{}",
+            capped.low.to_f64()
+        );
         assert!((capped.high.to_f64() - 3570.8).abs() < 0.01);
         assert_eq!(capped.open, k.open);
         assert_eq!(capped.close, k.close);
         // a minute never sampled is left alone
-        let later = Kline { time: UnixMs::new(minute + 10 * MINUTE_MS), ..k };
+        let later = Kline {
+            time: UnixMs::new(minute + 10 * MINUTE_MS),
+            ..k
+        };
         assert_eq!(cap_wicks(later, Timeframe::M1).low, k.low);
     }
 
     #[test]
     fn weekend_close_in_new_york_time() {
         let at = |y, m, d, h| {
-            chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc().timestamp_millis() as u64
+            chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis() as u64
         };
         // winter (EST, UTC-5): Friday 2026-11-13 closes 22:00 UTC, Sunday 11-15 opens 23:00 UTC
         assert!(!cfd_closed(at(2026, 11, 13, 21)));
@@ -1043,11 +1210,16 @@ mod tests {
 
     #[test]
     fn reference_sample() {
-        let reference: serde_json::Value = serde_json::from_str(r#"[{"topo":{"platform":"SwissquoteLtd"},"spreadProfilePrices":[
+        let reference: serde_json::Value = serde_json::from_str(
+            r#"[{"topo":{"platform":"SwissquoteLtd"},"spreadProfilePrices":[
             {"spreadProfile":"premium","bid":3870.104,"ask":3870.766},
-            {"spreadProfile":"prime","bid":3870.118,"ask":3870.752}],"ts":1794932194868}]"#).unwrap();
-        let book: serde_json::Value =
-            serde_json::from_str(r#"{"symbol":"XAUUSDT","bidPrice":"3876.73","askPrice":"3876.75"}"#).unwrap();
+            {"spreadProfile":"prime","bid":3870.118,"ask":3870.752}],"ts":1794932194868}]"#,
+        )
+        .unwrap();
+        let book: serde_json::Value = serde_json::from_str(
+            r#"{"symbol":"XAUUSDT","bidPrice":"3876.73","askPrice":"3876.75"}"#,
+        )
+        .unwrap();
         let (bid, mid) = sample(&reference, &book, 1_794_932_200_000).unwrap();
         assert_eq!(bid, 3870.118);
         assert!((mid - 3876.74).abs() < 1e-9);

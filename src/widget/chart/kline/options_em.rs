@@ -52,16 +52,34 @@ pub const IDS: [&str; 2] = [EXPECTED_MOVE, GEX_PROFILE];
 const DAY_MS: u64 = 86_400_000;
 
 fn dashed(segments: &'static [f32]) -> canvas::Stroke<'static> {
-    canvas::Stroke { line_dash: canvas::LineDash { segments, offset: 0 }, ..Default::default() }
+    canvas::Stroke {
+        line_dash: canvas::LineDash {
+            segments,
+            offset: 0,
+        },
+        ..Default::default()
+    }
 }
 
-fn text(frame: &mut PaintInputs, x: f32, y: f32, content: String, color: Color, size: f32, right: bool) {
+fn text(
+    frame: &mut PaintInputs,
+    x: f32,
+    y: f32,
+    content: String,
+    color: Color,
+    size: f32,
+    right: bool,
+) {
     frame.fill_text(canvas::Text {
         content,
         position: Point::new(x, y),
         color,
         size: size.into(),
-        align_x: if right { iced::Alignment::End.into() } else { iced::Alignment::Start.into() },
+        align_x: if right {
+            iced::Alignment::End.into()
+        } else {
+            iced::Alignment::Start.into()
+        },
         align_y: iced::Alignment::Center.into(),
         font: style::MONO,
         ..Default::default()
@@ -92,28 +110,56 @@ fn signed_money(value: f64) -> String {
 }
 
 /// A box of text lines at the bottom-left of the plot (`lift` px above the bottom).
-fn info_box(frame: &mut PaintInputs, plot: iced::Rectangle, lift: f32, lines: &[(String, Color)], background: Color) {
+fn info_box(
+    frame: &mut PaintInputs,
+    plot: iced::Rectangle,
+    lift: f32,
+    lines: &[(String, Color)],
+    background: Color,
+) {
     let line_h = 14.0;
-    let width = lines.iter().map(|(t, _)| t.chars().count()).max().unwrap_or(0) as f32 * 11.0 * 0.6 + 14.0;
+    let width = lines
+        .iter()
+        .map(|(t, _)| t.chars().count())
+        .max()
+        .unwrap_or(0) as f32
+        * 11.0
+        * 0.6
+        + 14.0;
     let height = lines.len() as f32 * line_h + 8.0;
     let top = plot.y + plot.height - lift - height;
-    frame.fill_rectangle(Point::new(plot.x + 6.0, top), Size::new(width, height), background);
+    frame.fill_rectangle(
+        Point::new(plot.x + 6.0, top),
+        Size::new(width, height),
+        background,
+    );
     for (i, (content, color)) in lines.iter().enumerate() {
-        text(frame, plot.x + 13.0, top + 4.0 + line_h * (i as f32 + 0.5), content.clone(), *color, 11.0, false);
+        text(
+            frame,
+            plot.x + 13.0,
+            top + 4.0 + line_h * (i as f32 + 0.5),
+            content.clone(),
+            *color,
+            11.0,
+            false,
+        );
     }
 }
 
 impl KlineWidget<'_> {
     fn has_indicator(&self, id: &str) -> bool {
-        self.instances_shown().any(|instance| instance.kind.as_str() == id)
+        self.instances_shown()
+            .any(|instance| instance.kind.as_str() == id)
     }
 
     /// The chart's bars, oldest first (time charts only).
-    fn bars_with_footprint(&self) -> Vec<(exchange::Kline, &data::chart::kline::footprint::KlineTrades)> {
+    fn bars_with_footprint(
+        &self,
+    ) -> Vec<(exchange::Kline, &data::chart::kline::footprint::KlineTrades)> {
         match self.coordinates().series.first().map(|s| s.points()) {
-            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => {
-                points.map(|(_, point)| (point.kline, &point.footprint)).collect()
-            }
+            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => points
+                .map(|(_, point)| (point.kline, &point.footprint))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -129,12 +175,20 @@ impl KlineWidget<'_> {
     /// Bottom bands taken by Flow Marks and Spot & Perp CVD (px), so the boxes above them move up.
     fn bottom_bands(&self, plot: iced::Rectangle) -> (f32, f32) {
         let flow = if self.has_indicator(FLOW_MARKS) {
-            plot.height * (self.input_f64(FLOW_MARKS, "height_pct", 16.0).clamp(5.0, 40.0) as f32 / 100.0)
+            plot.height
+                * (self
+                    .input_f64(FLOW_MARKS, "height_pct", 16.0)
+                    .clamp(5.0, 40.0) as f32
+                    / 100.0)
         } else {
             0.0
         };
         let cvd = if self.has_indicator(SPOT_PERP_CVD) {
-            plot.height * (self.input_f64(SPOT_PERP_CVD, "height_pct", 20.0).clamp(5.0, 45.0) as f32 / 100.0)
+            plot.height
+                * (self
+                    .input_f64(SPOT_PERP_CVD, "height_pct", 20.0)
+                    .clamp(5.0, 45.0) as f32
+                    / 100.0)
         } else {
             0.0
         };
@@ -165,16 +219,31 @@ impl KlineWidget<'_> {
                     frame,
                     plot,
                     box_lift,
-                    &[("Expected move: options data for BTC and gold only".into(), palette.background.strong.text)],
+                    &[(
+                        "Expected move: options data for BTC and gold only".into(),
+                        palette.background.strong.text,
+                    )],
                     background,
                 );
             });
             return;
         };
         let Some(em) = walls.em_day.filter(|e| *e > 0.0) else {
-            let note = walls.note.clone().unwrap_or_else(|| "waiting for options data".into());
+            let note = walls
+                .note
+                .clone()
+                .unwrap_or_else(|| "waiting for options data".into());
             frame.with_clip(plot, |frame| {
-                info_box(frame, plot, box_lift, &[(format!("Expected move: {note}"), palette.background.strong.text)], background);
+                info_box(
+                    frame,
+                    plot,
+                    box_lift,
+                    &[(
+                        format!("Expected move: {note}"),
+                        palette.background.strong.text,
+                    )],
+                    background,
+                );
             });
             return;
         };
@@ -200,12 +269,24 @@ impl KlineWidget<'_> {
         let line_width = self.input_f64(ID, "line_width", 1.4).clamp(0.5, 4.0) as f32;
         let from_open = self.input_str(ID, "anchor", "Last price") == "Day open";
 
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let in_view = |y: f32| y >= plot.y && y <= plot.y + plot.height;
         // a GEX profile on the right keeps its strip: the labels end before it
-        let gex_w = if self.has_indicator(GEX_PROFILE) && self.input_str(GEX_PROFILE, "side", "Right") != "Left" {
-            plot.width * (self.input_f64(GEX_PROFILE, "width_pct", 14.0).clamp(4.0, 40.0) as f32 / 100.0) + 70.0
+        let gex_w = if self.has_indicator(GEX_PROFILE)
+            && self.input_str(GEX_PROFILE, "side", "Right") != "Left"
+        {
+            plot.width
+                * (self
+                    .input_f64(GEX_PROFILE, "width_pct", 14.0)
+                    .clamp(4.0, 40.0) as f32
+                    / 100.0)
+                + 70.0
         } else {
             0.0
         };
@@ -218,12 +299,20 @@ impl KlineWidget<'_> {
             .find(|(k, _)| k.time.as_u64() >= now - now % DAY_MS)
             .map(|(k, _)| k.open.to_f64());
         // the cone grows from the price now (or the day's open, CME Vol2Vol style)
-        let start_price = if from_open { day_open.unwrap_or(last.close.to_f64()) } else { last.close.to_f64() };
+        let start_price = if from_open {
+            day_open.unwrap_or(last.close.to_f64())
+        } else {
+            last.close.to_f64()
+        };
         let mv = |days: f64| crate::oi_zones::expected_move(walls.asset, em, days);
         let spacing = scene.logical_bar_spacing().max(0.01);
         let px_per_day = spacing / timeframe.to_milliseconds().max(1) as f32 * DAY_MS as f32;
         // the cone starts at the current time (inside the live bar), not at the bar's open
-        let cone_from = if from_open && day_open.is_some() { now - now % DAY_MS } else { now };
+        let cone_from = if from_open && day_open.is_some() {
+            now - now % DAY_MS
+        } else {
+            now
+        };
         let x_live = Self::x_of_time(scene, cone_from)
             .or_else(|| Self::x_of_time(scene, last.time.as_u64()).map(|x| x + spacing * 0.5))
             .unwrap_or(right);
@@ -233,7 +322,12 @@ impl KlineWidget<'_> {
             // a label above its line at the right edge, kept clear of the others
             let label = |frame: &mut PaintInputs, y: f32, content: String, c: Color| {
                 let width = content.chars().count() as f32 * 10.5 * 0.6;
-                let center = painting::marks::reserve_label_slot(label_right - 8.0 - width, label_right - 4.0, y - 7.0, 13.0);
+                let center = painting::marks::reserve_label_slot(
+                    label_right - 8.0 - width,
+                    label_right - 4.0,
+                    y - 7.0,
+                    13.0,
+                );
                 text(frame, label_right - 6.0, center, content, c, 10.5, true);
             };
 
@@ -243,7 +337,9 @@ impl KlineWidget<'_> {
                 let _ = day_open;
                 if let Some((first, _)) = bars.iter().find(|(k, _)| k.time.as_u64() >= day_start) {
                     let open = first.open.to_f64();
-                    let x0 = Self::x_of_time(scene, first.time.as_u64()).unwrap_or(plot.x).max(plot.x);
+                    let x0 = Self::x_of_time(scene, first.time.as_u64())
+                        .unwrap_or(plot.x)
+                        .max(plot.x);
                     for (price, name) in [(open + em, "Move high"), (open - em, "Move low")] {
                         let y = y_of(price);
                         if !in_view(y) {
@@ -251,9 +347,16 @@ impl KlineWidget<'_> {
                         }
                         frame.stroke(
                             &canvas::Path::line(Point::new(x0, y), Point::new(right, y)),
-                            canvas::Stroke::default().with_color(color.scale_alpha(0.45 * opacity)).with_width(1.0),
+                            canvas::Stroke::default()
+                                .with_color(color.scale_alpha(0.45 * opacity))
+                                .with_width(1.0),
                         );
-                        label(frame, y, format!("{name} {}", price_label(price)), color.scale_alpha(0.8 * opacity));
+                        label(
+                            frame,
+                            y,
+                            format!("{name} {}", price_label(price)),
+                            color.scale_alpha(0.8 * opacity),
+                        );
                     }
                 }
             }
@@ -264,16 +367,36 @@ impl KlineWidget<'_> {
                 let put = Color::from_rgb8(90, 200, 120);
                 let mut levels: Vec<(f64, String, Color, canvas::Stroke<'static>)> = Vec::new();
                 if let Some((p, _)) = walls.call_wall {
-                    levels.push((p, format!("Call wall {}", price_label(p)), call, canvas::Stroke::default().with_width(2.0)));
+                    levels.push((
+                        p,
+                        format!("Call wall {}", price_label(p)),
+                        call,
+                        canvas::Stroke::default().with_width(2.0),
+                    ));
                 }
                 if let Some((p, _)) = walls.put_wall {
-                    levels.push((p, format!("Put wall {}", price_label(p)), put, canvas::Stroke::default().with_width(2.0)));
+                    levels.push((
+                        p,
+                        format!("Put wall {}", price_label(p)),
+                        put,
+                        canvas::Stroke::default().with_width(2.0),
+                    ));
                 }
                 if let Some(p) = walls.max_pain {
-                    levels.push((p, format!("Max pain {}", price_label(p)), Color::from_rgb8(200, 160, 255), dashed(&[8.0, 3.0, 2.0, 3.0]).with_width(1.2)));
+                    levels.push((
+                        p,
+                        format!("Max pain {}", price_label(p)),
+                        Color::from_rgb8(200, 160, 255),
+                        dashed(&[8.0, 3.0, 2.0, 3.0]).with_width(1.2),
+                    ));
                 }
                 if let Some(p) = walls.gamma_flip {
-                    levels.push((p, format!("Dealer-flow flip {}", price_label(p)), Color::from_rgb8(240, 200, 60), dashed(&[2.0, 3.0]).with_width(1.6)));
+                    levels.push((
+                        p,
+                        format!("Dealer-flow flip {}", price_label(p)),
+                        Color::from_rgb8(240, 200, 60),
+                        dashed(&[2.0, 3.0]).with_width(1.6),
+                    ));
                 }
                 for (price, name, c, stroke) in levels {
                     let y = y_of(price);
@@ -297,7 +420,10 @@ impl KlineWidget<'_> {
                     (0..=steps)
                         .map(|i| {
                             let days = max_days * f64::from(i) / f64::from(steps);
-                            Point::new(x_live + days as f32 * px_per_day, y_of(start_price + sign * sds * mv(days)))
+                            Point::new(
+                                x_live + days as f32 * px_per_day,
+                                y_of(start_price + sign * sds * mv(days)),
+                            )
                         })
                         .collect()
                 };
@@ -321,7 +447,12 @@ impl KlineWidget<'_> {
                     for p in pts.iter().skip(1) {
                         path.line_to(*p);
                     }
-                    frame.stroke(&path.build(), canvas::Stroke::default().with_color(color.scale_alpha(0.85 * opacity)).with_width(line_width));
+                    frame.stroke(
+                        &path.build(),
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.85 * opacity))
+                            .with_width(line_width),
+                    );
                 }
                 let mut outer: Vec<f64> = Vec::new();
                 if show_2sd {
@@ -340,7 +471,11 @@ impl KlineWidget<'_> {
                         }
                         frame.stroke(
                             &path.build(),
-                            dashed(&[3.0, 4.0]).with_color(color.scale_alpha(if sds > 2.5 { 0.3 } else { 0.5 } * opacity)).with_width(1.0),
+                            dashed(&[3.0, 4.0])
+                                .with_color(
+                                    color.scale_alpha(if sds > 2.5 { 0.3 } else { 0.5 } * opacity),
+                                )
+                                .with_width(1.0),
                         );
                     }
                 }
@@ -356,14 +491,34 @@ impl KlineWidget<'_> {
                         if !in_view(y) {
                             continue;
                         }
-                        frame.fill(&canvas::Path::circle(Point::new(x, y), 3.0), color.scale_alpha(opacity));
+                        frame.fill(
+                            &canvas::Path::circle(Point::new(x, y), 3.0),
+                            color.scale_alpha(opacity),
+                        );
                         if !show_labels {
                             continue;
                         }
-                        let content = if sign > 0.0 { format!("{name} 1σ {}", price_label(price)) } else { price_label(price) };
+                        let content = if sign > 0.0 {
+                            format!("{name} 1σ {}", price_label(price))
+                        } else {
+                            price_label(price)
+                        };
                         let w = content.chars().count() as f32 * 10.0 * 0.6;
-                        let at = painting::marks::reserve_label_slot(x + 5.0, x + 5.0 + w, y + if sign > 0.0 { -9.0 } else { 9.0 }, 12.0);
-                        text(frame, x + 5.0, at, content, color.scale_alpha(0.9 * opacity), 10.0, false);
+                        let at = painting::marks::reserve_label_slot(
+                            x + 5.0,
+                            x + 5.0 + w,
+                            y + if sign > 0.0 { -9.0 } else { 9.0 },
+                            12.0,
+                        );
+                        text(
+                            frame,
+                            x + 5.0,
+                            at,
+                            content,
+                            color.scale_alpha(0.9 * opacity),
+                            10.0,
+                            false,
+                        );
                     }
                 }
             }
@@ -381,18 +536,31 @@ impl KlineWidget<'_> {
                         if !in_view(y) {
                             continue;
                         }
-                        let x0 = (x_live + (days as f32 * px_per_day).min(right - x_live)).min(right).max(plot.x);
-                        let x_from = if x0 >= right - 4.0 { (x_live - 30.0 * spacing).max(plot.x) } else { x0 };
+                        let x0 = (x_live + (days as f32 * px_per_day).min(right - x_live))
+                            .min(right)
+                            .max(plot.x);
+                        let x_from = if x0 >= right - 4.0 {
+                            (x_live - 30.0 * spacing).max(plot.x)
+                        } else {
+                            x0
+                        };
                         let alpha = if sds > 1.5 { 0.45 } else { 0.7 };
                         frame.stroke(
                             &canvas::Path::line(Point::new(x_from, y), Point::new(right, y)),
-                            dashed(&[5.0, 4.0]).with_color(color.scale_alpha(alpha * opacity)).with_width(1.0),
+                            dashed(&[5.0, 4.0])
+                                .with_color(color.scale_alpha(alpha * opacity))
+                                .with_width(1.0),
                         );
                         let mark = if sign > 0.0 { "+" } else { "-" };
                         if !show_labels {
                             continue;
                         }
-                        label(frame, y, format!("{name} {mark}{sds:.0}σ {}", price_label(price)), color.scale_alpha(opacity));
+                        label(
+                            frame,
+                            y,
+                            format!("{name} {mark}{sds:.0}σ {}", price_label(price)),
+                            color.scale_alpha(opacity),
+                        );
                     }
                 }
             }
@@ -408,15 +576,34 @@ impl KlineWidget<'_> {
                 let week = mv(7.0);
                 let lines = vec![
                     (
-                        format!("Expected move  1 day ±{:.2}% (±{})", pct(em), price_label(em)),
+                        format!(
+                            "Expected move  1 day ±{:.2}% (±{})",
+                            pct(em),
+                            price_label(em)
+                        ),
                         color,
                     ),
                     (
-                        format!("               1 week ±{:.2}% (±{})  IV {iv:.0}%", pct(week), price_label(week)),
+                        format!(
+                            "               1 week ±{:.2}% (±{})  IV {iv:.0}%",
+                            pct(week),
+                            price_label(week)
+                        ),
                         color.scale_alpha(0.85),
                     ),
                 ];
-                info_box(frame, plot, box_lift + if walls.zones_on && walls.view.status { 20.0 } else { 0.0 }, &lines, background);
+                info_box(
+                    frame,
+                    plot,
+                    box_lift
+                        + if walls.zones_on && walls.view.status {
+                            20.0
+                        } else {
+                            0.0
+                        },
+                    &lines,
+                    background,
+                );
             }
         });
     }
@@ -438,10 +625,16 @@ impl KlineWidget<'_> {
             return;
         };
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let in_view = |y: f32| y >= plot.y && y <= plot.y + plot.height;
-        let width = plot.width * (self.input_f64(ID, "width_pct", 14.0).clamp(4.0, 40.0) as f32 / 100.0);
+        let width =
+            plot.width * (self.input_f64(ID, "width_pct", 14.0).clamp(4.0, 40.0) as f32 / 100.0);
         let min_share = self.input_f64(ID, "min_pct", 1.0).clamp(0.0, 50.0) / 100.0;
         let show_values = self.input_bool(ID, "show_values", true);
         let on_left = self.input_str(ID, "side", "Right") == "Left";
@@ -449,26 +642,57 @@ impl KlineWidget<'_> {
         let neg = self.input_color(ID, "neg_color", Color::from_rgb8(239, 120, 60));
         let opacity = (self.input_f64(ID, "opacity", 80.0) / 100.0).clamp(0.1, 1.0) as f32;
 
-        let rows: Vec<(f64, f64, f32)> =
-            walls.gex_strikes.iter().map(|(p, g)| (*p, *g, y_of(*p))).filter(|r| in_view(r.2)).collect();
+        let rows: Vec<(f64, f64, f32)> = walls
+            .gex_strikes
+            .iter()
+            .map(|(p, g)| (*p, *g, y_of(*p)))
+            .filter(|r| in_view(r.2))
+            .collect();
         let biggest = rows.iter().map(|r| r.1.abs()).fold(0.0_f64, f64::max);
         frame.with_clip(plot, |frame| {
             let edge = if on_left { plot.x } else { plot.x + plot.width };
             if biggest <= 0.0 {
-                let note = walls.note.clone().unwrap_or_else(|| "no gamma data in view".into());
-                text(frame, edge + if on_left { 8.0 } else { -8.0 }, plot.y + 14.0, format!("GEX: {note}"), palette.background.strong.text, 10.5, !on_left);
+                let note = walls
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| "no gamma data in view".into());
+                text(
+                    frame,
+                    edge + if on_left { 8.0 } else { -8.0 },
+                    plot.y + 14.0,
+                    format!("GEX: {note}"),
+                    palette.background.strong.text,
+                    10.5,
+                    !on_left,
+                );
                 return;
             }
             // bar thickness from the strike spacing on screen
-            let mut gaps: Vec<f32> = rows.windows(2).map(|w| (w[0].2 - w[1].2).abs()).filter(|g| *g > 0.5).collect();
+            let mut gaps: Vec<f32> = rows
+                .windows(2)
+                .map(|w| (w[0].2 - w[1].2).abs())
+                .filter(|g| *g > 0.5)
+                .collect();
             gaps.sort_by(f32::total_cmp);
-            let thick = gaps.first().copied().unwrap_or(8.0).mul_add(0.8, 0.0).clamp(2.0, 14.0);
-            let mut labelled: Vec<&(f64, f64, f32)> = rows.iter().filter(|r| r.1.abs() >= biggest * min_share).collect();
+            let thick = gaps
+                .first()
+                .copied()
+                .unwrap_or(8.0)
+                .mul_add(0.8, 0.0)
+                .clamp(2.0, 14.0);
+            let mut labelled: Vec<&(f64, f64, f32)> = rows
+                .iter()
+                .filter(|r| r.1.abs() >= biggest * min_share)
+                .collect();
             for (_, g, y) in &labelled {
                 let w = (g.abs() / biggest) as f32 * width;
                 let x = if on_left { edge } else { edge - w };
                 let c = if *g >= 0.0 { pos } else { neg };
-                frame.fill_rectangle(Point::new(x, y - thick / 2.0), Size::new(w.max(1.0), thick), c.scale_alpha(opacity));
+                frame.fill_rectangle(
+                    Point::new(x, y - thick / 2.0),
+                    Size::new(w.max(1.0), thick),
+                    c.scale_alpha(opacity),
+                );
             }
             if show_values {
                 labelled.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
@@ -478,10 +702,20 @@ impl KlineWidget<'_> {
                     let content = format!("{} {}", price_label(*price), signed_money(*g));
                     let cw = content.chars().count() as f32 * 10.0 * 0.6;
                     if on_left {
-                        let at = painting::marks::reserve_label_slot(edge + w + 4.0, edge + w + 4.0 + cw, *y, 12.0);
+                        let at = painting::marks::reserve_label_slot(
+                            edge + w + 4.0,
+                            edge + w + 4.0 + cw,
+                            *y,
+                            12.0,
+                        );
                         text(frame, edge + w + 4.0, at, content, c, 10.0, false);
                     } else {
-                        let at = painting::marks::reserve_label_slot(edge - w - 4.0 - cw, edge - w - 4.0, *y, 12.0);
+                        let at = painting::marks::reserve_label_slot(
+                            edge - w - 4.0 - cw,
+                            edge - w - 4.0,
+                            *y,
+                            12.0,
+                        );
                         text(frame, edge - w - 4.0, at, content, c, 10.0, true);
                     }
                 }
@@ -490,7 +724,15 @@ impl KlineWidget<'_> {
                 Some(net) => format!("GEX per strike · net {} per 1%", signed_money(net)),
                 None => "GEX per strike".to_string(),
             };
-            text(frame, edge + if on_left { 8.0 } else { -8.0 }, plot.y + 38.0, title, palette.background.strong.text.scale_alpha(0.8), 10.5, !on_left);
+            text(
+                frame,
+                edge + if on_left { 8.0 } else { -8.0 },
+                plot.y + 38.0,
+                title,
+                palette.background.strong.text.scale_alpha(0.8),
+                10.5,
+                !on_left,
+            );
         });
     }
 
@@ -518,7 +760,11 @@ impl KlineWidget<'_> {
             .into_iter()
             .filter_map(|(k, fp)| {
                 let x = Self::x_of_time(scene, k.time.as_u64())?;
-                (x >= plot.x - spacing && x <= plot.x + plot.width + spacing).then_some((x, fp.big, !fp.trades.is_empty()))
+                (x >= plot.x - spacing && x <= plot.x + plot.width + spacing).then_some((
+                    x,
+                    fp.big,
+                    !fp.trades.is_empty(),
+                ))
             })
             .collect();
         let tiers = data::chart::kline::footprint::BIG_FLOW_TIERS;
@@ -550,22 +796,55 @@ impl KlineWidget<'_> {
         };
         let top = plot.y + plot.height - band_h;
         let zero = top + band_h / 2.0;
-        let biggest = bars.iter().map(|b| b.1.net(min).abs()).fold(0.0_f64, f64::max);
+        let biggest = bars
+            .iter()
+            .map(|b| b.1.net(min).abs())
+            .fold(0.0_f64, f64::max);
         frame.with_clip(plot, |frame| {
-            frame.fill_rectangle(Point::new(plot.x, top), Size::new(plot.width, band_h), palette.background.base.color.scale_alpha(0.72));
-            frame.stroke(
-                &canvas::Path::line(Point::new(plot.x, top), Point::new(plot.x + plot.width, top)),
-                canvas::Stroke::default().with_color(palette.background.strong.color.scale_alpha(0.5)).with_width(1.0),
+            frame.fill_rectangle(
+                Point::new(plot.x, top),
+                Size::new(plot.width, band_h),
+                palette.background.base.color.scale_alpha(0.72),
             );
             frame.stroke(
-                &canvas::Path::line(Point::new(plot.x, zero), Point::new(plot.x + plot.width, zero)),
-                dashed(&[3.0, 3.0]).with_color(palette.background.strong.color.scale_alpha(0.6)).with_width(1.0),
+                &canvas::Path::line(
+                    Point::new(plot.x, top),
+                    Point::new(plot.x + plot.width, top),
+                ),
+                canvas::Stroke::default()
+                    .with_color(palette.background.strong.color.scale_alpha(0.5))
+                    .with_width(1.0),
+            );
+            frame.stroke(
+                &canvas::Path::line(
+                    Point::new(plot.x, zero),
+                    Point::new(plot.x + plot.width, zero),
+                ),
+                dashed(&[3.0, 3.0])
+                    .with_color(palette.background.strong.color.scale_alpha(0.6))
+                    .with_width(1.0),
             );
             let title = format!("Flow Marks · trades ≥ {}", money_label(min));
-            text(frame, plot.x + 8.0, top + 8.0, title, palette.background.strong.text.scale_alpha(0.75), 10.5, false);
+            text(
+                frame,
+                plot.x + 8.0,
+                top + 8.0,
+                title,
+                palette.background.strong.text.scale_alpha(0.75),
+                10.5,
+                false,
+            );
             if biggest <= 0.0 {
                 if !bars.iter().any(|b| b.2) {
-                    text(frame, plot.x + 8.0, top + 22.0, "waiting for trade data (it fills with the footprint)".into(), palette.background.strong.text.scale_alpha(0.6), 10.0, false);
+                    text(
+                        frame,
+                        plot.x + 8.0,
+                        top + 22.0,
+                        "waiting for trade data (it fills with the footprint)".into(),
+                        palette.background.strong.text.scale_alpha(0.6),
+                        10.0,
+                        false,
+                    );
                 }
                 return;
             }
@@ -578,21 +857,45 @@ impl KlineWidget<'_> {
                     continue;
                 }
                 let h = (net.abs() / biggest) as f32 * half;
-                let (y, c) = if net > 0.0 { (zero - h, buy_c) } else { (zero, sell_c) };
-                frame.fill_rectangle(Point::new(x - w / 2.0, y), Size::new(w, h.max(1.0)), c.scale_alpha(0.9));
+                let (y, c) = if net > 0.0 {
+                    (zero - h, buy_c)
+                } else {
+                    (zero, sell_c)
+                };
+                frame.fill_rectangle(
+                    Point::new(x - w / 2.0, y),
+                    Size::new(w, h.max(1.0)),
+                    c.scale_alpha(0.9),
+                );
                 marks.push((*x, if net > 0.0 { zero - h } else { zero + h }, net));
             }
             if show_values {
                 marks.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
                 for (x, y, net) in marks.into_iter().take(4) {
                     let c = if net > 0.0 { buy_c } else { sell_c };
-                    text(frame, x, y + if net > 0.0 { -7.0 } else { 7.0 }, signed_money(net), c, 9.5, false);
+                    text(
+                        frame,
+                        x,
+                        y + if net > 0.0 { -7.0 } else { 7.0 },
+                        signed_money(net),
+                        c,
+                        9.5,
+                        false,
+                    );
                 }
             }
             if let Some((_, big, _)) = bars.last() {
                 let net = big.net(min);
                 let c = if net >= 0.0 { buy_c } else { sell_c };
-                text(frame, plot.x + plot.width - 8.0, top + 8.0, format!("last bar {}", signed_money(net)), c, 10.5, true);
+                text(
+                    frame,
+                    plot.x + plot.width - 8.0,
+                    top + 8.0,
+                    format!("last bar {}", signed_money(net)),
+                    c,
+                    10.5,
+                    true,
+                );
             }
         });
     }
@@ -644,7 +947,11 @@ impl KlineWidget<'_> {
             let t = k.time.as_u64();
             let perp = k.volume.buy_sell().map(|(b, s)| {
                 let net = b.to_f64() - s.to_f64();
-                if quote_unit { net } else { net * k.close.to_f64() }
+                if quote_unit {
+                    net
+                } else {
+                    net * k.close.to_f64()
+                }
             });
             let spot = spot_bars
                 .binary_search_by_key(&t, |b| b.0)
@@ -655,10 +962,19 @@ impl KlineWidget<'_> {
         let top = plot.y + plot.height - flow_h - band_h;
         let bottom = top + band_h;
         frame.with_clip(plot, |frame| {
-            frame.fill_rectangle(Point::new(plot.x, top), Size::new(plot.width, band_h), palette.background.base.color.scale_alpha(0.72));
+            frame.fill_rectangle(
+                Point::new(plot.x, top),
+                Size::new(plot.width, band_h),
+                palette.background.base.color.scale_alpha(0.72),
+            );
             frame.stroke(
-                &canvas::Path::line(Point::new(plot.x, top), Point::new(plot.x + plot.width, top)),
-                canvas::Stroke::default().with_color(palette.background.strong.color.scale_alpha(0.5)).with_width(1.0),
+                &canvas::Path::line(
+                    Point::new(plot.x, top),
+                    Point::new(plot.x + plot.width, top),
+                ),
+                canvas::Stroke::default()
+                    .with_color(palette.background.strong.color.scale_alpha(0.5))
+                    .with_width(1.0),
             );
             let mut legend_x = plot.x + 8.0;
             for (which, c, name) in [(1, perp_c, "Perp CVD"), (2, spot_c, "Spot CVD")] {
@@ -706,11 +1022,19 @@ impl KlineWidget<'_> {
                 for (x, v) in points.iter().skip(1) {
                     path.line_to(Point::new(*x, y_of(*v)));
                 }
-                frame.stroke(&path.build(), canvas::Stroke::default().with_color(c).with_width(1.6));
+                frame.stroke(
+                    &path.build(),
+                    canvas::Stroke::default().with_color(c).with_width(1.6),
+                );
                 let zero_y = y_of(0.0);
                 frame.stroke(
-                    &canvas::Path::line(Point::new(plot.x, zero_y), Point::new(plot.x + plot.width, zero_y)),
-                    dashed(&[2.0, 4.0]).with_color(c.scale_alpha(0.35)).with_width(1.0),
+                    &canvas::Path::line(
+                        Point::new(plot.x, zero_y),
+                        Point::new(plot.x + plot.width, zero_y),
+                    ),
+                    dashed(&[2.0, 4.0])
+                        .with_color(c.scale_alpha(0.35))
+                        .with_width(1.0),
                 );
             }
         });
@@ -732,63 +1056,116 @@ impl KlineWidget<'_> {
             return;
         }
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let spacing = scene.logical_bar_spacing().max(2.0);
         let green = Color::from_rgb8(38, 166, 154);
         let red = Color::from_rgb8(239, 83, 80);
         let long_c = Color::from_rgb8(41, 182, 246);
         let short_c = Color::from_rgb8(255, 167, 38);
-        let label = |frame: &mut PaintInputs, content: String, x: f32, y: f32, color: Color, above: bool| {
+        let label = |frame: &mut PaintInputs,
+                     content: String,
+                     x: f32,
+                     y: f32,
+                     color: Color,
+                     above: bool| {
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(x, if above { y - 3.0 } else { y + 3.0 }),
                 color,
                 size: 10.5.into(),
                 align_x: iced::Alignment::Center.into(),
-                align_y: if above { iced::Alignment::End } else { iced::Alignment::Start }.into(),
+                align_y: if above {
+                    iced::Alignment::End
+                } else {
+                    iced::Alignment::Start
+                }
+                .into(),
                 font: crate::style::MONO,
                 ..Default::default()
             });
         };
         frame.with_clip(plot, |frame| {
             for t in &marks.trades {
-                let Some(x0) = Self::x_of_time(scene, t.opened) else { continue };
+                let Some(x0) = Self::x_of_time(scene, t.opened) else {
+                    continue;
+                };
                 let end_time = t.closed.as_ref().map_or(marks.now, |c| c.0);
                 let x1 = Self::x_of_time(scene, end_time).unwrap_or(x0) + spacing * 0.5;
                 let x0 = x0 - spacing * 0.5;
                 let (y_e, y_s, y_t) = (y_of(t.entry), y_of(t.stop), y_of(t.target));
-                if !(y_e.is_finite() && y_s.is_finite() && y_t.is_finite()) || x1 < plot.x || x0 > plot.x + plot.width {
+                if !(y_e.is_finite() && y_s.is_finite() && y_t.is_finite())
+                    || x1 < plot.x
+                    || x0 > plot.x + plot.width
+                {
                     continue;
                 }
                 let w = (x1 - x0).max(spacing);
                 let open = t.closed.is_none();
                 let alpha = if open { 0.22 } else { 0.13 };
-                frame.fill_rectangle(Point::new(x0, y_e.min(y_t)), Size::new(w, (y_t - y_e).abs()), green.scale_alpha(alpha));
-                frame.fill_rectangle(Point::new(x0, y_e.min(y_s)), Size::new(w, (y_s - y_e).abs()), red.scale_alpha(alpha));
+                frame.fill_rectangle(
+                    Point::new(x0, y_e.min(y_t)),
+                    Size::new(w, (y_t - y_e).abs()),
+                    green.scale_alpha(alpha),
+                );
+                frame.fill_rectangle(
+                    Point::new(x0, y_e.min(y_s)),
+                    Size::new(w, (y_s - y_e).abs()),
+                    red.scale_alpha(alpha),
+                );
                 for (y, c) in [(y_t, green), (y_s, red)] {
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y), Point::new(x0 + w, y)),
-                        canvas::Stroke::default().with_color(c.scale_alpha(0.8)).with_width(1.0),
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.8))
+                            .with_width(1.0),
                     );
                 }
                 frame.stroke(
                     &canvas::Path::line(Point::new(x0, y_e), Point::new(x0 + w, y_e)),
-                    canvas::Stroke::default().with_color(Color::from_rgb8(200, 200, 210).scale_alpha(0.8)).with_width(1.0),
+                    canvas::Stroke::default()
+                        .with_color(Color::from_rgb8(200, 200, 210).scale_alpha(0.8))
+                        .with_width(1.0),
                 );
                 // the entry: an arrow with L / S under (over) the bar
                 let side_c = if t.long { long_c } else { short_c };
                 let xe = x0 + spacing * 0.5;
-                let arrow_y = if t.long { y_s.max(y_e) + 2.0 } else { y_s.min(y_e) - 2.0 };
-                label(frame, if t.long { "\u{25B2} L".to_owned() } else { "S \u{25BC}".to_owned() }, xe, arrow_y, side_c, !t.long);
+                let arrow_y = if t.long {
+                    y_s.max(y_e) + 2.0
+                } else {
+                    y_s.min(y_e) - 2.0
+                };
+                label(
+                    frame,
+                    if t.long {
+                        "\u{25B2} L".to_owned()
+                    } else {
+                        "S \u{25BC}".to_owned()
+                    },
+                    xe,
+                    arrow_y,
+                    side_c,
+                    !t.long,
+                );
                 match &t.closed {
                     Some((_, exit, why)) => {
                         let y_x = y_of(*exit);
                         if y_x.is_finite() {
                             frame.stroke(
-                                &canvas::Path::line(Point::new(xe, y_e), Point::new(x1 - spacing * 0.5, y_x)),
+                                &canvas::Path::line(
+                                    Point::new(xe, y_e),
+                                    Point::new(x1 - spacing * 0.5, y_x),
+                                ),
                                 canvas::Stroke {
-                                    line_dash: canvas::LineDash { segments: &[4.0, 3.0], offset: 0 },
+                                    line_dash: canvas::LineDash {
+                                        segments: &[4.0, 3.0],
+                                        offset: 0,
+                                    },
                                     ..Default::default()
                                 }
                                 .with_color(side_c.scale_alpha(0.9))
@@ -801,13 +1178,25 @@ impl KlineWidget<'_> {
                                 _ => ("X", Color::from_rgb8(200, 200, 210)),
                             };
                             let above = (tag == "TP") == t.long;
-                            label(frame, format!("{tag} {:+.1}R", t.r), x1 - spacing * 0.5, y_x, c, above);
+                            label(
+                                frame,
+                                format!("{tag} {:+.1}R", t.r),
+                                x1 - spacing * 0.5,
+                                y_x,
+                                c,
+                                above,
+                            );
                         }
                     }
                     None => {
                         let c = if t.pnl >= 0.0 { green } else { red };
                         frame.fill_text(canvas::Text {
-                            content: format!("{} {:+.2} ({:+.2}R)", if t.long { "LONG" } else { "SHORT" }, t.pnl, t.r),
+                            content: format!(
+                                "{} {:+.2} ({:+.2}R)",
+                                if t.long { "LONG" } else { "SHORT" },
+                                t.pnl,
+                                t.r
+                            ),
                             position: Point::new(x0 + w + 4.0, y_e),
                             color: c,
                             size: 11.0.into(),
@@ -822,12 +1211,20 @@ impl KlineWidget<'_> {
                 let y = y_of(*price);
                 if y.is_finite() {
                     let c = if *buy { long_c } else { short_c };
-                    let x0 = Self::x_of_time(scene, marks.now).unwrap_or(plot.x).max(plot.x);
+                    let x0 = Self::x_of_time(scene, marks.now)
+                        .unwrap_or(plot.x)
+                        .max(plot.x);
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y), Point::new(plot.x + plot.width, y)),
-                        canvas::Stroke { line_dash: canvas::LineDash { segments: &[6.0, 4.0], offset: 0 }, ..Default::default() }
-                            .with_color(c)
-                            .with_width(1.2),
+                        canvas::Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: &[6.0, 4.0],
+                                offset: 0,
+                            },
+                            ..Default::default()
+                        }
+                        .with_color(c)
+                        .with_width(1.2),
                     );
                     frame.fill_text(canvas::Text {
                         content: text.clone(),
@@ -851,7 +1248,11 @@ impl KlineWidget<'_> {
         if !self.has_indicator(ID) {
             return;
         }
-        let klines: Vec<exchange::Kline> = self.bars_with_footprint().into_iter().map(|(k, _)| k).collect();
+        let klines: Vec<exchange::Kline> = self
+            .bars_with_footprint()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         if klines.len() < 30 {
             return;
         }
@@ -859,7 +1260,14 @@ impl KlineWidget<'_> {
         let klines = &klines[klines.len().saturating_sub(lookback)..];
         let bars: Vec<(f64, f64, f64, f64)> = klines
             .iter()
-            .map(|k| (k.open.to_f64(), k.high.to_f64(), k.low.to_f64(), k.close.to_f64()))
+            .map(|k| {
+                (
+                    k.open.to_f64(),
+                    k.high.to_f64(),
+                    k.low.to_f64(),
+                    k.close.to_f64(),
+                )
+            })
             .collect();
         let show_pools = self.input_bool(ID, "show_pools", true);
         let show_swept = self.input_bool(ID, "show_swept", false);
@@ -878,18 +1286,33 @@ impl KlineWidget<'_> {
         let atr = tail.iter().map(|b| b.1 - b.2).sum::<f64>() / tail.len().max(1) as f64;
 
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let x_of = |i: usize| Self::x_of_time(scene, klines[i].time.as_u64());
         let right = plot.x + plot.width;
-        let text = |frame: &mut PaintInputs, content: String, x: f32, y: f32, color: Color, above: bool| {
+        let text = |frame: &mut PaintInputs,
+                    content: String,
+                    x: f32,
+                    y: f32,
+                    color: Color,
+                    above: bool| {
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(x, if above { y - 2.0 } else { y + 2.0 }),
                 color,
                 size: 9.5.into(),
                 align_x: iced::Alignment::End.into(),
-                align_y: if above { iced::Alignment::End } else { iced::Alignment::Start }.into(),
+                align_y: if above {
+                    iced::Alignment::End
+                } else {
+                    iced::Alignment::Start
+                }
+                .into(),
                 font: crate::style::MONO,
                 ..Default::default()
             });
@@ -901,12 +1324,23 @@ impl KlineWidget<'_> {
                 let (y_hi, y_mid, y_lo) = (y_of(hi), y_of(mid), y_of(lo));
                 if y_hi.is_finite() && y_lo.is_finite() && x0 < right {
                     let w = right - x0;
-                    frame.fill_rectangle(Point::new(x0, y_hi), Size::new(w, y_mid - y_hi), buy_c.scale_alpha(0.035 * opacity));
-                    frame.fill_rectangle(Point::new(x0, y_mid), Size::new(w, y_lo - y_mid), sell_c.scale_alpha(0.035 * opacity));
+                    frame.fill_rectangle(
+                        Point::new(x0, y_hi),
+                        Size::new(w, y_mid - y_hi),
+                        buy_c.scale_alpha(0.035 * opacity),
+                    );
+                    frame.fill_rectangle(
+                        Point::new(x0, y_mid),
+                        Size::new(w, y_lo - y_mid),
+                        sell_c.scale_alpha(0.035 * opacity),
+                    );
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y_mid), Point::new(right, y_mid)),
                         canvas::Stroke {
-                            line_dash: canvas::LineDash { segments: &[2.0, 3.0], offset: 0 },
+                            line_dash: canvas::LineDash {
+                                segments: &[2.0, 3.0],
+                                offset: 0,
+                            },
                             ..Default::default()
                         }
                         .with_color(Color::from_rgb8(150, 150, 160).scale_alpha(0.8 * opacity))
@@ -914,7 +1348,14 @@ impl KlineWidget<'_> {
                     );
                     let grey = Color::from_rgb8(160, 160, 170).scale_alpha(opacity.max(0.6));
                     text(frame, "Premium".to_owned(), right - 4.0, y_hi, grey, false);
-                    text(frame, format!("EQ {mid:.2}"), right - 4.0, y_mid, grey, true);
+                    text(
+                        frame,
+                        format!("EQ {mid:.2}"),
+                        right - 4.0,
+                        y_mid,
+                        grey,
+                        true,
+                    );
                     text(frame, "Discount".to_owned(), right - 4.0, y_lo, grey, true);
                 }
             }
@@ -922,7 +1363,8 @@ impl KlineWidget<'_> {
                 let found = breakers(&bars, structure_len);
                 let live: Vec<_> = found.iter().filter(|b| b.ended_at.is_none()).collect();
                 for b in live.iter().rev().take(max_breakers) {
-                    let (Some(x0), y_top, y_bot) = (x_of(b.from), y_of(b.top), y_of(b.bottom)) else {
+                    let (Some(x0), y_top, y_bot) = (x_of(b.from), y_of(b.top), y_of(b.bottom))
+                    else {
                         continue;
                     };
                     if !(y_top.is_finite() && y_bot.is_finite()) || x0 > right {
@@ -930,11 +1372,30 @@ impl KlineWidget<'_> {
                     }
                     let c = if b.support { sell_c } else { buy_c };
                     let x0 = x0.max(plot.x);
-                    let rect = canvas::Path::rectangle(Point::new(x0, y_top), Size::new(right - x0, (y_bot - y_top).max(1.0)));
+                    let rect = canvas::Path::rectangle(
+                        Point::new(x0, y_top),
+                        Size::new(right - x0, (y_bot - y_top).max(1.0)),
+                    );
                     frame.fill(&rect, c.scale_alpha(0.12 * opacity));
-                    frame.stroke(&rect, canvas::Stroke::default().with_color(c.scale_alpha(0.6 * opacity)).with_width(1.0));
-                    let label = if b.support { "Breaker (support)" } else { "Breaker (resistance)" };
-                    text(frame, label.to_owned(), right - 4.0, y_top, c.scale_alpha(opacity.max(0.6)), false);
+                    frame.stroke(
+                        &rect,
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.6 * opacity))
+                            .with_width(1.0),
+                    );
+                    let label = if b.support {
+                        "Breaker (support)"
+                    } else {
+                        "Breaker (resistance)"
+                    };
+                    text(
+                        frame,
+                        label.to_owned(),
+                        right - 4.0,
+                        y_top,
+                        c.scale_alpha(opacity.max(0.6)),
+                        false,
+                    );
                 }
             }
             if show_pools {
@@ -957,7 +1418,10 @@ impl KlineWidget<'_> {
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
                         canvas::Stroke {
-                            line_dash: canvas::LineDash { segments: &[6.0, 3.0], offset: 0 },
+                            line_dash: canvas::LineDash {
+                                segments: &[6.0, 3.0],
+                                offset: 0,
+                            },
                             ..Default::default()
                         }
                         .with_color(c.scale_alpha(alpha))
@@ -968,7 +1432,14 @@ impl KlineWidget<'_> {
                         Some(_) => format!("{name} swept"),
                         None => format!("{name} $$$ x{}", pool.touches),
                     };
-                    text(frame, label, x1.min(right) - 4.0, y, c.scale_alpha(alpha.max(0.5)), pool.buy_side);
+                    text(
+                        frame,
+                        label,
+                        x1.min(right) - 4.0,
+                        y,
+                        c.scale_alpha(alpha.max(0.5)),
+                        pool.buy_side,
+                    );
                 }
             }
         });
@@ -1010,7 +1481,11 @@ impl KlineWidget<'_> {
             ("tf_4h", "4H", 240 * MIN, 2.2),
             ("tf_d", "D", 1440 * MIN, 2.8),
         ];
-        let klines: Vec<exchange::Kline> = self.bars_with_footprint().into_iter().map(|(k, _)| k).collect();
+        let klines: Vec<exchange::Kline> = self
+            .bars_with_footprint()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         // the chart bar inside a higher bar that made its low / high (the pivot's real place)
         let place = |open: i64, tf_ms: u64, low: bool| -> u64 {
             let start = open.max(0) as u64;
@@ -1019,14 +1494,23 @@ impl KlineWidget<'_> {
             let b = klines.partition_point(|k| k.time.as_u64() < end);
             let inside = &klines[a..b];
             let best = if low {
-                inside.iter().min_by(|x, y| x.low.to_f64().total_cmp(&y.low.to_f64()))
+                inside
+                    .iter()
+                    .min_by(|x, y| x.low.to_f64().total_cmp(&y.low.to_f64()))
             } else {
-                inside.iter().max_by(|x, y| x.high.to_f64().total_cmp(&y.high.to_f64()))
+                inside
+                    .iter()
+                    .max_by(|x, y| x.high.to_f64().total_cmp(&y.high.to_f64()))
             };
             best.map_or(start, |k| k.time.as_u64())
         };
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let now = exchange::clock::now_ms() as i64;
         frame.with_clip(plot, |frame| {
@@ -1041,9 +1525,17 @@ impl KlineWidget<'_> {
                 let closed = bars.partition_point(|b| b.time + tf_ms as i64 <= now);
                 let found = divergences(&bars[..closed], rule);
                 if std::env::var_os("VAYNEX_DEBUG_UA").is_some() {
-                    log::info!("mtf divergence {label}: {} bars, {closed} closed, {} found: {:?}", bars.len(), found.len(), found.iter().rev().take(3).collect::<Vec<_>>());
+                    log::info!(
+                        "mtf divergence {label}: {} bars, {closed} closed, {} found: {:?}",
+                        bars.len(),
+                        found.len(),
+                        found.iter().rev().take(3).collect::<Vec<_>>()
+                    );
                 }
-                let shown: Vec<_> = found.iter().filter(|d| show_single || (d.rsi && d.macd)).collect();
+                let shown: Vec<_> = found
+                    .iter()
+                    .filter(|d| show_single || (d.rsi && d.macd))
+                    .collect();
                 for d in shown.iter().rev().take(per_tf) {
                     let c = if d.bullish { bull_c } else { bear_c };
                     let (Some(x0), Some(x1)) = (
@@ -1053,17 +1545,31 @@ impl KlineWidget<'_> {
                         continue;
                     };
                     let (y0, y1) = (y_of(d.from.1), y_of(d.to.1));
-                    if !(y0.is_finite() && y1.is_finite()) || x1 < plot.x || x0 > plot.x + plot.width {
+                    if !(y0.is_finite() && y1.is_finite())
+                        || x1 < plot.x
+                        || x0 > plot.x + plot.width
+                    {
                         continue;
                     }
                     let both = d.rsi && d.macd;
-                    let stroke = canvas::Stroke::default().with_color(c.scale_alpha(if both { 0.95 } else { 0.6 })).with_width(width);
+                    let stroke = canvas::Stroke::default()
+                        .with_color(c.scale_alpha(if both { 0.95 } else { 0.6 }))
+                        .with_width(width);
                     let stroke = if both {
                         stroke
                     } else {
-                        canvas::Stroke { line_dash: canvas::LineDash { segments: &[5.0, 4.0], offset: 0 }, ..stroke }
+                        canvas::Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: &[5.0, 4.0],
+                                offset: 0,
+                            },
+                            ..stroke
+                        }
                     };
-                    frame.stroke(&canvas::Path::line(Point::new(x0, y0), Point::new(x1, y1)), stroke);
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(x0, y0), Point::new(x1, y1)),
+                        stroke,
+                    );
                     let what = match (d.rsi, d.macd) {
                         (true, true) => "RSI+MACD",
                         (true, false) => "RSI",
@@ -1075,7 +1581,12 @@ impl KlineWidget<'_> {
                         color: c,
                         size: 10.5.into(),
                         align_x: iced::Alignment::Center.into(),
-                        align_y: if d.bullish { iced::Alignment::Start } else { iced::Alignment::End }.into(),
+                        align_y: if d.bullish {
+                            iced::Alignment::Start
+                        } else {
+                            iced::Alignment::End
+                        }
+                        .into(),
                         font: crate::style::MONO,
                         ..Default::default()
                     });
@@ -1090,7 +1601,11 @@ impl KlineWidget<'_> {
         if !self.has_indicator(ID) {
             return;
         }
-        let klines: Vec<exchange::Kline> = self.bars_with_footprint().into_iter().map(|(k, _)| k).collect();
+        let klines: Vec<exchange::Kline> = self
+            .bars_with_footprint()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         let lookback = self.input_f64(ID, "lookback", 1000.0).clamp(100.0, 5000.0) as usize;
         let tail = &klines[klines.len().saturating_sub(lookback)..];
         let Some(profile) = super::goldflow_profiles::profile_of(tail, false) else {
@@ -1129,13 +1644,22 @@ impl KlineWidget<'_> {
             );
         }
         let distance = |(lo, hi, _): &(f64, f64, bool)| {
-            if last >= *lo && last <= *hi { 0.0 } else { (last - lo).abs().min((last - hi).abs()) }
+            if last >= *lo && last <= *hi {
+                0.0
+            } else {
+                (last - lo).abs().min((last - hi).abs())
+            }
         };
         nodes.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         nodes.truncate(shown);
 
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let x0 = tail
             .first()
@@ -1153,15 +1677,26 @@ impl KlineWidget<'_> {
                 }
                 let top = y_hi.min(y_lo);
                 let h = (y_lo - y_hi).abs().max(1.0);
-                frame.fill_rectangle(Point::new(x0, top), iced::Size::new(right - x0, h), c.scale_alpha(0.16 * opacity));
+                frame.fill_rectangle(
+                    Point::new(x0, top),
+                    iced::Size::new(right - x0, h),
+                    c.scale_alpha(0.16 * opacity),
+                );
                 for y in [y_lo, y_hi] {
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y), Point::new(right, y)),
-                        canvas::Stroke::default().with_color(c.scale_alpha(0.55 * opacity)).with_width(1.0),
+                        canvas::Stroke::default()
+                            .with_color(c.scale_alpha(0.55 * opacity))
+                            .with_width(1.0),
                     );
                 }
                 frame.fill_text(canvas::Text {
-                    content: format!("{} {}-{}", if heavy { "HVN" } else { "LVN" }, fmt(lo), fmt(hi)),
+                    content: format!(
+                        "{} {}-{}",
+                        if heavy { "HVN" } else { "LVN" },
+                        fmt(lo),
+                        fmt(hi)
+                    ),
                     position: Point::new(right - 4.0, top + 1.0),
                     color: c.scale_alpha(0.9 * opacity.max(0.6)),
                     size: 10.0.into(),
@@ -1186,7 +1721,11 @@ impl KlineWidget<'_> {
         const ID: &str = PERIOD_PROFILES;
         let _alpha = self.indicator_alpha(ID);
         use chrono::Datelike;
-        let klines: Vec<exchange::Kline> = self.bars_with_footprint().into_iter().map(|(k, _)| k).collect();
+        let klines: Vec<exchange::Kline> = self
+            .bars_with_footprint()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         if klines.len() < 20 {
             return;
         }
@@ -1203,19 +1742,37 @@ impl KlineWidget<'_> {
         let opacity = (self.input_f64(ID, "opacity", 55.0) / 100.0).clamp(0.1, 1.0) as f32;
 
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let spacing = scene.logical_bar_spacing().max(0.5);
-        let date = |k: &exchange::Kline| chrono::DateTime::from_timestamp_millis(k.time.as_u64() as i64).map(|d| d.date_naive());
+        let date = |k: &exchange::Kline| {
+            chrono::DateTime::from_timestamp_millis(k.time.as_u64() as i64).map(|d| d.date_naive())
+        };
         let key_of = |k: &exchange::Kline| -> (i64, String) {
-            let Some(d) = date(k) else { return (0, String::new()) };
+            let Some(d) = date(k) else {
+                return (0, String::new());
+            };
             match period.as_str() {
                 "Week" => {
                     let w = d.iso_week();
-                    (i64::from(w.year()) * 100 + i64::from(w.week()), format!("Wk {} {}", w.week(), w.year()))
+                    (
+                        i64::from(w.year()) * 100 + i64::from(w.week()),
+                        format!("Wk {} {}", w.week(), w.year()),
+                    )
                 }
-                "Day" => (i64::from(d.num_days_from_ce()), d.format("%-d %b").to_string()),
-                _ => (i64::from(d.year()) * 12 + i64::from(d.month0()), d.format("%b %Y").to_string()),
+                "Day" => (
+                    i64::from(d.num_days_from_ce()),
+                    d.format("%-d %b").to_string(),
+                ),
+                _ => (
+                    i64::from(d.year()) * 12 + i64::from(d.month0()),
+                    d.format("%b %Y").to_string(),
+                ),
             }
         };
         let mut sessions: Vec<(usize, usize, String)> = Vec::new();
@@ -1231,9 +1788,14 @@ impl KlineWidget<'_> {
                 last_key = Some(key);
             }
         }
-        let x_of = |k: &exchange::Kline| Self::x_of_time(scene, k.time.as_u64()).unwrap_or(f32::NAN);
+        let x_of =
+            |k: &exchange::Kline| Self::x_of_time(scene, k.time.as_u64()).unwrap_or(f32::NAN);
         // a profile's rows as a histogram from `x` (to the right, or to the left from `x`)
-        let hist = |frame: &mut PaintInputs, p: &goldflow_profiles::Profile, x: f32, w: f32, from_right: bool| {
+        let hist = |frame: &mut PaintInputs,
+                    p: &goldflow_profiles::Profile,
+                    x: f32,
+                    w: f32,
+                    from_right: bool| {
             let rows = 60usize;
             let row_h = (p.hi() - p.lo) / rows as f64;
             let mut rv = vec![0.0f64; rows];
@@ -1248,75 +1810,188 @@ impl KlineWidget<'_> {
                     continue;
                 }
                 let price_mid = p.lo + (k as f64 + 0.5) * row_h;
-                let c = if price_mid >= va_lo && price_mid <= va_hi { va_c } else { out_c };
+                let c = if price_mid >= va_lo && price_mid <= va_hi {
+                    va_c
+                } else {
+                    out_c
+                };
                 let y0 = y_of(p.lo + (k + 1) as f64 * row_h);
                 let y1 = y_of(p.lo + k as f64 * row_h);
                 let len = (*v / max) as f32 * w;
                 let left = if from_right { x - len } else { x };
-                frame.fill_rectangle(Point::new(left, y0.min(y1)), Size::new(len.max(0.5), (y1 - y0).abs().max(1.0) - 0.5), c.scale_alpha(opacity));
+                frame.fill_rectangle(
+                    Point::new(left, y0.min(y1)),
+                    Size::new(len.max(0.5), (y1 - y0).abs().max(1.0) - 0.5),
+                    c.scale_alpha(opacity),
+                );
             }
         };
-        let level = |frame: &mut PaintInputs, price: f64, x0: f32, x1: f32, c: Color, width: f32, dash: bool| {
+        let level = |frame: &mut PaintInputs,
+                     price: f64,
+                     x0: f32,
+                     x1: f32,
+                     c: Color,
+                     width: f32,
+                     dash: bool| {
             let y = y_of(price);
-            let stroke = if dash { dashed(&[5.0, 4.0]) } else { canvas::Stroke::default() };
-            frame.stroke(&canvas::Path::line(Point::new(x0, y), Point::new(x1, y)), stroke.with_color(c).with_width(width));
+            let stroke = if dash {
+                dashed(&[5.0, 4.0])
+            } else {
+                canvas::Stroke::default()
+            };
+            frame.stroke(
+                &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
+                stroke.with_color(c).with_width(width),
+            );
         };
         let right = plot.x + plot.width;
         frame.with_clip(plot, |frame| {
             let start = sessions.len().saturating_sub(shown);
             for (n, (a, b, name)) in sessions.iter().enumerate().skip(start) {
                 let bars = &klines[*a..*b];
-                let Some(p) = goldflow_profiles::profile_of(bars, false) else { continue };
+                let Some(p) = goldflow_profiles::profile_of(bars, false) else {
+                    continue;
+                };
                 let x0 = x_of(&bars[0]);
                 let x1 = x_of(&bars[bars.len() - 1]) + spacing;
                 if !x0.is_finite() || x1 < plot.x || x0 > right {
                     continue;
                 }
                 hist(frame, &p, x0, (x1 - x0) * width_frac, false);
-                for (price, tag, w) in [(p.vah_price(), "VAH", 1.0), (p.poc_price(), "POC", 2.0), (p.val_price(), "VAL", 1.0)] {
-                    level(frame, price, x0, x1, if tag == "POC" { poc_c } else { va_c.scale_alpha(0.9) }, w, tag != "POC");
+                for (price, tag, w) in [
+                    (p.vah_price(), "VAH", 1.0),
+                    (p.poc_price(), "POC", 2.0),
+                    (p.val_price(), "VAL", 1.0),
+                ] {
+                    level(
+                        frame,
+                        price,
+                        x0,
+                        x1,
+                        if tag == "POC" {
+                            poc_c
+                        } else {
+                            va_c.scale_alpha(0.9)
+                        },
+                        w,
+                        tag != "POC",
+                    );
                     if show_labels {
-                        let y = painting::marks::reserve_label_slot(x1 - 150.0, x1, y_of(price) - 7.0, 12.0);
-                        text(frame, x1 - 4.0, y, format!("{name} {tag} {}", price_label(price)), poc_c.scale_alpha(0.85), 10.0, true);
+                        let y = painting::marks::reserve_label_slot(
+                            x1 - 150.0,
+                            x1,
+                            y_of(price) - 7.0,
+                            12.0,
+                        );
+                        text(
+                            frame,
+                            x1 - 4.0,
+                            y,
+                            format!("{name} {tag} {}", price_label(price)),
+                            poc_c.scale_alpha(0.85),
+                            10.0,
+                            true,
+                        );
                     }
                 }
                 // the last finished period's levels run on to the right edge
                 if show_prev && n + 2 == sessions.len() {
-                    for (price, tag) in [(p.vah_price(), "VAH"), (p.poc_price(), "POC"), (p.val_price(), "VAL")] {
+                    for (price, tag) in [
+                        (p.vah_price(), "VAH"),
+                        (p.poc_price(), "POC"),
+                        (p.val_price(), "VAL"),
+                    ] {
                         level(frame, price, x1, right, poc_c.scale_alpha(0.45), 1.0, true);
                         if show_labels {
-                            let y = painting::marks::reserve_label_slot(right - 220.0, right, y_of(price) - 7.0, 12.0);
-                            text(frame, right - 6.0, y, format!("Previous {name} {tag} {}", price_label(price)), poc_c.scale_alpha(0.7), 10.0, true);
+                            let y = painting::marks::reserve_label_slot(
+                                right - 220.0,
+                                right,
+                                y_of(price) - 7.0,
+                                12.0,
+                            );
+                            text(
+                                frame,
+                                right - 6.0,
+                                y,
+                                format!("Previous {name} {tag} {}", price_label(price)),
+                                poc_c.scale_alpha(0.7),
+                                10.0,
+                                true,
+                            );
                         }
                     }
                 }
             }
-            let pinned = |frame: &mut PaintInputs, bars: &[exchange::Kline], left: bool, tag: &str| {
-                let Some(p) = goldflow_profiles::profile_of(bars, false) else { return };
-                let w = plot.width * 0.10;
-                let x = if left { plot.x } else { right };
-                hist(frame, &p, x, w, !left);
-                for (price, name) in [(p.vah_price(), "VAH"), (p.poc_price(), "POC"), (p.val_price(), "VAL")] {
-                    let y = y_of(price);
-                    let (a, b) = if left { (plot.x, plot.x + w) } else { (right - w, right) };
-                    level(frame, price, a, b, poc_c.scale_alpha(0.8), if name == "POC" { 2.0 } else { 1.0 }, name != "POC");
-                    if show_labels {
-                        let content = format!("{tag}{name} {}", price_label(price));
-                        if left {
-                            text(frame, plot.x + 4.0, y - 7.0, content, poc_c.scale_alpha(0.85), 10.0, false);
+            let pinned =
+                |frame: &mut PaintInputs, bars: &[exchange::Kline], left: bool, tag: &str| {
+                    let Some(p) = goldflow_profiles::profile_of(bars, false) else {
+                        return;
+                    };
+                    let w = plot.width * 0.10;
+                    let x = if left { plot.x } else { right };
+                    hist(frame, &p, x, w, !left);
+                    for (price, name) in [
+                        (p.vah_price(), "VAH"),
+                        (p.poc_price(), "POC"),
+                        (p.val_price(), "VAL"),
+                    ] {
+                        let y = y_of(price);
+                        let (a, b) = if left {
+                            (plot.x, plot.x + w)
                         } else {
-                            text(frame, right - 4.0, y + 7.0, content, poc_c.scale_alpha(0.85), 10.0, true);
+                            (right - w, right)
+                        };
+                        level(
+                            frame,
+                            price,
+                            a,
+                            b,
+                            poc_c.scale_alpha(0.8),
+                            if name == "POC" { 2.0 } else { 1.0 },
+                            name != "POC",
+                        );
+                        if show_labels {
+                            let content = format!("{tag}{name} {}", price_label(price));
+                            if left {
+                                text(
+                                    frame,
+                                    plot.x + 4.0,
+                                    y - 7.0,
+                                    content,
+                                    poc_c.scale_alpha(0.85),
+                                    10.0,
+                                    false,
+                                );
+                            } else {
+                                text(
+                                    frame,
+                                    right - 4.0,
+                                    y + 7.0,
+                                    content,
+                                    poc_c.scale_alpha(0.85),
+                                    10.0,
+                                    true,
+                                );
+                            }
                         }
                     }
-                }
-            };
+                };
             if show_year && let Some(year) = klines.last().and_then(date).map(|d| d.year()) {
-                let first = klines.iter().position(|k| date(k).is_some_and(|d| d.year() == year)).unwrap_or(0);
+                let first = klines
+                    .iter()
+                    .position(|k| date(k).is_some_and(|d| d.year() == year))
+                    .unwrap_or(0);
                 pinned(frame, &klines[first..], true, "Y ");
             }
             if show_visible {
-                let visible: Vec<exchange::Kline> =
-                    klines.iter().filter(|k| { let x = x_of(k); x >= plot.x && x <= right }).copied().collect();
+                let visible: Vec<exchange::Kline> = klines
+                    .iter()
+                    .filter(|k| {
+                        let x = x_of(k);
+                        x >= plot.x && x <= right
+                    })
+                    .copied()
+                    .collect();
                 pinned(frame, &visible, false, "");
             }
         });

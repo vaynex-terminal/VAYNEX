@@ -37,7 +37,7 @@ impl LoweringContext {
                     shade: "base".to_owned(),
                     required_input: None,
                     line: "solid".to_owned(),
-                color: None,
+                    color: None,
                 });
             }
         }

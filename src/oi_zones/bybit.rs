@@ -3,7 +3,8 @@
 //! contracts at the same strike are separate positions, so both are summed.
 
 use super::deribit::{
-    OptionRow, atm_iv, flip_from_rows, parse_instrument, rows_in_horizon, strikes_in_horizon, sum_strikes,
+    OptionRow, atm_iv, flip_from_rows, parse_instrument, rows_in_horizon, strikes_in_horizon,
+    sum_strikes,
 };
 use super::{Snapshot, num};
 use serde_json::Value;
@@ -24,7 +25,10 @@ pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, St
 
 fn parse(value: &Value, now_ms: f64) -> Result<Snapshot, String> {
     if value.get("retCode").and_then(Value::as_i64) != Some(0) {
-        let msg = value.get("retMsg").and_then(Value::as_str).unwrap_or("bad reply");
+        let msg = value
+            .get("retMsg")
+            .and_then(Value::as_str)
+            .unwrap_or("bad reply");
         return Err(msg.to_string());
     }
     let list = value
@@ -94,7 +98,8 @@ mod tests {
 
     #[test]
     fn error_reply_is_an_error() {
-        let v: Value = serde_json::from_str(r#"{"retCode":10001,"retMsg":"params error"}"#).unwrap();
+        let v: Value =
+            serde_json::from_str(r#"{"retCode":10001,"retMsg":"params error"}"#).unwrap();
         assert_eq!(parse(&v, 0.0).unwrap_err(), "params error");
     }
 }

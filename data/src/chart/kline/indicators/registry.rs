@@ -27,33 +27,62 @@ pub fn catalog() -> &'static IndicatorCatalog {
 }
 
 /// Add one installed indicator to the running catalog (no restart needed).
-pub(crate) fn add_installed_registration(registration: IndicatorRegistration) -> Result<(), String> {
-    let mut slot = CATALOG.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+pub(crate) fn add_installed_registration(
+    registration: IndicatorRegistration,
+) -> Result<(), String> {
+    let mut slot = CATALOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let current: &IndicatorCatalog = slot.unwrap_or(&EMPTY_CATALOG);
     if current.get(&registration.id).is_some() {
-        return Err(format!("an indicator with the id '{}' already exists", registration.id.id()));
+        return Err(format!(
+            "an indicator with the id '{}' already exists",
+            registration.id.id()
+        ));
     }
     let mut registrations: Vec<IndicatorRegistration> = current.registrations().cloned().collect();
     let id = registration.id.clone();
     registrations.push(registration);
-    let catalog = IndicatorCatalog::from_registrations_with_diagnostics(registrations, current.diagnostics.clone());
+    let catalog = IndicatorCatalog::from_registrations_with_diagnostics(
+        registrations,
+        current.diagnostics.clone(),
+    );
     if catalog.get(&id).is_none() {
-        return Err(catalog.diagnostics.last().cloned().unwrap_or_else(|| "the indicator was rejected".to_owned()));
+        return Err(catalog
+            .diagnostics
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "the indicator was rejected".to_owned()));
     }
     *slot = Some(Box::leak(Box::new(catalog)));
     Ok(())
 }
 
 /// Put a registration in, replacing the one with its id (a Pine script saved again).
-pub(crate) fn replace_installed_registration(registration: IndicatorRegistration) -> Result<(), String> {
-    let mut slot = CATALOG.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+pub(crate) fn replace_installed_registration(
+    registration: IndicatorRegistration,
+) -> Result<(), String> {
+    let mut slot = CATALOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let current: &IndicatorCatalog = slot.unwrap_or(&EMPTY_CATALOG);
     let id = registration.id.clone();
-    let mut registrations: Vec<IndicatorRegistration> = current.registrations().filter(|r| r.id != id).cloned().collect();
+    let mut registrations: Vec<IndicatorRegistration> = current
+        .registrations()
+        .filter(|r| r.id != id)
+        .cloned()
+        .collect();
     registrations.push(registration);
-    let catalog = IndicatorCatalog::from_registrations_with_diagnostics(registrations, current.diagnostics.clone());
+    let catalog = IndicatorCatalog::from_registrations_with_diagnostics(
+        registrations,
+        current.diagnostics.clone(),
+    );
     if catalog.get(&id).is_none() {
-        return Err(catalog.diagnostics.last().cloned().unwrap_or_else(|| "the indicator was rejected".to_owned()));
+        return Err(catalog
+            .diagnostics
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "the indicator was rejected".to_owned()));
     }
     *slot = Some(Box::leak(Box::new(catalog)));
     Ok(())
@@ -511,7 +540,9 @@ pub(crate) fn install_catalog_with_bundled_diagnostics(
         log::warn!("indicator catalog: quarantined source: {diagnostic}");
     }
 
-    let mut slot = CATALOG.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = CATALOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if slot.is_some() {
         return Err(CatalogInstallError::AlreadyInitialized);
     }

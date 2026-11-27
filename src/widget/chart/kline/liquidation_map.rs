@@ -50,7 +50,11 @@ pub fn levels(klines: &[Kline], oi: &BTreeMap<UnixMs, f64>) -> Vec<LiqLevel> {
             let change = current - prev;
             if change > 0.0 {
                 let price = (high + low + k.close.to_f64()) / 3.0;
-                let long_share = if k.close.to_f64() >= k.open.to_f64() { 0.6 } else { 0.4 };
+                let long_share = if k.close.to_f64() >= k.open.to_f64() {
+                    0.6
+                } else {
+                    0.4
+                };
                 for (tier, (leverage, weight)) in TIERS.iter().enumerate() {
                     for (side, share) in [(1i8, long_share), (-1i8, 1.0 - long_share)] {
                         let offset = 1.0 / leverage - MAINTENANCE_MARGIN;
@@ -132,7 +136,7 @@ mod tests {
         let klines = vec![
             kline(0, 100.0, 100.5, 99.5, 100.0),
             kline(1, 100.0, 100.5, 99.5, 100.5), // OI +1000 -> new levels
-            kline(2, 100.5, 100.8, 89.0, 90.0), // down through the 10x long liquidations (~90.4)
+            kline(2, 100.5, 100.8, 89.0, 90.0),  // down through the 10x long liquidations (~90.4)
         ];
         let oi: BTreeMap<UnixMs, f64> = [(0u64, 10_000.0), (60_000, 11_000.0), (120_000, 11_000.0)]
             .into_iter()
@@ -141,7 +145,11 @@ mod tests {
         let levels = levels(&klines, &oi);
         assert_eq!(levels.len(), 8);
         let long_10x = levels.iter().find(|l| l.side > 0 && l.tier == 0).unwrap();
-        assert!((long_10x.price - 100.1667 * (1.0 - 0.096)).abs() < 0.01, "{}", long_10x.price);
+        assert!(
+            (long_10x.price - 100.1667 * (1.0 - 0.096)).abs() < 0.01,
+            "{}",
+            long_10x.price
+        );
         assert_eq!(long_10x.end, Some(2));
         let short_10x = levels.iter().find(|l| l.side < 0 && l.tier == 0).unwrap();
         assert_eq!(short_10x.end, None);

@@ -53,8 +53,10 @@ fn record_dir(symbol: &str) -> std::path::PathBuf {
 }
 
 fn day_file(symbol: &str, day_start: u64) -> std::path::PathBuf {
-    let name = chrono::DateTime::from_timestamp_millis(day_start as i64)
-        .map_or_else(|| "unknown".to_owned(), |t| t.format("%Y-%m-%d").to_string());
+    let name = chrono::DateTime::from_timestamp_millis(day_start as i64).map_or_else(
+        || "unknown".to_owned(),
+        |t| t.format("%Y-%m-%d").to_string(),
+    );
     record_dir(symbol).join(format!("{name}.bin"))
 }
 
@@ -86,7 +88,11 @@ fn decode(bytes: &[u8]) -> Vec<(u64, Vec<Level>)> {
             let at = i + k * 17;
             let price = f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
             let qty = f64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap_or_default());
-            levels.push(Level { price, qty, is_bid: bytes[at + 16] != 0 });
+            levels.push(Level {
+                price,
+                qty,
+                is_bid: bytes[at + 16] != 0,
+            });
         }
         i += n * 17;
         out.push((time, levels));
@@ -98,14 +104,22 @@ fn decode(bytes: &[u8]) -> Vec<(u64, Vec<Level>)> {
 fn extend_runs(runs: &mut Vec<Run>, time: u64, levels: &[Level]) {
     for level in levels {
         let open = runs.iter_mut().rev().take(64).find(|r| {
-            r.is_bid == level.is_bid && (r.price - level.price).abs() < 1e-9 && time.saturating_sub(r.end) <= RUN_GAP_MS
+            r.is_bid == level.is_bid
+                && (r.price - level.price).abs() < 1e-9
+                && time.saturating_sub(r.end) <= RUN_GAP_MS
         });
         match open {
             Some(run) => {
                 run.end = time;
                 run.qty = run.qty.max(level.qty);
             }
-            None => runs.push(Run { price: level.price, is_bid: level.is_bid, start: time, end: time, qty: level.qty }),
+            None => runs.push(Run {
+                price: level.price,
+                is_bid: level.is_bid,
+                start: time,
+                end: time,
+                qty: level.qty,
+            }),
         }
     }
 }
@@ -126,7 +140,9 @@ fn load_runs(symbol: &str, now: u64) -> Vec<Run> {
 
 fn prune_days(symbol: &str, now: u64) {
     let oldest = now - now % DAY_MS - (KEEP_DAYS - 1) * DAY_MS;
-    let keep: Vec<std::path::PathBuf> = (0..KEEP_DAYS).map(|k| day_file(symbol, oldest + k * DAY_MS)).collect();
+    let keep: Vec<std::path::PathBuf> = (0..KEEP_DAYS)
+        .map(|k| day_file(symbol, oldest + k * DAY_MS))
+        .collect();
     if let Ok(entries) = std::fs::read_dir(record_dir(symbol)) {
         for entry in entries.flatten() {
             if !keep.contains(&entry.path()) {
@@ -144,7 +160,12 @@ pub fn runs(symbol: &str, from: u64, to: u64) -> Vec<Run> {
     store
         .runs
         .get(symbol)
-        .map(|runs| runs.iter().filter(|r| r.end >= from && r.start <= to).copied().collect())
+        .map(|runs| {
+            runs.iter()
+                .filter(|r| r.end >= from && r.start <= to)
+                .copied()
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -207,7 +228,10 @@ fn start() {
     let _ = std::thread::Builder::new()
         .name("vaynex-dom-levels".into())
         .spawn(|| {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
                 return;
             };
             let client = reqwest::Client::builder()
@@ -217,14 +241,27 @@ fn start() {
             loop {
                 std::thread::sleep(POLL);
                 let symbols: Vec<String> = {
-                    let Ok(mut store) = store().lock() else { continue };
-                    store.markets.retain(|_, (asked, _)| asked.elapsed() < FORGET_AFTER);
+                    let Ok(mut store) = store().lock() else {
+                        continue;
+                    };
+                    store
+                        .markets
+                        .retain(|_, (asked, _)| asked.elapsed() < FORGET_AFTER);
                     store.markets.keys().cloned().collect()
                 };
                 for symbol in symbols {
-                    let url = format!("https://fapi.binance.com/fapi/v1/depth?symbol={symbol}&limit=1000");
+                    let url = format!(
+                        "https://fapi.binance.com/fapi/v1/depth?symbol={symbol}&limit=1000"
+                    );
                     let reply = runtime.block_on(async {
-                        client.get(&url).send().await.ok()?.json::<serde_json::Value>().await.ok()
+                        client
+                            .get(&url)
+                            .send()
+                            .await
+                            .ok()?
+                            .json::<serde_json::Value>()
+                            .await
+                            .ok()
                     });
                     let Some(value) = reply else { continue };
                     let levels = biggest(&value);
@@ -283,7 +320,11 @@ mod tests {
 
     #[test]
     fn walls_become_runs() {
-        let wall = |price, qty| Level { price, qty, is_bid: true };
+        let wall = |price, qty| Level {
+            price,
+            qty,
+            is_bid: true,
+        };
         let mut runs = Vec::new();
         extend_runs(&mut runs, 0, &[wall(100.0, 5.0), wall(99.0, 3.0)]);
         extend_runs(&mut runs, 3_000, &[wall(100.0, 8.0)]);

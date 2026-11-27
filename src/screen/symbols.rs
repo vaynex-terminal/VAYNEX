@@ -129,50 +129,171 @@ fn tradfi(base: &str) -> Option<(&'static str, Category, &'static str, bool)> {
     use Category::*;
     Some(match base {
         // indices
-        "NAS100" | "US100" | "USTEC" | "NDX" | "XYZ100" | "NASDAQ100" | "NASDAQ" | "TECH100" => {
-            ("Nasdaq 100 index", Indices, "NASDAQ US100 NAS100 NDX USTEC TECH100 NQ", false)
+        "NAS100" | "US100" | "USTEC" | "NDX" | "XYZ100" | "NASDAQ100" | "NASDAQ" | "TECH100" => (
+            "Nasdaq 100 index",
+            Indices,
+            "NASDAQ US100 NAS100 NDX USTEC TECH100 NQ",
+            false,
+        ),
+        "SP500" | "SPX500" | "US500" | "SPXUSD" | "USA500" => (
+            "S&P 500 index",
+            Indices,
+            "S&P SP500 SPX US500 SPX500 ES",
+            false,
+        ),
+        "US30" | "DJI" | "DJ30" | "DOW" | "WS30" => (
+            "Dow Jones 30 index",
+            Indices,
+            "DOW JONES US30 DJI YM",
+            false,
+        ),
+        "US2000" | "RUT" | "RUSSELL2000" => (
+            "Russell 2000 index",
+            Indices,
+            "RUSSELL US2000 RTY SMALL CAP",
+            false,
+        ),
+        "JP225" | "NIKKEI" | "NI225" | "JPN225" => (
+            "Nikkei 225 index (Japan)",
+            Indices,
+            "NIKKEI JAPAN JP225 NI225",
+            false,
+        ),
+        "HK50" | "HSI" | "HANGSENG" => (
+            "Hang Seng index (Hong Kong)",
+            Indices,
+            "HANG SENG HONG KONG HK50 HSI",
+            false,
+        ),
+        "GER40" | "DE40" | "DAX" | "GER30" => (
+            "DAX 40 index (Germany)",
+            Indices,
+            "DAX GERMANY GER40 DE40",
+            false,
+        ),
+        "UK100" | "FTSE" | "FTSE100" => {
+            ("FTSE 100 index (UK)", Indices, "FTSE UK100 LONDON", false)
         }
-        "SP500" | "SPX500" | "US500" | "SPXUSD" | "USA500" => ("S&P 500 index", Indices, "S&P SP500 SPX US500 SPX500 ES", false),
-        "US30" | "DJI" | "DJ30" | "DOW" | "WS30" => ("Dow Jones 30 index", Indices, "DOW JONES US30 DJI YM", false),
-        "US2000" | "RUT" | "RUSSELL2000" => ("Russell 2000 index", Indices, "RUSSELL US2000 RTY SMALL CAP", false),
-        "JP225" | "NIKKEI" | "NI225" | "JPN225" => ("Nikkei 225 index (Japan)", Indices, "NIKKEI JAPAN JP225 NI225", false),
-        "HK50" | "HSI" | "HANGSENG" => ("Hang Seng index (Hong Kong)", Indices, "HANG SENG HONG KONG HK50 HSI", false),
-        "GER40" | "DE40" | "DAX" | "GER30" => ("DAX 40 index (Germany)", Indices, "DAX GERMANY GER40 DE40", false),
-        "UK100" | "FTSE" | "FTSE100" => ("FTSE 100 index (UK)", Indices, "FTSE UK100 LONDON", false),
         "FR40" | "CAC40" | "FRA40" => ("CAC 40 index (France)", Indices, "CAC FRANCE FR40", false),
-        "EU50" | "STOXX50" | "EUSTX50" => ("Euro Stoxx 50 index", Indices, "STOXX EUROPE EU50", false),
-        "AUS200" | "ASX200" => ("ASX 200 index (Australia)", Indices, "ASX AUSTRALIA AUS200", false),
-        "CN50" | "CHINA50" | "CHINAA50" => ("FTSE China A50 index", Indices, "CHINA A50 CN50", false),
-        "KR200" | "KOSPI" | "KOSPI200" => ("KOSPI 200 index (Korea)", Indices, "KOSPI KOREA", false),
-        "KODEX200" => ("KODEX 200 ETF (KOSPI 200)", Funds, "KOSPI KOREA KODEX", false),
-        "VIX" => ("CBOE Volatility index (VIX)", Indices, "VIX VOLATILITY FEAR", true),
+        "EU50" | "STOXX50" | "EUSTX50" => {
+            ("Euro Stoxx 50 index", Indices, "STOXX EUROPE EU50", false)
+        }
+        "AUS200" | "ASX200" => (
+            "ASX 200 index (Australia)",
+            Indices,
+            "ASX AUSTRALIA AUS200",
+            false,
+        ),
+        "CN50" | "CHINA50" | "CHINAA50" => {
+            ("FTSE China A50 index", Indices, "CHINA A50 CN50", false)
+        }
+        "KR200" | "KOSPI" | "KOSPI200" => {
+            ("KOSPI 200 index (Korea)", Indices, "KOSPI KOREA", false)
+        }
+        "KODEX200" => (
+            "KODEX 200 ETF (KOSPI 200)",
+            Funds,
+            "KOSPI KOREA KODEX",
+            false,
+        ),
+        "VIX" => (
+            "CBOE Volatility index (VIX)",
+            Indices,
+            "VIX VOLATILITY FEAR",
+            true,
+        ),
         "DXY" | "USDX" => ("U.S. Dollar index", Indices, "DXY DOLLAR INDEX USDX", false),
         // index / sector / country ETFs
-        "QQQ" => ("Invesco QQQ (Nasdaq 100 ETF)", Funds, "NASDAQ US100 NAS100 NDX QQQ", true),
-        "TQQQ" => ("ProShares UltraPro QQQ (3x Nasdaq 100)", Funds, "NASDAQ US100 LEVERAGED", true),
-        "SQQQ" => ("ProShares UltraPro Short QQQ (-3x Nasdaq 100)", Funds, "NASDAQ US100 INVERSE SHORT", true),
+        "QQQ" => (
+            "Invesco QQQ (Nasdaq 100 ETF)",
+            Funds,
+            "NASDAQ US100 NAS100 NDX QQQ",
+            true,
+        ),
+        "TQQQ" => (
+            "ProShares UltraPro QQQ (3x Nasdaq 100)",
+            Funds,
+            "NASDAQ US100 LEVERAGED",
+            true,
+        ),
+        "SQQQ" => (
+            "ProShares UltraPro Short QQQ (-3x Nasdaq 100)",
+            Funds,
+            "NASDAQ US100 INVERSE SHORT",
+            true,
+        ),
         "SPY" => ("SPDR S&P 500 ETF", Funds, "S&P SP500 US500 SPX", true),
-        "IWM" => ("iShares Russell 2000 ETF", Funds, "RUSSELL US2000 SMALL CAP", true),
-        "DIA" => ("SPDR Dow Jones Industrial ETF", Funds, "DOW JONES US30", true),
+        "IWM" => (
+            "iShares Russell 2000 ETF",
+            Funds,
+            "RUSSELL US2000 SMALL CAP",
+            true,
+        ),
+        "DIA" => (
+            "SPDR Dow Jones Industrial ETF",
+            Funds,
+            "DOW JONES US30",
+            true,
+        ),
         "GLD" => ("SPDR Gold Shares ETF", Funds, "GOLD XAU", true),
         "SLV" => ("iShares Silver Trust", Funds, "SILVER XAG", true),
         "GDX" => ("VanEck Gold Miners ETF", Funds, "GOLD MINERS", true),
-        "TLT" => ("iShares 20+ Year Treasury Bond ETF", Funds, "BONDS TREASURY", true),
+        "TLT" => (
+            "iShares 20+ Year Treasury Bond ETF",
+            Funds,
+            "BONDS TREASURY",
+            true,
+        ),
         "IBIT" => ("iShares Bitcoin Trust ETF", Funds, "BITCOIN BTC ETF", true),
-        "SMH" => ("VanEck Semiconductor ETF", Funds, "SEMICONDUCTOR CHIPS", true),
-        "SOXX" => ("iShares Semiconductor ETF", Funds, "SEMICONDUCTOR CHIPS", true),
-        "SOXL" => ("Direxion Semiconductor Bull 3x", Funds, "SEMICONDUCTOR LEVERAGED", true),
+        "SMH" => (
+            "VanEck Semiconductor ETF",
+            Funds,
+            "SEMICONDUCTOR CHIPS",
+            true,
+        ),
+        "SOXX" => (
+            "iShares Semiconductor ETF",
+            Funds,
+            "SEMICONDUCTOR CHIPS",
+            true,
+        ),
+        "SOXL" => (
+            "Direxion Semiconductor Bull 3x",
+            Funds,
+            "SEMICONDUCTOR LEVERAGED",
+            true,
+        ),
         "XLE" => ("Energy Select Sector SPDR", Funds, "ENERGY OIL", true),
         "EWJ" => ("iShares MSCI Japan ETF", Funds, "JAPAN", true),
         "EWY" => ("iShares MSCI South Korea ETF", Funds, "KOREA", true),
         "EWZ" => ("iShares MSCI Brazil ETF", Funds, "BRAZIL", true),
         "EWT" => ("iShares MSCI Taiwan ETF", Funds, "TAIWAN", true),
-        "UVXY" => ("ProShares Ultra VIX Short-Term Futures", Funds, "VIX VOLATILITY", true),
+        "UVXY" => (
+            "ProShares Ultra VIX Short-Term Futures",
+            Funds,
+            "VIX VOLATILITY",
+            true,
+        ),
         "ARKK" => ("ARK Innovation ETF", Funds, "ARK CATHIE", true),
         // energy and agriculture
-        "CL" | "USOIL" | "WTI" | "OIL" | "WTIOIL" | "CRUDEOIL" => ("WTI Crude Oil", Commodities, "OIL CRUDE WTI USOIL CL", base == "CL" || base == "OIL"),
-        "BZ" | "BRENT" | "BRENTOIL" | "UKOIL" => ("Brent Crude Oil", Commodities, "OIL CRUDE BRENT UKOIL", base == "BZ"),
-        "NATGAS" | "NG" | "NGAS" | "GAS" => ("Natural Gas", Commodities, "NATURAL GAS NATGAS NG", matches!(base, "NG" | "GAS")),
+        "CL" | "USOIL" | "WTI" | "OIL" | "WTIOIL" | "CRUDEOIL" => (
+            "WTI Crude Oil",
+            Commodities,
+            "OIL CRUDE WTI USOIL CL",
+            base == "CL" || base == "OIL",
+        ),
+        "BZ" | "BRENT" | "BRENTOIL" | "UKOIL" => (
+            "Brent Crude Oil",
+            Commodities,
+            "OIL CRUDE BRENT UKOIL",
+            base == "BZ",
+        ),
+        "NATGAS" | "NG" | "NGAS" | "GAS" => (
+            "Natural Gas",
+            Commodities,
+            "NATURAL GAS NATGAS NG",
+            matches!(base, "NG" | "GAS"),
+        ),
         "CORN" => ("Corn", Commodities, "CORN GRAINS", true),
         "WHEAT" => ("Wheat", Commodities, "WHEAT GRAINS", true),
         "SOYBEAN" | "SOYBEANS" => ("Soybeans", Commodities, "SOY GRAINS", true),
@@ -189,15 +310,55 @@ fn tradfi(base: &str) -> Option<(&'static str, Category, &'static str, bool)> {
         "ALUMINIUM" | "ALUMINUM" => ("Aluminium", Metals, "ALUMINIUM ALUMINUM", false),
         // forex
         "EURUSD" | "EUR" => ("Euro / U.S. Dollar", Forex, "EURUSD EURO FX", base == "EUR"),
-        "GBPUSD" | "GBP" => ("British Pound / U.S. Dollar", Forex, "GBPUSD POUND CABLE FX", base == "GBP"),
+        "GBPUSD" | "GBP" => (
+            "British Pound / U.S. Dollar",
+            Forex,
+            "GBPUSD POUND CABLE FX",
+            base == "GBP",
+        ),
         "USDJPY" => ("U.S. Dollar / Japanese Yen", Forex, "USDJPY YEN FX", false),
-        "JPY" => ("Japanese Yen / U.S. Dollar", Forex, "JPY YEN USDJPY FX", true),
-        "AUDUSD" | "AUD" => ("Australian Dollar / U.S. Dollar", Forex, "AUDUSD AUSSIE FX", base == "AUD"),
-        "USDCAD" | "CAD" => ("U.S. Dollar / Canadian Dollar", Forex, "USDCAD LOONIE FX", base == "CAD"),
-        "USDCHF" | "CHF" => ("U.S. Dollar / Swiss Franc", Forex, "USDCHF SWISSY FX", base == "CHF"),
-        "NZDUSD" | "NZD" => ("New Zealand Dollar / U.S. Dollar", Forex, "NZDUSD KIWI FX", base == "NZD"),
-        "USDBRL" => ("U.S. Dollar / Brazilian Real", Forex, "USDBRL REAL FX", false),
-        "USDCNH" | "CNH" => ("U.S. Dollar / Chinese Yuan", Forex, "USDCNH YUAN FX", base == "CNH"),
+        "JPY" => (
+            "Japanese Yen / U.S. Dollar",
+            Forex,
+            "JPY YEN USDJPY FX",
+            true,
+        ),
+        "AUDUSD" | "AUD" => (
+            "Australian Dollar / U.S. Dollar",
+            Forex,
+            "AUDUSD AUSSIE FX",
+            base == "AUD",
+        ),
+        "USDCAD" | "CAD" => (
+            "U.S. Dollar / Canadian Dollar",
+            Forex,
+            "USDCAD LOONIE FX",
+            base == "CAD",
+        ),
+        "USDCHF" | "CHF" => (
+            "U.S. Dollar / Swiss Franc",
+            Forex,
+            "USDCHF SWISSY FX",
+            base == "CHF",
+        ),
+        "NZDUSD" | "NZD" => (
+            "New Zealand Dollar / U.S. Dollar",
+            Forex,
+            "NZDUSD KIWI FX",
+            base == "NZD",
+        ),
+        "USDBRL" => (
+            "U.S. Dollar / Brazilian Real",
+            Forex,
+            "USDBRL REAL FX",
+            false,
+        ),
+        "USDCNH" | "CNH" => (
+            "U.S. Dollar / Chinese Yuan",
+            Forex,
+            "USDCNH YUAN FX",
+            base == "CNH",
+        ),
         _ => return None,
     })
 }
@@ -205,7 +366,9 @@ fn tradfi(base: &str) -> Option<(&'static str, Category, &'static str, bool)> {
 /// The short code traders use for a traditional market (TradingView / CFD style).
 fn short_code(base: &str) -> Option<&'static str> {
     Some(match base {
-        "NAS100" | "US100" | "USTEC" | "NDX" | "XYZ100" | "NASDAQ100" | "NASDAQ" | "TECH100" => "US100",
+        "NAS100" | "US100" | "USTEC" | "NDX" | "XYZ100" | "NASDAQ100" | "NASDAQ" | "TECH100" => {
+            "US100"
+        }
         "SP500" | "SPX500" | "US500" | "SPXUSD" | "USA500" => "US500",
         "US30" | "DJI" | "DJ30" | "DOW" | "WS30" => "US30",
         "US2000" | "RUT" | "RUSSELL2000" => "US2000",
@@ -241,12 +404,25 @@ pub fn watchlist_label(ticker: &Ticker) -> Option<String> {
     }
     let (symbol, _) = ticker.display_symbol_and_type();
     let upper = symbol.to_ascii_uppercase();
-    let raw = upper.rsplit(':').next().unwrap_or(&upper).trim_end_matches("_PERP").replace(['_', '-', '/'], "");
+    let raw = upper
+        .rsplit(':')
+        .next()
+        .unwrap_or(&upper)
+        .trim_end_matches("_PERP")
+        .replace(['_', '-', '/'], "");
     let base = QUOTES
         .iter()
-        .find_map(|(q, _)| raw.strip_suffix(q).filter(|b| !b.is_empty()).map(str::to_owned))
+        .find_map(|(q, _)| {
+            raw.strip_suffix(q)
+                .filter(|b| !b.is_empty())
+                .map(str::to_owned)
+        })
         .unwrap_or(raw);
-    let base = base.strip_suffix("STOCK").filter(|b| !b.is_empty()).map(str::to_owned).unwrap_or(base);
+    let base = base
+        .strip_suffix("STOCK")
+        .filter(|b| !b.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(base);
     Some(short_code(&base).map(str::to_owned).unwrap_or(base))
 }
 
@@ -276,9 +452,16 @@ fn category_of_class(class: exchange::asset_class::AssetClass) -> Category {
 }
 
 /// The traditional market behind a ticker, if any: (name, category, keywords).
-fn traditional(ticker: &Ticker, base: &str, dex: Option<&str>) -> Option<(String, Category, &'static str)> {
+fn traditional(
+    ticker: &Ticker,
+    base: &str,
+    dex: Option<&str>,
+) -> Option<(String, Category, &'static str)> {
     // MEXC / Bybit "TSLASTOCK", "CATSTOCK"
-    let base = base.strip_suffix("STOCK").filter(|b| !b.is_empty()).unwrap_or(base);
+    let base = base
+        .strip_suffix("STOCK")
+        .filter(|b| !b.is_empty())
+        .unwrap_or(base);
     let venue_class = exchange::asset_class::class_of(ticker);
     let known = tradfi(base);
     if let Some(class) = venue_class {
@@ -308,11 +491,20 @@ fn traditional(ticker: &Ticker, base: &str, dex: Option<&str>) -> Option<(String
     }
     // tokenized stocks on spot: Bybit "TSLAX", Binance "TSLAB"
     if matches!(ticker.market_type(), MarketKind::Spot)
-        && let Some(stem) = base.strip_suffix('X').or_else(|| base.strip_suffix('B')).filter(|s| s.len() >= 2)
+        && let Some(stem) = base
+            .strip_suffix('X')
+            .or_else(|| base.strip_suffix('B'))
+            .filter(|s| s.len() >= 2)
         && let (Some(class), name) = exchange::asset_class::about_base(stem)
-        && matches!(class, exchange::asset_class::AssetClass::Stock | exchange::asset_class::AssetClass::Fund)
+        && matches!(
+            class,
+            exchange::asset_class::AssetClass::Stock | exchange::asset_class::AssetClass::Fund
+        )
     {
-        let name = tradfi(stem).map(|k| k.0.to_owned()).or(name).unwrap_or_else(|| stem.to_owned());
+        let name = tradfi(stem)
+            .map(|k| k.0.to_owned())
+            .or(name)
+            .unwrap_or_else(|| stem.to_owned());
         return Some((format!("{name} (tokenized)"), category_of_class(class), ""));
     }
     None
@@ -349,7 +541,6 @@ fn mt5_venue_label(ticker: &Ticker) -> &'static str {
     names.push(name);
     name
 }
-
 
 /// Order-flow caveat shown wherever an MT5 market is described.
 pub const MT5_DATA_NOTE: &str =
@@ -427,14 +618,20 @@ pub fn describe(ticker: &Ticker) -> SymbolInfo {
         .or_else(|| asset_name(&base).map(str::to_owned))
         .unwrap_or_else(|| base.clone());
     let category = traditional.as_ref().map_or(
-        if base == "PAXG" || base == "XAUT" { Category::Metals } else { Category::Crypto },
+        if base == "PAXG" || base == "XAUT" {
+            Category::Metals
+        } else {
+            Category::Crypto
+        },
         |t| t.1,
     );
-    let quote_name = quote.unwrap_or(if dex.is_some() || matches!(ticker.exchange.venue(), Venue::Hyperliquid) {
-        "U.S. Dollar"
-    } else {
-        ""
-    });
+    let quote_name = quote.unwrap_or(
+        if dex.is_some() || matches!(ticker.exchange.venue(), Venue::Hyperliquid) {
+            "U.S. Dollar"
+        } else {
+            ""
+        },
+    );
     let description = if quote_name.is_empty() {
         base_name
     } else {
@@ -509,17 +706,36 @@ mod tests {
         assert_eq!(nas.category, Category::Indices);
         assert!(nas.description.starts_with("Nasdaq 100"));
         assert!(nas.keywords.contains("US100"));
-        let xyz = describe(&Ticker::new_with_display("xyz:XYZ100", Exchange::HyperliquidLinear, Some("xyz:XYZ100")));
+        let xyz = describe(&Ticker::new_with_display(
+            "xyz:XYZ100",
+            Exchange::HyperliquidLinear,
+            Some("xyz:XYZ100"),
+        ));
         assert_eq!(xyz.category, Category::Indices);
         // SPX on Binance is the SPX6900 coin, DIA a crypto token without a TradFi venue
-        assert_eq!(describe(&Ticker::new("SPXUSDT", Exchange::BinanceLinear)).category, Category::Crypto);
-        assert_eq!(describe(&Ticker::new("DIAUSDT", Exchange::BinanceSpot)).category, Category::Crypto);
-        assert_eq!(describe(&Ticker::new("US30_USDT", Exchange::MexcLinear)).category, Category::Indices);
+        assert_eq!(
+            describe(&Ticker::new("SPXUSDT", Exchange::BinanceLinear)).category,
+            Category::Crypto
+        );
+        assert_eq!(
+            describe(&Ticker::new("DIAUSDT", Exchange::BinanceSpot)).category,
+            Category::Crypto
+        );
+        assert_eq!(
+            describe(&Ticker::new("US30_USDT", Exchange::MexcLinear)).category,
+            Category::Indices
+        );
     }
 
     #[test]
     fn tokenized_gold_is_a_metal() {
-        assert_eq!(describe(&Ticker::new("PAXGUSDT", Exchange::BinanceLinear)).category, Category::Metals);
-        assert_eq!(describe(&Ticker::new("XAUTUSDT", Exchange::BybitLinear)).category, Category::Metals);
+        assert_eq!(
+            describe(&Ticker::new("PAXGUSDT", Exchange::BinanceLinear)).category,
+            Category::Metals
+        );
+        assert_eq!(
+            describe(&Ticker::new("XAUTUSDT", Exchange::BybitLinear)).category,
+            Category::Metals
+        );
     }
 }

@@ -185,15 +185,24 @@ impl Parser {
             match word.as_str() {
                 "break" => {
                     self.bump();
-                    out.push(Stmt { kind: StmtKind::Break, span: start });
+                    out.push(Stmt {
+                        kind: StmtKind::Break,
+                        span: start,
+                    });
                     return Ok(false);
                 }
                 "continue" => {
                     self.bump();
-                    out.push(Stmt { kind: StmtKind::Continue, span: start });
+                    out.push(Stmt {
+                        kind: StmtKind::Continue,
+                        span: start,
+                    });
                     return Ok(false);
                 }
-                "type" if matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Indent) => {
+                "type"
+                    if matches!(self.peek_at(1), Tok::Ident(_))
+                        && matches!(self.peek_at(2), Tok::Indent) =>
+                {
                     self.bump();
                     let name = self.ident("a type name")?;
                     let fields = self.type_fields()?;
@@ -203,7 +212,10 @@ impl Parser {
                     });
                     return Ok(true);
                 }
-                "enum" if matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Indent) => {
+                "enum"
+                    if matches!(self.peek_at(1), Tok::Ident(_))
+                        && matches!(self.peek_at(2), Tok::Indent) =>
+                {
                     self.bump();
                     let name = self.ident("an enum name")?;
                     let members = self.enum_members()?;
@@ -213,7 +225,10 @@ impl Parser {
                     });
                     return Ok(true);
                 }
-                "method" if matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::LParen) => {
+                "method"
+                    if matches!(self.peek_at(1), Tok::Ident(_))
+                        && matches!(self.peek_at(2), Tok::LParen) =>
+                {
                     self.bump();
                     let name = self.ident("a method name")?;
                     let params = self.params()?;
@@ -221,14 +236,21 @@ impl Parser {
                     let (body, ended) = self.arrow_body()?;
                     out.push(Stmt {
                         span: Span::new(start.start, self.prev_span().end),
-                        kind: StmtKind::FuncDef { name, params, body, method: true },
+                        kind: StmtKind::FuncDef {
+                            name,
+                            params,
+                            body,
+                            method: true,
+                        },
                     });
                     return Ok(ended);
                 }
                 "import" | "export" if self.unsupported_head(&word) => {
                     let ended = self.skip_statement()?;
                     let feature = match word.as_str() {
-                        "import" => "library imports (`import`): paste the library's functions into the script instead",
+                        "import" => {
+                            "library imports (`import`): paste the library's functions into the script instead"
+                        }
                         _ => "library exports (`export`)",
                     };
                     out.push(Stmt {
@@ -239,7 +261,11 @@ impl Parser {
                 }
                 "var" | "varip" => {
                     self.bump();
-                    let mode = if word == "var" { DeclMode::Var } else { DeclMode::Varip };
+                    let mode = if word == "var" {
+                        DeclMode::Var
+                    } else {
+                        DeclMode::Varip
+                    };
                     return self.declaration(out, mode, start);
                 }
                 _ => {}
@@ -272,7 +298,12 @@ impl Parser {
             let (body, ended) = self.arrow_body()?;
             out.push(Stmt {
                 span: Span::new(start.start, self.prev_span().end),
-                kind: StmtKind::FuncDef { name, params, body, method: false },
+                kind: StmtKind::FuncDef {
+                    name,
+                    params,
+                    body,
+                    method: false,
+                },
             });
             return Ok(ended);
         }
@@ -307,7 +338,12 @@ impl Parser {
                 let ended = Self::ends_with_block(&value);
                 out.push(Stmt {
                     span: Span::new(start.start, value.span.end),
-                    kind: StmtKind::Decl { mode: DeclMode::Plain, ty: None, name, value },
+                    kind: StmtKind::Decl {
+                        mode: DeclMode::Plain,
+                        ty: None,
+                        name,
+                        value,
+                    },
                 });
                 return Ok(ended);
             }
@@ -329,12 +365,19 @@ impl Parser {
             let ended = Self::ends_with_block(&value);
             out.push(Stmt {
                 span: Span::new(start.start, value.span.end),
-                kind: StmtKind::AssignTarget { target: expr, op, value },
+                kind: StmtKind::AssignTarget {
+                    target: expr,
+                    op,
+                    value,
+                },
             });
             return Ok(ended);
         }
         let ended = Self::ends_with_block(&expr);
-        out.push(Stmt { span: expr.span, kind: StmtKind::Expr(expr) });
+        out.push(Stmt {
+            span: expr.span,
+            kind: StmtKind::Expr(expr),
+        });
         Ok(ended)
     }
 
@@ -364,14 +407,20 @@ impl Parser {
             }
             let ty = self.type_annotation()?.unwrap_or_default();
             let name = self.ident("a field name")?;
-            let default = if self.eat_op("=") { Some(self.expression()?) } else { None };
+            let default = if self.eat_op("=") {
+                Some(self.expression()?)
+            } else {
+                None
+            };
             fields.push(FieldDef { ty, name, default });
             match self.peek() {
                 Tok::Newline => {
                     self.bump();
                 }
                 Tok::Dedent | Tok::Eof => {}
-                other => return self.error(format!("expected end of field, found {}", describe(other))),
+                other => {
+                    return self.error(format!("expected end of field, found {}", describe(other)));
+                }
             }
         }
         Ok(fields)
@@ -486,7 +535,10 @@ impl Parser {
         let Tok::Ident(first) = self.peek_at(0) else {
             return false;
         };
-        if matches!(first.as_str(), "for" | "if" | "while" | "switch" | "else" | "not" | "and" | "or" | "return") {
+        if matches!(
+            first.as_str(),
+            "for" | "if" | "while" | "switch" | "else" | "not" | "and" | "or" | "return"
+        ) {
             return false;
         }
         if matches!(first.as_str(), "series" | "simple" | "const") {
@@ -497,7 +549,9 @@ impl Parser {
         };
         offset += 1;
         // dotted type such as chart.point
-        while matches!(self.peek_at(offset), Tok::Dot) && matches!(self.peek_at(offset + 1), Tok::Ident(_)) {
+        while matches!(self.peek_at(offset), Tok::Dot)
+            && matches!(self.peek_at(offset + 1), Tok::Ident(_))
+        {
             offset += 2;
         }
         if matches!(self.peek_at(offset), Tok::Op("<")) {
@@ -517,10 +571,13 @@ impl Parser {
                 }
                 offset += 1;
             }
-        } else if matches!(self.peek_at(offset), Tok::LBracket) && matches!(self.peek_at(offset + 1), Tok::RBracket) {
+        } else if matches!(self.peek_at(offset), Tok::LBracket)
+            && matches!(self.peek_at(offset + 1), Tok::RBracket)
+        {
             offset += 2;
         }
-        matches!(self.peek_at(offset), Tok::Ident(_)) && matches!(self.peek_at(offset + 1), Tok::Op("="))
+        matches!(self.peek_at(offset), Tok::Ident(_))
+            && matches!(self.peek_at(offset + 1), Tok::Op("="))
     }
 
     fn type_annotation(&mut self) -> Res<Option<String>> {
@@ -577,7 +634,12 @@ impl Parser {
         let ended = Self::ends_with_block(&value);
         out.push(Stmt {
             span: Span::new(start.start, value.span.end),
-            kind: StmtKind::Decl { mode, ty, name, value },
+            kind: StmtKind::Decl {
+                mode,
+                ty,
+                name,
+                value,
+            },
         });
         Ok(ended)
     }
@@ -625,15 +687,30 @@ impl Parser {
                 return self.error("expected a parameter name");
             };
             let mut text = String::new();
-            for part in parts.iter().filter(|w| !matches!(w.as_str(), "series" | "simple" | "const")) {
-                let word = part.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
-                if word && text.chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            for part in parts
+                .iter()
+                .filter(|w| !matches!(w.as_str(), "series" | "simple" | "const"))
+            {
+                let word = part
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if word
+                    && text
+                        .chars()
+                        .last()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                {
                     text.push(' ');
                 }
                 text.push_str(part);
             }
             let ty = (!text.is_empty()).then_some(text);
-            let default = if self.eat_op("=") { Some(self.expression()?) } else { None };
+            let default = if self.eat_op("=") {
+                Some(self.expression()?)
+            } else {
+                None
+            };
             params.push(Param { name, default, ty });
             if matches!(self.peek(), Tok::Comma) {
                 self.bump();
@@ -723,21 +800,23 @@ impl Parser {
             self.bump();
             let operand = self.unary()?;
             let span = Span::new(start.start, operand.span.end);
-            return Ok(Expr { kind: ExprKind::Unary(op, Box::new(operand)), span });
+            return Ok(Expr {
+                kind: ExprKind::Unary(op, Box::new(operand)),
+                span,
+            });
         }
         self.postfix()
     }
 
     fn generic_ahead(&self) -> bool {
-        matches!(self.peek(), Tok::Op("<"))
-            && matches!(self.peek_at(1), Tok::Ident(_))
-            && {
-                let mut offset = 2;
-                while matches!(self.peek_at(offset), Tok::Comma | Tok::Ident(_) | Tok::Dot) {
-                    offset += 1;
-                }
-                matches!(self.peek_at(offset), Tok::Op(">")) && matches!(self.peek_at(offset + 1), Tok::LParen)
+        matches!(self.peek(), Tok::Op("<")) && matches!(self.peek_at(1), Tok::Ident(_)) && {
+            let mut offset = 2;
+            while matches!(self.peek_at(offset), Tok::Comma | Tok::Ident(_) | Tok::Dot) {
+                offset += 1;
             }
+            matches!(self.peek_at(offset), Tok::Op(">"))
+                && matches!(self.peek_at(offset + 1), Tok::LParen)
+        }
     }
 
     fn postfix(&mut self) -> Res<Expr> {
@@ -752,22 +831,42 @@ impl Parser {
                     let index = self.expression()?;
                     self.expect(Tok::RBracket, "']'")?;
                     let span = Span::new(expr.span.start, self.prev_span().end);
-                    expr = Expr { kind: ExprKind::Index(Box::new(expr), Box::new(index)), span };
+                    expr = Expr {
+                        kind: ExprKind::Index(Box::new(expr), Box::new(index)),
+                        span,
+                    };
                 }
                 Tok::Dot => {
                     self.bump();
                     let field = self.ident("a field name")?;
                     let span = Span::new(expr.span.start, self.prev_span().end);
-                    if !matches!(expr.kind, ExprKind::Name(_)) && matches!(self.peek(), Tok::LParen) {
+                    if !matches!(expr.kind, ExprKind::Name(_)) && matches!(self.peek(), Tok::LParen)
+                    {
                         let args = self.call_args()?;
                         let span = Span::new(expr.span.start, self.prev_span().end);
-                        expr = Expr { kind: ExprKind::MethodCall { recv: Box::new(expr), name: field, args }, span };
+                        expr = Expr {
+                            kind: ExprKind::MethodCall {
+                                recv: Box::new(expr),
+                                name: field,
+                                args,
+                            },
+                            span,
+                        };
                         continue;
                     }
                     expr = match expr.kind {
-                        ExprKind::Name(name) => Expr { kind: ExprKind::Name(format!("{name}.{field}")), span },
+                        ExprKind::Name(name) => Expr {
+                            kind: ExprKind::Name(format!("{name}.{field}")),
+                            span,
+                        },
                         other => Expr {
-                            kind: ExprKind::Member(Box::new(Expr { kind: other, span: expr.span }), field),
+                            kind: ExprKind::Member(
+                                Box::new(Expr {
+                                    kind: other,
+                                    span: expr.span,
+                                }),
+                                field,
+                            ),
                             span,
                         },
                     };
@@ -784,10 +883,19 @@ impl Parser {
                         }
                     }
                     self.bump();
-                    let ExprKind::Name(callee) = expr.kind.clone() else { unreachable!() };
+                    let ExprKind::Name(callee) = expr.kind.clone() else {
+                        unreachable!()
+                    };
                     let args = self.call_args()?;
                     let span = Span::new(expr.span.start, self.prev_span().end);
-                    expr = Expr { kind: ExprKind::Call { callee, generic: Some(generic), args }, span };
+                    expr = Expr {
+                        kind: ExprKind::Call {
+                            callee,
+                            generic: Some(generic),
+                            args,
+                        },
+                        span,
+                    };
                 }
                 Tok::LParen => {
                     let ExprKind::Name(callee) = expr.kind.clone() else {
@@ -795,7 +903,14 @@ impl Parser {
                     };
                     let args = self.call_args()?;
                     let span = Span::new(expr.span.start, self.prev_span().end);
-                    expr = Expr { kind: ExprKind::Call { callee, generic: None, args }, span };
+                    expr = Expr {
+                        kind: ExprKind::Call {
+                            callee,
+                            generic: None,
+                            args,
+                        },
+                        span,
+                    };
                 }
                 _ => return Ok(expr),
             }
@@ -852,7 +967,10 @@ impl Parser {
                 self.bump();
                 let inner = self.expression()?;
                 self.expect(Tok::RParen, "')'")?;
-                Ok(Expr { kind: inner.kind, span: Span::new(start.start, self.prev_span().end) })
+                Ok(Expr {
+                    kind: inner.kind,
+                    span: Span::new(start.start, self.prev_span().end),
+                })
             }
             Tok::LBracket => {
                 self.bump();
@@ -866,7 +984,10 @@ impl Parser {
                     }
                 }
                 self.expect(Tok::RBracket, "']'")?;
-                Ok(Expr { kind: ExprKind::Tuple(items), span: Span::new(start.start, self.prev_span().end) })
+                Ok(Expr {
+                    kind: ExprKind::Tuple(items),
+                    span: Span::new(start.start, self.prev_span().end),
+                })
             }
             Tok::Ident(word) => match word.as_str() {
                 "true" => {
@@ -885,7 +1006,10 @@ impl Parser {
                     let cond = self.expression()?;
                     let body = self.block()?;
                     Ok(Expr {
-                        kind: ExprKind::While { cond: Box::new(cond), body },
+                        kind: ExprKind::While {
+                            cond: Box::new(cond),
+                            body,
+                        },
                         span: Span::new(start.start, self.prev_span().end),
                     })
                 }
@@ -894,7 +1018,10 @@ impl Parser {
                     simple(ExprKind::Name(word))
                 }
             },
-            other => self.error(format!("expected an expression, found {}", describe(&other))),
+            other => self.error(format!(
+                "expected an expression, found {}",
+                describe(&other)
+            )),
         }
     }
 
@@ -908,7 +1035,10 @@ impl Parser {
             self.bump();
             if self.is_word("if") {
                 let nested = self.if_expr()?;
-                Some(vec![Stmt { span: Span::new(else_span.start, nested.span.end), kind: StmtKind::Expr(nested) }])
+                Some(vec![Stmt {
+                    span: Span::new(else_span.start, nested.span.end),
+                    kind: StmtKind::Expr(nested),
+                }])
             } else {
                 Some(self.block()?)
             }
@@ -916,7 +1046,11 @@ impl Parser {
             None
         };
         Ok(Expr {
-            kind: ExprKind::If { cond: Box::new(cond), then, otherwise },
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                then,
+                otherwise,
+            },
             span: Span::new(start.start, self.prev_span().end),
         })
     }
@@ -959,7 +1093,10 @@ impl Parser {
                         self.bump();
                     }
                     Tok::Dedent | Tok::Eof => {}
-                    other => return self.error(format!("expected end of case, found {}", describe(other))),
+                    other => {
+                        return self
+                            .error(format!("expected end of case, found {}", describe(other)));
+                    }
                 }
             }
         }
@@ -985,7 +1122,12 @@ impl Parser {
             let iterable = self.expression()?;
             let body = self.block()?;
             return Ok(Expr {
-                kind: ExprKind::ForIn { index: Some(index), item, iterable: Box::new(iterable), body },
+                kind: ExprKind::ForIn {
+                    index: Some(index),
+                    item,
+                    iterable: Box::new(iterable),
+                    body,
+                },
                 span: Span::new(start.start, self.prev_span().end),
             });
         }
@@ -995,7 +1137,12 @@ impl Parser {
             let iterable = self.expression()?;
             let body = self.block()?;
             return Ok(Expr {
-                kind: ExprKind::ForIn { index: None, item: var, iterable: Box::new(iterable), body },
+                kind: ExprKind::ForIn {
+                    index: None,
+                    item: var,
+                    iterable: Box::new(iterable),
+                    body,
+                },
                 span: Span::new(start.start, self.prev_span().end),
             });
         }
@@ -1014,7 +1161,13 @@ impl Parser {
         };
         let body = self.block()?;
         Ok(Expr {
-            kind: ExprKind::For { var, from: Box::new(from), to: Box::new(to), step, body },
+            kind: ExprKind::For {
+                var,
+                from: Box::new(from),
+                to: Box::new(to),
+                step,
+                body,
+            },
             span: Span::new(start.start, self.prev_span().end),
         })
     }

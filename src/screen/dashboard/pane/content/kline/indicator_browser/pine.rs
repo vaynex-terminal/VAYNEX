@@ -24,7 +24,12 @@ pub(super) struct Draft {
 
 impl Default for Draft {
     fn default() -> Self {
-        Self { content: text_editor::Content::new(), error: None, info: None, editing: None }
+        Self {
+            content: text_editor::Content::new(),
+            error: None,
+            info: None,
+            editing: None,
+        }
     }
 }
 
@@ -47,7 +52,10 @@ impl PartialEq for Draft {
 
 impl std::fmt::Debug for Draft {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Draft").field("error", &self.error).finish_non_exhaustive()
+        formatter
+            .debug_struct("Draft")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
     }
 }
 
@@ -87,7 +95,10 @@ impl Draft {
                 self.content = text_editor::Content::with_text(&source);
                 self.editing = Some((script.id.clone(), script.title.clone()));
                 self.error = None;
-                self.info = Some(format!("Opened \"{}\": Save writes a new version of it.", script.title));
+                self.info = Some(format!(
+                    "Opened \"{}\": Save writes a new version of it.",
+                    script.title
+                ));
             }
             None => self.error = Some(format!("\"{}\" could not be read.", script.title)),
         }
@@ -139,16 +150,41 @@ impl Draft {
             .padding(8);
 
         let tool = |label: &'static str, msg: Message| {
-            button(text(label).size(12)).padding([4, 10]).style(|theme, status| style::button::transparent(theme, status, false)).on_press(msg)
+            button(text(label).size(12))
+                .padding([4, 10])
+                .style(|theme, status| style::button::transparent(theme, status, false))
+                .on_press(msg)
         };
         let scripts: Vec<SavedScript> = data::chart::kline::indicators::pine_scripts()
             .into_iter()
             .map(|(id, title)| SavedScript { id, title })
             .collect();
-        let current = self.editing.as_ref().map(|(id, title)| SavedScript { id: id.clone(), title: title.clone() });
-        let open = pick_list(scripts, current, Message::PineOpen).placeholder("Open saved…").text_size(12).padding([3, 8]);
-        let save = button(text("Save").size(12.5).width(Length::Fill).align_x(Alignment::Center)).padding([4, 12]).style(|theme, status| style::button::confirm(theme, status, false)).on_press(Message::PineSave);
-        let add = button(text("Add to chart").size(12.5).width(Length::Fill).align_x(Alignment::Center)).padding([4, 12]).style(|theme, status| style::button::confirm(theme, status, false)).on_press(Message::ImportPine);
+        let current = self.editing.as_ref().map(|(id, title)| SavedScript {
+            id: id.clone(),
+            title: title.clone(),
+        });
+        let open = pick_list(scripts, current, Message::PineOpen)
+            .placeholder("Open saved…")
+            .text_size(12)
+            .padding([3, 8]);
+        let save = button(
+            text("Save")
+                .size(12.5)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+        )
+        .padding([4, 12])
+        .style(|theme, status| style::button::confirm(theme, status, false))
+        .on_press(Message::PineSave);
+        let add = button(
+            text("Add to chart")
+                .size(12.5)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+        )
+        .padding([4, 12])
+        .style(|theme, status| style::button::confirm(theme, status, false))
+        .on_press(Message::ImportPine);
         let title = text(match &self.editing {
             Some((_, title)) => format!("Editing: {title}"),
             None => "New script (not saved)".to_owned(),
@@ -157,7 +193,9 @@ impl Draft {
         .font(style::UI_BOLD);
 
         let mut body = column![
-            row![tool("New", Message::PineNew), open].spacing(6).align_y(Alignment::Center),
+            row![tool("New", Message::PineNew), open]
+                .spacing(6)
+                .align_y(Alignment::Center),
             row![save.width(Length::Fill), add.width(Length::Fill)].spacing(6),
             title,
             editor,
@@ -172,7 +210,11 @@ impl Draft {
         }
         if let Some(error) = &self.error {
             let message = container(
-                column![text("Not saved").size(12.5).font(style::UI_BOLD), text(error.clone()).size(12).font(style::MONO)].spacing(4),
+                column![
+                    text("Not saved").size(12.5).font(style::UI_BOLD),
+                    text(error.clone()).size(12).font(style::MONO)
+                ]
+                .spacing(4),
             )
             .padding(8)
             .width(Length::Fill)
@@ -181,7 +223,11 @@ impl Draft {
                 container::Style {
                     text_color: Some(palette.danger.base.color),
                     background: Some(palette.danger.weak.color.scale_alpha(0.12).into()),
-                    border: iced::Border { radius: 4.0.into(), width: 1.0, color: palette.danger.base.color.scale_alpha(0.5) },
+                    border: iced::Border {
+                        radius: 4.0.into(),
+                        width: 1.0,
+                        color: palette.danger.base.color.scale_alpha(0.5),
+                    },
                     ..container::Style::default()
                 }
             });

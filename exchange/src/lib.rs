@@ -178,7 +178,8 @@ impl Timeframe {
                 };
                 month_start_ms(year, month0).unwrap_or(if index < 0 { 0 } else { i64::MAX })
             }
-            _ => index.saturating_mul(i64::try_from(self.to_milliseconds().max(1)).unwrap_or(i64::MAX)),
+            _ => index
+                .saturating_mul(i64::try_from(self.to_milliseconds().max(1)).unwrap_or(i64::MAX)),
         };
         u64::try_from(start.max(0)).unwrap_or(u64::MAX)
     }
@@ -187,7 +188,8 @@ impl Timeframe {
     #[inline]
     pub fn bucket_start(self, time_ms: u64) -> u64 {
         if self.is_calendar() {
-            self.bucket_start_at(self.bucket_index(time_ms)).min(time_ms)
+            self.bucket_start_at(self.bucket_index(time_ms))
+                .min(time_ms)
         } else {
             let ms = self.to_milliseconds().max(1);
             time_ms - time_ms % ms
@@ -343,7 +345,10 @@ pub fn aggregate_klines(klines: &[Kline], timeframe: Timeframe) -> Vec<Kline> {
         let start = UnixMs::new(timeframe.bucket_start(kline.time.as_u64()));
         match out.last_mut() {
             Some(last) if last.time == start => *last = last.merged_with(kline),
-            _ => out.push(Kline { time: start, ..*kline }),
+            _ => out.push(Kline {
+                time: start,
+                ..*kline
+            }),
         }
     }
     out
@@ -425,60 +430,149 @@ mod calendar_bucket_tests {
         let naive = ms(2026, 11, 19, 13) / 604_800_000 * 604_800_000;
         assert_ne!(naive, monday);
         // Binance BTCUSDT 1w open times (Monday 00:00 UTC).
-        assert_eq!(Timeframe::W1.bucket_start(1_502_668_800_000), 1_502_668_800_000);
-        assert_eq!(Timeframe::W1.bucket_start(1_502_668_800_000 + 3 * 86_400_000), 1_502_668_800_000);
+        assert_eq!(
+            Timeframe::W1.bucket_start(1_502_668_800_000),
+            1_502_668_800_000
+        );
+        assert_eq!(
+            Timeframe::W1.bucket_start(1_502_668_800_000 + 3 * 86_400_000),
+            1_502_668_800_000
+        );
     }
 
     #[test]
     fn monthly_buckets_open_on_the_first() {
-        assert_eq!(Timeframe::MN1.bucket_start(ms(2026, 2, 28, 23)), ms(2026, 2, 1, 0));
-        assert_eq!(Timeframe::MN1.next_bucket_start(ms(2026, 2, 10, 0)), ms(2026, 3, 1, 0));
-        assert_eq!(Timeframe::MN1.bucket_len(ms(2024, 2, 10, 0)), 29 * 86_400_000);
-        assert_eq!(Timeframe::MN1.bucket_len(ms(2026, 1, 10, 0)), 31 * 86_400_000);
-        assert_eq!(Timeframe::MN1.next_bucket_start(ms(2026, 12, 31, 0)), ms(2027, 1, 1, 0));
-        assert_eq!(Timeframe::MN1.bucket_start(ms(2027, 1, 1, 0) - 1), ms(2026, 12, 1, 0));
+        assert_eq!(
+            Timeframe::MN1.bucket_start(ms(2026, 2, 28, 23)),
+            ms(2026, 2, 1, 0)
+        );
+        assert_eq!(
+            Timeframe::MN1.next_bucket_start(ms(2026, 2, 10, 0)),
+            ms(2026, 3, 1, 0)
+        );
+        assert_eq!(
+            Timeframe::MN1.bucket_len(ms(2024, 2, 10, 0)),
+            29 * 86_400_000
+        );
+        assert_eq!(
+            Timeframe::MN1.bucket_len(ms(2026, 1, 10, 0)),
+            31 * 86_400_000
+        );
+        assert_eq!(
+            Timeframe::MN1.next_bucket_start(ms(2026, 12, 31, 0)),
+            ms(2027, 1, 1, 0)
+        );
+        assert_eq!(
+            Timeframe::MN1.bucket_start(ms(2027, 1, 1, 0) - 1),
+            ms(2026, 12, 1, 0)
+        );
         // Binance BTCUSDT 1M first bar: 2017-08-01.
-        assert_eq!(Timeframe::MN1.bucket_start(1_501_545_600_000), 1_501_545_600_000);
+        assert_eq!(
+            Timeframe::MN1.bucket_start(1_501_545_600_000),
+            1_501_545_600_000
+        );
     }
 
     #[test]
     fn bucket_index_round_trips() {
-        for tf in [Timeframe::M1, Timeframe::H4, Timeframe::D1, Timeframe::W1, Timeframe::MN1] {
+        for tf in [
+            Timeframe::M1,
+            Timeframe::H4,
+            Timeframe::D1,
+            Timeframe::W1,
+            Timeframe::MN1,
+        ] {
             let t = ms(2025, 7, 17, 5);
             let start = tf.bucket_start(t);
             let index = tf.bucket_index(t);
             assert_eq!(tf.bucket_start_at(index), start, "{tf:?}");
             assert_eq!(tf.bucket_index(start), index, "{tf:?}");
-            assert_eq!(tf.bucket_start_at(index + 1), tf.next_bucket_start(t), "{tf:?}");
-            assert_eq!(tf.bucket_index(tf.next_bucket_start(t) - 1), index, "{tf:?}");
+            assert_eq!(
+                tf.bucket_start_at(index + 1),
+                tf.next_bucket_start(t),
+                "{tf:?}"
+            );
+            assert_eq!(
+                tf.bucket_index(tf.next_bucket_start(t) - 1),
+                index,
+                "{tf:?}"
+            );
         }
-        assert_eq!(Timeframe::MN1.buckets_between(ms(2025, 11, 30, 0), ms(2026, 2, 1, 0)), 3);
-        assert_eq!(Timeframe::W1.buckets_between(ms(2026, 11, 15, 0), ms(2026, 11, 16, 0)), 1);
+        assert_eq!(
+            Timeframe::MN1.buckets_between(ms(2025, 11, 30, 0), ms(2026, 2, 1, 0)),
+            3
+        );
+        assert_eq!(
+            Timeframe::W1.buckets_between(ms(2026, 11, 15, 0), ms(2026, 11, 16, 0)),
+            1
+        );
     }
 
     #[test]
     fn new_york_close_trading_day() {
         use super::TradingDay::{NewYorkClose, Utc};
         // Summer (EDT): the day rolls over at 21:00 UTC.
-        assert_eq!(Timeframe::D1.bucket_start_in(ms(2026, 7, 14, 20), NewYorkClose), ms(2026, 7, 14, 0));
-        assert_eq!(Timeframe::D1.bucket_start_in(ms(2026, 7, 14, 21), NewYorkClose), ms(2026, 7, 15, 0));
-        assert_eq!(Timeframe::D1.bucket_open_in(ms(2026, 7, 15, 0), NewYorkClose), ms(2026, 7, 14, 21));
-        assert_eq!(Timeframe::D1.bucket_close_in(ms(2026, 7, 15, 3), NewYorkClose), ms(2026, 7, 15, 21));
+        assert_eq!(
+            Timeframe::D1.bucket_start_in(ms(2026, 7, 14, 20), NewYorkClose),
+            ms(2026, 7, 14, 0)
+        );
+        assert_eq!(
+            Timeframe::D1.bucket_start_in(ms(2026, 7, 14, 21), NewYorkClose),
+            ms(2026, 7, 15, 0)
+        );
+        assert_eq!(
+            Timeframe::D1.bucket_open_in(ms(2026, 7, 15, 0), NewYorkClose),
+            ms(2026, 7, 14, 21)
+        );
+        assert_eq!(
+            Timeframe::D1.bucket_close_in(ms(2026, 7, 15, 3), NewYorkClose),
+            ms(2026, 7, 15, 21)
+        );
         // Winter (EST): at 22:00 UTC.
-        assert_eq!(Timeframe::D1.bucket_start_in(ms(2026, 1, 14, 21), NewYorkClose), ms(2026, 1, 14, 0));
-        assert_eq!(Timeframe::D1.bucket_start_in(ms(2026, 1, 14, 22), NewYorkClose), ms(2026, 1, 15, 0));
+        assert_eq!(
+            Timeframe::D1.bucket_start_in(ms(2026, 1, 14, 21), NewYorkClose),
+            ms(2026, 1, 14, 0)
+        );
+        assert_eq!(
+            Timeframe::D1.bucket_start_in(ms(2026, 1, 14, 22), NewYorkClose),
+            ms(2026, 1, 15, 0)
+        );
         // Sunday evening's open belongs to the new week (Monday key), Friday's close to the old one.
         // 2026-11-15 is a Sunday, after the switch back to EST.
-        assert_eq!(Timeframe::W1.bucket_start_in(ms(2026, 11, 15, 22), NewYorkClose), ms(2026, 11, 16, 0));
-        assert_eq!(Timeframe::W1.bucket_start_in(ms(2026, 11, 13, 21), NewYorkClose), ms(2026, 11, 9, 0));
-        assert_eq!(Timeframe::W1.bucket_open_in(ms(2026, 11, 16, 0), NewYorkClose), ms(2026, 11, 15, 22));
+        assert_eq!(
+            Timeframe::W1.bucket_start_in(ms(2026, 11, 15, 22), NewYorkClose),
+            ms(2026, 11, 16, 0)
+        );
+        assert_eq!(
+            Timeframe::W1.bucket_start_in(ms(2026, 11, 13, 21), NewYorkClose),
+            ms(2026, 11, 9, 0)
+        );
+        assert_eq!(
+            Timeframe::W1.bucket_open_in(ms(2026, 11, 16, 0), NewYorkClose),
+            ms(2026, 11, 15, 22)
+        );
         // Month: the evening of the last day trades into the next month.
-        assert_eq!(Timeframe::MN1.bucket_start_in(ms(2026, 9, 30, 21), NewYorkClose), ms(2026, 10, 1, 0));
-        assert_eq!(Timeframe::MN1.bucket_start_in(ms(2026, 9, 30, 20), NewYorkClose), ms(2026, 9, 1, 0));
+        assert_eq!(
+            Timeframe::MN1.bucket_start_in(ms(2026, 9, 30, 21), NewYorkClose),
+            ms(2026, 10, 1, 0)
+        );
+        assert_eq!(
+            Timeframe::MN1.bucket_start_in(ms(2026, 9, 30, 20), NewYorkClose),
+            ms(2026, 9, 1, 0)
+        );
         // Intraday and UTC markets are untouched.
-        assert_eq!(Timeframe::H4.bucket_start_in(ms(2026, 7, 14, 22), NewYorkClose), ms(2026, 7, 14, 20));
-        assert_eq!(Timeframe::D1.bucket_start_in(ms(2026, 7, 14, 22), Utc), ms(2026, 7, 14, 0));
-        assert_eq!(Timeframe::D1.bucket_close_in(ms(2026, 7, 14, 22), Utc), ms(2026, 7, 15, 0));
+        assert_eq!(
+            Timeframe::H4.bucket_start_in(ms(2026, 7, 14, 22), NewYorkClose),
+            ms(2026, 7, 14, 20)
+        );
+        assert_eq!(
+            Timeframe::D1.bucket_start_in(ms(2026, 7, 14, 22), Utc),
+            ms(2026, 7, 14, 0)
+        );
+        assert_eq!(
+            Timeframe::D1.bucket_close_in(ms(2026, 7, 14, 22), Utc),
+            ms(2026, 7, 15, 0)
+        );
     }
 
     #[test]
@@ -493,12 +587,25 @@ mod calendar_bucket_tests {
     #[test]
     fn aggregates_days_into_calendar_bars() {
         let day = |d: u32, o: f64, h: f64, l: f64, c: f64| {
-            let mut k = super::Kline::new(ms(2026, 11, d, 0), o, h, l, c, super::Volume::TotalOnly(super::Qty::from_f64(1.0)), super::MinTicksize::new(-2));
+            let mut k = super::Kline::new(
+                ms(2026, 11, d, 0),
+                o,
+                h,
+                l,
+                c,
+                super::Volume::TotalOnly(super::Qty::from_f64(1.0)),
+                super::MinTicksize::new(-2),
+            );
             k.volume = super::Volume::TotalOnly(super::Qty::from_f64(f64::from(d)));
             k
         };
         // Sat 14, Sun 15 (old week), Mon 16, Tue 17 (new week).
-        let days = [day(14, 10.0, 12.0, 9.0, 11.0), day(15, 11.0, 13.0, 10.0, 12.0), day(16, 12.0, 15.0, 8.0, 14.0), day(17, 14.0, 14.5, 13.0, 13.5)];
+        let days = [
+            day(14, 10.0, 12.0, 9.0, 11.0),
+            day(15, 11.0, 13.0, 10.0, 12.0),
+            day(16, 12.0, 15.0, 8.0, 14.0),
+            day(17, 14.0, 14.5, 13.0, 13.5),
+        ];
         let weeks = super::aggregate_klines(&days, Timeframe::W1);
         assert_eq!(weeks.len(), 2);
         assert_eq!(weeks[0].time.as_u64(), ms(2026, 11, 9, 0));
@@ -515,7 +622,13 @@ mod calendar_bucket_tests {
     #[test]
     fn linear_timeframes_unchanged() {
         let t = 1_763_300_123_456;
-        for tf in [Timeframe::M1, Timeframe::M15, Timeframe::H1, Timeframe::H12, Timeframe::D1] {
+        for tf in [
+            Timeframe::M1,
+            Timeframe::M15,
+            Timeframe::H1,
+            Timeframe::H12,
+            Timeframe::D1,
+        ] {
             let ms = tf.to_milliseconds();
             assert_eq!(tf.bucket_start(t), t - t % ms);
             assert_eq!(tf.next_bucket_start(t), t - t % ms + ms);

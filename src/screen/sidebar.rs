@@ -207,7 +207,11 @@ impl Sidebar {
         let calendar_btn = {
             let is_active = self.is_menu_active(sidebar::Menu::Calendar);
             button_with_tooltip(
-                crate::widget::tool_icon::view(crate::widget::tool_icon::ToolIcon::Calendar, is_active, 18.0),
+                crate::widget::tool_icon::view(
+                    crate::widget::tool_icon::ToolIcon::Calendar,
+                    is_active,
+                    18.0,
+                ),
                 Message::ToggleSidebarMenu(Some(sidebar::Menu::Calendar)),
                 Some("Economic calendar (Forex Factory)"),
                 tooltip_position,
@@ -216,9 +220,15 @@ impl Sidebar {
         };
 
         let pine_btn = button_with_tooltip(
-            iced::widget::text("Pine").size(10.5).font(crate::style::UI_BOLD).width(24).align_x(Alignment::Center),
+            iced::widget::text("Pine")
+                .size(10.5)
+                .font(crate::style::UI_BOLD)
+                .width(24)
+                .align_x(Alignment::Center),
             Message::PineEditor,
-            Some("Pine Editor: write, open, save TradingView Pine Scripts and add them to the chart"),
+            Some(
+                "Pine Editor: write, open, save TradingView Pine Scripts and add them to the chart",
+            ),
             tooltip_position,
             move |theme, status| crate::style::button::transparent(theme, status, false),
         );

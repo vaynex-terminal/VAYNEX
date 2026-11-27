@@ -24,13 +24,23 @@ fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
     // the enum name: "1m" and "1M" are one file name on Windows
     let safe: String = format!("{:?}_{symbol}_{timeframe:?}", info.ticker.exchange)
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     data::data_path(Some("kline_cache")).join(format!("{safe}.bin"))
 }
 
 fn offset_now(info: &TickerInfo) -> f64 {
-    if convert::is_convert(&info.ticker) { convert::offset() } else { 0.0 }
+    if convert::is_convert(&info.ticker) {
+        convert::offset()
+    } else {
+        0.0
+    }
 }
 
 fn encode(info: &TickerInfo, klines: &[Kline]) -> Vec<u8> {
@@ -80,17 +90,31 @@ fn decode(info: &TickerInfo, bytes: &[u8]) -> Option<Vec<Kline>> {
     for _ in 0..count {
         let time = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
         at += 8;
-        let by = if shift != 0.0 && time >= shift_from { shift } else { 0.0 };
+        let by = if shift != 0.0 && time >= shift_from {
+            shift
+        } else {
+            0.0
+        };
         let mut price = || f64_at(&mut at).map(|p| Price::from_f64(p + by).round_to_min_tick(tick));
         let (open, high, low, close) = (price()?, price()?, price()?, price()?);
         let tag = *bytes.get(at)?;
         at += 1;
         let volume = match tag {
             0 => Volume::TotalOnly(Qty::from_f64(f64_at(&mut at)?)),
-            1 => Volume::BuySell(Qty::from_f64(f64_at(&mut at)?), Qty::from_f64(f64_at(&mut at)?)),
+            1 => Volume::BuySell(
+                Qty::from_f64(f64_at(&mut at)?),
+                Qty::from_f64(f64_at(&mut at)?),
+            ),
             _ => return None,
         };
-        out.push(Kline { time: time.into(), open, high, low, close, volume });
+        out.push(Kline {
+            time: time.into(),
+            open,
+            high,
+            low,
+            close,
+            volume,
+        });
     }
     Some(out)
 }
@@ -122,17 +146,22 @@ fn writer() -> &'static Mutex<Sender<(PathBuf, Vec<u8>)>> {
     static WRITER: OnceLock<Mutex<Sender<(PathBuf, Vec<u8>)>>> = OnceLock::new();
     WRITER.get_or_init(|| {
         let (tx, rx) = channel::<(PathBuf, Vec<u8>)>();
-        let _ = std::thread::Builder::new().name("vaynex-kline-cache".into()).spawn(move || {
-            for (path, bytes) in rx {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+        let _ = std::thread::Builder::new()
+            .name("vaynex-kline-cache".into())
+            .spawn(move || {
+                for (path, bytes) in rx {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let tmp = path.with_extension("tmp");
+                    if std::fs::write(&tmp, &bytes)
+                        .and_then(|()| std::fs::rename(&tmp, &path))
+                        .is_err()
+                    {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
                 }
-                let tmp = path.with_extension("tmp");
-                if std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            }
-        });
+            });
         Mutex::new(tx)
     })
 }
@@ -158,15 +187,36 @@ pub fn save(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exchange::adapter::Exchange;
     use exchange::Ticker;
+    use exchange::adapter::Exchange;
 
     #[test]
     fn round_trip() {
-        let info = TickerInfo::new(Ticker::new("BTCUSDT", Exchange::BinanceLinear), 0.1, 0.001, None);
+        let info = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.1,
+            0.001,
+            None,
+        );
         let klines = vec![
-            Kline::new(1_790_000_000_000u64, 100.1, 101.0, 99.9, 100.5, Volume::TotalOnly(Qty::from_f64(3.5)), info.min_ticksize),
-            Kline::new(1_790_000_060_000u64, 100.5, 102.0, 100.0, 101.7, Volume::BuySell(Qty::from_f64(1.0), Qty::from_f64(2.25)), info.min_ticksize),
+            Kline::new(
+                1_790_000_000_000u64,
+                100.1,
+                101.0,
+                99.9,
+                100.5,
+                Volume::TotalOnly(Qty::from_f64(3.5)),
+                info.min_ticksize,
+            ),
+            Kline::new(
+                1_790_000_060_000u64,
+                100.5,
+                102.0,
+                100.0,
+                101.7,
+                Volume::BuySell(Qty::from_f64(1.0), Qty::from_f64(2.25)),
+                info.min_ticksize,
+            ),
         ];
         let back = decode(&info, &encode(&info, &klines)).unwrap();
         assert_eq!(back, klines);

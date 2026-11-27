@@ -40,7 +40,12 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { labels: true, value_area_lines: true, line_scale: 1.0, opacity: 1.0 }
+        Self {
+            labels: true,
+            value_area_lines: true,
+            line_scale: 1.0,
+            opacity: 1.0,
+        }
     }
 }
 
@@ -81,7 +86,10 @@ pub fn profile_of(bars: &[Kline], by_time: bool) -> Option<Profile> {
     if bars.len() < 10 {
         return None;
     }
-    let hi = bars.iter().map(|k| k.high.to_f64()).fold(f64::MIN, f64::max);
+    let hi = bars
+        .iter()
+        .map(|k| k.high.to_f64())
+        .fold(f64::MIN, f64::max);
     let lo = bars.iter().map(|k| k.low.to_f64()).fold(f64::MAX, f64::min);
     let step = (hi * 0.00015).max((hi - lo) / 300.0).max(0.01);
     let nb = ((hi - lo) / step) as usize + 1;
@@ -90,7 +98,11 @@ pub fn profile_of(bars: &[Kline], by_time: bool) -> Option<Profile> {
         let b0 = ((k.low.to_f64() - lo) / step) as usize;
         let b1 = (((k.high.to_f64() - lo) / step) as usize).min(nb - 1);
         let span = (b1.saturating_sub(b0) + 1) as f64;
-        let weight = if by_time { 1.0 } else { k.volume.total().to_f64().max(1e-9) };
+        let weight = if by_time {
+            1.0
+        } else {
+            k.volume.total().to_f64().max(1e-9)
+        };
         for bin in bins.iter_mut().take(b1 + 1).skip(b0.min(nb - 1)) {
             *bin += weight / span;
         }
@@ -108,7 +120,14 @@ pub fn profile_of(bars: &[Kline], by_time: bool) -> Option<Profile> {
             break;
         }
     }
-    Some(Profile { lo, step, bins, poc, vah, val })
+    Some(Profile {
+        lo,
+        step,
+        bins,
+        poc,
+        vah,
+        val,
+    })
 }
 
 /// GoldFlow swing pivots (TLPivots): a high / low not exceeded `p` bars either side, alternating
@@ -122,7 +141,10 @@ pub fn pivots(bars: &[Kline], p: usize, k: f64, look: usize) -> Vec<(usize, f64,
     }
     let range14 = |i: usize| {
         let from = i.saturating_sub(13);
-        bars[from..=i].iter().map(|b| b.high.to_f64() - b.low.to_f64()).sum::<f64>()
+        bars[from..=i]
+            .iter()
+            .map(|b| b.high.to_f64() - b.low.to_f64())
+            .sum::<f64>()
             / (i - from + 1) as f64
     };
     let look = look.min(n - 1 - p - 20);
@@ -178,7 +200,12 @@ pub fn draw(
     va_end: f32,
     look: Look,
 ) {
-    let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+    let anchor = scene
+        .primary
+        .series_percent_anchors
+        .first()
+        .copied()
+        .flatten();
     let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
     let rows = 40usize;
     let row_h = (profile.hi() - profile.lo) / rows as f64;
@@ -222,41 +249,79 @@ pub fn draw(
         let y = y_of(price);
         frame.stroke(
             &canvas::Path::line(Point::new(x0, y), Point::new(to, y)),
-            canvas::Stroke::default().with_color(color).with_width(width),
+            canvas::Stroke::default()
+                .with_color(color)
+                .with_width(width),
         );
     };
-    let text = |frame: &mut PaintInputs, x: f32, price: f64, content: String, color: iced::Color| {
-        let width = content.chars().count() as f32 * 12.0 * 0.6;
-        let center = painting::marks::reserve_label_slot(x + 4.0, x + 4.0 + width, y_of(price), 14.0);
-        frame.fill_text(canvas::Text {
-            content,
-            position: Point::new(x + 4.0, center),
-            color,
-            size: 12.0.into(),
-            align_x: iced::Alignment::Start.into(),
-            align_y: iced::Alignment::Center.into(),
-            font: style::MONO,
-            ..Default::default()
-        });
-    };
+    let text =
+        |frame: &mut PaintInputs, x: f32, price: f64, content: String, color: iced::Color| {
+            let width = content.chars().count() as f32 * 12.0 * 0.6;
+            let center =
+                painting::marks::reserve_label_slot(x + 4.0, x + 4.0 + width, y_of(price), 14.0);
+            frame.fill_text(canvas::Text {
+                content,
+                position: Point::new(x + 4.0, center),
+                color,
+                size: 12.0.into(),
+                align_x: iced::Alignment::Start.into(),
+                align_y: iced::Alignment::Center.into(),
+                font: style::MONO,
+                ..Default::default()
+            });
+        };
     let (poc_c, line_c) = (rgb(style.poc), rgb(style.line));
-    line(frame, profile.poc_price(), poc_end, poc_c, 3.0 * look.line_scale);
+    line(
+        frame,
+        profile.poc_price(),
+        poc_end,
+        poc_c,
+        3.0 * look.line_scale,
+    );
     if look.value_area_lines {
-        line(frame, profile.vah_price(), va_end, line_c, 2.0 * look.line_scale);
-        line(frame, profile.val_price(), va_end, line_c, 2.0 * look.line_scale);
+        line(
+            frame,
+            profile.vah_price(),
+            va_end,
+            line_c,
+            2.0 * look.line_scale,
+        );
+        line(
+            frame,
+            profile.val_price(),
+            va_end,
+            line_c,
+            2.0 * look.line_scale,
+        );
     }
     if !look.labels {
         return;
     }
     if look.value_area_lines {
-        text(frame, va_end, profile.vah_price(), format!("VAH {:.2}", profile.vah_price()), line_c);
-        text(frame, va_end, profile.val_price(), format!("VAL {:.2}", profile.val_price()), line_c);
+        text(
+            frame,
+            va_end,
+            profile.vah_price(),
+            format!("VAH {:.2}", profile.vah_price()),
+            line_c,
+        );
+        text(
+            frame,
+            va_end,
+            profile.val_price(),
+            format!("VAL {:.2}", profile.val_price()),
+            line_c,
+        );
     }
     text(
         frame,
         poc_end,
         profile.poc_price(),
-        format!("{label} POC {:.2}{}", profile.poc_price(), if naked { " naked" } else { "" }),
+        format!(
+            "{label} POC {:.2}{}",
+            profile.poc_price(),
+            if naked { " naked" } else { "" }
+        ),
         poc_c,
     );
 }
@@ -293,7 +358,11 @@ mod tests {
         let mut bars: Vec<Kline> = (0..30).map(|i| k(i, 101.0, 100.0)).collect();
         bars.extend((30..35).map(|i| k(i, 106.0, 105.0)));
         let p = profile_of(&bars, true).unwrap();
-        assert!(p.poc_price() >= 100.0 && p.poc_price() <= 101.0, "{}", p.poc_price());
+        assert!(
+            p.poc_price() >= 100.0 && p.poc_price() <= 101.0,
+            "{}",
+            p.poc_price()
+        );
         assert!(p.vah_price() <= 101.5);
     }
 

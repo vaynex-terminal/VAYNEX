@@ -15,18 +15,17 @@ use crate::{
 };
 use data::chart::kline::KlineData;
 use data::chart::kline::footprint::{ClusterKind, ClusterScaling};
-use data::chart::kline::{FootprintCandleBody, FootprintColors, FootprintDisplay, FootprintMode};
 use data::chart::kline::indicators::{AvailabilityContext, all_indicators, unsupported_reason};
 use data::chart::kline::{
     BaseSeriesSource, CandlestickColorSlot, CandlestickConfig, ChartOptions, FootprintConfig,
     FootprintImbalanceConfig, FootprintPocColorConfig, FootprintPocColorSlot, FootprintPocConfig,
-    FootprintReadsConfig, FootprintStatsConfig,
-    IndicatorAuthor, IndicatorConfig, IndicatorId, IndicatorOutputRef, IndicatorSetting,
-    IndicatorSettingControl, IndicatorSettingValue, IndicatorSettingsContext,
-    IndicatorStyleOverrides, KlineStudy, KlineStudyId, LegendVisibility, LineStrokeStyle,
-    MAX_CANDLESTICK_OPACITY_PERCENT, MAX_LINE_WIDTH, MIN_CANDLESTICK_OPACITY_PERCENT,
-    MIN_LINE_WIDTH, MarkKind, ThemeAccent,
+    FootprintReadsConfig, FootprintStatsConfig, IndicatorAuthor, IndicatorConfig, IndicatorId,
+    IndicatorOutputRef, IndicatorSetting, IndicatorSettingControl, IndicatorSettingValue,
+    IndicatorSettingsContext, IndicatorStyleOverrides, KlineStudy, KlineStudyId, LegendVisibility,
+    LineStrokeStyle, MAX_CANDLESTICK_OPACITY_PERCENT, MAX_LINE_WIDTH,
+    MIN_CANDLESTICK_OPACITY_PERCENT, MIN_LINE_WIDTH, MarkKind, ThemeAccent,
 };
+use data::chart::kline::{FootprintCandleBody, FootprintColors, FootprintDisplay, FootprintMode};
 use data::config::theme::{ThemeColor, ThemeColorShade};
 use exchange::TickerInfo;
 use iced::{
@@ -773,7 +772,12 @@ fn indicator_settings_content<'a>(
                     .chars()
                     .next()
                     .is_some_and(char::is_uppercase)
-                    .then(|| text(group.clone()).size(12).style(style::text_color::muted).into());
+                    .then(|| {
+                        text(group.clone())
+                            .size(12)
+                            .style(style::text_color::muted)
+                            .into()
+                    });
                 grouped_settings = Some((group, heading.into_iter().chain([section]).collect()));
             }
             None => {
@@ -1113,7 +1117,9 @@ fn parse_indicator_color(value: &str) -> Option<u32> {
         return None;
     }
     match value.len() {
-        6 => u32::from_str_radix(value, 16).ok().map(|rgb| 0xFF00_0000 | rgb),
+        6 => u32::from_str_radix(value, 16)
+            .ok()
+            .map(|rgb| 0xFF00_0000 | rgb),
         8 => u32::from_str_radix(value, 16)
             .ok()
             .map(|rgba| ((rgba & 0xFF) << 24) | (rgba >> 8)),
@@ -1436,7 +1442,12 @@ mod footprint_presets {
     }
 
     fn clean(name: &str) -> String {
-        name.trim().chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect::<String>().trim().to_owned()
+        name.trim()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
+            .collect::<String>()
+            .trim()
+            .to_owned()
     }
 
     pub fn name() -> String {
@@ -1463,7 +1474,12 @@ mod footprint_presets {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_owned))
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".json")
+                    .map(str::to_owned)
+            })
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
         LIST.with(|l| *l.borrow_mut() = Some(names.clone()));
@@ -1478,11 +1494,18 @@ mod footprint_presets {
             return;
         }
         let _ = std::fs::create_dir_all(dir());
-        let config = FootprintConfig { visible: true, ..*config };
-        set_note(match serde_json::to_string_pretty(&config).map(|json| std::fs::write(dir().join(format!("{name}.json")), json)) {
-            Ok(Ok(())) => format!("Saved \"{name}\"."),
-            _ => "The preset could not be saved.".to_owned(),
-        });
+        let config = FootprintConfig {
+            visible: true,
+            ..*config
+        };
+        set_note(
+            match serde_json::to_string_pretty(&config)
+                .map(|json| std::fs::write(dir().join(format!("{name}.json")), json))
+            {
+                Ok(Ok(())) => format!("Saved \"{name}\"."),
+                _ => "The preset could not be saved.".to_owned(),
+            },
+        );
     }
 
     pub fn load(name: &str) -> Option<FootprintConfig> {
@@ -1503,18 +1526,25 @@ mod footprint_presets {
             set_note("Type the new name above, then Rename.".to_owned());
             return;
         }
-        set_note(match std::fs::rename(dir().join(format!("{from}.json")), dir().join(format!("{to}.json"))) {
-            Ok(()) => format!("\"{from}\" is now \"{to}\"."),
-            Err(_) => "The preset could not be renamed.".to_owned(),
-        });
+        set_note(
+            match std::fs::rename(
+                dir().join(format!("{from}.json")),
+                dir().join(format!("{to}.json")),
+            ) {
+                Ok(()) => format!("\"{from}\" is now \"{to}\"."),
+                Err(_) => "The preset could not be renamed.".to_owned(),
+            },
+        );
     }
 
     pub fn delete(name: &str) {
         refresh();
-        set_note(match std::fs::remove_file(dir().join(format!("{name}.json"))) {
-            Ok(()) => format!("Deleted \"{name}\"."),
-            Err(_) => "The preset could not be deleted.".to_owned(),
-        });
+        set_note(
+            match std::fs::remove_file(dir().join(format!("{name}.json"))) {
+                Ok(()) => format!("Deleted \"{name}\"."),
+                Err(_) => "The preset could not be deleted.".to_owned(),
+            },
+        );
     }
 
     pub fn folder() -> String {
@@ -1524,11 +1554,17 @@ mod footprint_presets {
 
 /// Save the footprint's settings under a name and bring them back on any chart.
 fn footprint_presets_section(config: FootprintConfig) -> Element<'static, Message> {
-    let small = |label: &'static str, msg: Message| button(text(label).size(11.5)).padding([2, 8]).on_press(msg);
+    let small = |label: &'static str, msg: Message| {
+        button(text(label).size(11.5)).padding([2, 8]).on_press(msg)
+    };
     let mut col = column![
         row![
-            text_input("preset name", &footprint_presets::name()).on_input(Message::FootprintPresetName).size(12),
-            button(text("Save").size(12)).padding([3, 10]).on_press(Message::FootprintPresetSave(config)),
+            text_input("preset name", &footprint_presets::name())
+                .on_input(Message::FootprintPresetName)
+                .size(12),
+            button(text("Save").size(12))
+                .padding([3, 10])
+                .on_press(Message::FootprintPresetSave(config)),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -1554,8 +1590,16 @@ fn footprint_presets_section(config: FootprintConfig) -> Element<'static, Messag
     if !note.is_empty() {
         col = col.push(text(note).size(11.5));
     }
-    col = col.push(text(format!("Files: {} (share or import by copying them there)", footprint_presets::folder())).size(10.5));
-    InspectorSection::titled("Footprint presets", col).with_modal_container().into_element()
+    col = col.push(
+        text(format!(
+            "Files: {} (share or import by copying them there)",
+            footprint_presets::folder()
+        ))
+        .size(10.5),
+    );
+    InspectorSection::titled("Footprint presets", col)
+        .with_modal_container()
+        .into_element()
 }
 
 /// Clean / Pro / Institutional / Custom: what the footprint shows, switched at once.
@@ -1564,10 +1608,18 @@ fn footprint_mode_section(config: FootprintConfig) -> Element<'static, Message> 
         Message::FootprintConfigChanged(config.with_mode(mode))
     });
     let about = match config.mode {
-        FootprintMode::Clean => "Bid x Ask, POC, imbalances, bar delta and volume: little to read, for fast scalping.",
-        FootprintMode::Pro => "Plus each row's delta, stacked imbalances, the bar's value area, absorption, exhaustion, unfinished auctions, delta divergence and the strongest cells.",
-        FootprintMode::Institutional => "Everything: session POC / value area, naked POCs, stop runs, big clusters and high-volume cells, POC migration, delta flips, CVD and the whole statistics table.",
-        FootprintMode::Custom => "Your own switches below. Changing anything in another mode lands here; your Custom layout comes back when you pick it again.",
+        FootprintMode::Clean => {
+            "Bid x Ask, POC, imbalances, bar delta and volume: little to read, for fast scalping."
+        }
+        FootprintMode::Pro => {
+            "Plus each row's delta, stacked imbalances, the bar's value area, absorption, exhaustion, unfinished auctions, delta divergence and the strongest cells."
+        }
+        FootprintMode::Institutional => {
+            "Everything: session POC / value area, naked POCs, stop runs, big clusters and high-volume cells, POC migration, delta flips, CVD and the whole statistics table."
+        }
+        FootprintMode::Custom => {
+            "Your own switches below. Changing anything in another mode lands here; your Custom layout comes back when you pick it again."
+        }
     };
     InspectorSection::titled(
         "Footprint mode",
@@ -1578,16 +1630,28 @@ fn footprint_mode_section(config: FootprintConfig) -> Element<'static, Message> 
 }
 
 /// What each bar shows besides its cells, how its numbers read, and the footprint's colours.
-fn footprint_display_section(config: FootprintConfig, theme_accents: ThemeAccents) -> Element<'static, Message> {
+fn footprint_display_section(
+    config: FootprintConfig,
+    theme_accents: ThemeAccents,
+) -> Element<'static, Message> {
     let set_display = move |display: FootprintDisplay| {
         Message::FootprintConfigChanged(FootprintConfig { display, ..config }.settle_mode())
     };
-    let set_colors = move |colors: FootprintColors| Message::FootprintConfigChanged(FootprintConfig { colors, ..config });
+    let set_colors = move |colors: FootprintColors| {
+        Message::FootprintConfigChanged(FootprintConfig { colors, ..config })
+    };
     let d = config.display;
     let c = config.colors;
-    let check = |label: &'static str, hint: &'static str, value: bool, apply: fn(FootprintDisplay, bool) -> FootprintDisplay| {
+    let check = |label: &'static str,
+                 hint: &'static str,
+                 value: bool,
+                 apply: fn(FootprintDisplay, bool) -> FootprintDisplay| {
         tooltip(
-            checkbox(value).label(label).spacing(8).on_toggle(move |on| set_display(apply(d, on))).width(Length::Fill),
+            checkbox(value)
+                .label(label)
+                .spacing(8)
+                .on_toggle(move |on| set_display(apply(d, on)))
+                .width(Length::Fill),
             Some(hint),
             TooltipPosition::Right,
         )
@@ -1621,7 +1685,12 @@ fn footprint_display_section(config: FootprintConfig, theme_accents: ThemeAccent
             Some(text("Value area")),
             50u8..=95u8,
             d.value_area_pct,
-            move |pct| set_display(FootprintDisplay { value_area_pct: pct, ..d }),
+            move |pct| {
+                set_display(FootprintDisplay {
+                    value_area_pct: pct,
+                    ..d
+                })
+            },
             |pct| format!("{pct}%"),
             Some(5),
         ));
@@ -1637,7 +1706,12 @@ fn footprint_display_section(config: FootprintConfig, theme_accents: ThemeAccent
             Some(text("High volume at")),
             12u8..=50u8,
             d.large_x10.clamp(12, 50) as u8,
-            move |x| set_display(FootprintDisplay { large_x10: u16::from(x), ..d }),
+            move |x| {
+                set_display(FootprintDisplay {
+                    large_x10: u16::from(x),
+                    ..d
+                })
+            },
             |x| format!("{:.1}x average", f32::from(*x) / 10.0),
             Some(1),
         ));
@@ -1668,11 +1742,17 @@ fn footprint_display_section(config: FootprintConfig, theme_accents: ThemeAccent
         colors = colors
             .push(text("Buy (ask)").size(12))
             .push(theme_color_control(buy, theme_accents, move |accent| {
-                set_colors(FootprintColors { buy: ThemeColor::with_accent(buy.role, accent, buy.shade), ..c })
+                set_colors(FootprintColors {
+                    buy: ThemeColor::with_accent(buy.role, accent, buy.shade),
+                    ..c
+                })
             }))
             .push(text("Sell (bid)").size(12))
             .push(theme_color_control(sell, theme_accents, move |accent| {
-                set_colors(FootprintColors { sell: ThemeColor::with_accent(sell.role, accent, sell.shade), ..c })
+                set_colors(FootprintColors {
+                    sell: ThemeColor::with_accent(sell.role, accent, sell.shade),
+                    ..c
+                })
             }));
     }
     colors = colors
@@ -1694,8 +1774,12 @@ fn footprint_display_section(config: FootprintConfig, theme_accents: ThemeAccent
         ));
 
     column![
-        InspectorSection::titled("Bar marks and numbers", marks).with_modal_container().into_element(),
-        InspectorSection::titled("Footprint colours", colors).with_modal_container().into_element(),
+        InspectorSection::titled("Bar marks and numbers", marks)
+            .with_modal_container()
+            .into_element(),
+        InspectorSection::titled("Footprint colours", colors)
+            .with_modal_container()
+            .into_element(),
     ]
     .spacing(inspector::MODAL_SECTION_SPACING)
     .into()
@@ -1938,16 +2022,22 @@ fn unfinished_auction_controls(config: FootprintReadsConfig) -> Element<'static,
     })
     .width(Length::Fill);
     let hint = match config.ua_mode {
-        UaMode::Standard => "Every bar extreme where both bid and ask traded, as ATAS and NinjaTrader show it with no filter.",
-        UaMode::Important => "Both sides real (the smaller at least 20% of the larger), the row at least 20% of the bar's average row, the 3 nearest above and below the price.",
+        UaMode::Standard => {
+            "Every bar extreme where both bid and ask traded, as ATAS and NinjaTrader show it with no filter."
+        }
+        UaMode::Important => {
+            "Both sides real (the smaller at least 20% of the larger), the row at least 20% of the bar's average row, the 3 nearest above and below the price."
+        }
         UaMode::Custom => "Your own limits below.",
     };
     let mut controls = column![
         text("Unfinished auctions show").size(crate::style::text_size::SECTION),
         mode,
-        text(hint).size(11).style(|theme: &iced::Theme| iced::widget::text::Style {
-            color: Some(theme.extended_palette().background.weak.text),
-        }),
+        text(hint)
+            .size(11)
+            .style(|theme: &iced::Theme| iced::widget::text::Style {
+                color: Some(theme.extended_palette().background.weak.text),
+            }),
     ]
     .spacing(6);
     if config.ua_mode == UaMode::Custom {
@@ -1961,7 +2051,13 @@ fn unfinished_auction_controls(config: FootprintReadsConfig) -> Element<'static,
                     ..config
                 })
             },
-            |v| if *v < 0.5 { "Off".to_string() } else { format!("{v:.0}%") },
+            |v| {
+                if *v < 0.5 {
+                    "Off".to_string()
+                } else {
+                    format!("{v:.0}%")
+                }
+            },
             Some(5.0),
         );
         let row = classic_slider_row(
@@ -1974,18 +2070,35 @@ fn unfinished_auction_controls(config: FootprintReadsConfig) -> Element<'static,
                     ..config
                 })
             },
-            |v| if *v < 0.5 { "Off".to_string() } else { format!("{v:.0}%") },
+            |v| {
+                if *v < 0.5 {
+                    "Off".to_string()
+                } else {
+                    format!("{v:.0}%")
+                }
+            },
             Some(5.0),
         );
         // the ATAS volume filter, on a log scale (BTC and gold rows differ by 100x)
-        let exponent = if config.ua_min_volume == 0 { 0.0 } else { (config.ua_min_volume as f32).log10().clamp(0.0, 9.0) };
+        let exponent = if config.ua_min_volume == 0 {
+            0.0
+        } else {
+            (config.ua_min_volume as f32).log10().clamp(0.0, 9.0)
+        };
         let volume = classic_slider_row(
             Some(text("Min volume each side")),
             0.0..=9.0,
             exponent,
             move |e: f32| {
-                let ua_min_volume = if e < 0.05 { 0 } else { 10f64.powf(f64::from(e)).round() as u64 };
-                Message::FootprintReadsConfigChanged(FootprintReadsConfig { ua_min_volume, ..config })
+                let ua_min_volume = if e < 0.05 {
+                    0
+                } else {
+                    10f64.powf(f64::from(e)).round() as u64
+                };
+                Message::FootprintReadsConfigChanged(FootprintReadsConfig {
+                    ua_min_volume,
+                    ..config
+                })
             },
             |e| {
                 if *e < 0.05 {
@@ -2013,12 +2126,23 @@ fn unfinished_auction_controls(config: FootprintReadsConfig) -> Element<'static,
                     ..config
                 })
             },
-            |v| if *v < 0.5 { "All".to_string() } else { format!("{v:.0}") },
+            |v| {
+                if *v < 0.5 {
+                    "All".to_string()
+                } else {
+                    format!("{v:.0}")
+                }
+            },
             Some(1.0),
         );
         controls = controls.push(balance).push(row).push(volume).push(lines);
     }
-    iced::widget::container(controls).padding(iced::Padding { left: 26.0, ..iced::Padding::ZERO }).into()
+    iced::widget::container(controls)
+        .padding(iced::Padding {
+            left: 26.0,
+            ..iced::Padding::ZERO
+        })
+        .into()
 }
 
 /// The absorption limits.
@@ -2029,7 +2153,12 @@ fn absorption_controls(config: FootprintReadsConfig) -> Element<'static, Message
         Some(text("Aggressor vs other side")),
         150.0..=1000.0,
         f32::from(config.abs_ratio_pct),
-        move |v: f32| set(FootprintReadsConfig { abs_ratio_pct: v.round() as u16, ..config }),
+        move |v: f32| {
+            set(FootprintReadsConfig {
+                abs_ratio_pct: v.round() as u16,
+                ..config
+            })
+        },
         |v| format!("{:.1}x", v / 100.0),
         Some(50.0),
     );
@@ -2037,7 +2166,12 @@ fn absorption_controls(config: FootprintReadsConfig) -> Element<'static, Message
         Some(text("Heavy vs bar's average row")),
         100.0..=2000.0,
         f32::from(config.abs_heavy_pct),
-        move |v: f32| set(FootprintReadsConfig { abs_heavy_pct: v.round() as u16, ..config }),
+        move |v: f32| {
+            set(FootprintReadsConfig {
+                abs_heavy_pct: v.round() as u16,
+                ..config
+            })
+        },
         |v| format!("{:.1}x", v / 100.0),
         Some(50.0),
     );
@@ -2045,7 +2179,12 @@ fn absorption_controls(config: FootprintReadsConfig) -> Element<'static, Message
         Some(text("Heavy rows in a row")),
         1.0..=5.0,
         f32::from(config.abs_stack),
-        move |v: f32| set(FootprintReadsConfig { abs_stack: v.round() as u8, ..config }),
+        move |v: f32| {
+            set(FootprintReadsConfig {
+                abs_stack: v.round() as u8,
+                ..config
+            })
+        },
         |v| format!("{v:.0}"),
         Some(1.0),
     );
@@ -2053,7 +2192,12 @@ fn absorption_controls(config: FootprintReadsConfig) -> Element<'static, Message
         Some(text("Move away to confirm (of avg bar)")),
         5.0..=100.0,
         f32::from(config.abs_bounce_pct),
-        move |v: f32| set(FootprintReadsConfig { abs_bounce_pct: v.round() as u16, ..config }),
+        move |v: f32| {
+            set(FootprintReadsConfig {
+                abs_bounce_pct: v.round() as u16,
+                ..config
+            })
+        },
         pct,
         Some(5.0),
     );
@@ -2061,12 +2205,28 @@ fn absorption_controls(config: FootprintReadsConfig) -> Element<'static, Message
         Some(text("Nearest lines per side")),
         0.0..=10.0,
         f32::from(config.abs_lines),
-        move |v: f32| set(FootprintReadsConfig { abs_lines: v.round() as u8, ..config }),
-        |v| if *v < 0.5 { "All".to_string() } else { format!("{v:.0}") },
+        move |v: f32| {
+            set(FootprintReadsConfig {
+                abs_lines: v.round() as u8,
+                ..config
+            })
+        },
+        |v| {
+            if *v < 0.5 {
+                "All".to_string()
+            } else {
+                format!("{v:.0}")
+            }
+        },
         Some(1.0),
     );
     let controls = column![ratio, heavy, stack, bounce, lines].spacing(6);
-    iced::widget::container(controls).padding(iced::Padding { left: 26.0, ..iced::Padding::ZERO }).into()
+    iced::widget::container(controls)
+        .padding(iced::Padding {
+            left: 26.0,
+            ..iced::Padding::ZERO
+        })
+        .into()
 }
 
 /// Rows of the statistics table under the footprint.
@@ -2215,30 +2375,49 @@ fn candlestick_color_section<'a>(
 
         // exact colours, the TradingView palette
         const PALETTE: [[u8; 3]; 14] = [
-            [8, 153, 129], [38, 166, 154], [76, 175, 80], [0, 188, 212], [41, 98, 255], [156, 39, 176],
-            [242, 54, 69], [239, 83, 80], [233, 30, 99], [255, 152, 0], [255, 235, 59], [255, 255, 255],
-            [120, 123, 134], [19, 23, 34],
+            [8, 153, 129],
+            [38, 166, 154],
+            [76, 175, 80],
+            [0, 188, 212],
+            [41, 98, 255],
+            [156, 39, 176],
+            [242, 54, 69],
+            [239, 83, 80],
+            [233, 30, 99],
+            [255, 152, 0],
+            [255, 235, 59],
+            [255, 255, 255],
+            [120, 123, 134],
+            [19, 23, 34],
         ];
         let current = config.colors.rgb_for(slot);
-        let swatches = PALETTE.iter().fold(iced::widget::row![].spacing(3), |r, &rgb| {
-            let picked = current == Some(rgb);
-            r.push(
-                iced::widget::button(iced::widget::space().width(14).height(14))
-                    .padding(0)
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(iced::Color::from_rgb8(rgb[0], rgb[1], rgb[2]).into()),
-                        border: iced::Border {
-                            color: if picked { iced::Color::WHITE } else { iced::Color::from_rgba8(128, 128, 128, 0.6) },
-                            width: if picked { 2.0 } else { 1.0 },
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .on_press(Message::CandlestickSettings(CandlestickSettingsMessage::Config(
-                        config.with_color(slot, selected).with_rgb(slot, Some(rgb)),
-                    ))),
-            )
-        });
+        let swatches = PALETTE
+            .iter()
+            .fold(iced::widget::row![].spacing(3), |r, &rgb| {
+                let picked = current == Some(rgb);
+                r.push(
+                    iced::widget::button(iced::widget::space().width(14).height(14))
+                        .padding(0)
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(iced::Color::from_rgb8(rgb[0], rgb[1], rgb[2]).into()),
+                            border: iced::Border {
+                                color: if picked {
+                                    iced::Color::WHITE
+                                } else {
+                                    iced::Color::from_rgba8(128, 128, 128, 0.6)
+                                },
+                                width: if picked { 2.0 } else { 1.0 },
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(Message::CandlestickSettings(
+                            CandlestickSettingsMessage::Config(
+                                config.with_color(slot, selected).with_rgb(slot, Some(rgb)),
+                            ),
+                        )),
+                )
+            });
 
         let controls = column![swatches, color_choices, shade_picklist]
             .width(Length::Fill)

@@ -42,7 +42,12 @@ pub struct Instrument {
 }
 
 /// Spot gold: thousandths, from 2003-01-02.
-pub const GOLD: Instrument = Instrument { code: "XAUUSD", point: 0.001, first_year: 2003, tick: MIN_TICK };
+pub const GOLD: Instrument = Instrument {
+    code: "XAUUSD",
+    point: 0.001,
+    first_year: 2003,
+    tick: MIN_TICK,
+};
 
 /// Markets listed only recently (or serving only their last bars), with the same market's
 /// history on the feed, and the day their own bars begin (UTC). Their charts continue with the
@@ -60,11 +65,21 @@ struct Earlier {
 }
 
 const fn stock(code: &'static str) -> Instrument {
-    Instrument { code, point: 0.001, first_year: 2017, tick: 0.01 }
+    Instrument {
+        code,
+        point: 0.001,
+        first_year: 2017,
+        tick: 0.01,
+    }
 }
 
 const fn index(code: &'static str) -> Instrument {
-    Instrument { code, point: 0.001, first_year: 2012, tick: 0.01 }
+    Instrument {
+        code,
+        point: 0.001,
+        first_year: 2012,
+        tick: 0.01,
+    }
 }
 
 const fn listed(
@@ -74,46 +89,220 @@ const fn listed(
     listed: (i32, u32, u32),
     yahoo: Option<&'static str>,
 ) -> Earlier {
-    Earlier { exchange, symbol, inst, listed, short_history: matches!(exchange, Exchange::HyperliquidLinear), yahoo }
+    Earlier {
+        exchange,
+        symbol,
+        inst,
+        listed,
+        short_history: matches!(exchange, Exchange::HyperliquidLinear),
+        yahoo,
+    }
 }
 
 const EARLIER: &[Earlier] = &[
     // gold and silver (the gold tokens follow spot gold within a fraction of a percent)
-    listed(Exchange::BinanceLinear, "XAUUSDT", GOLD, (2025, 12, 11), None),
-    listed(Exchange::BinanceLinear, "PAXGUSDT", GOLD, (2025, 3, 27), None),
-    listed(Exchange::BinanceLinear, "XAUTUSDT", GOLD, (2026, 3, 26), None),
-    listed(Exchange::BinanceLinear, "XAGUSDT", Instrument { code: "XAGUSD", point: 0.001, first_year: 2003, tick: 0.001 }, (2026, 1, 7), Some("SI=F")),
+    listed(
+        Exchange::BinanceLinear,
+        "XAUUSDT",
+        GOLD,
+        (2025, 12, 11),
+        None,
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "PAXGUSDT",
+        GOLD,
+        (2025, 3, 27),
+        None,
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "XAUTUSDT",
+        GOLD,
+        (2026, 3, 26),
+        None,
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "XAGUSDT",
+        Instrument {
+            code: "XAGUSD",
+            point: 0.001,
+            first_year: 2003,
+            tick: 0.001,
+        },
+        (2026, 1, 7),
+        Some("SI=F"),
+    ),
     // stocks
-    listed(Exchange::BinanceLinear, "TSLAUSDT", stock("TSLAUSUSD"), (2026, 1, 28), Some("TSLA")),
-    listed(Exchange::BinanceLinear, "AMZNUSDT", stock("AMZNUSUSD"), (2026, 2, 9), Some("AMZN")),
-    listed(Exchange::BinanceLinear, "NVDAUSDT", stock("NVDAUSUSD"), (2026, 3, 26), Some("NVDA")),
-    listed(Exchange::BinanceLinear, "METAUSDT", stock("FBUSUSD"), (2026, 3, 26), Some("META")),
-    listed(Exchange::BinanceLinear, "GOOGLUSDT", stock("GOOGLUSUSD"), (2026, 3, 26), Some("GOOGL")),
-    listed(Exchange::BinanceLinear, "AAPLUSDT", stock("AAPLUSUSD"), (2026, 4, 6), Some("AAPL")),
-    listed(Exchange::BinanceLinear, "MSFTUSDT", stock("MSFTUSUSD"), (2026, 4, 20), Some("MSFT")),
+    listed(
+        Exchange::BinanceLinear,
+        "TSLAUSDT",
+        stock("TSLAUSUSD"),
+        (2026, 1, 28),
+        Some("TSLA"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "AMZNUSDT",
+        stock("AMZNUSUSD"),
+        (2026, 2, 9),
+        Some("AMZN"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "NVDAUSDT",
+        stock("NVDAUSUSD"),
+        (2026, 3, 26),
+        Some("NVDA"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "METAUSDT",
+        stock("FBUSUSD"),
+        (2026, 3, 26),
+        Some("META"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "GOOGLUSDT",
+        stock("GOOGLUSUSD"),
+        (2026, 3, 26),
+        Some("GOOGL"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "AAPLUSDT",
+        stock("AAPLUSUSD"),
+        (2026, 4, 6),
+        Some("AAPL"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "MSFTUSDT",
+        stock("MSFTUSUSD"),
+        (2026, 4, 20),
+        Some("MSFT"),
+    ),
     // indices
-    listed(Exchange::HyperliquidLinear, "xyz:XYZ100", index("USATECHIDXUSD"), (2025, 10, 13), Some("^NDX")),
-    listed(Exchange::HyperliquidLinear, "xyz:SP500", index("USA500IDXUSD"), (2026, 3, 18), Some("^GSPC")),
-    listed(Exchange::HyperliquidLinear, "xyz:JP225", index("JPNIDXJPY"), (2026, 4, 9), Some("^N225")),
-    listed(Exchange::MexcLinear, "US30_USDT", index("USA30IDXUSD"), (2026, 1, 29), Some("^DJI")),
+    listed(
+        Exchange::HyperliquidLinear,
+        "xyz:XYZ100",
+        index("USATECHIDXUSD"),
+        (2025, 10, 13),
+        Some("^NDX"),
+    ),
+    listed(
+        Exchange::HyperliquidLinear,
+        "xyz:SP500",
+        index("USA500IDXUSD"),
+        (2026, 3, 18),
+        Some("^GSPC"),
+    ),
+    listed(
+        Exchange::HyperliquidLinear,
+        "xyz:JP225",
+        index("JPNIDXJPY"),
+        (2026, 4, 9),
+        Some("^N225"),
+    ),
+    listed(
+        Exchange::MexcLinear,
+        "US30_USDT",
+        index("USA30IDXUSD"),
+        (2026, 1, 29),
+        Some("^DJI"),
+    ),
     // energy
-    listed(Exchange::BinanceLinear, "CLUSDT", Instrument { code: "LIGHTCMDUSD", point: 0.001, first_year: 2010, tick: 0.01 }, (2026, 4, 1), Some("CL=F")),
-    listed(Exchange::BybitLinear, "BZUSDT", Instrument { code: "BRENTCMDUSD", point: 0.001, first_year: 2010, tick: 0.01 }, (2026, 5, 13), Some("BZ=F")),
-    listed(Exchange::BinanceLinear, "NATGASUSDT", Instrument { code: "GASCMDUSD", point: 0.0001, first_year: 2012, tick: 0.001 }, (2026, 4, 1), Some("NG=F")),
+    listed(
+        Exchange::BinanceLinear,
+        "CLUSDT",
+        Instrument {
+            code: "LIGHTCMDUSD",
+            point: 0.001,
+            first_year: 2010,
+            tick: 0.01,
+        },
+        (2026, 4, 1),
+        Some("CL=F"),
+    ),
+    listed(
+        Exchange::BybitLinear,
+        "BZUSDT",
+        Instrument {
+            code: "BRENTCMDUSD",
+            point: 0.001,
+            first_year: 2010,
+            tick: 0.01,
+        },
+        (2026, 5, 13),
+        Some("BZ=F"),
+    ),
+    listed(
+        Exchange::BinanceLinear,
+        "NATGASUSDT",
+        Instrument {
+            code: "GASCMDUSD",
+            point: 0.0001,
+            first_year: 2012,
+            tick: 0.001,
+        },
+        (2026, 4, 1),
+        Some("NG=F"),
+    ),
     // forex
-    listed(Exchange::BybitLinear, "EURUSDUSDT", Instrument { code: "EURUSD", point: 0.00001, first_year: 2003, tick: 0.00001 }, (2026, 9, 8), Some("EURUSD=X")),
-    listed(Exchange::BybitLinear, "GBPUSDUSDT", Instrument { code: "GBPUSD", point: 0.00001, first_year: 2003, tick: 0.00001 }, (2026, 9, 8), Some("GBPUSD=X")),
-    listed(Exchange::BybitLinear, "USDJPYUSDT", Instrument { code: "USDJPY", point: 0.001, first_year: 2003, tick: 0.001 }, (2026, 9, 8), Some("JPY=X")),
+    listed(
+        Exchange::BybitLinear,
+        "EURUSDUSDT",
+        Instrument {
+            code: "EURUSD",
+            point: 0.00001,
+            first_year: 2003,
+            tick: 0.00001,
+        },
+        (2026, 9, 8),
+        Some("EURUSD=X"),
+    ),
+    listed(
+        Exchange::BybitLinear,
+        "GBPUSDUSDT",
+        Instrument {
+            code: "GBPUSD",
+            point: 0.00001,
+            first_year: 2003,
+            tick: 0.00001,
+        },
+        (2026, 9, 8),
+        Some("GBPUSD=X"),
+    ),
+    listed(
+        Exchange::BybitLinear,
+        "USDJPYUSDT",
+        Instrument {
+            code: "USDJPY",
+            point: 0.001,
+            first_year: 2003,
+            tick: 0.001,
+        },
+        (2026, 9, 8),
+        Some("JPY=X"),
+    ),
 ];
 
 /// The feed's market for a market listed late, up to when it may fill (the listing day, or
 /// "now" for a venue that serves only its last bars), and the market's Yahoo symbol.
 pub fn earlier_market(ticker: &Ticker) -> Option<(Instrument, u64, Option<&'static str>)> {
     let symbol = ticker.as_str();
-    let e = EARLIER.iter().find(|e| e.exchange == ticker.exchange && e.symbol == symbol)?;
+    let e = EARLIER
+        .iter()
+        .find(|e| e.exchange == ticker.exchange && e.symbol == symbol)?;
     let (y, m, d) = e.listed;
     let listed = NaiveDate::from_ymd_opt(y, m, d).map(date_ms)?;
-    Some((e.inst, if e.short_history { u64::MAX } else { listed }, e.yahoo))
+    Some((
+        e.inst,
+        if e.short_history { u64::MAX } else { listed },
+        e.yahoo,
+    ))
 }
 
 /// Downloads in flight at once, and the pause between two requests.
@@ -149,7 +338,10 @@ pub fn is_spot(ticker: &Ticker) -> bool {
 
 /// Whether the live quote feed answers (else the last bars are Dukascopy's only).
 pub fn is_live() -> bool {
-    live().lock().is_ok_and(|l| l.quote.is_some_and(|q| now_ms().saturating_sub(q.time) < STALE_QUOTE_MS))
+    live().lock().is_ok_and(|l| {
+        l.quote
+            .is_some_and(|q| now_ms().saturating_sub(q.time) < STALE_QUOTE_MS)
+    })
 }
 
 fn now_ms() -> u64 {
@@ -223,7 +415,14 @@ fn decode_ticks(raw: &[u8], start_ms: u64, point: f64) -> Vec<Bar> {
         }
         let time = start_ms + ms;
         let minute = time - time % MINUTE_MS;
-        let tick = Bar { time: minute, open: bid, high: bid, low: bid, close: bid, volume };
+        let tick = Bar {
+            time: minute,
+            open: bid,
+            high: bid,
+            low: bid,
+            close: bid,
+            volume,
+        };
         match out.last_mut() {
             Some(last) if last.time == minute => last.merge(&tick),
             _ => out.push(tick),
@@ -233,8 +432,9 @@ fn decode_ticks(raw: &[u8], start_ms: u64, point: f64) -> Vec<Bar> {
 }
 
 fn date_ms(date: NaiveDate) -> u64 {
-    date.and_hms_opt(0, 0, 0)
-        .map_or(0, |d| u64::try_from(d.and_utc().timestamp_millis()).unwrap_or(0))
+    date.and_hms_opt(0, 0, 0).map_or(0, |d| {
+        u64::try_from(d.and_utc().timestamp_millis()).unwrap_or(0)
+    })
 }
 
 fn date_of(ms: u64) -> NaiveDate {
@@ -247,7 +447,11 @@ fn month_start(year: i32, month0: u32) -> u64 {
 }
 
 fn next_month(year: i32, month0: u32) -> (i32, u32) {
-    if month0 == 11 { (year + 1, 0) } else { (year, month0 + 1) }
+    if month0 == 11 {
+        (year + 1, 0)
+    } else {
+        (year, month0 + 1)
+    }
 }
 
 /// One file of the feed.
@@ -314,7 +518,12 @@ impl File {
             File::Days(y) => format!("d1/{y}.bin"),
             File::Ticks(d, h) => format!("ticks/{}-{h:02}.bin", d.format("%Y-%m-%d")),
         };
-        Some(super::data_dir()?.join("market_data/dukascopy").join(inst.code).join(name))
+        Some(
+            super::data_dir()?
+                .join("market_data/dukascopy")
+                .join(inst.code)
+                .join(name),
+        )
     }
 
     fn decode(self, inst: Instrument, raw: &[u8]) -> Vec<Bar> {
@@ -423,7 +632,11 @@ async fn acquire() -> Slot {
                 ticket.1 = true;
                 None
             } else {
-                Some(t.next.saturating_duration_since(now).max(Duration::from_millis(30)))
+                Some(
+                    t.next
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(30)),
+                )
             }
         };
         match wait {
@@ -567,7 +780,11 @@ async fn load(inst: Instrument, file: File) -> Result<Option<Arc<Vec<Bar>>>, Ada
         if let Some(bars) = store.memory.get(&key) {
             return Ok(Some(Arc::clone(bars)));
         }
-        if store.missing.get(&key).is_some_and(|at| at.elapsed() < MISSING_RETRY) {
+        if store
+            .missing
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < MISSING_RETRY)
+        {
             return Ok(None);
         }
         store
@@ -650,12 +867,18 @@ async fn minutes(inst: Instrument, from: u64, to: u64) -> Result<Vec<Bar>, Adapt
 }
 
 /// Minutes of a day from its hourly tick files, then the live quotes past them.
-async fn day_from_ticks(inst: Instrument, day: NaiveDate, now: u64) -> Result<Vec<Bar>, AdapterError> {
+async fn day_from_ticks(
+    inst: Instrument,
+    day: NaiveDate,
+    now: u64,
+) -> Result<Vec<Bar>, AdapterError> {
     let start = date_ms(day);
     let done_hours = (now.saturating_sub(start) / HOUR_MS).min(24) as u32;
     let mut out: BTreeMap<u64, Bar> = BTreeMap::new();
-    let hours =
-        futures::future::try_join_all((0..done_hours).map(|hour| load(inst, File::Ticks(day, hour)))).await?;
+    let hours = futures::future::try_join_all(
+        (0..done_hours).map(|hour| load(inst, File::Ticks(day, hour))),
+    )
+    .await?;
     for bars in hours.into_iter().flatten() {
         out.extend(bars.iter().map(|b| (b.time, *b)));
     }
@@ -690,14 +913,22 @@ async fn hours(inst: Instrument, from: u64, to: u64) -> Result<Vec<Bar>, Adapter
         // long over and still no file: the feed has nothing there (before its history, a
         // closed market), not a file to rebuild from smaller ones
         let settled = file.end() + 7 * DAY_MS < now;
-        Ok::<_, AdapterError>(match if complete { load(inst, file).await? } else { None } {
-            Some(bars) => bars.to_vec(),
-            None if settled => Vec::new(),
-            None => {
-                let mins = minutes(inst, span.0 - span.0 % HOUR_MS, span.1).boxed().await?;
-                fold(mins, |t| t - t % HOUR_MS)
-            }
-        })
+        Ok::<_, AdapterError>(
+            match if complete {
+                load(inst, file).await?
+            } else {
+                None
+            } {
+                Some(bars) => bars.to_vec(),
+                None if settled => Vec::new(),
+                None => {
+                    let mins = minutes(inst, span.0 - span.0 % HOUR_MS, span.1)
+                        .boxed()
+                        .await?;
+                    fold(mins, |t| t - t % HOUR_MS)
+                }
+            },
+        )
     }))
     .await?;
     let mut out: Vec<Bar> = per_month.into_iter().flatten().collect();
@@ -722,14 +953,22 @@ async fn days(inst: Instrument, from: u64, to: u64) -> Result<Vec<Bar>, AdapterE
         // long over and still no file: the feed has nothing there (before its history, a
         // closed market), not a file to rebuild from smaller ones
         let settled = file.end() + 7 * DAY_MS < now;
-        Ok::<_, AdapterError>(match if complete { load(inst, file).await? } else { None } {
-            Some(bars) => bars.to_vec(),
-            None if settled => Vec::new(),
-            None => {
-                let hrs = hours(inst, span.0 - span.0 % DAY_MS, span.1).boxed().await?;
-                fold(hrs, |t| t - t % DAY_MS)
-            }
-        })
+        Ok::<_, AdapterError>(
+            match if complete {
+                load(inst, file).await?
+            } else {
+                None
+            } {
+                Some(bars) => bars.to_vec(),
+                None if settled => Vec::new(),
+                None => {
+                    let hrs = hours(inst, span.0 - span.0 % DAY_MS, span.1)
+                        .boxed()
+                        .await?;
+                    fold(hrs, |t| t - t % DAY_MS)
+                }
+            },
+        )
     }))
     .await?;
     let mut out: Vec<Bar> = per_year.into_iter().flatten().collect();
@@ -816,12 +1055,21 @@ pub async fn fetch_klines_page(
     to: UnixMs,
 ) -> Result<KlinePage, AdapterError> {
     if from >= to {
-        return Err(AdapterError::InvalidRequest("Invalid kline page range".to_string()));
+        return Err(AdapterError::InvalidRequest(
+            "Invalid kline page range".to_string(),
+        ));
     }
-    let raw_end = from.as_u64().saturating_add(page_span(timeframe)).min(to.as_u64());
+    let raw_end = from
+        .as_u64()
+        .saturating_add(page_span(timeframe))
+        .min(to.as_u64());
     // end on a bar boundary, so no bar is cut between two pages
     let aligned = timeframe.bucket_start(raw_end);
-    let end = if raw_end < to.as_u64() && aligned > from.as_u64() { aligned } else { raw_end };
+    let end = if raw_end < to.as_u64() && aligned > from.as_u64() {
+        aligned
+    } else {
+        raw_end
+    };
     // nothing before the history: answer at once
     let data = if end <= month_start(GOLD.first_year, 0) {
         Vec::new()
@@ -974,7 +1222,9 @@ fn on_quote(quote: Quote, now: u64) {
     let Ok(mut live) = live().lock() else {
         return;
     };
-    let changed = live.quote.is_none_or(|q| q.bid != quote.bid || q.time != quote.time);
+    let changed = live
+        .quote
+        .is_none_or(|q| q.bid != quote.bid || q.time != quote.time);
     live.quote = Some(quote);
     // a quote of a closed market is no bar
     if !changed || now.saturating_sub(quote.time) > STALE_QUOTE_MS {
@@ -1004,7 +1254,9 @@ pub fn start_quotes() {
         let _ = std::thread::Builder::new()
             .name("vaynex-gold-spot".into())
             .spawn(|| {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
                 else {
                     return;
                 };
@@ -1017,7 +1269,14 @@ pub fn start_quotes() {
                 loop {
                     let started = Instant::now();
                     let reply = runtime.block_on(async {
-                        client.get(QUOTES_URL).send().await.ok()?.json::<serde_json::Value>().await.ok()
+                        client
+                            .get(QUOTES_URL)
+                            .send()
+                            .await
+                            .ok()?
+                            .json::<serde_json::Value>()
+                            .await
+                            .ok()
                     });
                     if let Some(quote) = reply.as_ref().and_then(parse_quote) {
                         if !logged {
@@ -1054,7 +1313,12 @@ pub fn connect_kline_stream(streams: Vec<(TickerInfo, Timeframe)>) -> BoxStream<
     let scope = kline_scope(&streams);
     let connected = stream::once(async move { vec![Event::Connected(scope)] });
     let updates = stream::unfold(
-        (streams, HashMap::<Timeframe, Kline>::new(), Streaming::new(), true),
+        (
+            streams,
+            HashMap::<Timeframe, Kline>::new(),
+            Streaming::new(),
+            true,
+        ),
         |(streams, mut sent, guard, first)| async move {
             if !first {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1073,7 +1337,10 @@ pub fn connect_kline_stream(streams: Vec<(TickerInfo, Timeframe)>) -> BoxStream<
                 if sent.get(tf) != Some(&bar) {
                     sent.insert(*tf, bar);
                     events.push(Event::KlineReceived(
-                        StreamKind::Kline { ticker_info: *info, timeframe: *tf },
+                        StreamKind::Kline {
+                            ticker_info: *info,
+                            timeframe: *tf,
+                        },
                         bar,
                     ));
                 }
@@ -1117,7 +1384,9 @@ mod tests {
     #[test]
     fn candles_decode_and_skip_closed_slots() {
         let mut raw = record(0, 2_625_098, 2_623_555, 2_621_475, 2_626_005, 0.77);
-        raw.extend(record(86_400, 2_623_655, 2_623_655, 2_623_655, 2_623_655, 0.0));
+        raw.extend(record(
+            86_400, 2_623_655, 2_623_655, 2_623_655, 2_623_655, 0.0,
+        ));
         let bars = decode_candles(&raw, 1_000, 0.001);
         assert_eq!(bars.len(), 1);
         let b = bars[0];
@@ -1155,9 +1424,18 @@ mod tests {
     #[test]
     fn urls_count_months_from_zero() {
         let d = NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
-        assert_eq!(File::Minutes(d).url(GOLD), format!("{FEED_ROOT}/XAUUSD/2026/10/19/BID_candles_min_1.bi5"));
-        assert_eq!(File::Hours(2026, 0).url(GOLD), format!("{FEED_ROOT}/XAUUSD/2026/00/BID_candles_hour_1.bi5"));
-        assert_eq!(File::Ticks(d, 7).url(GOLD), format!("{FEED_ROOT}/XAUUSD/2026/10/19/07h_ticks.bi5"));
+        assert_eq!(
+            File::Minutes(d).url(GOLD),
+            format!("{FEED_ROOT}/XAUUSD/2026/10/19/BID_candles_min_1.bi5")
+        );
+        assert_eq!(
+            File::Hours(2026, 0).url(GOLD),
+            format!("{FEED_ROOT}/XAUUSD/2026/00/BID_candles_hour_1.bi5")
+        );
+        assert_eq!(
+            File::Ticks(d, 7).url(GOLD),
+            format!("{FEED_ROOT}/XAUUSD/2026/10/19/07h_ticks.bi5")
+        );
         assert_eq!(File::Hours(2025, 11).end(), month_start(2026, 0));
     }
 
@@ -1165,8 +1443,14 @@ mod tests {
     fn sunday_session_opens_the_next_week() {
         let ms = |y, m, d| date_ms(NaiveDate::from_ymd_opt(y, m, d).unwrap());
         // Sunday 2026-11-15 belongs to the week of Monday 2026-11-16
-        assert_eq!(day_bar_key(Timeframe::W1, ms(2026, 11, 15)), ms(2026, 11, 16));
-        assert_eq!(day_bar_key(Timeframe::W1, ms(2026, 11, 13)), ms(2026, 11, 9));
+        assert_eq!(
+            day_bar_key(Timeframe::W1, ms(2026, 11, 15)),
+            ms(2026, 11, 16)
+        );
+        assert_eq!(
+            day_bar_key(Timeframe::W1, ms(2026, 11, 13)),
+            ms(2026, 11, 9)
+        );
         // Sunday 2026-11-01 opens November's first week, and a month ending on a Sunday
         // (2026-05-31) hands that session to June
         assert_eq!(day_bar_key(Timeframe::MN1, ms(2026, 5, 31)), ms(2026, 6, 1));
@@ -1175,9 +1459,12 @@ mod tests {
 
     #[test]
     fn swissquote_quote() {
-        let reply: serde_json::Value = serde_json::from_str(r#"[{"topo":{"platform":"SwissquoteLtd"},"spreadProfilePrices":[
+        let reply: serde_json::Value = serde_json::from_str(
+            r#"[{"topo":{"platform":"SwissquoteLtd"},"spreadProfilePrices":[
             {"spreadProfile":"premium","bid":3870.104,"ask":3870.766},
-            {"spreadProfile":"prime","bid":3870.118,"ask":3870.752}],"ts":1794932194868}]"#).unwrap();
+            {"spreadProfile":"prime","bid":3870.118,"ask":3870.752}],"ts":1794932194868}]"#,
+        )
+        .unwrap();
         let q = parse_quote(&reply).unwrap();
         assert_eq!(q.bid, 3870.118);
         assert_eq!(q.time, 1_794_932_194_868);
@@ -1188,10 +1475,22 @@ mod tests {
     #[ignore = "network"]
     async fn dukascopy_live_history() {
         super::super::set_data_dir(std::env::temp_dir().join("vaynex-dukascopy-test"));
-        for tf in [Timeframe::M1, Timeframe::H1, Timeframe::D1, Timeframe::W1, Timeframe::MN1] {
+        for tf in [
+            Timeframe::M1,
+            Timeframe::H1,
+            Timeframe::D1,
+            Timeframe::W1,
+            Timeframe::MN1,
+        ] {
             let started = Instant::now();
             let bars = fetch_klines(tf, None).await.unwrap();
-            println!("{tf}: {} bars in {:?}, first {:?}, last {:?}", bars.len(), started.elapsed(), bars.first(), bars.last());
+            println!(
+                "{tf}: {} bars in {:?}, first {:?}, last {:?}",
+                bars.len(),
+                started.elapsed(),
+                bars.first(),
+                bars.last()
+            );
             assert!(!bars.is_empty(), "{tf}");
         }
     }

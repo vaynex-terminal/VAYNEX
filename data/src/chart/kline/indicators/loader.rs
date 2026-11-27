@@ -117,21 +117,38 @@ pub fn write_indicator_source(id: &super::IndicatorId, source: &[u8]) -> Result<
 pub fn import_pine_script(source: &str) -> Result<super::IndicatorId, String> {
     let source = source.trim_start_matches('\u{feff}');
     if !indicator_engine::pine::is_pine_source(source) {
-        return Err("This is not a Pine Script: the first line must be //@version=5 or //@version=6".to_owned());
+        return Err(
+            "This is not a Pine Script: the first line must be //@version=5 or //@version=6"
+                .to_owned(),
+        );
     }
-    let preview = indicator_engine::compile(source, Path::new("pine/import.ind")).map_err(|diagnostics| {
-        diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n")
-    })?;
+    let preview =
+        indicator_engine::compile(source, Path::new("pine/import.ind")).map_err(|diagnostics| {
+            diagnostics
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
     let directory = installed_directory()?;
     let mut base = String::new();
-    for ch in preview.descriptor.title.chars().flat_map(char::to_lowercase) {
+    for ch in preview
+        .descriptor
+        .title
+        .chars()
+        .flat_map(char::to_lowercase)
+    {
         if ch.is_ascii_alphanumeric() {
             base.push(ch);
         } else if !base.is_empty() && !base.ends_with('-') {
             base.push('-');
         }
     }
-    let mut base = base.trim_end_matches('-').chars().take(40).collect::<String>();
+    let mut base = base
+        .trim_end_matches('-')
+        .chars()
+        .take(40)
+        .collect::<String>();
     base = base.trim_end_matches('-').to_owned();
     if base.is_empty() {
         base = "script".to_owned();
@@ -139,8 +156,10 @@ pub fn import_pine_script(source: &str) -> Result<super::IndicatorId, String> {
     let mut stem = base.clone();
     let mut counter = 2;
     let id = loop {
-        let id = super::IndicatorId::parse(&format!("pine.{stem}")).map_err(|error| error.to_string())?;
-        let taken = super::catalog().get(&id).is_some() || directory.join("pine").join(format!("{stem}.ind")).exists();
+        let id = super::IndicatorId::parse(&format!("pine.{stem}"))
+            .map_err(|error| error.to_string())?;
+        let taken = super::catalog().get(&id).is_some()
+            || directory.join("pine").join(format!("{stem}.ind")).exists();
         if !taken {
             break id;
         }
@@ -150,7 +169,10 @@ pub fn import_pine_script(source: &str) -> Result<super::IndicatorId, String> {
     write_indicator_source(&id, source.as_bytes())?;
     let destination = directory.join("pine").join(format!("{stem}.ind"));
     let report = language::load_compiled_report(
-        [(destination.clone(), indicator_engine::compile(source, &destination))],
+        [(
+            destination.clone(),
+            indicator_engine::compile(source, &destination),
+        )],
         language::PackageOrigin::Installed,
     );
     let Some(registration) = report.registrations.into_iter().next() else {
@@ -169,18 +191,30 @@ pub fn import_pine_script(source: &str) -> Result<super::IndicatorId, String> {
 pub fn update_pine_script(id: &super::IndicatorId, source: &str) -> Result<(), String> {
     let source = source.trim_start_matches('\u{feff}');
     if !indicator_engine::pine::is_pine_source(source) {
-        return Err("This is not a Pine Script: the first line must be //@version=5 or //@version=6".to_owned());
+        return Err(
+            "This is not a Pine Script: the first line must be //@version=5 or //@version=6"
+                .to_owned(),
+        );
     }
     let (namespace, name) = id.as_str().rsplit_once('.').ok_or("not a Pine script id")?;
     if namespace != "pine" {
         return Err("Only imported Pine scripts can be saved here".to_owned());
     }
-    let destination = installed_directory()?.join("pine").join(format!("{name}.ind"));
+    let destination = installed_directory()?
+        .join("pine")
+        .join(format!("{name}.ind"));
     let compiled = indicator_engine::compile(source, &destination);
     if let Err(diagnostics) = &compiled {
-        return Err(diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n"));
+        return Err(diagnostics
+            .iter()
+            .map(|d| d.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n"));
     }
-    let report = language::load_compiled_report([(destination.clone(), compiled)], language::PackageOrigin::Installed);
+    let report = language::load_compiled_report(
+        [(destination.clone(), compiled)],
+        language::PackageOrigin::Installed,
+    );
     let Some(registration) = report.registrations.into_iter().next() else {
         return Err(report.diagnostics.join("\n"));
     };
@@ -211,7 +245,10 @@ pub fn pine_source(id: &super::IndicatorId) -> Option<String> {
     if namespace != "pine" {
         return None;
     }
-    let path = installed_directory().ok()?.join(namespace).join(format!("{name}.ind"));
+    let path = installed_directory()
+        .ok()?
+        .join(namespace)
+        .join(format!("{name}.ind"));
     fs::read_to_string(path).ok()
 }
 

@@ -31,7 +31,9 @@ impl NavigationView<'_> {
     ) -> LayerEffects<KlineWidgetEvent> {
         let (scroll_x, scroll_y) = match delta {
             mouse::ScrollDelta::Lines { x, y } => (x, y),
-            mouse::ScrollDelta::Pixels { x, y } => (x / PIXELS_PER_SCROLL_LINE, y / PIXELS_PER_SCROLL_LINE),
+            mouse::ScrollDelta::Pixels { x, y } => {
+                (x / PIXELS_PER_SCROLL_LINE, y / PIXELS_PER_SCROLL_LINE)
+            }
         };
         // Horizontal scroll (trackpad swipe, tilt wheel) or Shift + wheel pans through time,
         // as on TradingView; vertical wheel zooms.
@@ -44,7 +46,12 @@ impl NavigationView<'_> {
         };
         if pan_lines.is_finite()
             && pan_lines.abs() > f32::EPSILON
-            && matches!(zone, LayoutHitZone::PanelPlot(_) | LayoutHitZone::PanelXAxis(_) | LayoutHitZone::BottomXAxis)
+            && matches!(
+                zone,
+                LayoutHitZone::PanelPlot(_)
+                    | LayoutHitZone::PanelXAxis(_)
+                    | LayoutHitZone::BottomXAxis
+            )
         {
             let bars = pan_lines * 3.0;
             let offset = self.horizontal_world.offset() + bars;

@@ -211,7 +211,13 @@ impl PanelViewportView<'_> {
     }
 
     /// The price chart's range between two widget y positions (a box zoom).
-    pub fn primary_range_for_box(&self, scene: &Scene, panel_index: usize, y_a: f32, y_b: f32) -> Option<YUnitRange> {
+    pub fn primary_range_for_box(
+        &self,
+        scene: &Scene,
+        panel_index: usize,
+        y_a: f32,
+        y_b: f32,
+    ) -> Option<YUnitRange> {
         let panel = scene.layout.panel(panel_index)?;
         if panel.kind != KlinePanelKind::PrimaryChart {
             return None;
@@ -219,7 +225,12 @@ impl PanelViewportView<'_> {
         // the price at a y, read back from the chart's own price -> y mapping (exact for the
         // footprint's reserved statistics band and any inset)
         let (lo, hi) = scene.primary_domain_value_range();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let (lo, hi) = (lo.to_f64(), hi.to_f64());
         let y_lo = scene.map_primary_plot_with_anchor_f32(lo as f32, anchor);
         let y_hi = scene.map_primary_plot_with_anchor_f32(hi as f32, anchor);

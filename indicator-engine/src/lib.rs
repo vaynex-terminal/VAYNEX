@@ -1,7 +1,7 @@
 mod diagnostics;
 mod frame;
-pub mod htf;
 mod hir;
+pub mod htf;
 mod intrinsic;
 mod parser;
 pub mod pine;
@@ -12,11 +12,11 @@ mod warmup;
 
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use frame::{
-    BaseSeriesSource, ChartContext, ChartFrame, DrawAlign, DrawBox, DrawCell, DrawDash, DrawLabel, DrawLine,
-    DrawPolyline, DrawTable, DrawX, DrawingSet, FrameField, FrameOutput, HorizontalLevelOutput,
-    IndicatorFrame, LabelAnchor, LabelStyle,
-    InstrumentContext, MarkerOutput, OhlcOutput, PlotOutput, RangeOutput, RegionOutput,
-    RegionUpdate, SegmentOutput, SeriesInputValue, TimeOrTick, TradeAggregate,
+    BaseSeriesSource, ChartContext, ChartFrame, DrawAlign, DrawBox, DrawCell, DrawDash, DrawLabel,
+    DrawLine, DrawPolyline, DrawTable, DrawX, DrawingSet, FrameField, FrameOutput,
+    HorizontalLevelOutput, IndicatorFrame, InstrumentContext, LabelAnchor, LabelStyle,
+    MarkerOutput, OhlcOutput, PlotOutput, RangeOutput, RegionOutput, RegionUpdate, SegmentOutput,
+    SeriesInputValue, TimeOrTick, TradeAggregate,
 };
 pub use hir::{
     BarStateField, BinaryOperator, CallSiteId, ConstantId, ExprId, ExpressionKind, FunctionId,
@@ -171,7 +171,11 @@ pub fn compile_with_limits(
     let path = path.as_ref();
     if pine::is_pine_source(source) {
         if source.len() > limits.max_source_bytes {
-            return Err(vec![Diagnostic::error(path, Span::new(0, 0), "source is too large")]);
+            return Err(vec![Diagnostic::error(
+                path,
+                Span::new(0, 0),
+                "source is too large",
+            )]);
         }
         return pine::compile(source, path);
     }

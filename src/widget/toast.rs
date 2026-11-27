@@ -549,7 +549,11 @@ impl Status {
             Status::Primary => container::Style {
                 background: Some(palette.background.strong.color.into()),
                 text_color: palette.background.strong.text.into(),
-                border: Border { width: 1.0, color: palette.background.strong.color, radius: crate::style::TIP_RADIUS.into() },
+                border: Border {
+                    width: 1.0,
+                    color: palette.background.strong.color,
+                    radius: crate::style::TIP_RADIUS.into(),
+                },
                 ..Default::default()
             },
             Status::Secondary => styled(palette.secondary.weak),

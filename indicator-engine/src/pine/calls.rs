@@ -67,7 +67,11 @@ fn array_of(heap: &Heap, value: &V) -> Result<Vec<V>, String> {
     }
 }
 
-fn with_array<T>(heap: &mut Heap, value: &V, f: impl FnOnce(&mut Vec<V>) -> Result<T, String>) -> Result<T, String> {
+fn with_array<T>(
+    heap: &mut Heap,
+    value: &V,
+    f: impl FnOnce(&mut Vec<V>) -> Result<T, String>,
+) -> Result<T, String> {
     let Some(id) = ref_id(value) else {
         return Err("the array is na (was it created with array.new?)".to_owned());
     };
@@ -77,7 +81,11 @@ fn with_array<T>(heap: &mut Heap, value: &V, f: impl FnOnce(&mut Vec<V>) -> Resu
     }
 }
 
-fn read_array<T>(heap: &Heap, value: &V, f: impl FnOnce(&[V]) -> Result<T, String>) -> Result<T, String> {
+fn read_array<T>(
+    heap: &Heap,
+    value: &V,
+    f: impl FnOnce(&[V]) -> Result<T, String>,
+) -> Result<T, String> {
     let Some(id) = ref_id(value) else {
         return Err("the array is na (was it created with array.new?)".to_owned());
     };
@@ -89,9 +97,15 @@ fn read_array<T>(heap: &Heap, value: &V, f: impl FnOnce(&[V]) -> Result<T, Strin
 
 fn index_in(len: usize, index: i64, allow_end: bool) -> Result<usize, String> {
     let resolved = if index < 0 { len as i64 + index } else { index };
-    let limit = if allow_end { len as i64 } else { len as i64 - 1 };
+    let limit = if allow_end {
+        len as i64
+    } else {
+        len as i64 - 1
+    };
     if resolved < 0 || resolved > limit {
-        return Err(format!("index {index} is out of bounds (array size is {len})"));
+        return Err(format!(
+            "index {index} is out of bounds (array size is {len})"
+        ));
     }
     Ok(resolved as usize)
 }
@@ -105,7 +119,11 @@ fn equal(a: &V, b: &V) -> bool {
 }
 
 fn numeric_result(value: f64, ints: bool) -> V {
-    if ints && value.is_finite() && value.fract() == 0.0 { V::Int(value as i64) } else { V::float(value) }
+    if ints && value.is_finite() && value.fract() == 0.0 {
+        V::Int(value as i64)
+    } else {
+        V::float(value)
+    }
 }
 
 fn all_ints(items: &[V]) -> bool {
@@ -115,7 +133,10 @@ fn all_ints(items: &[V]) -> bool {
 fn point_fields(heap: &Heap, value: &V) -> Option<(f64, f64, f64)> {
     match value {
         V::Ref(id) => match heap.get(*id) {
-            Some(Obj::Struct { ty: POINT_TYPE, fields }) => Some((fields[0].f(), fields[1].f(), fields[2].f())),
+            Some(Obj::Struct {
+                ty: POINT_TYPE,
+                fields,
+            }) => Some((fields[0].f(), fields[1].f(), fields[2].f())),
             _ => None,
         },
         _ => None,
@@ -138,7 +159,13 @@ fn mono(args: &[Option<V>], index: usize) -> bool {
 }
 
 fn sorted(mut values: Vec<f64>, descending: bool) -> Vec<f64> {
-    values.sort_by(|a, b| if descending { b.total_cmp(a) } else { a.total_cmp(b) });
+    values.sort_by(|a, b| {
+        if descending {
+            b.total_cmp(a)
+        } else {
+            a.total_cmp(b)
+        }
+    });
     values
 }
 
@@ -164,7 +191,9 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             }
             heap.alloc(Obj::Array(vec![arg(args, 1); size]))
         }
-        F::ArrayFrom => heap.alloc(Obj::Array(args.iter().map(|v| v.clone().unwrap_or(V::Na)).collect())),
+        F::ArrayFrom => heap.alloc(Obj::Array(
+            args.iter().map(|v| v.clone().unwrap_or(V::Na)).collect(),
+        )),
         F::ArrayPush => {
             let value = arg(args, 1);
             with_array(heap, &a0, |items| {
@@ -176,7 +205,11 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             })?;
             V::Na
         }
-        F::ArrayPop => with_array(heap, &a0, |items| items.pop().ok_or_else(|| "array.pop on an empty array".to_owned()))?,
+        F::ArrayPop => with_array(heap, &a0, |items| {
+            items
+                .pop()
+                .ok_or_else(|| "array.pop on an empty array".to_owned())
+        })?,
         F::ArrayShift => with_array(heap, &a0, |items| {
             if items.is_empty() {
                 Err("array.shift on an empty array".to_owned())
@@ -210,11 +243,17 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             })?
         }
         F::ArrayGet => {
-            let Some(index) = int(args, 1) else { return Err("array.get index is na".to_owned()) };
-            read_array(heap, &a0, |items| Ok(items[index_in(items.len(), index, false)?].clone()))?
+            let Some(index) = int(args, 1) else {
+                return Err("array.get index is na".to_owned());
+            };
+            read_array(heap, &a0, |items| {
+                Ok(items[index_in(items.len(), index, false)?].clone())
+            })?
         }
         F::ArraySet => {
-            let Some(index) = int(args, 1) else { return Err("array.set index is na".to_owned()) };
+            let Some(index) = int(args, 1) else {
+                return Err("array.set index is na".to_owned());
+            };
             let value = arg(args, 2);
             with_array(heap, &a0, |items| {
                 let at = index_in(items.len(), index, false)?;
@@ -256,8 +295,18 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             read_array(heap, &a0, |items| {
                 Ok(match f {
                     F::ArrayIncludes => V::Bool(items.iter().any(|v| equal(v, &needle))),
-                    F::ArrayIndexOf => V::Int(items.iter().position(|v| equal(v, &needle)).map_or(-1, |i| i as i64)),
-                    _ => V::Int(items.iter().rposition(|v| equal(v, &needle)).map_or(-1, |i| i as i64)),
+                    F::ArrayIndexOf => V::Int(
+                        items
+                            .iter()
+                            .position(|v| equal(v, &needle))
+                            .map_or(-1, |i| i as i64),
+                    ),
+                    _ => V::Int(
+                        items
+                            .iter()
+                            .rposition(|v| equal(v, &needle))
+                            .map_or(-1, |i| i as i64),
+                    ),
                 })
             })?
         }
@@ -267,7 +316,9 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             let from = int(args, 1).unwrap_or(0);
             let to = int(args, 2).unwrap_or(len);
             if from < 0 || to > len || from > to {
-                return Err(format!("array.slice({from}, {to}) is out of bounds (array size is {len})"));
+                return Err(format!(
+                    "array.slice({from}, {to}) is out of bounds (array size is {len})"
+                ));
             }
             heap.alloc(Obj::Array(items[from as usize..to as usize].to_vec()))
         }
@@ -302,8 +353,16 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             let desc = descending(args, 1);
             let items = array_of(heap, &a0)?;
             let mut order: Vec<usize> = (0..items.len()).collect();
-            order.sort_by(|&a, &b| if desc { compare(&items[b], &items[a]) } else { compare(&items[a], &items[b]) });
-            heap.alloc(Obj::Array(order.into_iter().map(|i| V::Int(i as i64)).collect()))
+            order.sort_by(|&a, &b| {
+                if desc {
+                    compare(&items[b], &items[a])
+                } else {
+                    compare(&items[a], &items[b])
+                }
+            });
+            heap.alloc(Obj::Array(
+                order.into_iter().map(|i| V::Int(i as i64)).collect(),
+            ))
         }
         F::ArrayMax | F::ArrayMin => {
             let nth = int(args, 1).unwrap_or(0).max(0) as usize;
@@ -313,7 +372,13 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 Ok(values.get(nth).map_or(V::Na, |v| numeric_result(*v, ints)))
             })?
         }
-        F::ArraySum | F::ArrayAvg | F::ArrayRange | F::ArrayMedian | F::ArrayMode | F::ArrayStdev | F::ArrayVariance => {
+        F::ArraySum
+        | F::ArrayAvg
+        | F::ArrayRange
+        | F::ArrayMedian
+        | F::ArrayMode
+        | F::ArrayStdev
+        | F::ArrayVariance => {
             let biased = !given(args, 1) || arg(args, 1).truthy();
             read_array(heap, &a0, |items| {
                 let ints = all_ints(items);
@@ -322,7 +387,11 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 }
                 let values = numbers(items);
                 if values.is_empty() {
-                    return Ok(if f == F::ArraySum { V::Float(0.0) } else { V::Na });
+                    return Ok(if f == F::ArraySum {
+                        V::Float(0.0)
+                    } else {
+                        V::Na
+                    });
                 }
                 let n = values.len() as f64;
                 let sum: f64 = values.iter().sum();
@@ -337,7 +406,11 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                     F::ArrayMedian => {
                         let s = sorted(values, false);
                         let mid = s.len() / 2;
-                        V::float(if s.len() % 2 == 0 { (s[mid - 1] + s[mid]) / 2.0 } else { s[mid] })
+                        V::float(if s.len() % 2 == 0 {
+                            (s[mid - 1] + s[mid]) / 2.0
+                        } else {
+                            s[mid]
+                        })
                     }
                     F::ArrayMode => {
                         let s = sorted(values, false);
@@ -359,19 +432,33 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                         let squares: f64 = values.iter().map(|v| (v - mean) * (v - mean)).sum();
                         let divisor = if biased { n } else { n - 1.0 };
                         let variance = squares / divisor;
-                        V::float(if f == F::ArrayStdev { variance.sqrt() } else { variance })
+                        V::float(if f == F::ArrayStdev {
+                            variance.sqrt()
+                        } else {
+                            variance
+                        })
                     }
                 })
             })?
         }
         F::ArrayFirst | F::ArrayLast => read_array(heap, &a0, |items| {
-            let item = if f == F::ArrayFirst { items.first() } else { items.last() };
+            let item = if f == F::ArrayFirst {
+                items.first()
+            } else {
+                items.last()
+            };
             item.cloned().ok_or_else(|| "the array is empty".to_owned())
         })?,
         F::ArrayJoin => {
             let separator = string(args, 1).unwrap_or_default();
             read_array(heap, &a0, |items| {
-                Ok(V::str(&items.iter().map(to_text).collect::<Vec<_>>().join(&separator)))
+                Ok(V::str(
+                    &items
+                        .iter()
+                        .map(to_text)
+                        .collect::<Vec<_>>()
+                        .join(&separator),
+                ))
             })?
         }
         F::ArrayEvery => read_array(heap, &a0, |items| Ok(V::Bool(items.iter().all(V::truthy))))?,
@@ -392,7 +479,9 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             let needle = num(args, 1);
             read_array(heap, &a0, |items| {
                 Ok(V::Int(
-                    items.binary_search_by(|v| v.f().total_cmp(&needle)).map_or(-1, |i| i as i64),
+                    items
+                        .binary_search_by(|v| v.f().total_cmp(&needle))
+                        .map_or(-1, |i| i as i64),
                 ))
             })?
         }
@@ -412,8 +501,14 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             read_array(heap, &a0, |items| {
                 let at = index_in(items.len(), index, false)?;
                 let target = items[at].f();
-                let count = items.iter().filter(|v| v.f() <= target).count().saturating_sub(1);
-                Ok(V::float(count as f64 / (items.len().max(2) - 1) as f64 * 100.0))
+                let count = items
+                    .iter()
+                    .filter(|v| v.f() <= target)
+                    .count()
+                    .saturating_sub(1);
+                Ok(V::float(
+                    count as f64 / (items.len().max(2) - 1) as f64 * 100.0,
+                ))
             })?
         }
         F::ArrayStandardize => {
@@ -422,7 +517,12 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             let n = values.len() as f64;
             let mean = values.iter().sum::<f64>() / n;
             let sd = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
-            heap.alloc(Obj::Array(items.iter().map(|v| V::float((v.f() - mean) / sd)).collect()))
+            heap.alloc(Obj::Array(
+                items
+                    .iter()
+                    .map(|v| V::float((v.f() - mean) / sd))
+                    .collect(),
+            ))
         }
         F::ArrayCovariance => {
             let a = numbers(&array_of(heap, &a0)?);
@@ -439,15 +539,25 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             if rows * cols > 100_000 {
                 return Err("matrices are limited to 100,000 elements".to_owned());
             }
-            heap.alloc(Obj::Matrix { rows, cols, data: vec![arg(args, 2); rows * cols] })
+            heap.alloc(Obj::Matrix {
+                rows,
+                cols,
+                data: vec![arg(args, 2); rows * cols],
+            })
         }
         F::MatrixGet | F::MatrixSet => {
             let (row, col) = (int(args, 1).unwrap_or(-1), int(args, 2).unwrap_or(-1));
             let value = arg(args, 3);
-            let Some(id) = ref_id(&a0) else { return Err("the matrix is na".to_owned()) };
-            let Some(Obj::Matrix { rows, cols, data }) = heap.get_mut(id) else { return Err("expected a matrix".to_owned()) };
+            let Some(id) = ref_id(&a0) else {
+                return Err("the matrix is na".to_owned());
+            };
+            let Some(Obj::Matrix { rows, cols, data }) = heap.get_mut(id) else {
+                return Err("expected a matrix".to_owned());
+            };
             if row < 0 || col < 0 || row as usize >= *rows || col as usize >= *cols {
-                return Err(format!("matrix index ({row}, {col}) is out of bounds ({rows} x {cols})"));
+                return Err(format!(
+                    "matrix index ({row}, {col}) is out of bounds ({rows} x {cols})"
+                ));
             }
             let at = row as usize * *cols + col as usize;
             if f == F::MatrixSet {
@@ -457,17 +567,21 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 data[at].clone()
             }
         }
-        F::MatrixRows | F::MatrixColumns | F::MatrixElementsCount => match ref_id(&a0).and_then(|id| heap.get(id)) {
-            Some(Obj::Matrix { rows, cols, .. }) => V::Int(match f {
-                F::MatrixRows => *rows,
-                F::MatrixColumns => *cols,
-                _ => rows * cols,
-            } as i64),
-            _ => V::Na,
-        },
+        F::MatrixRows | F::MatrixColumns | F::MatrixElementsCount => {
+            match ref_id(&a0).and_then(|id| heap.get(id)) {
+                Some(Obj::Matrix { rows, cols, .. }) => V::Int(match f {
+                    F::MatrixRows => *rows,
+                    F::MatrixColumns => *cols,
+                    _ => rows * cols,
+                } as i64),
+                _ => V::Na,
+            }
+        }
         F::MatrixFill => {
             let value = arg(args, 1);
-            let Some(id) = ref_id(&a0) else { return Err("the matrix is na".to_owned()) };
+            let Some(id) = ref_id(&a0) else {
+                return Err("the matrix is na".to_owned());
+            };
             if let Some(Obj::Matrix { rows, cols, data }) = heap.get_mut(id) {
                 let r0 = int(args, 2).unwrap_or(0).max(0) as usize;
                 let r1 = int(args, 3).map_or(*rows, |v| v.max(0) as usize).min(*rows);
@@ -490,9 +604,13 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             match ref_id(&a0).and_then(|id| heap.get(id)) {
                 Some(Obj::Matrix { rows, cols, data }) => {
                     let items: Vec<V> = if f == F::MatrixRow {
-                        (0..*cols).map(|c| data.get(at * cols + c).cloned().unwrap_or(V::Na)).collect()
+                        (0..*cols)
+                            .map(|c| data.get(at * cols + c).cloned().unwrap_or(V::Na))
+                            .collect()
                     } else {
-                        (0..*rows).map(|r| data.get(r * cols + at).cloned().unwrap_or(V::Na)).collect()
+                        (0..*rows)
+                            .map(|r| data.get(r * cols + at).cloned().unwrap_or(V::Na))
+                            .collect()
                     };
                     heap.alloc(Obj::Array(items))
                 }
@@ -500,13 +618,25 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             }
         }
         F::MatrixAddRow | F::MatrixAddCol | F::MatrixRemoveRow | F::MatrixRemoveCol => {
-            let extra = if given(args, 2) { array_of(heap, &arg(args, 2))? } else { Vec::new() };
-            let Some(id) = ref_id(&a0) else { return Err("the matrix is na".to_owned()) };
-            let Some(Obj::Matrix { rows, cols, data }) = heap.get_mut(id) else { return Err("expected a matrix".to_owned()) };
-            let mut grid: Vec<Vec<V>> = (0..*rows).map(|r| data[r * *cols..(r + 1) * *cols].to_vec()).collect();
+            let extra = if given(args, 2) {
+                array_of(heap, &arg(args, 2))?
+            } else {
+                Vec::new()
+            };
+            let Some(id) = ref_id(&a0) else {
+                return Err("the matrix is na".to_owned());
+            };
+            let Some(Obj::Matrix { rows, cols, data }) = heap.get_mut(id) else {
+                return Err("expected a matrix".to_owned());
+            };
+            let mut grid: Vec<Vec<V>> = (0..*rows)
+                .map(|r| data[r * *cols..(r + 1) * *cols].to_vec())
+                .collect();
             match f {
                 F::MatrixAddRow => {
-                    let at = int(args, 1).map_or(grid.len(), |v| v.max(0) as usize).min(grid.len());
+                    let at = int(args, 1)
+                        .map_or(grid.len(), |v| v.max(0) as usize)
+                        .min(grid.len());
                     let mut row = extra;
                     let width = if *cols == 0 { row.len() } else { *cols };
                     row.resize(width, V::Na);
@@ -524,7 +654,8 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                     *cols += 1;
                 }
                 F::MatrixRemoveRow => {
-                    let at = int(args, 1).map_or(grid.len().saturating_sub(1), |v| v.max(0) as usize);
+                    let at =
+                        int(args, 1).map_or(grid.len().saturating_sub(1), |v| v.max(0) as usize);
                     if at < grid.len() {
                         grid.remove(at);
                     }
@@ -543,31 +674,39 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             *data = grid.into_iter().flatten().collect();
             V::Na
         }
-        F::MatrixSum | F::MatrixMax | F::MatrixMin | F::MatrixAvg => match ref_id(&a0).and_then(|id| heap.get(id)) {
-            Some(Obj::Matrix { data, .. }) => {
-                let values = numbers(data);
-                if values.is_empty() {
-                    return Ok(V::Na);
+        F::MatrixSum | F::MatrixMax | F::MatrixMin | F::MatrixAvg => {
+            match ref_id(&a0).and_then(|id| heap.get(id)) {
+                Some(Obj::Matrix { data, .. }) => {
+                    let values = numbers(data);
+                    if values.is_empty() {
+                        return Ok(V::Na);
+                    }
+                    V::float(match f {
+                        F::MatrixSum => values.iter().sum(),
+                        F::MatrixMax => values.iter().copied().fold(f64::MIN, f64::max),
+                        F::MatrixMin => values.iter().copied().fold(f64::MAX, f64::min),
+                        _ => values.iter().sum::<f64>() / values.len() as f64,
+                    })
                 }
-                V::float(match f {
-                    F::MatrixSum => values.iter().sum(),
-                    F::MatrixMax => values.iter().copied().fold(f64::MIN, f64::max),
-                    F::MatrixMin => values.iter().copied().fold(f64::MAX, f64::min),
-                    _ => values.iter().sum::<f64>() / values.len() as f64,
-                })
+                _ => V::Na,
             }
-            _ => V::Na,
-        },
+        }
         F::MapNew => heap.alloc(Obj::Map(Default::default())),
         F::MapPut | F::MapGet | F::MapContains | F::MapRemove | F::MapSize | F::MapClear => {
             let key = arg(args, 1);
             let value = arg(args, 2);
-            let Some(id) = ref_id(&a0) else { return Err("the map is na".to_owned()) };
-            let Some(Obj::Map(map)) = heap.get_mut(id) else { return Err("expected a map".to_owned()) };
+            let Some(id) = ref_id(&a0) else {
+                return Err("the map is na".to_owned());
+            };
+            let Some(Obj::Map(map)) = heap.get_mut(id) else {
+                return Err("expected a map".to_owned());
+            };
             match f {
                 F::MapPut => map.put(key, value),
                 F::MapGet => map.get(&key),
-                F::MapContains => V::Bool(!matches!(map.get(&key), V::Na) || map.keys.iter().any(|k| equal(k, &key))),
+                F::MapContains => V::Bool(
+                    !matches!(map.get(&key), V::Na) || map.keys.iter().any(|k| equal(k, &key)),
+                ),
                 F::MapRemove => map.remove(&key),
                 F::MapSize => V::Int(map.keys.len() as i64),
                 _ => {
@@ -576,19 +715,24 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 }
             }
         }
-        F::MapKeys | F::MapValues | F::MapCopy => match ref_id(&a0).and_then(|id| heap.get(id)).cloned() {
-            Some(Obj::Map(map)) => match f {
-                F::MapKeys => heap.alloc(Obj::Array(map.keys)),
-                F::MapValues => heap.alloc(Obj::Array(map.values)),
-                _ => heap.alloc(Obj::Map(map)),
-            },
-            _ => return Err("expected a map".to_owned()),
-        },
+        F::MapKeys | F::MapValues | F::MapCopy => {
+            match ref_id(&a0).and_then(|id| heap.get(id)).cloned() {
+                Some(Obj::Map(map)) => match f {
+                    F::MapKeys => heap.alloc(Obj::Array(map.keys)),
+                    F::MapValues => heap.alloc(Obj::Array(map.values)),
+                    _ => heap.alloc(Obj::Map(map)),
+                },
+                _ => return Err("expected a map".to_owned()),
+            }
+        }
         F::MapPutAll => {
-            let Some(Obj::Map(other)) = ref_id(&arg(args, 1)).and_then(|id| heap.get(id)).cloned() else {
+            let Some(Obj::Map(other)) = ref_id(&arg(args, 1)).and_then(|id| heap.get(id)).cloned()
+            else {
                 return Err("expected a map".to_owned());
             };
-            let Some(id) = ref_id(&a0) else { return Err("the map is na".to_owned()) };
+            let Some(id) = ref_id(&a0) else {
+                return Err("the map is na".to_owned());
+            };
             if let Some(Obj::Map(map)) = heap.get_mut(id) {
                 for (k, v) in other.keys.into_iter().zip(other.values) {
                     map.put(k, v);
@@ -603,7 +747,10 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 F::PointFromIndex => (V::Na, arg(args, 0), arg(args, 1)),
                 _ => (V::Int(env.time), V::Int(env.bar_index), arg(args, 0)),
             };
-            heap.alloc(Obj::Struct { ty: POINT_TYPE, fields: vec![time, index, price] })
+            heap.alloc(Obj::Struct {
+                ty: POINT_TYPE,
+                fields: vec![time, index, price],
+            })
         }
         F::PointCopy => match ref_id(&a0).and_then(|id| heap.get(id)).cloned() {
             Some(obj) => heap.alloc(obj),
@@ -621,7 +768,9 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
         }
         F::StrTrim => string(args, 0).map_or(V::Na, |s| V::str(s.trim())),
         F::StrPos => match (string(args, 0), string(args, 1)) {
-            (Some(s), Some(t)) => s.find(&t).map_or(V::Na, |byte| V::Int(s[..byte].chars().count() as i64)),
+            (Some(s), Some(t)) => s
+                .find(&t)
+                .map_or(V::Na, |byte| V::Int(s[..byte].chars().count() as i64)),
             _ => V::Na,
         },
         F::StrReplace => match (string(args, 0), string(args, 1), string(args, 2)) {
@@ -640,17 +789,27 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             let separator = string(args, 2).unwrap_or_default();
             V::str(&vec![text; times].join(&separator))
         }
-        F::StrMatch => return Err("str.match (regular expressions) is not supported yet".to_owned()),
+        F::StrMatch => {
+            return Err("str.match (regular expressions) is not supported yet".to_owned());
+        }
         // ----- drawings -----
         F::LineNew => {
             let xtime = xloc_time(args, if points { 2 } else { 4 });
             let (x1, y1, x2, y2) = if points {
-                let (Some((x1, y1)), Some((x2, y2))) = (point_x(heap, &a0, xtime), point_x(heap, &arg(args, 1), xtime)) else {
+                let (Some((x1, y1)), Some((x2, y2))) = (
+                    point_x(heap, &a0, xtime),
+                    point_x(heap, &arg(args, 1), xtime),
+                ) else {
                     return Ok(V::Na);
                 };
                 (x1, y1, x2, y2)
             } else {
-                (int(args, 0).unwrap_or(0), num(args, 1), int(args, 2).unwrap_or(0), num(args, 3))
+                (
+                    int(args, 0).unwrap_or(0),
+                    num(args, 1),
+                    int(args, 2).unwrap_or(0),
+                    num(args, 3),
+                )
             };
             let o = if points { 2 } else { 4 };
             let obj = LineObj {
@@ -662,7 +821,11 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 extend: string(args, o + 1).map_or(0, |s| extend_of(&s)),
                 color: color(args, o + 2).unwrap_or(Some(BLUE)),
                 style: string(args, o + 3).map_or(0, |s| line_style(&s)),
-                width: if given(args, o + 4) { num(args, o + 4) as f32 } else { 1.0 },
+                width: if given(args, o + 4) {
+                    num(args, o + 4) as f32
+                } else {
+                    1.0
+                },
                 deleted: false,
             };
             let id = heap.alloc(Obj::Line(obj));
@@ -707,12 +870,20 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             let o = if points { 2 } else { 4 };
             let xtime = xloc_time(args, o + 4);
             let (left, top, right, bottom) = if points {
-                let (Some((l, t)), Some((r, b))) = (point_x(heap, &a0, xtime), point_x(heap, &arg(args, 1), xtime)) else {
+                let (Some((l, t)), Some((r, b))) = (
+                    point_x(heap, &a0, xtime),
+                    point_x(heap, &arg(args, 1), xtime),
+                ) else {
                     return Ok(V::Na);
                 };
                 (l, t, r, b)
             } else {
-                (int(args, 0).unwrap_or(0), num(args, 1), int(args, 2).unwrap_or(0), num(args, 3))
+                (
+                    int(args, 0).unwrap_or(0),
+                    num(args, 1),
+                    int(args, 2).unwrap_or(0),
+                    num(args, 3),
+                )
             };
             let obj = BoxObj {
                 left,
@@ -721,7 +892,11 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 bottom,
                 xtime,
                 border: color(args, o).unwrap_or(Some(BLUE)),
-                border_width: if given(args, o + 1) { num(args, o + 1) as f32 } else { 1.0 },
+                border_width: if given(args, o + 1) {
+                    num(args, o + 1) as f32
+                } else {
+                    1.0
+                },
                 border_style: string(args, o + 2).map_or(0, |s| line_style(&s)),
                 extend: string(args, o + 3).map_or(0, |s| extend_of(&s)),
                 bg: color(args, o + 5).unwrap_or(Some(BLUE)),
@@ -742,7 +917,10 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
         F::PolylineNew => {
             let xtime = xloc_time(args, 3);
             let items = array_of(heap, &a0)?;
-            let points: Vec<(i64, f64)> = items.iter().filter_map(|p| point_x(heap, p, xtime)).collect();
+            let points: Vec<(i64, f64)> = items
+                .iter()
+                .filter_map(|p| point_x(heap, p, xtime))
+                .collect();
             let obj = PolylineObj {
                 points,
                 xtime,
@@ -750,7 +928,11 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 color: color(args, 4).unwrap_or(Some(BLUE)),
                 fill: color(args, 5).unwrap_or(None),
                 style: string(args, 6).map_or(0, |s| line_style(&s)),
-                width: if given(args, 7) { num(args, 7) as f32 } else { 1.0 },
+                width: if given(args, 7) {
+                    num(args, 7) as f32
+                } else {
+                    1.0
+                },
                 deleted: false,
             };
             let id = heap.alloc(Obj::Polyline(obj));
@@ -760,8 +942,15 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             id
         }
         F::LinefillNew => {
-            let (Some(l1), Some(l2)) = (ref_id(&a0), ref_id(&arg(args, 1))) else { return Ok(V::Na) };
-            let id = heap.alloc(Obj::Linefill(LinefillObj { line1: l1, line2: l2, color: color(args, 2).unwrap_or(None), deleted: false }));
+            let (Some(l1), Some(l2)) = (ref_id(&a0), ref_id(&arg(args, 1))) else {
+                return Ok(V::Na);
+            };
+            let id = heap.alloc(Obj::Linefill(LinefillObj {
+                line1: l1,
+                line2: l2,
+                color: color(args, 2).unwrap_or(None),
+                deleted: false,
+            }));
             if let V::Ref(raw) = id {
                 env.draw.register(heap, raw);
             }
@@ -789,7 +978,12 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
             }
             id
         }
-        F::LineDelete | F::LabelDelete | F::BoxDelete | F::PolylineDelete | F::LinefillDelete | F::TableDelete => {
+        F::LineDelete
+        | F::LabelDelete
+        | F::BoxDelete
+        | F::PolylineDelete
+        | F::LinefillDelete
+        | F::TableDelete => {
             if let Some(id) = ref_id(&a0) {
                 env.draw.delete(heap, id);
             }
@@ -823,7 +1017,9 @@ fn to_text(value: &V) -> String {
 
 /// Getters and setters of drawings.
 fn drawing_access(env: &mut Env, f: F, args: &[Option<V>]) -> R {
-    let Some(id) = ref_id(&arg(args, 0)) else { return Ok(V::Na) };
+    let Some(id) = ref_id(&arg(args, 0)) else {
+        return Ok(V::Na);
+    };
     if !is_live(env.heap, id) {
         return Ok(V::Na);
     }
@@ -1098,7 +1294,10 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
     let row = int(args, 2).unwrap_or(0);
     let cell_index = |t: &TableObj| -> Result<usize, String> {
         if col < 0 || row < 0 || col as usize >= t.columns || row as usize >= t.rows {
-            return Err(format!("table cell ({col}, {row}) is outside the {} x {} table", t.columns, t.rows));
+            return Err(format!(
+                "table cell ({col}, {row}) is outside the {} x {} table",
+                t.columns, t.rows
+            ));
         }
         Ok(row as usize * t.columns + col as usize)
     };
@@ -1126,12 +1325,19 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
                     t.cells[r as usize * t.columns + c as usize] = None;
                 }
             }
-            t.merges.retain(|(c0, r0, _, _)| !((col..=c1).contains(&(*c0 as i64)) && (row..=r1).contains(&(*r0 as i64))));
+            t.merges.retain(|(c0, r0, _, _)| {
+                !((col..=c1).contains(&(*c0 as i64)) && (row..=r1).contains(&(*r0 as i64)))
+            });
         }
         F::TableMergeCells => {
             let c1 = int(args, 3).unwrap_or(col).max(col) as usize;
             let r1 = int(args, 4).unwrap_or(row).max(row) as usize;
-            t.merges.push((col.max(0) as usize, row.max(0) as usize, c1.min(t.columns - 1), r1.min(t.rows - 1)));
+            t.merges.push((
+                col.max(0) as usize,
+                row.max(0) as usize,
+                c1.min(t.columns - 1),
+                r1.min(t.rows - 1),
+            ));
         }
         F::TableSetPosition => t.position = string(args, 1).map_or(8, |s| position_of(&s)),
         F::TableSetBgColor => t.bg = color(args, 1).unwrap_or(None),
@@ -1141,14 +1347,24 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
         F::TableSetBorderWidth => t.border_width = num(args, 1).max(0.0) as f32,
         _ => {
             let at = cell_index(t)?;
-            let cell = t.cells[at].get_or_insert_with(|| CellObj { size: 12.0, text_color: Some(0xff00_0000), ..Default::default() });
+            let cell = t.cells[at].get_or_insert_with(|| CellObj {
+                size: 12.0,
+                text_color: Some(0xff00_0000),
+                ..Default::default()
+            });
             match f {
                 F::TableCellSetText => cell.text = string(args, 3).unwrap_or_default(),
                 F::TableCellSetTextColor => cell.text_color = color(args, 3).unwrap_or(None),
                 F::TableCellSetBgColor => cell.bg = color(args, 3).unwrap_or(None),
-                F::TableCellSetTextSize => cell.size = string(args, 3).map_or(12.0, |s| text_size(&s)),
-                F::TableCellSetTextHalign => cell.halign = string(args, 3).map_or(DrawAlign::Center, |s| align_of(&s)),
-                F::TableCellSetTextValign => cell.valign = string(args, 3).map_or(DrawAlign::Center, |s| align_of(&s)),
+                F::TableCellSetTextSize => {
+                    cell.size = string(args, 3).map_or(12.0, |s| text_size(&s))
+                }
+                F::TableCellSetTextHalign => {
+                    cell.halign = string(args, 3).map_or(DrawAlign::Center, |s| align_of(&s))
+                }
+                F::TableCellSetTextValign => {
+                    cell.valign = string(args, 3).map_or(DrawAlign::Center, |s| align_of(&s))
+                }
                 F::TableCellSetWidth => cell.width = num(args, 3).max(0.0) as f32,
                 F::TableCellSetHeight => cell.height = num(args, 3).max(0.0) as f32,
                 F::TableCellSetTextFont => cell.mono = mono(args, 3),

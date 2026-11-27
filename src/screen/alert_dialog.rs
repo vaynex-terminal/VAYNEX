@@ -9,8 +9,8 @@ use crate::alerts::Alert;
 use crate::style::{self, Icon, icon_text};
 use crate::telegram;
 use iced::widget::{
-    button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, row, scrollable, slider,
-    space, text, text_input,
+    button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, row,
+    scrollable, slider, space, text, text_input,
 };
 use iced::{Alignment, Element, Length, Theme};
 
@@ -120,20 +120,32 @@ pub fn update_channels(state: &mut State, message: &Message) {
                 c.ntfy.topic = alert_channels::random_topic();
             }
         }),
-        Message::NtfyTopic(topic) => alert_channels::update(|c| c.ntfy.topic = topic.trim().to_owned()),
-        Message::NtfyRandomTopic => alert_channels::update(|c| c.ntfy.topic = alert_channels::random_topic()),
+        Message::NtfyTopic(topic) => {
+            alert_channels::update(|c| c.ntfy.topic = topic.trim().to_owned())
+        }
+        Message::NtfyRandomTopic => {
+            alert_channels::update(|c| c.ntfy.topic = alert_channels::random_topic())
+        }
         Message::DiscordOn(on) => alert_channels::update(|c| c.discord.on = *on),
-        Message::DiscordWebhook(url) => alert_channels::update(|c| c.discord.webhook = url.trim().to_owned()),
+        Message::DiscordWebhook(url) => {
+            alert_channels::update(|c| c.discord.webhook = url.trim().to_owned())
+        }
         Message::EmailOn(on) => alert_channels::update(|c| c.email.on = *on),
-        Message::EmailHost(host) => alert_channels::update(|c| c.email.host = host.trim().to_owned()),
+        Message::EmailHost(host) => {
+            alert_channels::update(|c| c.email.host = host.trim().to_owned())
+        }
         Message::EmailPort(port) => {
             state.port_input = port.chars().filter(char::is_ascii_digit).take(5).collect();
             if let Ok(port) = state.port_input.parse::<u16>() {
                 alert_channels::update(|c| c.email.port = port);
             }
         }
-        Message::EmailUser(user) => alert_channels::update(|c| c.email.user = user.trim().to_owned()),
-        Message::EmailPassword(password) => alert_channels::update(|c| c.email.password = password.replace(' ', "")),
+        Message::EmailUser(user) => {
+            alert_channels::update(|c| c.email.user = user.trim().to_owned())
+        }
+        Message::EmailPassword(password) => {
+            alert_channels::update(|c| c.email.password = password.replace(' ', ""))
+        }
         Message::EmailTo(to) => alert_channels::update(|c| c.email.to = to.trim().to_owned()),
         Message::EmailProvider(provider) => {
             alert_channels::update(|c| {
@@ -154,7 +166,9 @@ pub fn update_channels(state: &mut State, message: &Message) {
             alert_channels::update(|c| c.sound.news = choice.id.clone());
             alert_sound::play(&choice.id, state.config.sound.volume);
         }
-        Message::SoundVolume(volume) => alert_channels::update(|c| c.sound.volume = (*volume).min(100)),
+        Message::SoundVolume(volume) => {
+            alert_channels::update(|c| c.sound.volume = (*volume).min(100))
+        }
         Message::SoundTest(news) => {
             let sound = &state.config.sound;
             alert_sound::play(if *news { &sound.news } else { &sound.alert }, sound.volume);
@@ -166,10 +180,18 @@ pub fn update_channels(state: &mut State, message: &Message) {
                 c.sound.imported.push(imported.clone());
                 c.sound.alert = id.clone();
             });
-            state.sound_status = Some((format!("Imported \"{}\" and chosen as the alert sound.", imported.name), false));
+            state.sound_status = Some((
+                format!(
+                    "Imported \"{}\" and chosen as the alert sound.",
+                    imported.name
+                ),
+                false,
+            ));
             alert_sound::play(&id, state.config.sound.volume);
         }
-        Message::SoundImported(Some(Err(err))) => state.sound_status = Some((format!("Not imported: {err}."), true)),
+        Message::SoundImported(Some(Err(err))) => {
+            state.sound_status = Some((format!("Not imported: {err}."), true))
+        }
         Message::SoundRemove(file) => {
             alert_sound::remove_file(file);
             alert_sound::clear_error();
@@ -213,11 +235,21 @@ pub fn view<'a>(state: &'a State, lines: Vec<LineRow>, alerts: Vec<Alert>) -> El
         let (pane, id, on) = (line.pane, line.id, line.on);
         list = list.push(
             row![
-                checkbox(on).on_toggle(move |on| Message::LineEnable(pane, id, on)).size(14),
-                text(format!("{}  crossing  {}", line.symbol, trim_price(line.price))).size(12.5).style(move |theme: &Theme| text::Style {
+                checkbox(on)
+                    .on_toggle(move |on| Message::LineEnable(pane, id, on))
+                    .size(14),
+                text(format!(
+                    "{}  crossing  {}",
+                    line.symbol,
+                    trim_price(line.price)
+                ))
+                .size(12.5)
+                .style(move |theme: &Theme| text::Style {
                     color: (!on).then(|| theme.extended_palette().background.weak.text),
                 }),
-                text(if on { "" } else { "off" }).size(11).style(style::text_color::muted),
+                text(if on { "" } else { "off" })
+                    .size(11)
+                    .style(style::text_color::muted),
                 space::horizontal(),
                 trash(Message::LineRemove(pane, id)),
             ]
@@ -229,7 +261,11 @@ pub fn view<'a>(state: &'a State, lines: Vec<LineRow>, alerts: Vec<Alert>) -> El
         list = list.push(
             row![
                 icon_text(Icon::SpeakerHigh, 12),
-                text(format!("{}  crossing  {:.2}  (fires once)", alert.symbol, alert.price)).size(12.5),
+                text(format!(
+                    "{}  crossing  {:.2}  (fires once)",
+                    alert.symbol, alert.price
+                ))
+                .size(12.5),
                 space::horizontal(),
                 trash(Message::Remove(alert.id)),
             ]
@@ -260,17 +296,21 @@ pub fn view<'a>(state: &'a State, lines: Vec<LineRow>, alerts: Vec<Alert>) -> El
     .spacing(10);
 
     let dialog = container(scrollable(
-        column![header, divider(), list, divider(), channels].spacing(16).padding(iced::padding::right(12)),
+        column![header, divider(), list, divider(), channels]
+            .spacing(16)
+            .padding(iced::padding::right(12)),
     ))
     .width(540)
     .max_height(780)
     .padding(18)
     .style(style::context_menu);
 
-    mouse_area(center(opaque(dialog)).style(|_theme: &Theme| container::Style {
-        background: Some(iced::Color::BLACK.scale_alpha(0.45).into()),
-        ..Default::default()
-    }))
+    mouse_area(
+        center(opaque(dialog)).style(|_theme: &Theme| container::Style {
+            background: Some(iced::Color::BLACK.scale_alpha(0.45).into()),
+            ..Default::default()
+        }),
+    )
     .on_press(Message::Close)
     .into()
 }
@@ -287,7 +327,11 @@ fn trim_price(price: f64) -> String {
 }
 
 fn divider<'a>() -> Element<'a, Message> {
-    container(space::horizontal()).height(1).width(Length::Fill).style(style::top_bar_divider).into()
+    container(space::horizontal())
+        .height(1)
+        .width(Length::Fill)
+        .style(style::top_bar_divider)
+        .into()
 }
 
 fn section_title<'a>(title: &'a str) -> Element<'a, Message> {
@@ -295,7 +339,10 @@ fn section_title<'a>(title: &'a str) -> Element<'a, Message> {
 }
 
 fn muted<'a>(content: String) -> Element<'a, Message> {
-    text(content).size(11.5).style(style::text_color::muted).into()
+    text(content)
+        .size(11.5)
+        .style(style::text_color::muted)
+        .into()
 }
 
 fn trash<'a>(message: Message) -> Element<'a, Message> {
@@ -306,7 +353,11 @@ fn trash<'a>(message: Message) -> Element<'a, Message> {
         .into()
 }
 
-fn small_button<'a>(label: &'a str, message: Option<Message>, accent: bool) -> Element<'a, Message> {
+fn small_button<'a>(
+    label: &'a str,
+    message: Option<Message>,
+    accent: bool,
+) -> Element<'a, Message> {
     button(text(label).size(12.5))
         .padding([5, 12])
         .style(move |theme, status| {
@@ -320,7 +371,12 @@ fn small_button<'a>(label: &'a str, message: Option<Message>, accent: bool) -> E
         .into()
 }
 
-fn input<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Message, valid: bool) -> Element<'a, Message> {
+fn input<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: fn(String) -> Message,
+    valid: bool,
+) -> Element<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .padding(6)
@@ -330,7 +386,10 @@ fn input<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Messa
 }
 
 fn labelled<'a>(label: &'a str, field: Element<'a, Message>) -> Element<'a, Message> {
-    row![text(label).size(12.5).width(92), field].spacing(8).align_y(Alignment::Center).into()
+    row![text(label).size(12.5).width(92), field]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// The status line under a channel ("Test sent", or why it failed).
@@ -377,23 +436,32 @@ fn card<'a>(
         row![
             checkbox(on).on_toggle(on_toggle).size(15),
             text(name).size(13.5).font(style::UI_BOLD),
-            text(state_text).size(11).style(move |theme: &Theme| text::Style {
-                color: Some(match (on, ready) {
-                    (true, true) => theme.extended_palette().success.base.color,
-                    (true, false) => theme.extended_palette().warning.base.color,
-                    _ => theme.extended_palette().background.weak.text,
+            text(state_text)
+                .size(11)
+                .style(move |theme: &Theme| text::Style {
+                    color: Some(match (on, ready) {
+                        (true, true) => theme.extended_palette().success.base.color,
+                        (true, false) => theme.extended_palette().warning.base.color,
+                        _ => theme.extended_palette().background.weak.text,
+                    }),
                 }),
-            }),
             space::horizontal(),
             small_button("Send test", ready.then_some(Message::Test(channel)), false),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
         muted(summary.to_owned()),
-        button(text(if open { "▾ Hide how-to" } else { "▸ How to set it up" }).size(12))
-            .padding([1, 0])
-            .style(|theme, status| style::button::text_link(theme, status))
-            .on_press(Message::ToggleGuide(channel)),
+        button(
+            text(if open {
+                "▾ Hide how-to"
+            } else {
+                "▸ How to set it up"
+            })
+            .size(12)
+        )
+        .padding([1, 0])
+        .style(|theme, status| style::button::text_link(theme, status))
+        .on_press(Message::ToggleGuide(channel)),
     ]
     .spacing(6);
     if open {
@@ -405,7 +473,11 @@ fn card<'a>(
     if let Some(line) = status_line(alert_channels::status(channel)) {
         content = content.push(line);
     }
-    container(content).padding(12).width(Length::Fill).style(style::modal_container).into()
+    container(content)
+        .padding(12)
+        .width(Length::Fill)
+        .style(style::modal_container)
+        .into()
 }
 
 fn guide<'a>(steps: &[&'a str], notes: &[&'a str]) -> Element<'a, Message> {
@@ -413,14 +485,21 @@ fn guide<'a>(steps: &[&'a str], notes: &[&'a str]) -> Element<'a, Message> {
     for (i, step) in steps.iter().enumerate() {
         list = list.push(
             row![
-                text(format!("{}.", i + 1)).size(12).width(18).font(style::UI_BOLD),
+                text(format!("{}.", i + 1))
+                    .size(12)
+                    .width(18)
+                    .font(style::UI_BOLD),
                 text(*step).size(12),
             ]
             .spacing(4),
         );
     }
     for note in notes {
-        list = list.push(text(format!("• {note}")).size(11.5).style(style::text_color::muted));
+        list = list.push(
+            text(format!("• {note}"))
+                .size(11.5)
+                .style(style::text_color::muted),
+        );
     }
     container(list).padding([6, 8]).into()
 }
@@ -437,7 +516,10 @@ fn sound_row<'a>(
     labelled(
         label,
         row![
-            pick_list(choices.to_vec(), current, on_select).text_size(12.5).padding(6).width(Length::Fill),
+            pick_list(choices.to_vec(), current, on_select)
+                .text_size(12.5)
+                .padding(6)
+                .width(Length::Fill),
             button(text("▶ Test").size(12.5))
                 .padding([5, 12])
                 .style(|theme, status| style::button::bordered_toggle(theme, status, false))
@@ -449,16 +531,33 @@ fn sound_row<'a>(
     )
 }
 
-fn sound_settings<'a>(state: &'a State, config: &'a alert_channels::Config) -> Vec<Element<'a, Message>> {
+fn sound_settings<'a>(
+    state: &'a State,
+    config: &'a alert_channels::Config,
+) -> Vec<Element<'a, Message>> {
     let sound = &config.sound;
     let choices = alert_sound::choices(&sound.imported);
     let mut body = vec![
-        sound_row("Alert sound", &choices, &sound.alert, Message::SoundAlert, false),
-        sound_row("News sound", &choices, &sound.news, Message::SoundNews, true),
+        sound_row(
+            "Alert sound",
+            &choices,
+            &sound.alert,
+            Message::SoundAlert,
+            false,
+        ),
+        sound_row(
+            "News sound",
+            &choices,
+            &sound.news,
+            Message::SoundNews,
+            true,
+        ),
         labelled(
             "Volume",
             row![
-                slider(0..=100u8, sound.volume, Message::SoundVolume).step(1u8).width(Length::Fill),
+                slider(0..=100u8, sound.volume, Message::SoundVolume)
+                    .step(1u8)
+                    .width(Length::Fill),
                 text(format!("{}%", sound.volume)).size(12.5).width(40),
             ]
             .spacing(10)
@@ -468,7 +567,9 @@ fn sound_settings<'a>(state: &'a State, config: &'a alert_channels::Config) -> V
         row![
             text("").width(92),
             small_button("Import sound…", Some(Message::SoundImport), false),
-            text("mp3, wav, ogg or flac; copied into the data folder").size(11).style(style::text_color::muted),
+            text("mp3, wav, ogg or flac; copied into the data folder")
+                .size(11)
+                .style(style::text_color::muted),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -521,7 +622,9 @@ fn desktop_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Ele
                 "Pick a sound for alerts and one for news reminders; ▶ Test plays it. \"Import sound…\" adds your own mp3 / wav / ogg / flac (a copy is kept in the data folder, so moving the original is fine).",
                 "Nothing shows? Windows Settings → System → Notifications: notifications on, and Do not disturb / Focus assist off.",
             ],
-            &["Shown by Windows as VAYNEX (registered for your user the first time an alert pops up)."],
+            &[
+                "Shown by Windows as VAYNEX (registered for your user the first time an alert pops up).",
+            ],
         ),
     )
 }
@@ -596,7 +699,8 @@ fn discord_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Ele
         muted(if valid {
             "Hidden after pasting: anyone with this URL can post into the channel.".to_owned()
         } else {
-            "That is not a Discord webhook URL (it starts with https://discord.com/api/webhooks/).".to_owned()
+            "That is not a Discord webhook URL (it starts with https://discord.com/api/webhooks/)."
+                .to_owned()
         }),
     ];
     card(
@@ -626,11 +730,15 @@ fn email_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Eleme
     let body = vec![
         labelled(
             "Mail service",
-            pick_list(alert_channels::Provider::ALL, Some(email.provider), Message::EmailProvider)
-                .text_size(12.5)
-                .padding(6)
-                .width(Length::Fill)
-                .into(),
+            pick_list(
+                alert_channels::Provider::ALL,
+                Some(email.provider),
+                Message::EmailProvider,
+            )
+            .text_size(12.5)
+            .padding(6)
+            .width(Length::Fill)
+            .into(),
         ),
         text(email.provider.password_note())
             .size(11.5)
@@ -645,7 +753,10 @@ fn email_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Eleme
         labelled(
             "SMTP server",
             row![
-                text_input("smtp.gmail.com", &email.host).on_input(Message::EmailHost).padding(6).size(12.5),
+                text_input("smtp.gmail.com", &email.host)
+                    .on_input(Message::EmailHost)
+                    .padding(6)
+                    .size(12.5),
                 text("Port").size(12.5),
                 text_input("587", &state.port_input)
                     .on_input(Message::EmailPort)
@@ -658,7 +769,10 @@ fn email_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Eleme
             .align_y(Alignment::Center)
             .into(),
         ),
-        labelled("Your e-mail", input("you@gmail.com", &email.user, Message::EmailUser, user_ok)),
+        labelled(
+            "Your e-mail",
+            input("you@gmail.com", &email.user, Message::EmailUser, user_ok),
+        ),
         labelled(
             "App password",
             text_input("16-letter app password", &email.password)
@@ -668,7 +782,10 @@ fn email_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Eleme
                 .size(12.5)
                 .into(),
         ),
-        labelled("Send to", input("(empty = your e-mail)", &email.to, Message::EmailTo, true)),
+        labelled(
+            "Send to",
+            input("(empty = your e-mail)", &email.to, Message::EmailTo, true),
+        ),
     ];
     card(
         state,
@@ -705,7 +822,10 @@ fn email_view<'a>(state: &'a State, config: &'a alert_channels::Config) -> Eleme
 fn telegram_view(state: &State) -> Element<'_, Message> {
     let config = telegram::config();
     let status = telegram::status();
-    let busy = matches!(status, telegram::Status::Checking | telegram::Status::WaitingForStart | telegram::Status::Sending);
+    let busy = matches!(
+        status,
+        telegram::Status::Checking | telegram::Status::WaitingForStart | telegram::Status::Sending
+    );
 
     let mut body: Vec<Element<'_, Message>> = Vec::new();
     if !config.has_token() {
@@ -726,12 +846,23 @@ fn telegram_view(state: &State) -> Element<'_, Message> {
             .into(),
         );
     } else if !config.connected() {
-        body.push(text(format!("Open your bot @{} and press Start, then click Connect.", config.bot_username)).size(12.5).into());
+        body.push(
+            text(format!(
+                "Open your bot @{} and press Start, then click Connect.",
+                config.bot_username
+            ))
+            .size(12.5)
+            .into(),
+        );
         body.push(
             row![
                 small_button("Open my bot", Some(Message::TgOpenBot), false),
                 small_button(
-                    if matches!(status, telegram::Status::WaitingForStart) { "Waiting for Start…" } else { "Connect" },
+                    if matches!(status, telegram::Status::WaitingForStart) {
+                        "Waiting for Start…"
+                    } else {
+                        "Connect"
+                    },
                     (!busy).then_some(Message::TgConnect),
                     true,
                 ),
@@ -742,11 +873,17 @@ fn telegram_view(state: &State) -> Element<'_, Message> {
             .into(),
         );
     } else {
-        body.push(muted(format!("Sending to {} through @{}.", config.chat_name, config.bot_username)));
+        body.push(muted(format!(
+            "Sending to {} through @{}.",
+            config.chat_name, config.bot_username
+        )));
         body.push(
             row![
                 checkbox(config.news)
-                    .label(format!("News reminders ({} min before)", telegram::NEWS_LEAD_MIN))
+                    .label(format!(
+                        "News reminders ({} min before)",
+                        telegram::NEWS_LEAD_MIN
+                    ))
                     .on_toggle(Message::TgNews)
                     .size(14)
                     .text_size(12.5),
@@ -760,7 +897,10 @@ fn telegram_view(state: &State) -> Element<'_, Message> {
     let line = match status {
         telegram::Status::Idle => None,
         telegram::Status::Checking => Some(("Checking the token…".to_owned(), false)),
-        telegram::Status::WaitingForStart => Some(("Waiting for you to press Start in the bot (up to 3 minutes)…".to_owned(), false)),
+        telegram::Status::WaitingForStart => Some((
+            "Waiting for you to press Start in the bot (up to 3 minutes)…".to_owned(),
+            false,
+        )),
         telegram::Status::Sending => Some(("Sending…".to_owned(), false)),
         telegram::Status::Done(message) => Some((message, false)),
         telegram::Status::Error(message) => Some((message, true)),
@@ -818,7 +958,11 @@ fn telegram_view(state: &State) -> Element<'_, Message> {
     for element in body {
         content = content.push(element);
     }
-    container(content).padding(12).width(Length::Fill).style(style::modal_container).into()
+    container(content)
+        .padding(12)
+        .width(Length::Fill)
+        .style(style::modal_container)
+        .into()
 }
 
 /// The full English walk-through of the Telegram setup.

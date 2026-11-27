@@ -28,17 +28,26 @@ fn key(event: &Event) -> String {
 pub fn scroll_to_now<T>() -> iced::Task<T> {
     let filters = calendar::filters();
     let now = chrono::Utc::now().timestamp_millis();
-    let shown: Vec<i64> = calendar::events().iter().filter(|e| filters.shows(e)).map(|e| e.time_ms).collect();
+    let shown: Vec<i64> = calendar::events()
+        .iter()
+        .filter(|e| filters.shows(e))
+        .map(|e| e.time_ms)
+        .collect();
     if shown.is_empty() {
         return iced::Task::none();
     }
     let before = shown.iter().filter(|t| **t <= now).count();
     // a few rows of the past stay in view
     let y = (before.saturating_sub(4) as f32 / shown.len() as f32).clamp(0.0, 1.0);
-    iced::widget::operation::snap_to(LIST_ID, iced::widget::scrollable::RelativeOffset { x: 0.0, y })
+    iced::widget::operation::snap_to(
+        LIST_ID,
+        iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+    )
 }
 
-pub const CURRENCIES: [&str; 9] = ["USD", "EUR", "GBP", "JPY", "CNY", "AUD", "CAD", "CHF", "NZD"];
+pub const CURRENCIES: [&str; 9] = [
+    "USD", "EUR", "GBP", "JPY", "CNY", "AUD", "CAD", "CHF", "NZD",
+];
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -79,7 +88,11 @@ pub fn update(message: Message) -> Option<Action> {
         Message::OpenWeb => return Some(Action::OpenUrl(calendar::WEB_CALENDAR)),
         Message::ToggleDetail(k) => {
             if let Ok(mut open) = EXPANDED.lock() {
-                *open = if open.as_deref() == Some(k.as_str()) { None } else { Some(k) };
+                *open = if open.as_deref() == Some(k.as_str()) {
+                    None
+                } else {
+                    Some(k)
+                };
             }
             return None;
         }
@@ -133,14 +146,22 @@ fn ago(ms: i64) -> String {
 fn clock(ms: i64) -> String {
     let s = ms.max(0) / 1000;
     let (d, h, m, s) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60, s % 60);
-    if d > 0 { format!("{d}d {h:02}:{m:02}:{s:02}") } else { format!("{h:02}:{m:02}:{s:02}") }
+    if d > 0 {
+        format!("{d}d {h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{h:02}:{m:02}:{s:02}")
+    }
 }
 
 /// "in 2h 15m", "in 40s", "12m ago", "just now"; empty for events long past.
 fn relative(time_ms: i64, now: i64) -> String {
     let diff = time_ms - now;
     if diff > 0 {
-        if diff < 60_000 { format!("in {}s", diff / 1000 + 1) } else { format!("in {}", ago(diff)) }
+        if diff < 60_000 {
+            format!("in {}s", diff / 1000 + 1)
+        } else {
+            format!("in {}", ago(diff))
+        }
     } else if -diff < 60_000 {
         "just now".to_owned()
     } else if -diff < AGO_MS {
@@ -162,7 +183,11 @@ fn surprise_color(theme: &Theme, surprise: i8) -> Option<Color> {
 /// The open detail of one event: what it is, why it matters for gold, the usual volatility,
 /// the figures and (once released) a plain reading.
 fn detail<'a>(event: &Event) -> Element<'a, Message> {
-    let label = |s: &'static str| text(s).size(style::text_size::TINY).style(style::secondary_text);
+    let label = |s: &'static str| {
+        text(s)
+            .size(style::text_size::TINY)
+            .style(style::secondary_text)
+    };
     let body = |s: String| text(s).size(style::text_size::SMALL);
     let mut col = column![].spacing(3);
     match info::about(&event.title, &event.country) {
@@ -177,12 +202,20 @@ fn detail<'a>(event: &Event) -> Element<'a, Message> {
         }
         None => {
             col = col.push(
-                text("No built-in note for this release.").size(style::text_size::SMALL).style(style::secondary_text),
+                text("No built-in note for this release.")
+                    .size(style::text_size::SMALL)
+                    .style(style::secondary_text),
             );
         }
     }
     if event.has_figures() || !event.actual.is_empty() {
-        let dash = |s: &str| if s.is_empty() { "—".to_owned() } else { s.to_owned() };
+        let dash = |s: &str| {
+            if s.is_empty() {
+                "—".to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
         let previous = if event.revised.is_empty() {
             dash(&event.previous)
         } else {
@@ -193,10 +226,19 @@ fn detail<'a>(event: &Event) -> Element<'a, Message> {
             row![
                 body(format!("Forecast {}", dash(&event.forecast))),
                 body(format!("Previous {previous}")),
-                text(format!("Actual {}", if event.actual.is_empty() { "not out yet".to_owned() } else { event.actual.clone() }))
-                    .size(style::text_size::SMALL)
-                    .font(style::UI_SEMIBOLD)
-                    .style(move |theme: &Theme| text::Style { color: surprise_color(theme, surprise) }),
+                text(format!(
+                    "Actual {}",
+                    if event.actual.is_empty() {
+                        "not out yet".to_owned()
+                    } else {
+                        event.actual.clone()
+                    }
+                ))
+                .size(style::text_size::SMALL)
+                .font(style::UI_SEMIBOLD)
+                .style(move |theme: &Theme| text::Style {
+                    color: surprise_color(theme, surprise)
+                }),
             ]
             .spacing(14),
         );
@@ -206,14 +248,24 @@ fn detail<'a>(event: &Event) -> Element<'a, Message> {
         col = col.push(label("What it usually means")).push(
             text(reading)
                 .size(style::text_size::SMALL)
-                .style(move |theme: &Theme| text::Style { color: surprise_color(theme, surprise) }),
+                .style(move |theme: &Theme| text::Style {
+                    color: surprise_color(theme, surprise),
+                }),
         );
     }
     container(col)
         .padding([6, 10])
         .width(Length::Fill)
         .style(|theme: &Theme| container::Style {
-            background: Some(theme.extended_palette().background.weak.color.scale_alpha(0.5).into()),
+            background: Some(
+                theme
+                    .extended_palette()
+                    .background
+                    .weak
+                    .color
+                    .scale_alpha(0.5)
+                    .into(),
+            ),
             border: iced::border::rounded(4),
             ..Default::default()
         })
@@ -264,15 +316,22 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     // filters
-    let mut impacts = row![text("Impact").size(style::text_size::SMALL).style(style::secondary_text)]
-        .spacing(5)
-        .align_y(Alignment::Center);
+    let mut impacts = row![
+        text("Impact")
+            .size(style::text_size::SMALL)
+            .style(style::secondary_text)
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
     for (i, impact) in Impact::FILTERABLE.iter().enumerate() {
         impacts = impacts.push(
             button(
-                row![impact_box(*impact), text(impact.label()).size(style::text_size::SMALL)]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
+                row![
+                    impact_box(*impact),
+                    text(impact.label()).size(style::text_size::SMALL)
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
             )
             .padding([2, 7])
             .style({
@@ -282,21 +341,31 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
             .on_press(Message::ToggleImpact(i)),
         );
     }
-    let mut currencies = row![chip("All".to_owned(), filters.currencies.is_empty(), Message::AllCurrencies)]
-        .spacing(4)
-        .align_y(Alignment::Center);
+    let mut currencies = row![chip(
+        "All".to_owned(),
+        filters.currencies.is_empty(),
+        Message::AllCurrencies
+    )]
+    .spacing(4)
+    .align_y(Alignment::Center);
     for code in CURRENCIES {
         let on = filters.currencies.iter().any(|c| c == code);
         currencies = currencies.push(chip(code.to_owned(), on, Message::ToggleCurrency(code)));
     }
     let chart_row = row![
-        text("Chart markers").size(style::text_size::SMALL).style(style::secondary_text),
+        text("Chart markers")
+            .size(style::text_size::SMALL)
+            .style(style::secondary_text),
         chip(
             format!("{} high impact", filters.chart_currencies.join("/")),
             filters.chart_markers,
             Message::ToggleChartMarkers
         ),
-        chip("+ medium".to_owned(), filters.chart_markers && filters.chart_medium, Message::ToggleChartMedium),
+        chip(
+            "+ medium".to_owned(),
+            filters.chart_markers && filters.chart_medium,
+            Message::ToggleChartMedium
+        ),
     ]
     .spacing(5)
     .align_y(Alignment::Center);
@@ -305,12 +374,22 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
     // several come out together)
     let upcoming: Vec<&Event> = events
         .iter()
-        .filter(|e| e.time_ms > now && !e.all_day && e.impact != Impact::Holiday && filters.shows(e))
+        .filter(|e| {
+            e.time_ms > now && !e.all_day && e.impact != Impact::Holiday && filters.shows(e)
+        })
         .collect();
     let next_row: Element<'_, Message> = match upcoming.first() {
         Some(first) => {
-            let together: Vec<&&Event> = upcoming.iter().filter(|e| e.time_ms == first.time_ms).collect();
-            let e = together.iter().min_by_key(|e| e.impact).copied().copied().unwrap_or(first);
+            let together: Vec<&&Event> = upcoming
+                .iter()
+                .filter(|e| e.time_ms == first.time_ms)
+                .collect();
+            let e = together
+                .iter()
+                .min_by_key(|e| e.impact)
+                .copied()
+                .copied()
+                .unwrap_or(first);
             let color = impact_color(e.impact);
             let soon = e.time_ms - now <= SOON_MS;
             let more = together.len() - 1;
@@ -322,7 +401,9 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
             container(
                 row![
                     impact_box(e.impact),
-                    text("Next:").size(style::text_size::BODY).style(style::secondary_text),
+                    text("Next:")
+                        .size(style::text_size::BODY)
+                        .style(style::secondary_text),
                     text(title)
                         .size(style::text_size::BODY)
                         .font(style::UI_SEMIBOLD)
@@ -335,7 +416,11 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
                         .size(style::text_size::TITLE)
                         .font(style::MONO)
                         .style(move |theme: &Theme| text::Style {
-                            color: Some(if soon { color } else { theme.extended_palette().background.base.text }),
+                            color: Some(if soon {
+                                color
+                            } else {
+                                theme.extended_palette().background.base.text
+                            }),
                         }),
                 ]
                 .spacing(6)
@@ -345,7 +430,11 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
             .style(move |theme: &Theme| {
                 let mut s = style::modal_container(theme);
                 if soon {
-                    s.border = iced::Border { color, width: 1.0, radius: 4.0.into() };
+                    s.border = iced::Border {
+                        color,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    };
                 }
                 s
             })
@@ -363,11 +452,22 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
         text("Time").size(style::text_size::TINY).width(col_time),
         text("Cur.").size(style::text_size::TINY).width(col_cur),
         space::horizontal().width(Length::Fixed(10.0)),
-        text("Event").size(style::text_size::TINY).width(Length::Fill),
+        text("Event")
+            .size(style::text_size::TINY)
+            .width(Length::Fill),
         text("").size(style::text_size::TINY).width(col_rel),
-        text("Actual").size(style::text_size::TINY).width(col_val).align_x(Alignment::End),
-        text("Forecast").size(style::text_size::TINY).width(col_val).align_x(Alignment::End),
-        text("Previous").size(style::text_size::TINY).width(col_val).align_x(Alignment::End),
+        text("Actual")
+            .size(style::text_size::TINY)
+            .width(col_val)
+            .align_x(Alignment::End),
+        text("Forecast")
+            .size(style::text_size::TINY)
+            .width(col_val)
+            .align_x(Alignment::End),
+        text("Previous")
+            .size(style::text_size::TINY)
+            .width(col_val)
+            .align_x(Alignment::End),
     ]
     .spacing(6)
     .padding(padding::right(18).left(4));
@@ -398,8 +498,12 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
         }
         if new_day {
             list = list.push(
-                container(text(day.clone()).size(style::text_size::BODY).style(style::text_color::title))
-                    .padding(padding::top(if shown == 0 { 0 } else { 8 }).bottom(3)),
+                container(
+                    text(day.clone())
+                        .size(style::text_size::BODY)
+                        .style(style::text_color::title),
+                )
+                .padding(padding::top(if shown == 0 { 0 } else { 8 }).bottom(3)),
             );
             current_day = day;
         }
@@ -410,10 +514,20 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
         let past = event.time_ms <= now;
         let dim = move |theme: &Theme| {
             let c = theme.extended_palette().background.base.text;
-            text::Style { color: Some(if past { c.scale_alpha(0.5) } else { c }) }
+            text::Style {
+                color: Some(if past { c.scale_alpha(0.5) } else { c }),
+            }
         };
-        let time = if event.all_day { "All day".to_owned() } else { fmt(event.time_ms, "%H:%M") };
-        let rel = if event.all_day { String::new() } else { relative(event.time_ms, now) };
+        let time = if event.all_day {
+            "All day".to_owned()
+        } else {
+            fmt(event.time_ms, "%H:%M")
+        };
+        let rel = if event.all_day {
+            String::new()
+        } else {
+            relative(event.time_ms, now)
+        };
         let soon = !past && !event.all_day && event.time_ms - now <= SOON_MS;
         let color = impact_color(event.impact);
         let surprise = event.surprise;
@@ -424,59 +538,101 @@ pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
                 .width(col_val)
                 .align_x(Alignment::End)
                 .style(move |theme: &Theme| text::Style {
-                    color: Some(surprise_color(theme, surprise).unwrap_or(theme.extended_palette().background.base.text)),
+                    color: Some(
+                        surprise_color(theme, surprise)
+                            .unwrap_or(theme.extended_palette().background.base.text),
+                    ),
                 })
                 .into()
         } else if event.awaits_actual(now) && now - event.time_ms < AWAIT_MS {
-            text("…").size(style::text_size::SMALL).width(col_val).align_x(Alignment::End).style(dim).into()
+            text("…")
+                .size(style::text_size::SMALL)
+                .width(col_val)
+                .align_x(Alignment::End)
+                .style(dim)
+                .into()
         } else {
             space::horizontal().width(col_val).into()
         };
-        let previous = if event.revised.is_empty() { event.previous.clone() } else { format!("{}*", event.revised) };
+        let previous = if event.revised.is_empty() {
+            event.previous.clone()
+        } else {
+            format!("{}*", event.revised)
+        };
         let k = key(event);
         let open = expanded.as_deref() == Some(k.as_str());
         let line = row![
-            text(time).size(style::text_size::SMALL).width(col_time).style(dim),
-            text(event.country.clone()).size(style::text_size::SMALL).width(col_cur).style(dim),
+            text(time)
+                .size(style::text_size::SMALL)
+                .width(col_time)
+                .style(dim),
+            text(event.country.clone())
+                .size(style::text_size::SMALL)
+                .width(col_cur)
+                .style(dim),
             impact_box(event.impact),
-            text(event.title.clone()).size(style::text_size::SMALL).width(Length::Fill).style(dim),
+            text(event.title.clone())
+                .size(style::text_size::SMALL)
+                .width(Length::Fill)
+                .style(dim),
             text(rel)
                 .size(style::text_size::TINY)
                 .width(col_rel)
                 .align_x(Alignment::End)
                 .style(move |theme: &Theme| {
                     let c = theme.extended_palette().background.base.text;
-                    text::Style { color: Some(if soon { color } else { c.scale_alpha(0.55) }) }
+                    text::Style {
+                        color: Some(if soon { color } else { c.scale_alpha(0.55) }),
+                    }
                 }),
             actual,
-            text(event.forecast.clone()).size(style::text_size::SMALL).width(col_val).align_x(Alignment::End).style(dim),
-            text(previous).size(style::text_size::SMALL).width(col_val).align_x(Alignment::End).style(dim),
+            text(event.forecast.clone())
+                .size(style::text_size::SMALL)
+                .width(col_val)
+                .align_x(Alignment::End)
+                .style(dim),
+            text(previous)
+                .size(style::text_size::SMALL)
+                .width(col_val)
+                .align_x(Alignment::End)
+                .style(dim),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        let cell = container(line).padding([1, 4]).width(Length::Fill).style(move |_theme: &Theme| {
-            if soon {
-                container::Style {
-                    background: Some(color.scale_alpha(0.14).into()),
-                    border: iced::Border { color: color.scale_alpha(0.7), width: 1.0, radius: 3.0.into() },
-                    ..Default::default()
-                }
-            } else {
-                container::Style::default()
-            }
-        });
+        let cell =
+            container(line)
+                .padding([1, 4])
+                .width(Length::Fill)
+                .style(move |_theme: &Theme| {
+                    if soon {
+                        container::Style {
+                            background: Some(color.scale_alpha(0.14).into()),
+                            border: iced::Border {
+                                color: color.scale_alpha(0.7),
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    } else {
+                        container::Style::default()
+                    }
+                });
         list = list.push(
             container(
                 button(cell)
                     .padding(0)
                     .width(Length::Fill)
-                    .style(move |theme: &Theme, status| style::button::transparent(theme, status, open))
+                    .style(move |theme: &Theme, status| {
+                        style::button::transparent(theme, status, open)
+                    })
                     .on_press(Message::ToggleDetail(k)),
             )
             .padding(padding::right(12)),
         );
         if open {
-            list = list.push(container(detail(event)).padding(padding::right(12).left(4).bottom(4)));
+            list =
+                list.push(container(detail(event)).padding(padding::right(12).left(4).bottom(4)));
         }
         shown += 1;
     }

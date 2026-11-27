@@ -11,18 +11,18 @@
 //! styles, fills) it uses for native indicators.
 
 mod ast;
+mod calls;
 mod compile;
+mod deps;
+mod drawings;
 pub(crate) mod ir;
 mod lexer;
+mod objects;
 mod parser;
 pub(crate) mod runtime;
 mod shell;
-mod value;
-mod objects;
-mod drawings;
-mod calls;
-mod deps;
 mod strategy;
+mod value;
 
 #[cfg(test)]
 mod tests;
@@ -43,7 +43,10 @@ pub struct PineError {
 
 impl PineError {
     pub fn new(span: Span, message: impl Into<String>) -> Self {
-        Self { span, message: message.into() }
+        Self {
+            span,
+            message: message.into(),
+        }
     }
 }
 
@@ -74,7 +77,11 @@ pub fn line_col(source: &str, offset: usize) -> (usize, usize) {
     let offset = offset.min(source.len());
     let before = &source[..offset];
     let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().map_or(0, |tail| tail.chars().count()) + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |tail| tail.chars().count())
+        + 1;
     (line, column)
 }
 
@@ -89,7 +96,15 @@ fn diagnostic(source: &str, path: &Path, error: &PineError) -> Diagnostic {
     Diagnostic::error(
         path,
         error.span,
-        format!("line {line}, column {column}: {}{}", error.message, if excerpt.is_empty() { String::new() } else { format!("  →  {excerpt}") }),
+        format!(
+            "line {line}, column {column}: {}{}",
+            error.message,
+            if excerpt.is_empty() {
+                String::new()
+            } else {
+                format!("  →  {excerpt}")
+            }
+        ),
     )
 }
 
@@ -106,7 +121,12 @@ pub fn indicator_id_for(path: &Path) -> String {
         }
         out.trim_end_matches('-').to_owned()
     };
-    let stem = path.file_stem().and_then(|s| s.to_str()).map(clean).filter(|s| !s.is_empty()).unwrap_or_else(|| "script".to_owned());
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "script".to_owned());
     let namespace = path
         .parent()
         .and_then(|p| p.file_name())
@@ -120,7 +140,10 @@ pub fn indicator_id_for(path: &Path) -> String {
 /// Compile a Pine program without building the host descriptor.
 pub fn compile_program(source: &str) -> Result<Program, Vec<PineError>> {
     let Some((offset, version)) = version_annotation(source) else {
-        return Err(vec![PineError::new(Span::new(0, 0), "missing //@version=5 or //@version=6 on the first line")]);
+        return Err(vec![PineError::new(
+            Span::new(0, 0),
+            "missing //@version=5 or //@version=6 on the first line",
+        )]);
     };
     let version: u8 = match version {
         "5" => 5,
@@ -128,7 +151,9 @@ pub fn compile_program(source: &str) -> Result<Program, Vec<PineError>> {
         other => {
             return Err(vec![PineError::new(
                 Span::new(offset, offset + 10),
-                format!("Pine v{other} is not supported; use v5 or v6 (TradingView's editor can convert older scripts)"),
+                format!(
+                    "Pine v{other} is not supported; use v5 or v6 (TradingView's editor can convert older scripts)"
+                ),
             )]);
         }
     };
@@ -143,16 +168,30 @@ pub fn compile_program(source: &str) -> Result<Program, Vec<PineError>> {
 
 /// Compile a Pine source into an engine indicator.
 pub fn compile(source: &str, path: &Path) -> Result<crate::CompiledIndicator, Vec<Diagnostic>> {
-    let program = compile_program(source)
-        .map_err(|errors| errors.iter().map(|error| diagnostic(source, path, error)).collect::<Vec<_>>())?;
-    let id = indicator_id_for(path);
-    let shell = shell::generate(&program, &id);
-    let mut compiled = crate::compile_with_limits(&shell, path, crate::CompileLimits::default()).map_err(|diagnostics| {
-        diagnostics
-            .into_iter()
-            .map(|d| Diagnostic::error(path, Span::new(0, 0), format!("internal error while preparing the indicator: {}", d.message)))
+    let program = compile_program(source).map_err(|errors| {
+        errors
+            .iter()
+            .map(|error| diagnostic(source, path, error))
             .collect::<Vec<_>>()
     })?;
+    let id = indicator_id_for(path);
+    let shell = shell::generate(&program, &id);
+    let mut compiled = crate::compile_with_limits(&shell, path, crate::CompileLimits::default())
+        .map_err(|diagnostics| {
+            diagnostics
+                .into_iter()
+                .map(|d| {
+                    Diagnostic::error(
+                        path,
+                        Span::new(0, 0),
+                        format!(
+                            "internal error while preparing the indicator: {}",
+                            d.message
+                        ),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })?;
     compiled.pine = Some(Arc::new(program));
     Ok(compiled)
 }

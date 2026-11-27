@@ -39,8 +39,10 @@ fn dir() -> std::path::PathBuf {
 }
 
 fn day_file(day_start: u64) -> std::path::PathBuf {
-    let name = chrono::DateTime::from_timestamp_millis(day_start as i64)
-        .map_or_else(|| "unknown".to_owned(), |t| t.format("%Y-%m-%d").to_string());
+    let name = chrono::DateTime::from_timestamp_millis(day_start as i64).map_or_else(
+        || "unknown".to_owned(),
+        |t| t.format("%Y-%m-%d").to_string(),
+    );
     dir().join(format!("{name}.csv"))
 }
 
@@ -55,7 +57,9 @@ fn load(store: &mut Store, now: u64) {
                 .and_then(|s| s.to_str())
                 .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
-                .is_some_and(|t| (t.and_utc().timestamp_millis() as u64) + KEEP_DAYS * DAY_MS < today);
+                .is_some_and(|t| {
+                    (t.and_utc().timestamp_millis() as u64) + KEEP_DAYS * DAY_MS < today
+                });
             if old {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -77,7 +81,11 @@ fn apply_line(store: &mut Store, line: &str) {
     let Some(time) = parts.next().and_then(|t| t.parse::<u64>().ok()) else {
         return;
     };
-    match (parts.next(), parts.next(), parts.next().and_then(|v| v.parse::<f64>().ok())) {
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next().and_then(|v| v.parse::<f64>().ok()),
+    ) {
         (Some("#"), _, _) => store.alive.push(time),
         (Some(symbol), Some(side), Some(value)) => {
             let slot = store
@@ -115,7 +123,10 @@ fn start() {
     let _ = std::thread::Builder::new()
         .name("vaynex-liquidations".into())
         .spawn(|| {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
                 return;
             };
             loop {
@@ -133,7 +144,10 @@ fn start() {
                     let stream = exchange::adapter::liquidations::stream(|event| {
                         let value = event.price * event.qty;
                         let side = if event.long { "L" } else { "S" };
-                        record(&format!("{},{},{side},{value:.2}", event.time, event.symbol), event.time);
+                        record(
+                            &format!("{},{},{side},{value:.2}", event.time, event.symbol),
+                            event.time,
+                        );
                     });
                     let mut stream = std::pin::pin!(stream);
                     loop {
@@ -197,8 +211,11 @@ pub fn symbol_for(ticker: &exchange::Ticker) -> Option<String> {
     if exchange::adapter::convert::is_convert(ticker) {
         return Some("XAUUSDT".to_owned());
     }
-    matches!(ticker.exchange, Exchange::BinanceLinear | Exchange::BinanceSpot)
-        .then(|| ticker.to_string())
+    matches!(
+        ticker.exchange,
+        Exchange::BinanceLinear | Exchange::BinanceSpot
+    )
+    .then(|| ticker.to_string())
 }
 
 #[cfg(test)]

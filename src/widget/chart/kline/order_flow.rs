@@ -51,7 +51,11 @@ impl Bar {
     /// Where the close sits in the range: 0 = at the low, 1 = at the high.
     fn close_pos(&self) -> f64 {
         let range = self.high - self.low;
-        if range > 0.0 { (self.close - self.low) / range } else { 0.5 }
+        if range > 0.0 {
+            (self.close - self.low) / range
+        } else {
+            0.5
+        }
     }
     /// Merges candles into one (a higher timeframe's candle).
     fn merge(bars: &[Bar]) -> Option<Bar> {
@@ -141,10 +145,34 @@ impl Event {
     /// The way it pushes the price: +1 up, -1 down.
     fn dir(self) -> i8 {
         match self {
-            Event::Abs { at_high, .. } | Event::Exhaust { at_high } => if at_high { -1 } else { 1 },
-            Event::Slowing { selling } => if selling { 1 } else { -1 },
-            Event::Run { up, .. } => if up { 1 } else { -1 },
-            Event::Sweep { high, .. } => if high { -1 } else { 1 },
+            Event::Abs { at_high, .. } | Event::Exhaust { at_high } => {
+                if at_high {
+                    -1
+                } else {
+                    1
+                }
+            }
+            Event::Slowing { selling } => {
+                if selling {
+                    1
+                } else {
+                    -1
+                }
+            }
+            Event::Run { up, .. } => {
+                if up {
+                    1
+                } else {
+                    -1
+                }
+            }
+            Event::Sweep { high, .. } => {
+                if high {
+                    -1
+                } else {
+                    1
+                }
+            }
         }
     }
 }
@@ -156,7 +184,9 @@ struct Thresholds {
 }
 
 fn edge(cells: &[(f64, f64, f64)]) -> (f64, f64) {
-    cells.iter().fold((0.0, 0.0), |acc, c| (acc.0 + c.1, acc.1 + c.2))
+    cells
+        .iter()
+        .fold((0.0, 0.0), |acc, c| (acc.0 + c.1, acc.1 + c.2))
 }
 
 /// The behaviour of one candle against the candles before it.
@@ -169,24 +199,43 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
         let (top_buy, _) = edge(&bar.cells[n - k..]);
         let (_, bottom_sell) = edge(&bar.cells[..k]);
         if top_buy >= t.abs_mult * t.avg_cell * k as f64 && pos < 0.5 {
-            out.push(Event::Abs { at_high: true, volume: top_buy });
+            out.push(Event::Abs {
+                at_high: true,
+                volume: top_buy,
+            });
         }
         if bottom_sell >= t.abs_mult * t.avg_cell * k as f64 && pos > 0.5 {
-            out.push(Event::Abs { at_high: false, volume: bottom_sell });
+            out.push(Event::Abs {
+                at_high: false,
+                volume: bottom_sell,
+            });
         }
     } else if t.avg_volume > 0.0 && bar.volume() >= 2.0 * t.avg_volume {
         // candle-level fallback: heavy volume, one side aggressive, closed against it
         let share = bar.delta() / bar.volume();
         if share > 0.15 && pos < 0.4 {
-            out.push(Event::Abs { at_high: true, volume: bar.buy });
+            out.push(Event::Abs {
+                at_high: true,
+                volume: bar.buy,
+            });
         } else if share < -0.15 && pos > 0.6 {
-            out.push(Event::Abs { at_high: false, volume: bar.sell });
+            out.push(Event::Abs {
+                at_high: false,
+                volume: bar.sell,
+            });
         }
     }
-    if prior.len() >= 5 && bar.volume() > 0.0 && !out.iter().any(|e| matches!(e, Event::Abs { .. })) {
+    if prior.len() >= 5 && bar.volume() > 0.0 && !out.iter().any(|e| matches!(e, Event::Abs { .. }))
+    {
         let recent = &prior[prior.len() - 3..];
-        let (rb, rs) = recent.iter().fold((0.0, 0.0), |a, b| (a.0 + b.buy, a.1 + b.sell));
-        let run_share = if rb + rs > 0.0 { (rb - rs) / (rb + rs) } else { 0.0 };
+        let (rb, rs) = recent
+            .iter()
+            .fold((0.0, 0.0), |a, b| (a.0 + b.buy, a.1 + b.sell));
+        let run_share = if rb + rs > 0.0 {
+            (rb - rs) / (rb + rs)
+        } else {
+            0.0
+        };
         let share = bar.delta() / bar.volume();
         let last5 = &prior[prior.len() - 5..];
         let new_high = bar.high >= last5.iter().map(|b| b.high).fold(f64::MIN, f64::max);
@@ -198,15 +247,31 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
         }
     }
     // the push goes on, but each candle with less aggression: the side starts to stop
-    if prior.len() >= 2 && !out.iter().any(|e| matches!(e, Event::Abs { .. } | Event::Exhaust { .. })) {
+    if prior.len() >= 2
+        && !out
+            .iter()
+            .any(|e| matches!(e, Event::Abs { .. } | Event::Exhaust { .. }))
+    {
         let (a, b) = (&prior[prior.len() - 2], &prior[prior.len() - 1]);
         let (da, db, dc) = (a.delta(), b.delta(), bar.delta());
-        if a.low > b.low && b.low > bar.low && da < 0.0 && db < 0.0 && dc < 0.0
-            && dc.abs() < db.abs() && db.abs() < da.abs() && dc.abs() < 0.5 * da.abs()
+        if a.low > b.low
+            && b.low > bar.low
+            && da < 0.0
+            && db < 0.0
+            && dc < 0.0
+            && dc.abs() < db.abs()
+            && db.abs() < da.abs()
+            && dc.abs() < 0.5 * da.abs()
         {
             out.push(Event::Slowing { selling: true });
-        } else if a.high < b.high && b.high < bar.high && da > 0.0 && db > 0.0 && dc > 0.0
-            && dc < db && db < da && dc < 0.5 * da
+        } else if a.high < b.high
+            && b.high < bar.high
+            && da > 0.0
+            && db > 0.0
+            && dc > 0.0
+            && dc < db
+            && db < da
+            && dc < 0.5 * da
         {
             out.push(Event::Slowing { selling: false });
         }
@@ -221,13 +286,23 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
         let low_is_swing = prior[old..].iter().all(|b| b.low > swing_low);
         let burst = |above: bool, level: f64| -> (f64, f64) {
             if n >= 3 {
-                edge(&bar.cells.iter().copied().filter(|c| if above { c.0 > level } else { c.0 < level }).collect::<Vec<_>>())
+                edge(
+                    &bar.cells
+                        .iter()
+                        .copied()
+                        .filter(|c| if above { c.0 > level } else { c.0 < level })
+                        .collect::<Vec<_>>(),
+                )
             } else {
                 (bar.buy, bar.sell)
             }
         };
         let enough = |b: f64, s: f64| {
-            if n >= 3 { b + s >= 2.0 * t.avg_cell } else { b + s >= 1.5 * t.avg_volume }
+            if n >= 3 {
+                b + s >= 2.0 * t.avg_cell
+            } else {
+                b + s >= 1.5 * t.avg_volume
+            }
         };
         if bar.high > swing_high && high_is_swing {
             let (b, s) = burst(true, swing_high);
@@ -235,9 +310,15 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
             // break (rejected); anything between is neither
             if enough(b, s) && b > 1.2 * s {
                 if bar.close > swing_high && pos >= 0.5 {
-                    out.push(Event::Run { up: true, level: swing_high });
+                    out.push(Event::Run {
+                        up: true,
+                        level: swing_high,
+                    });
                 } else if bar.close < swing_high && pos < 0.5 {
-                    out.push(Event::Sweep { high: true, level: swing_high });
+                    out.push(Event::Sweep {
+                        high: true,
+                        level: swing_high,
+                    });
                 }
             }
         }
@@ -245,9 +326,15 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
             let (b, s) = burst(false, swing_low);
             if enough(b, s) && s > 1.2 * b {
                 if bar.close < swing_low && pos <= 0.5 {
-                    out.push(Event::Run { up: false, level: swing_low });
+                    out.push(Event::Run {
+                        up: false,
+                        level: swing_low,
+                    });
                 } else if bar.close > swing_low && pos > 0.5 {
-                    out.push(Event::Sweep { high: false, level: swing_low });
+                    out.push(Event::Sweep {
+                        high: false,
+                        level: swing_low,
+                    });
                 }
             }
         }
@@ -257,7 +344,10 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
     if out.iter().any(|e| matches!(e, Event::Run { up: true, .. })) {
         out.retain(|e| !matches!(e, Event::Slowing { selling: false }));
     }
-    if out.iter().any(|e| matches!(e, Event::Run { up: false, .. })) {
+    if out
+        .iter()
+        .any(|e| matches!(e, Event::Run { up: false, .. }))
+    {
         out.retain(|e| !matches!(e, Event::Slowing { selling: true }));
     }
     out
@@ -267,16 +357,23 @@ fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
 /// of-dump.txt in the data folder, to check the reads against the footprint.
 fn dump(key: String, line: impl FnOnce() -> String) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
     if !*ON.get_or_init(|| std::env::var_os("VAYNEX_DEBUG_OF_DUMP").is_some()) {
         return;
     }
-    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !seen.get_or_insert_with(Default::default).insert(key) {
         return;
     }
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data::data_path(Some("of-dump.txt"))) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data::data_path(Some("of-dump.txt")))
+    {
         let _ = writeln!(f, "{}", line());
     }
 }
@@ -333,16 +430,27 @@ impl KlineWidget<'_> {
         };
         let tf_ms = timeframe.to_milliseconds();
         let points: Vec<&data::chart::kline::bar::KlineDataPoint> = match series.points() {
-            data::chart::kline::series::KlineSeriesPoints::Time(points) => points.map(|(_, p)| p).collect(),
+            data::chart::kline::series::KlineSeriesPoints::Time(points) => {
+                points.map(|(_, p)| p).collect()
+            }
             _ => return None,
         };
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let bars: Vec<Bar> = points
             .iter()
             .filter_map(|p| {
-                let x = scene.x.axis.unit_from_time_f32(p.kline.time).map(|u| scene.map_x_plot_f32(u))?;
+                let x = scene
+                    .x
+                    .axis
+                    .unit_from_time_f32(p.kline.time)
+                    .map(|u| scene.map_x_plot_f32(u))?;
                 let mut cells: Vec<(f64, f64, f64)> = p
                     .footprint
                     .trades
@@ -389,7 +497,11 @@ impl KlineWidget<'_> {
             cell_volumes.iter().sum::<f64>() / cell_volumes.len() as f64
         };
         let avg_volume = window.iter().map(Bar::volume).sum::<f64>() / window.len() as f64;
-        let thresholds = Thresholds { abs_mult, avg_cell, avg_volume };
+        let thresholds = Thresholds {
+            abs_mult,
+            avg_cell,
+            avg_volume,
+        };
 
         let buy = self.input_color(ID, "buy_color", iced::Color::from_rgb8(60, 200, 130));
         let sell = self.input_color(ID, "sell_color", iced::Color::from_rgb8(240, 90, 90));
@@ -403,7 +515,12 @@ impl KlineWidget<'_> {
         } else {
             plot.y + plot.height
         };
-        let text = |frame: &mut painting::PaintInputs, x: f32, y: f32, content: String, color: iced::Color, align: iced::Alignment| {
+        let text = |frame: &mut painting::PaintInputs,
+                    x: f32,
+                    y: f32,
+                    content: String,
+                    color: iced::Color,
+                    align: iced::Alignment| {
             if !show_labels || y + label_size * 0.75 > floor {
                 return;
             }
@@ -447,7 +564,11 @@ impl KlineWidget<'_> {
         };
         let volume_text = |v: f64| data::util::abbr_large_numbers(v);
         // the first later candle that trades through `price` (where a level stops being fresh)
-        let cleared_at = |from: usize, price: f64| bars[from + 1..].iter().find(|b| b.low < price && b.high > price);
+        let cleared_at = |from: usize, price: f64| {
+            bars[from + 1..]
+                .iter()
+                .find(|b| b.low < price && b.high > price)
+        };
 
         let mut button = None;
         frame.with_clip(plot, |frame| {
@@ -574,7 +695,7 @@ impl KlineWidget<'_> {
             for i in first_visible.max(start + 1)..last {
                 let bar = &bars[i];
                 let prior = &bars[i.saturating_sub(lookback)..i];
-                
+
                 // the forming candle is left out: a tag never appears and vanishes again
                 if i + 1 >= bars.len() {
                     continue;
@@ -897,27 +1018,34 @@ impl KlineWidget<'_> {
         let left = plot.x + 8.0;
         // under the legend: the ticker row, the footprint row and one row per indicator
         let legend_rows = 2 + self.indicator_instances.instances().len();
-        let top = (plot.y + super::PANEL_TITLE_TOP_PAD + legend_rows as f32 * super::TICKER_LEGEND_ROW_H + 10.0)
+        let top = (plot.y
+            + super::PANEL_TITLE_TOP_PAD
+            + legend_rows as f32 * super::TICKER_LEGEND_ROW_H
+            + 10.0)
             .max(plot.y + 64.0);
         let neutral = iced::Color::from_rgb8(200, 200, 210);
-        let header = |frame: &mut painting::PaintInputs, width: f32, label: &str| -> iced::Rectangle {
-            let button = iced::Rectangle::new(Point::new(left + width - 26.0, top + 1.0), Size::new(24.0, 16.0));
-            frame.fill(
-                &canvas::Path::rectangle(button.position(), button.size()),
-                iced::Color::from_rgba8(255, 255, 255, 0.08),
-            );
-            frame.fill_text(canvas::Text {
-                content: label.to_string(),
-                position: button.center(),
-                color: neutral,
-                size: 10.0.into(),
-                align_x: iced::Alignment::Center.into(),
-                align_y: iced::Alignment::Center.into(),
-                font: style::MONO,
-                ..Default::default()
-            });
-            button
-        };
+        let header =
+            |frame: &mut painting::PaintInputs, width: f32, label: &str| -> iced::Rectangle {
+                let button = iced::Rectangle::new(
+                    Point::new(left + width - 26.0, top + 1.0),
+                    Size::new(24.0, 16.0),
+                );
+                frame.fill(
+                    &canvas::Path::rectangle(button.position(), button.size()),
+                    iced::Color::from_rgba8(255, 255, 255, 0.08),
+                );
+                frame.fill_text(canvas::Text {
+                    content: label.to_string(),
+                    position: button.center(),
+                    color: neutral,
+                    size: 10.0.into(),
+                    align_x: iced::Alignment::Center.into(),
+                    align_y: iced::Alignment::Center.into(),
+                    font: style::MONO,
+                    ..Default::default()
+                });
+                button
+            };
 
         let up = self.input_color(ID, "buy_color", iced::Color::from_rgb8(60, 200, 130));
         let down = self.input_color(ID, "sell_color", iced::Color::from_rgb8(240, 90, 90));
@@ -932,9 +1060,16 @@ impl KlineWidget<'_> {
         let mut score = 0.0_f64;
         let mut reason: Option<&'static str> = None;
 
-        let higher = [60_000u64, 300_000, 900_000, 3_600_000, 14_400_000, 86_400_000];
+        let higher = [
+            60_000u64, 300_000, 900_000, 3_600_000, 14_400_000, 86_400_000,
+        ];
         let frames: Vec<u64> = std::iter::once(tf_ms)
-            .chain(higher.iter().copied().filter(|&ms| ms > tf_ms && ms % tf_ms == 0))
+            .chain(
+                higher
+                    .iter()
+                    .copied()
+                    .filter(|&ms| ms > tf_ms && ms % tf_ms == 0),
+            )
             .take(5)
             .collect();
         for (fi, frame_ms) in frames.into_iter().enumerate() {
@@ -954,7 +1089,9 @@ impl KlineWidget<'_> {
                 bucket.push(bar.clone());
             }
             // a higher timeframe's last bucket is complete only if its time is over
-            let complete = bars.last().is_some_and(|b| b.time - b.time % frame_ms != bucket_start.unwrap_or(0));
+            let complete = bars
+                .last()
+                .is_some_and(|b| b.time - b.time % frame_ms != bucket_start.unwrap_or(0));
             if complete && let Some(m) = Bar::merge(&bucket) {
                 merged.push(m);
             }
@@ -962,17 +1099,36 @@ impl KlineWidget<'_> {
                 continue;
             }
             let recent = &merged[merged.len().saturating_sub(50)..];
-            let cells: Vec<f64> = recent.iter().flat_map(|b| b.cells.iter().map(|c| c.1 + c.2)).collect();
+            let cells: Vec<f64> = recent
+                .iter()
+                .flat_map(|b| b.cells.iter().map(|c| c.1 + c.2))
+                .collect();
             let t = Thresholds {
                 abs_mult: thresholds.abs_mult,
-                avg_cell: if cells.is_empty() { 0.0 } else { cells.iter().sum::<f64>() / cells.len() as f64 },
+                avg_cell: if cells.is_empty() {
+                    0.0
+                } else {
+                    cells.iter().sum::<f64>() / cells.len() as f64
+                },
                 avg_volume: recent.iter().map(Bar::volume).sum::<f64>() / recent.len() as f64,
             };
             let n = merged.len();
             // who pushed in the last two closed candles together (steadier than one)
-            let (buy, sell) = merged[n - 2..].iter().fold((0.0, 0.0), |a, b| (a.0 + b.buy, a.1 + b.sell));
-            let share = if buy + sell > 0.0 { (buy - sell) / (buy + sell) } else { 0.0 };
-            let flow_dir: i8 = if share > 0.1 { 1 } else if share < -0.1 { -1 } else { 0 };
+            let (buy, sell) = merged[n - 2..]
+                .iter()
+                .fold((0.0, 0.0), |a, b| (a.0 + b.buy, a.1 + b.sell));
+            let share = if buy + sell > 0.0 {
+                (buy - sell) / (buy + sell)
+            } else {
+                0.0
+            };
+            let flow_dir: i8 = if share > 0.1 {
+                1
+            } else if share < -0.1 {
+                -1
+            } else {
+                0
+            };
             let flow = match flow_dir {
                 1 => "Buyers in control",
                 -1 => "Sellers in control",
@@ -995,13 +1151,21 @@ impl KlineWidget<'_> {
                     if fi == 0 && reason.is_none() {
                         reason = Some(e.text());
                     }
-                    let when = if ago == 0 { "last bar".to_string() } else { format!("{} bars ago", ago + 1) };
+                    let when = if ago == 0 {
+                        "last bar".to_string()
+                    } else {
+                        format!("{} bars ago", ago + 1)
+                    };
                     format!(" · {} {} ({when})", arrow(e.dir()), e.text())
                 }
                 None => String::new(),
             };
             rows.push((
-                format!("{:>3} {} {flow}{behaviour}", tf_label(frame_ms), arrow(flow_dir)),
+                format!(
+                    "{:>3} {} {flow}{behaviour}",
+                    tf_label(frame_ms),
+                    arrow(flow_dir)
+                ),
                 color_of(flow_dir),
             ));
         }
@@ -1050,11 +1214,22 @@ impl KlineWidget<'_> {
         }
         let lines = wrapped;
         let row_h = 14.0;
-        let width = lines.iter().map(|r| r.0.chars().count()).max().unwrap_or(0).max(22) as f32 * 6.9 + 44.0;
+        let width = lines
+            .iter()
+            .map(|r| r.0.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(22) as f32
+            * 6.9
+            + 44.0;
         let width = width.min(plot.width - 16.0);
         let height = lines.len() as f32 * row_h + 24.0;
         frame.fill(
-            &canvas::Path::rounded_rectangle(Point::new(left, top), Size::new(width, height), 4.0.into()),
+            &canvas::Path::rounded_rectangle(
+                Point::new(left, top),
+                Size::new(width, height),
+                4.0.into(),
+            ),
             iced::Color::from_rgba8(14, 16, 22, 0.94),
         );
         frame.fill_text(canvas::Text {
@@ -1078,7 +1253,11 @@ impl KlineWidget<'_> {
             });
         }
         let mut panel = iced::Rectangle::new(Point::new(left, top), Size::new(width, height));
-        let button = header(frame, width, if mode == PanelMode::Full { "×" } else { "?" });
+        let button = header(
+            frame,
+            width,
+            if mode == PanelMode::Full { "×" } else { "?" },
+        );
         if mode == PanelMode::Full {
             let glossary = paint_glossary(frame, Point::new(left, top + height + 6.0), plot);
             panel = panel.union(&glossary);
@@ -1114,7 +1293,11 @@ fn panel_mode() -> PanelMode {
             .unwrap_or(0);
         PANEL.store(v, std::sync::atomic::Ordering::Relaxed);
     }
-    if v == 1 { PanelMode::Full } else { PanelMode::Compact }
+    if v == 1 {
+        PanelMode::Full
+    } else {
+        PanelMode::Compact
+    }
 }
 
 /// The panel's "?" button: opens / closes the glossary.
@@ -1144,7 +1327,12 @@ fn paint_divergence(
         return notes;
     }
     let plot = *scene.primary_plot();
-    let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+    let anchor = scene
+        .primary
+        .series_percent_anchors
+        .first()
+        .copied()
+        .flatten();
     let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
     let mut cvd = Vec::with_capacity(bars.len());
     let mut sum = 0.0;
@@ -1170,20 +1358,42 @@ fn paint_divergence(
             if let Some(j) = prev
                 && i - j <= 60
             {
-                let (pj, pi) = if high { (bars[j].high, bars[i].high) } else { (bars[j].low, bars[i].low) };
+                let (pj, pi) = if high {
+                    (bars[j].high, bars[i].high)
+                } else {
+                    (bars[j].low, bars[i].low)
+                };
                 let price_further = if high { pi > pj } else { pi < pj };
                 // the delta must clearly disagree: by 5 % of the volume traded between the points
                 // (10 % hid nearly every real one on 1m / 5m gold and bitcoin)
                 let between: f64 = bars[j..=i].iter().map(Bar::volume).sum();
                 let gap = cvd[i] - cvd[j];
-                let delta_against = if high { gap < -0.05 * between } else { gap > 0.05 * between };
-                dump(format!("div {} {} {}", bars[i].time, bars[j].time, high), || {
-                    format!(
-                        "pivot {} t={} vs t={} price {:.2}->{:.2} cvd {:.0}->{:.0} gap{gap:.0} between_vol{between:.0} need {:.0} => {}",
-                        if high { "high" } else { "low" }, bars[i].time, bars[j].time, pj, pi, cvd[j], cvd[i], 0.05 * between,
-                        if price_further && delta_against { "DIVERGENCE" } else { "no" }
-                    )
-                });
+                let delta_against = if high {
+                    gap < -0.05 * between
+                } else {
+                    gap > 0.05 * between
+                };
+                dump(
+                    format!("div {} {} {}", bars[i].time, bars[j].time, high),
+                    || {
+                        format!(
+                            "pivot {} t={} vs t={} price {:.2}->{:.2} cvd {:.0}->{:.0} gap{gap:.0} between_vol{between:.0} need {:.0} => {}",
+                            if high { "high" } else { "low" },
+                            bars[i].time,
+                            bars[j].time,
+                            pj,
+                            pi,
+                            cvd[j],
+                            cvd[i],
+                            0.05 * between,
+                            if price_further && delta_against {
+                                "DIVERGENCE"
+                            } else {
+                                "no"
+                            }
+                        )
+                    },
+                );
                 if price_further && delta_against {
                     let color = if high { bear } else { bull };
                     let (yj, yi) = (y_of(pj), y_of(pi));
@@ -1194,13 +1404,22 @@ fn paint_divergence(
                     let ty = if high { yi - 30.0 } else { yi + 30.0 };
                     if (plot.y..plot.y + plot.height).contains(&ty) {
                         register(
-                            if high { "▼ Delta divergence" } else { "▲ Delta divergence" },
+                            if high {
+                                "▼ Delta divergence"
+                            } else {
+                                "▲ Delta divergence"
+                            },
                             bars[i].x,
                             ty,
                             iced::Alignment::Center,
                         );
                         frame.fill_text(canvas::Text {
-                            content: if high { "▼ Delta divergence" } else { "▲ Delta divergence" }.to_string(),
+                            content: if high {
+                                "▼ Delta divergence"
+                            } else {
+                                "▲ Delta divergence"
+                            }
+                            .to_string(),
                             position: Point::new(bars[i].x, ty),
                             color,
                             size: 9.5.into(),
@@ -1226,7 +1445,11 @@ fn paint_divergence(
             format!(
                 "Δ    {} {} ({} bars ago)",
                 if high { "▼" } else { "▲" },
-                if high { "Bearish delta divergence (higher high, weaker delta)" } else { "Bullish delta divergence (lower low, weaker delta)" },
+                if high {
+                    "Bearish delta divergence (higher high, weaker delta)"
+                } else {
+                    "Bullish delta divergence (lower low, weaker delta)"
+                },
                 ago + 1
             ),
             if high { bear } else { bull },
@@ -1259,12 +1482,22 @@ impl KlineWidget<'_> {
             return notes;
         };
         let ticker = series.ticker_info.ticker;
-        if ticker.exchange != exchange::adapter::Exchange::BinanceLinear || bars.len() <= first_visible {
+        if ticker.exchange != exchange::adapter::Exchange::BinanceLinear
+            || bars.len() <= first_visible
+        {
             return notes;
         }
         let is_convert = exchange::adapter::convert::is_convert(&ticker);
-        let symbol = if is_convert { "XAUUSDT".to_string() } else { ticker.to_string() };
-        let shift = if is_convert { exchange::adapter::convert::offset() } else { 0.0 };
+        let symbol = if is_convert {
+            "XAUUSDT".to_string()
+        } else {
+            ticker.to_string()
+        };
+        let shift = if is_convert {
+            exchange::adapter::convert::offset()
+        } else {
+            0.0
+        };
         let from = bars[first_visible].time;
         let now = bars.last().map_or(0, |b| b.time + tf_ms);
         // asking for the levels keeps the book polled for this market (without the DOM Levels
@@ -1288,7 +1521,12 @@ impl KlineWidget<'_> {
             return notes;
         }
         let plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let bar_at = |t: u64| bars.iter().rposition(|b| b.time <= t);
         let iceberg = iced::Color::from_rgb8(90, 200, 255);
@@ -1301,7 +1539,11 @@ impl KlineWidget<'_> {
                 break;
             }
             let price = run.price + shift;
-            let shown = if in_quote { run.qty * run.price } else { run.qty };
+            let shown = if in_quote {
+                run.qty * run.price
+            } else {
+                run.qty
+            };
             let (Some(first), Some(last_bar)) = (bar_at(run.start), bar_at(run.end)) else {
                 continue;
             };
@@ -1318,28 +1560,68 @@ impl KlineWidget<'_> {
             // gone from the book: measured on the clock (`now` is the forming candle's end, up to
             // a whole candle ahead, which made every standing wall look pulled)
             let ended = run.end + 10_000 < exchange::clock::now_ms();
-            let reached = bars[first..=last_bar].iter().any(|b| b.low <= price && b.high >= price);
+            let reached = bars[first..=last_bar]
+                .iter()
+                .any(|b| b.low <= price && b.high >= price);
             let near = bars[last_bar..(last_bar + 2).min(bars.len())]
                 .iter()
-                .any(|b| (if run.is_bid { b.low - price } else { price - b.high }).abs() <= 4.0 * step);
+                .any(|b| {
+                    (if run.is_bid {
+                        b.low - price
+                    } else {
+                        price - b.high
+                    })
+                    .abs()
+                        <= 4.0 * step
+                });
             // an iceberg bid holds the price up, an iceberg ask holds it down; a pulled bid takes
             // the support away, a pulled ask the resistance
             let event = if traded >= 1.5 * shown && run.end - run.start >= 15_000 && !ended {
-                let (name, dir) = if run.is_bid { ("Iceberg bid", 1) } else { ("Iceberg ask", -1) };
-                Some((name, iceberg, format!("traded {} vs {} shown", abbr(traded), abbr(shown)), dir))
-            } else if ended && near && !reached && traded < shown / 3.0 && run.end - run.start >= 9_000 {
-                let (name, dir) = if run.is_bid { ("Bid pulled (spoof)", -1) } else { ("Ask pulled (spoof)", 1) };
-                Some((name, pulled, format!("{} left before price got there", abbr(shown)), dir))
+                let (name, dir) = if run.is_bid {
+                    ("Iceberg bid", 1)
+                } else {
+                    ("Iceberg ask", -1)
+                };
+                Some((
+                    name,
+                    iceberg,
+                    format!("traded {} vs {} shown", abbr(traded), abbr(shown)),
+                    dir,
+                ))
+            } else if ended
+                && near
+                && !reached
+                && traded < shown / 3.0
+                && run.end - run.start >= 9_000
+            {
+                let (name, dir) = if run.is_bid {
+                    ("Bid pulled (spoof)", -1)
+                } else {
+                    ("Ask pulled (spoof)", 1)
+                };
+                Some((
+                    name,
+                    pulled,
+                    format!("{} left before price got there", abbr(shown)),
+                    dir,
+                ))
             } else {
                 None
             };
-            dump(format!("book {} {} {}", run.price, run.start, run.end), || {
-                format!(
-                    "book run {} @{price:.2} qty{:.1} shown{shown:.0} {}..{} ({}s) traded{traded:.1} ended{ended} near{near} reached{reached} => {}",
-                    if run.is_bid { "bid" } else { "ask" }, run.qty, run.start, run.end, (run.end - run.start) / 1000,
-                    event.as_ref().map_or("none", |e| e.0)
-                )
-            });
+            dump(
+                format!("book {} {} {}", run.price, run.start, run.end),
+                || {
+                    format!(
+                        "book run {} @{price:.2} qty{:.1} shown{shown:.0} {}..{} ({}s) traded{traded:.1} ended{ended} near{near} reached{reached} => {}",
+                        if run.is_bid { "bid" } else { "ask" },
+                        run.qty,
+                        run.start,
+                        run.end,
+                        (run.end - run.start) / 1000,
+                        event.as_ref().map_or("none", |e| e.0)
+                    )
+                },
+            );
             let Some((name, color, detail, dir)) = event else {
                 continue;
             };
@@ -1350,13 +1632,18 @@ impl KlineWidget<'_> {
                 canvas::Stroke::default().with_color(color).with_width(2.0),
             );
             let content = format!("{} {name} {price:.2}", arrow(dir));
-            let spot = iced::Rectangle::new(Point::new(x1 + 4.0, y - 6.0), Size::new(content.chars().count() as f32 * 6.0, 12.0));
+            let spot = iced::Rectangle::new(
+                Point::new(x1 + 4.0, y - 6.0),
+                Size::new(content.chars().count() as f32 * 6.0, 12.0),
+            );
             let floor = if self.trade_data_enabled && self.footprint.visible {
                 plot.y + plot.height - super::footprint::stats_band_px(&self.footprint)
             } else {
                 plot.y + plot.height
             };
-            if (plot.y..floor - 7.0).contains(&y) && LABELS.with(|l| l.borrow().iter().all(|r| !r.intersects(&spot))) {
+            if (plot.y..floor - 7.0).contains(&y)
+                && LABELS.with(|l| l.borrow().iter().all(|r| !r.intersects(&spot)))
+            {
                 LABELS.with(|l| l.borrow_mut().push(spot));
                 register(&content, x1 + 4.0, y, iced::Alignment::Start);
                 frame.fill(
@@ -1379,7 +1666,12 @@ impl KlineWidget<'_> {
             }
             marks += 1;
             if latest.as_ref().is_none_or(|l| run.end > l.0) {
-                latest = Some((run.end, format!("Book {} {name} at {price:.2} ({detail})", arrow(dir)), color, dir));
+                latest = Some((
+                    run.end,
+                    format!("Book {} {name} at {price:.2} ({detail})", arrow(dir)),
+                    color,
+                    dir,
+                ));
             }
         }
         if let Some((_, text, color, dir)) = latest {
@@ -1680,7 +1972,12 @@ fn paint_tooltip(frame: &mut painting::PaintInputs, scene: &Scene) {
         return;
     };
     let at = Point::new(cursor.x_plot, cursor.y_plot);
-    let Some(term) = HITS.with(|h| h.borrow().iter().find(|(r, _)| r.expand(3.0).contains(at)).map(|(_, t)| *t)) else {
+    let Some(term) = HITS.with(|h| {
+        h.borrow()
+            .iter()
+            .find(|(r, _)| r.expand(3.0).contains(at))
+            .map(|(_, t)| *t)
+    }) else {
         return;
     };
     let (name, what, means, dir) = term.info();
@@ -1691,14 +1988,24 @@ fn paint_tooltip(frame: &mut painting::PaintInputs, scene: &Scene) {
     };
     let lines = [
         (format!("{} {name}", arrow(dir)), color, 11.0),
-        (what.to_string(), iced::Color::from_rgb8(225, 225, 232), 10.0),
-        (format!("Means: {means}"), iced::Color::from_rgb8(180, 180, 190), 10.0),
+        (
+            what.to_string(),
+            iced::Color::from_rgb8(225, 225, 232),
+            10.0,
+        ),
+        (
+            format!("Means: {means}"),
+            iced::Color::from_rgb8(180, 180, 190),
+            10.0,
+        ),
     ];
     let width = lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0) as f32 * 6.2 + 20.0;
     let height = 16.0 * lines.len() as f32 + 10.0;
     let plot = *scene.primary_plot();
     // next to the mouse, kept inside the chart
-    let x = (at.x + 14.0).min(plot.x + plot.width - width - 4.0).max(plot.x + 4.0);
+    let x = (at.x + 14.0)
+        .min(plot.x + plot.width - width - 4.0)
+        .max(plot.x + 4.0);
     let y = (at.y - height - 10.0).max(plot.y + 4.0);
     frame.fill(
         &canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 5.0.into()),
@@ -1706,7 +2013,9 @@ fn paint_tooltip(frame: &mut painting::PaintInputs, scene: &Scene) {
     );
     frame.stroke(
         &canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 5.0.into()),
-        canvas::Stroke::default().with_color(color.scale_alpha(0.7)).with_width(1.0),
+        canvas::Stroke::default()
+            .with_color(color.scale_alpha(0.7))
+            .with_width(1.0),
     );
     for (i, (content, c, size)) in lines.into_iter().enumerate() {
         frame.fill_text(canvas::Text {
@@ -1729,29 +2038,97 @@ fn register_area(content: &str, rect: iced::Rectangle) {
 }
 
 /// What every tag means, opened with the panel's "?" button.
-fn paint_glossary(frame: &mut painting::PaintInputs, at: Point, plot: iced::Rectangle) -> iced::Rectangle {
+fn paint_glossary(
+    frame: &mut painting::PaintInputs,
+    at: Point,
+    plot: iced::Rectangle,
+) -> iced::Rectangle {
     let up = iced::Color::from_rgb8(60, 200, 130);
     let down = iced::Color::from_rgb8(240, 90, 90);
     let other = iced::Color::from_rgb8(200, 160, 255);
     let text_color = iced::Color::from_rgb8(215, 215, 222);
     let gold = iced::Color::from_rgb8(240, 200, 90);
     let rows: [(&str, iced::Color, &str); 16] = [
-        ("▲ Buyers absorbing", up, "Sellers hit the low hard, price did not break: buyers soak it up"),
-        ("▼ Sellers absorbing", down, "Buyers hit the high hard, price did not break: sellers soak it up"),
-        ("▲ Selling slowing", up, "Lower lows, but less and less selling: sellers starting to stop"),
-        ("▼ Buying slowing", down, "Higher highs, but less and less buying: buyers starting to stop"),
-        ("▲ Selling stopped", up, "Strong selling, then buyers took over at the low (or a fake break)"),
-        ("▼ Buying stopped", down, "Strong buying, then sellers took over at the high (or a fake break)"),
-        ("▲ Big buy / ▼ Big sell", text_color, "A huge order at one price (the big bubble), line until crossed"),
-        ("   ... vs selling / buying", text_color, "That big order went AGAINST the move: a large player steps in"),
-        ("■ Big volume", gold, "A huge amount at one price, both sides about even: a fight there"),
-        ("▲▼ Delta cluster", text_color, "The price where one side's aggression piled up most on screen"),
-        ("◇ Unfinished", other, "The high / low was not finished: price often comes back to it"),
-        ("POC / High volume", gold, "Where most volume traded: price slows or ranges there"),
-        ("▲ Breakout / ▼ Breakdown", text_color, "Price broke a swing with a burst of orders and held"),
-        ("▲▼ Delta divergence", text_color, "New high / low, but less aggression behind it than the last one"),
-        ("Iceberg bid / ask", iced::Color::from_rgb8(90, 200, 255), "More traded at a book wall than it showed: hidden size refilling"),
-        ("Bid / Ask pulled", iced::Color::from_rgb8(255, 200, 80), "A big book order left as price came near: not meant to fill"),
+        (
+            "▲ Buyers absorbing",
+            up,
+            "Sellers hit the low hard, price did not break: buyers soak it up",
+        ),
+        (
+            "▼ Sellers absorbing",
+            down,
+            "Buyers hit the high hard, price did not break: sellers soak it up",
+        ),
+        (
+            "▲ Selling slowing",
+            up,
+            "Lower lows, but less and less selling: sellers starting to stop",
+        ),
+        (
+            "▼ Buying slowing",
+            down,
+            "Higher highs, but less and less buying: buyers starting to stop",
+        ),
+        (
+            "▲ Selling stopped",
+            up,
+            "Strong selling, then buyers took over at the low (or a fake break)",
+        ),
+        (
+            "▼ Buying stopped",
+            down,
+            "Strong buying, then sellers took over at the high (or a fake break)",
+        ),
+        (
+            "▲ Big buy / ▼ Big sell",
+            text_color,
+            "A huge order at one price (the big bubble), line until crossed",
+        ),
+        (
+            "   ... vs selling / buying",
+            text_color,
+            "That big order went AGAINST the move: a large player steps in",
+        ),
+        (
+            "■ Big volume",
+            gold,
+            "A huge amount at one price, both sides about even: a fight there",
+        ),
+        (
+            "▲▼ Delta cluster",
+            text_color,
+            "The price where one side's aggression piled up most on screen",
+        ),
+        (
+            "◇ Unfinished",
+            other,
+            "The high / low was not finished: price often comes back to it",
+        ),
+        (
+            "POC / High volume",
+            gold,
+            "Where most volume traded: price slows or ranges there",
+        ),
+        (
+            "▲ Breakout / ▼ Breakdown",
+            text_color,
+            "Price broke a swing with a burst of orders and held",
+        ),
+        (
+            "▲▼ Delta divergence",
+            text_color,
+            "New high / low, but less aggression behind it than the last one",
+        ),
+        (
+            "Iceberg bid / ask",
+            iced::Color::from_rgb8(90, 200, 255),
+            "More traded at a book wall than it showed: hidden size refilling",
+        ),
+        (
+            "Bid / Ask pulled",
+            iced::Color::from_rgb8(255, 200, 80),
+            "A big book order left as price came near: not meant to fill",
+        ),
     ];
     let row_h = 14.0;
     let name_w: f32 = 31.0 * 6.0;
@@ -1761,28 +2138,42 @@ fn paint_glossary(frame: &mut painting::PaintInputs, at: Point, plot: iced::Rect
         &canvas::Path::rounded_rectangle(at, Size::new(width, height), 4.0.into()),
         iced::Color::from_rgba8(14, 16, 22, 0.96),
     );
-    let line = |frame: &mut painting::PaintInputs, x: f32, y: f32, content: String, color: iced::Color| {
-        frame.fill_text(canvas::Text {
-            content,
-            position: Point::new(x, y),
-            color,
-            size: 9.5.into(),
-            align_y: iced::Alignment::Center.into(),
-            font: style::MONO,
-            ..Default::default()
-        });
-    };
-    line(frame, at.x + 8.0, at.y + 10.0, "WHAT THE TAGS MEAN".to_string(), text_color.scale_alpha(0.6));
+    let line =
+        |frame: &mut painting::PaintInputs, x: f32, y: f32, content: String, color: iced::Color| {
+            frame.fill_text(canvas::Text {
+                content,
+                position: Point::new(x, y),
+                color,
+                size: 9.5.into(),
+                align_y: iced::Alignment::Center.into(),
+                font: style::MONO,
+                ..Default::default()
+            });
+        };
+    line(
+        frame,
+        at.x + 8.0,
+        at.y + 10.0,
+        "WHAT THE TAGS MEAN".to_string(),
+        text_color.scale_alpha(0.6),
+    );
     for (i, (name, color, meaning)) in rows.iter().enumerate() {
         let y = at.y + 26.0 + row_h * i as f32;
         line(frame, at.x + 8.0, y, (*name).to_string(), *color);
-        line(frame, at.x + 8.0 + name_w, y, (*meaning).to_string(), text_color);
+        line(
+            frame,
+            at.x + 8.0 + name_w,
+            y,
+            (*meaning).to_string(),
+            text_color,
+        );
     }
     line(
         frame,
         at.x + 8.0,
         at.y + height - 9.0,
-        "GREEN = the buyers' side · RED = the sellers' side · hover a label for details".to_string(),
+        "GREEN = the buyers' side · RED = the sellers' side · hover a label for details"
+            .to_string(),
         text_color.scale_alpha(0.55),
     );
     iced::Rectangle::new(at, Size::new(width, height))
@@ -1793,51 +2184,107 @@ mod tests {
     use super::*;
 
     fn bar(open: f64, high: f64, low: f64, close: f64, buy: f64, sell: f64) -> Bar {
-        Bar { time: 0, x: 0.0, open, high, low, close, buy, sell, cells: Vec::new() }
+        Bar {
+            time: 0,
+            x: 0.0,
+            open,
+            high,
+            low,
+            close,
+            buy,
+            sell,
+            cells: Vec::new(),
+        }
     }
 
     /// Quiet candles between 100 and 110, the high (110) made `age` candles before the last.
     fn range(age: usize) -> Vec<Bar> {
-        let mut bars: Vec<Bar> = (0..10).map(|_| bar(104.0, 108.0, 100.0, 105.0, 50.0, 50.0)).collect();
+        let mut bars: Vec<Bar> = (0..10)
+            .map(|_| bar(104.0, 108.0, 100.0, 105.0, 50.0, 50.0))
+            .collect();
         let at = bars.len() - age;
         bars[at].high = 110.0;
         bars
     }
 
     fn t() -> Thresholds {
-        Thresholds { abs_mult: 3.0, avg_cell: 0.0, avg_volume: 100.0 }
+        Thresholds {
+            abs_mult: 3.0,
+            avg_cell: 0.0,
+            avg_volume: 100.0,
+        }
     }
 
     #[test]
     fn breakout_needs_an_old_swing_and_a_strong_close() {
         let strong = bar(108.0, 115.0, 107.0, 114.0, 160.0, 40.0);
-        assert!(read(&strong, &range(5), &t()).iter().any(|e| matches!(e, Event::Run { up: true, .. })));
+        assert!(
+            read(&strong, &range(5), &t())
+                .iter()
+                .any(|e| matches!(e, Event::Run { up: true, .. }))
+        );
         // the high was the previous candle's: a trend going on, not a swing broken
-        assert!(!read(&strong, &range(1), &t()).iter().any(|e| matches!(e, Event::Run { .. })));
+        assert!(
+            !read(&strong, &range(1), &t())
+                .iter()
+                .any(|e| matches!(e, Event::Run { .. }))
+        );
         // closed just above the level but in the lower half of its range: neither
         let weak = bar(108.0, 120.0, 107.0, 110.5, 160.0, 40.0);
-        assert!(read(&weak, &range(5), &t()).iter().all(|e| !matches!(e, Event::Run { .. } | Event::Sweep { .. })));
+        assert!(
+            read(&weak, &range(5), &t())
+                .iter()
+                .all(|e| !matches!(e, Event::Run { .. } | Event::Sweep { .. }))
+        );
     }
 
     #[test]
     fn fake_break_closes_back_in_the_other_half() {
         let rejected = bar(108.0, 115.0, 105.0, 106.0, 160.0, 40.0);
-        assert!(read(&rejected, &range(5), &t()).iter().any(|e| matches!(e, Event::Sweep { high: true, .. })));
+        assert!(
+            read(&rejected, &range(5), &t())
+                .iter()
+                .any(|e| matches!(e, Event::Sweep { high: true, .. }))
+        );
         // back under the level but still in the upper part of the range: not a rejection
         let held = bar(105.0, 115.0, 100.0, 109.0, 160.0, 40.0);
-        assert!(!read(&held, &range(5), &t()).iter().any(|e| matches!(e, Event::Sweep { .. })));
+        assert!(
+            !read(&held, &range(5), &t())
+                .iter()
+                .any(|e| matches!(e, Event::Sweep { .. }))
+        );
     }
 
     #[test]
     fn slowing_selling_needs_lower_lows_and_less_selling() {
-        let mut prior: Vec<Bar> = (0..8).map(|_| bar(104.0, 108.0, 100.0, 105.0, 50.0, 50.0)).collect();
+        let mut prior: Vec<Bar> = (0..8)
+            .map(|_| bar(104.0, 108.0, 100.0, 105.0, 50.0, 50.0))
+            .collect();
         prior.push(bar(100.0, 101.0, 98.0, 98.5, 20.0, 120.0));
         prior.push(bar(98.5, 99.0, 97.0, 97.5, 30.0, 90.0));
         let last = bar(97.5, 98.0, 96.5, 97.8, 40.0, 60.0);
-        let read_last = |l: &Bar| read(l, &prior, &Thresholds { abs_mult: 3.0, avg_cell: 0.0, avg_volume: 1000.0 });
-        assert!(read_last(&last).iter().any(|e| matches!(e, Event::Slowing { selling: true })));
+        let read_last = |l: &Bar| {
+            read(
+                l,
+                &prior,
+                &Thresholds {
+                    abs_mult: 3.0,
+                    avg_cell: 0.0,
+                    avg_volume: 1000.0,
+                },
+            )
+        };
+        assert!(
+            read_last(&last)
+                .iter()
+                .any(|e| matches!(e, Event::Slowing { selling: true }))
+        );
         // as much selling as before: not slowing
         let strong = bar(97.5, 98.0, 96.5, 96.6, 10.0, 110.0);
-        assert!(!read_last(&strong).iter().any(|e| matches!(e, Event::Slowing { .. })));
+        assert!(
+            !read_last(&strong)
+                .iter()
+                .any(|e| matches!(e, Event::Slowing { .. }))
+        );
     }
 }

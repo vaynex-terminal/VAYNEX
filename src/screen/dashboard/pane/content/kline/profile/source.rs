@@ -65,9 +65,7 @@ impl ProfileKlineSource {
             return false;
         };
         let start = from.floor_to(timeframe).max(retained.0);
-        let end = to
-            .ceil_to(timeframe)
-            .min(retained.1);
+        let end = to.ceil_to(timeframe).min(retained.1);
         if start >= end
             || self
                 .empty_ranges

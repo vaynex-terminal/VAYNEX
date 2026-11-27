@@ -271,8 +271,25 @@ impl PointsKind {
             Self::ElliottImpulse | Self::ElliottTriangle => Some(6),
             Self::HeadAndShoulders => Some(7),
             Self::Crossline => Some(1),
-            Self::InfoLine | Self::TrendAngle | Self::RegressionTrend | Self::FibTimeZone | Self::FibSpeedFan | Self::FibCircles | Self::FibSpeedArcs | Self::GannBox | Self::GannSquare | Self::GannFan | Self::CyclicLines | Self::TimeCycles | Self::SineLine => Some(2),
-            Self::FlatTopBottom | Self::SchiffPitchfork | Self::ModifiedSchiffPitchfork | Self::FibChannel | Self::TrendFibTime | Self::Pitchfan => Some(3),
+            Self::InfoLine
+            | Self::TrendAngle
+            | Self::RegressionTrend
+            | Self::FibTimeZone
+            | Self::FibSpeedFan
+            | Self::FibCircles
+            | Self::FibSpeedArcs
+            | Self::GannBox
+            | Self::GannSquare
+            | Self::GannFan
+            | Self::CyclicLines
+            | Self::TimeCycles
+            | Self::SineLine => Some(2),
+            Self::FlatTopBottom
+            | Self::SchiffPitchfork
+            | Self::ModifiedSchiffPitchfork
+            | Self::FibChannel
+            | Self::TrendFibTime
+            | Self::Pitchfan => Some(3),
             Self::DisjointChannel | Self::TrianglePattern | Self::ElliottDoubleCombo => Some(4),
             Self::Cypher => Some(5),
             Self::ElliottTripleCombo => Some(6),
@@ -348,8 +365,7 @@ impl PointsKind {
             | Self::GannFan
             | Self::CyclicLines
             | Self::TimeCycles
-            | Self::SineLine
-            => &[],
+            | Self::SineLine => &[],
         }
     }
 
@@ -516,7 +532,10 @@ impl FibOptions {
 
     /// The enabled levels.
     pub fn active(&self) -> impl Iterator<Item = f64> + '_ {
-        self.levels.iter().filter(|l| l.on && l.value.is_finite()).map(|l| l.value)
+        self.levels
+            .iter()
+            .filter(|l| l.on && l.value.is_finite())
+            .map(|l| l.value)
     }
 
     pub fn label(&self, level: f64, price: Option<String>) -> String {
@@ -544,7 +563,11 @@ impl Default for FibOptions {
 pub fn trim_number(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() || s == "-0" { "0".to_owned() } else { s.to_owned() }
+    if s.is_empty() || s == "-0" {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
 }
 
 /// Two-point level tools: fib retracement and TradingView-style long / short position.
@@ -688,8 +711,12 @@ impl DrawingTool {
             Self::WyckoffDistribution => {
                 "Wyckoff distribution PSY BC AR ST UT UTAD LPSY SOW LPSY (right click / Esc to stop early)"
             }
-            Self::FixedRangeVolumeProfile => "Fixed range volume profile (click the first and last bar)",
-            Self::FixedRangeTpo => "Fixed range TPO / market profile (click the first and last bar)",
+            Self::FixedRangeVolumeProfile => {
+                "Fixed range volume profile (click the first and last bar)"
+            }
+            Self::FixedRangeTpo => {
+                "Fixed range TPO / market profile (click the first and last bar)"
+            }
             Self::HorizontalRay => "Horizontal ray (Alt+J)",
             Self::FibSpiral => "Fib spiral (center, then radius)",
             Self::FibWedge => "Fib wedge (apex, then the two edges)",
@@ -721,7 +748,6 @@ impl DrawingTool {
             Self::CyclicLines => "Cyclic lines",
             Self::TimeCycles => "Time cycles",
             Self::SineLine => "Sine line",
-
         }
     }
 
@@ -767,16 +793,31 @@ impl DrawingTool {
             Self::HorizontalRay => {
                 style.stroke_width = 1.0;
             }
-            Self::FibChannel | Self::FibSpeedFan | Self::FibCircles | Self::FibSpeedArcs
-            | Self::Pitchfan | Self::GannBox | Self::GannSquare | Self::GannFan
-            | Self::FibSpiral | Self::FibWedge | Self::GannSquareFixed
-            | Self::TrendFibTime | Self::FibTimeZone | Self::CyclicLines | Self::TimeCycles => {
+            Self::FibChannel
+            | Self::FibSpeedFan
+            | Self::FibCircles
+            | Self::FibSpeedArcs
+            | Self::Pitchfan
+            | Self::GannBox
+            | Self::GannSquare
+            | Self::GannFan
+            | Self::FibSpiral
+            | Self::FibWedge
+            | Self::GannSquareFixed
+            | Self::TrendFibTime
+            | Self::FibTimeZone
+            | Self::CyclicLines
+            | Self::TimeCycles => {
                 style.stroke_color = DrawingColor::accent(ThemeAccent::One, 0.9);
                 style.stroke_width = 1.0;
                 style.text_size = 10.0;
             }
-            Self::RegressionTrend | Self::FlatTopBottom | Self::DisjointChannel
-            | Self::SchiffPitchfork | Self::ModifiedSchiffPitchfork | Self::InsidePitchfork => {
+            Self::RegressionTrend
+            | Self::FlatTopBottom
+            | Self::DisjointChannel
+            | Self::SchiffPitchfork
+            | Self::ModifiedSchiffPitchfork
+            | Self::InsidePitchfork => {
                 style.stroke_width = 1.2;
                 style.fill_color = Some(DrawingColor::accent(ThemeAccent::One, 0.08));
             }
@@ -784,8 +825,12 @@ impl DrawingTool {
                 style.stroke_width = 1.5;
                 style.fill_color = Some(DrawingColor::accent(ThemeAccent::One, 0.14));
             }
-            Self::InfoLine | Self::TrendAngle | Self::Crossline | Self::SineLine
-            | Self::ElliottDoubleCombo | Self::ElliottTripleCombo => {
+            Self::InfoLine
+            | Self::TrendAngle
+            | Self::Crossline
+            | Self::SineLine
+            | Self::ElliottDoubleCombo
+            | Self::ElliottTripleCombo => {
                 style.stroke_width = 1.3;
             }
             Self::FixedRangeVolumeProfile | Self::FixedRangeTpo => {
@@ -1365,7 +1410,13 @@ impl DrawingDraft {
     /// A click while drafting a multi-point drawing: Some(true) when it completes it.
     /// None for the two-point drafts, which complete on the second click.
     pub fn push_point(&mut self, anchor: DrawingAnchor) -> Option<bool> {
-        let Self::Points { kind, points, current, .. } = self else {
+        let Self::Points {
+            kind,
+            points,
+            current,
+            ..
+        } = self
+        else {
             return None;
         };
         if anchor.panel_id != current.panel_id {
@@ -1374,7 +1425,9 @@ impl DrawingDraft {
         // a click on the same spot as the last point (double click) finishes a free-length tool
         if kind.required().is_none()
             && points.len() >= kind.min_points()
-            && points.last().is_some_and(|last| last.x == anchor.x && last.y_unit == anchor.y_unit)
+            && points
+                .last()
+                .is_some_and(|last| last.x == anchor.x && last.y_unit == anchor.y_unit)
         {
             return Some(true);
         }
@@ -1392,11 +1445,20 @@ impl DrawingDraft {
     /// The finished multi-point drawing.
     pub fn finish_points(self) -> Option<(DrawingObject, DrawingStyle)> {
         match self {
-            Self::Points { kind, points, style, .. } if points.len() >= kind.min_points() => Some((
+            Self::Points {
+                kind,
+                points,
+                style,
+                ..
+            } if points.len() >= kind.min_points() => Some((
                 DrawingObject::Points {
                     kind,
                     points,
-                    text: if kind == PointsKind::Text { "Text".to_owned() } else { String::new() },
+                    text: if kind == PointsKind::Text {
+                        "Text".to_owned()
+                    } else {
+                        String::new()
+                    },
                 },
                 style,
             )),
@@ -1469,7 +1531,12 @@ impl DrawingDraft {
                 kind: *kind,
                 target: None,
             },
-            Self::Points { kind, points, current, .. } => {
+            Self::Points {
+                kind,
+                points,
+                current,
+                ..
+            } => {
                 let mut points = points.clone();
                 if points.len() < kind.max_points() {
                     points.push(*current);
@@ -1477,7 +1544,11 @@ impl DrawingDraft {
                 DrawingObject::Points {
                     kind: *kind,
                     points,
-                    text: if *kind == PointsKind::Text { "Text".to_owned() } else { String::new() },
+                    text: if *kind == PointsKind::Text {
+                        "Text".to_owned()
+                    } else {
+                        String::new()
+                    },
                 }
             }
         }
@@ -1485,9 +1556,9 @@ impl DrawingDraft {
 
     pub fn panel_id(&self) -> PanelId {
         match self {
-            Self::Trendline { start, .. } | Self::Box { start, .. } | Self::Levels { start, .. } => {
-                start.panel_id
-            }
+            Self::Trendline { start, .. }
+            | Self::Box { start, .. }
+            | Self::Levels { start, .. } => start.panel_id,
             Self::Points { current, .. } => current.panel_id,
         }
     }
@@ -1541,7 +1612,11 @@ impl DrawingDraft {
                     && let Some((risk_units, width_ms)) = position_defaults()
                     && let DrawingX::Time(t) = start.x
                 {
-                    let risk = if kind == LevelsKind::Long { -risk_units } else { risk_units };
+                    let risk = if kind == LevelsKind::Long {
+                        -risk_units
+                    } else {
+                        risk_units
+                    };
                     end.y_unit = YUnit(start.y_unit.0 + risk);
                     end.x = DrawingX::Time(UnixMs::new(t.as_u64() + width_ms));
                 }
@@ -1689,9 +1764,9 @@ impl DrawingObject {
 
     pub fn panel_id(&self) -> Option<PanelId> {
         match self {
-            Self::Trendline { start, .. } | Self::Box { start, .. } | Self::Levels { start, .. } => {
-                Some(start.panel_id)
-            }
+            Self::Trendline { start, .. }
+            | Self::Box { start, .. }
+            | Self::Levels { start, .. } => Some(start.panel_id),
             Self::HorizontalLine { panel_id, .. } => Some(*panel_id),
             Self::VerticalLine { .. } => None,
             Self::Points { points, .. } => points.first().map(|p| p.panel_id),
@@ -1776,7 +1851,10 @@ impl DrawingObject {
                 (Some(first), Some(last)) => vec![
                     AxisLabelAnchor::X { x: first.x },
                     AxisLabelAnchor::X { x: last.x },
-                    AxisLabelAnchor::Y { panel_id: last.panel_id, y_unit: last.y_unit },
+                    AxisLabelAnchor::Y {
+                        panel_id: last.panel_id,
+                        y_unit: last.y_unit,
+                    },
                 ],
                 _ => Vec::new(),
             },
@@ -1803,9 +1881,7 @@ impl DrawingObject {
         match self {
             Self::Trendline { start, end }
             | Self::Box { start, end, .. }
-            | Self::Levels { start, end, .. } => {
-                start.x.compatible(x) && end.x.compatible(x)
-            }
+            | Self::Levels { start, end, .. } => start.x.compatible(x) && end.x.compatible(x),
             Self::HorizontalLine { x: origin, .. } | Self::VerticalLine { x: origin } => {
                 origin.compatible(x)
             }
@@ -1873,7 +1949,10 @@ impl DrawingObject {
             },
             Self::Points { kind, points, text } => Self::Points {
                 kind: *kind,
-                points: points.iter().map(|p| shift(*p)).collect::<Option<Vec<_>>>()?,
+                points: points
+                    .iter()
+                    .map(|p| shift(*p))
+                    .collect::<Option<Vec<_>>>()?,
                 text: text.clone(),
             },
         })
@@ -1948,10 +2027,7 @@ impl DrawingObject {
             // the take-profit handle moves only the target price
             (
                 Self::Levels {
-                    start,
-                    end,
-                    kind,
-                    ..
+                    start, end, kind, ..
                 },
                 DrawingHandleKind::PositionTarget,
             ) => Some(Self::Levels {

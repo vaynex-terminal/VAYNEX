@@ -1177,21 +1177,25 @@ impl MarkRenderer<'_> {
             .min(series.point_count());
         let source_index_to_unit =
             |source_index: usize| self.bar_unit_at_series_index(0, source_index);
-        let segments = self.indicators.indicator_segments(value_id, start..end, scene);
+        let segments = self
+            .indicators
+            .indicator_segments(value_id, start..end, scene);
         if std::env::var_os("VAYNEX_DEBUG_SEGMENTS").is_some() && !segments.is_empty() {
             log::info!(
                 "segments {value_id:?} in {start}..{end}: {}",
                 segments
                     .iter()
                     .take(12)
-                    .map(|s| format!("{} {:?}..{:?} {:?} {:?}", s.id, s.start_index, s.end_index, s.start_value, s.text))
+                    .map(|s| format!(
+                        "{} {:?}..{:?} {:?} {:?}",
+                        s.id, s.start_index, s.end_index, s.start_value, s.text
+                    ))
                     .collect::<Vec<_>>()
                     .join(" | ")
             );
         }
         let mut level_labels: Vec<LevelLabel> = Vec::new();
-        for segment in segments
-        {
+        for segment in segments {
             let Some(start_value) = segment.start_value.filter(|value| value.is_finite()) else {
                 continue;
             };
@@ -2247,13 +2251,14 @@ struct LevelLabel {
 /// overlap are pushed apart vertically.
 fn paint_level_labels(_frame: &mut PaintInputs, _scene: &Scene, labels: Vec<LevelLabel>) {
     LEVEL_LABELS.with(|list| {
-        list.borrow_mut().extend(labels.into_iter().map(|label| LevelLabelOut {
-            price: label.price,
-            y: label.y,
-            end_x: label.end_x,
-            text: label.text,
-            color: label.color,
-        }))
+        list.borrow_mut()
+            .extend(labels.into_iter().map(|label| LevelLabelOut {
+                price: label.price,
+                y: label.y,
+                end_x: label.end_x,
+                text: label.text,
+                color: label.color,
+            }))
     });
 }
 
@@ -2329,7 +2334,11 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
                 if last_name.contains(name.trim_start_matches("◆ ")) {
                     continue;
                 }
-                let state = if last_name.ends_with(" wait-brk") { " wait-brk" } else { "" };
+                let state = if last_name.ends_with(" wait-brk") {
+                    " wait-brk"
+                } else {
+                    ""
+                };
                 let last_name = last_name.trim_end_matches(" wait-brk");
                 let name = name.trim_start_matches("◆ ").trim_end_matches(" wait-brk");
                 last.text = format!("{last_name} · {name}{state}{tail}");
@@ -2353,7 +2362,10 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
         width: f32,
     }
     let text_w = |parts: &[(String, iced::Color)]| -> f32 {
-        parts.iter().map(|(t, _)| t.chars().count() as f32 * CHAR_W).sum::<f32>()
+        parts
+            .iter()
+            .map(|(t, _)| t.chars().count() as f32 * CHAR_W)
+            .sum::<f32>()
             + (parts.len().saturating_sub(1) * GAP.chars().count()) as f32 * CHAR_W
     };
     let right_edge = plot.x + plot.width - 4.0;
@@ -2376,45 +2388,59 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
                 center = nudged;
             }
         }
-        placed.push(Placed { line_y: label.y, center, x, parts, width });
+        placed.push(Placed {
+            line_y: label.y,
+            center,
+            x,
+            parts,
+            width,
+        });
     }
 
     let _ = right_edge;
-    frame.with_clip(plot, |frame| for row in placed {
-        let Placed { line_y, center, mut x, parts, width } = row;
-        let _ = line_y;
-        // a label slid over the lines or nudged off its line keeps a dark backing to stay readable
-        frame.fill_rectangle(
-            Point::new(x - 2.0, center - ROW_H * 0.5),
-            iced::Size::new(width + 4.0, ROW_H),
-            iced::Color::from_rgba8(13, 14, 18, 0.72),
-        );
-        for (i, (text, color)) in parts.into_iter().enumerate() {
-            if i > 0 {
+    frame.with_clip(plot, |frame| {
+        for row in placed {
+            let Placed {
+                line_y,
+                center,
+                mut x,
+                parts,
+                width,
+            } = row;
+            let _ = line_y;
+            // a label slid over the lines or nudged off its line keeps a dark backing to stay readable
+            frame.fill_rectangle(
+                Point::new(x - 2.0, center - ROW_H * 0.5),
+                iced::Size::new(width + 4.0, ROW_H),
+                iced::Color::from_rgba8(13, 14, 18, 0.72),
+            );
+            for (i, (text, color)) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    frame.fill_text(canvas::Text {
+                        content: GAP.to_owned(),
+                        position: Point::new(x, center),
+                        color: iced::Color::from_rgba8(150, 155, 165, 0.8),
+                        size: SIZE.into(),
+                        align_x: iced::Alignment::Start.into(),
+                        align_y: iced::Alignment::Center.into(),
+                        font: style::MONO,
+                        ..Default::default()
+                    });
+                    x += GAP.chars().count() as f32 * CHAR_W;
+                }
+                let w = text.chars().count() as f32 * CHAR_W;
                 frame.fill_text(canvas::Text {
-                    content: GAP.to_owned(),
+                    content: text,
                     position: Point::new(x, center),
-                    color: iced::Color::from_rgba8(150, 155, 165, 0.8),
+                    color,
                     size: SIZE.into(),
                     align_x: iced::Alignment::Start.into(),
                     align_y: iced::Alignment::Center.into(),
                     font: style::MONO,
                     ..Default::default()
                 });
-                x += GAP.chars().count() as f32 * CHAR_W;
+                x += w;
             }
-            let w = text.chars().count() as f32 * CHAR_W;
-            frame.fill_text(canvas::Text {
-                content: text,
-                position: Point::new(x, center),
-                color,
-                size: SIZE.into(),
-                align_x: iced::Alignment::Start.into(),
-                align_y: iced::Alignment::Center.into(),
-                font: style::MONO,
-                ..Default::default()
-            });
-            x += w;
         }
     });
 }
@@ -2432,12 +2458,22 @@ pub(in crate::widget::chart::kline) fn clear_label_slots() {
 
 /// The vertical centre where a label spanning `left..right` fits without overlapping a label
 /// already placed, moving down a line at a time from `center`.
-pub(in crate::widget::chart::kline) fn reserve_label_slot(left: f32, right: f32, center: f32, line_h: f32) -> f32 {
+pub(in crate::widget::chart::kline) fn reserve_label_slot(
+    left: f32,
+    right: f32,
+    center: f32,
+    line_h: f32,
+) -> f32 {
     reserve_slot(left, right, center, line_h, line_h)
 }
 
 /// As `reserve_label_slot`, moving up instead (for text anchored at the plot's bottom).
-pub(in crate::widget::chart::kline) fn reserve_label_slot_upward(left: f32, right: f32, center: f32, line_h: f32) -> f32 {
+pub(in crate::widget::chart::kline) fn reserve_label_slot_upward(
+    left: f32,
+    right: f32,
+    center: f32,
+    line_h: f32,
+) -> f32 {
     reserve_slot(left, right, center, line_h, -line_h)
 }
 

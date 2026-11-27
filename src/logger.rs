@@ -188,7 +188,10 @@ impl Write for Logger {
             // a full log rolls over (current -> previous) instead of stopping the app
             let _ = self.file.flush();
             let rolled = initial_rotation(&self.path).and_then(|()| {
-                fs::OpenOptions::new().create(true).append(true).open(&self.path)
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)
             });
             match rolled {
                 Ok(file) => {

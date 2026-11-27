@@ -9,8 +9,20 @@ pub fn walk_ex(ex: &Ex, f: &mut dyn FnMut(&Ex)) {
     f(ex);
     let mut each = |e: &Ex| walk_ex(e, f);
     match ex {
-        Ex::Const(_) | Ex::Bar(_) | Ex::Builtin(_) | Ex::Global(_) | Ex::Local(_) | Ex::Input(_) | Ex::Source(_) => {}
-        Ex::BarHist(_, e) | Ex::GlobalHist(_, e) | Ex::LocalHist(_, e) | Ex::SourceHist(_, e) | Ex::Unary(_, e) | Ex::Field(e, _) | Ex::TfFromSeconds(e) => each(e),
+        Ex::Const(_)
+        | Ex::Bar(_)
+        | Ex::Builtin(_)
+        | Ex::Global(_)
+        | Ex::Local(_)
+        | Ex::Input(_)
+        | Ex::Source(_) => {}
+        Ex::BarHist(_, e)
+        | Ex::GlobalHist(_, e)
+        | Ex::LocalHist(_, e)
+        | Ex::SourceHist(_, e)
+        | Ex::Unary(_, e)
+        | Ex::Field(e, _)
+        | Ex::TfFromSeconds(e) => each(e),
         Ex::ExprHist { expr, offset, .. } => {
             each(expr);
             each(offset);
@@ -25,9 +37,13 @@ pub fn walk_ex(ex: &Ex, f: &mut dyn FnMut(&Ex)) {
             each(c);
         }
         Ex::Call { args, .. } | Ex::Tuple(args) => args.iter().for_each(each),
-        Ex::Native { args, .. } | Ex::NewStruct { args, .. } | Ex::Strategy { args, .. } => args.iter().flatten().for_each(each),
+        Ex::Native { args, .. } | Ex::NewStruct { args, .. } | Ex::Strategy { args, .. } => {
+            args.iter().flatten().for_each(each)
+        }
         Ex::StrategyVar(_) => {}
-        Ex::Obj { args, point_args, .. } => {
+        Ex::Obj {
+            args, point_args, ..
+        } => {
             args.iter().flatten().for_each(&mut each);
             if let Some(point_args) = point_args {
                 point_args.iter().flatten().for_each(each);
@@ -46,7 +62,11 @@ pub fn walk_ex(ex: &Ex, f: &mut dyn FnMut(&Ex)) {
             each(sym);
             each(tf);
         }
-        Ex::If { cond, then, otherwise } => {
+        Ex::If {
+            cond,
+            then,
+            otherwise,
+        } => {
             each(cond);
             walk_body(then, f);
             if let Some(otherwise) = otherwise {
@@ -64,7 +84,13 @@ pub fn walk_ex(ex: &Ex, f: &mut dyn FnMut(&Ex)) {
                 walk_body(body, f);
             }
         }
-        Ex::For { from, to, step, body, .. } => {
+        Ex::For {
+            from,
+            to,
+            step,
+            body,
+            ..
+        } => {
             walk_ex(from, f);
             walk_ex(to, f);
             if let Some(step) = step {
@@ -91,7 +117,11 @@ pub fn walk_body(body: &Body, f: &mut dyn FnMut(&Ex)) {
 
 pub fn walk_st(st: &St, f: &mut dyn FnMut(&Ex)) {
     match st {
-        St::Decl { value, .. } | St::VarDecl { value, .. } | St::TupleDecl { value, .. } | St::Assign { value, .. } | St::Expr(value) => walk_ex(value, f),
+        St::Decl { value, .. }
+        | St::VarDecl { value, .. }
+        | St::TupleDecl { value, .. }
+        | St::Assign { value, .. }
+        | St::Expr(value) => walk_ex(value, f),
         St::AssignField { obj, value, .. } => {
             walk_ex(obj, f);
             walk_ex(value, f);
@@ -121,7 +151,9 @@ pub fn writes(st: &St, out: &mut BTreeSet<Slot>) {
         }
     };
     match st {
-        St::Decl { target: t, .. } | St::VarDecl { target: t, .. } | St::Assign { target: t, .. } => target(t, out),
+        St::Decl { target: t, .. }
+        | St::VarDecl { target: t, .. }
+        | St::Assign { target: t, .. } => target(t, out),
         St::TupleDecl { targets, .. } => targets.iter().for_each(|t| target(t, out)),
         // an object field written through a global changes that global's object
         St::AssignField { obj, .. } => walk_ex(obj, &mut |e| {
@@ -133,8 +165,14 @@ pub fn writes(st: &St, out: &mut BTreeSet<Slot>) {
     }
     let mut nested = BTreeSet::new();
     walk_st(st, &mut |e| match e {
-        Ex::If { then, otherwise, .. } => {
-            for s in then.stmts.iter().chain(otherwise.iter().flat_map(|b| b.stmts.iter())) {
+        Ex::If {
+            then, otherwise, ..
+        } => {
+            for s in then
+                .stmts
+                .iter()
+                .chain(otherwise.iter().flat_map(|b| b.stmts.iter()))
+            {
                 writes(s, &mut nested);
             }
         }
@@ -151,7 +189,9 @@ pub fn writes(st: &St, out: &mut BTreeSet<Slot>) {
                 writes(s, &mut nested);
             }
         }
-        Ex::ForIn { index, item, body, .. } => {
+        Ex::ForIn {
+            index, item, body, ..
+        } => {
             if let Some(index) = index {
                 target(index, &mut nested);
             }

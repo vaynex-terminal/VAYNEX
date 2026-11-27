@@ -109,9 +109,8 @@ pub fn read_bar(
         let mut stacks = Vec::new();
         let mut start = None;
         for i in 0..=n {
-            let continues = i < n
-                && flagged(i)
-                && start.is_none_or(|_| rows[i - 1].level + 1 == rows[i].level);
+            let continues =
+                i < n && flagged(i) && start.is_none_or(|_| rows[i - 1].level + 1 == rows[i].level);
             if continues {
                 start.get_or_insert(i);
                 continue;
@@ -139,14 +138,16 @@ pub fn read_bar(
         let (low, high) = (rows[0].level as f64, rows[n - 1].level as f64);
         let middle = (low + high) * 0.5;
         let zone = |rows: &[Row]| {
-            rows.iter()
-                .fold((0.0, 0.0), |(buy, sell), row| (buy + row.buy, sell + row.sell))
+            rows.iter().fold((0.0, 0.0), |(buy, sell), row| {
+                (buy + row.buy, sell + row.sell)
+            })
         };
         let (low_buy, low_sell) = zone(&rows[..ABSORPTION_ZONE_ROWS]);
         let (high_buy, high_sell) = zone(&rows[n - ABSORPTION_ZONE_ROWS..]);
         // or one heavy, one-sided row near the extreme (a tall bar: the bottom 2 rows are only
         // a few ticks of its wick)
-        let edge = ((n as f64 * ABSORPTION_EDGE_SHARE).ceil() as usize).clamp(ABSORPTION_ZONE_ROWS, n);
+        let edge =
+            ((n as f64 * ABSORPTION_EDGE_SHARE).ceil() as usize).clamp(ABSORPTION_ZONE_ROWS, n);
         let heavy_row = ABSORPTION_HEAVY_ROW * 2.0 * average_cell;
         let heavy_sell_low = rows[..edge]
             .iter()
@@ -155,11 +156,13 @@ pub fn read_bar(
             .iter()
             .any(|row| row.buy >= heavy_row && row.buy >= ABSORPTION_ONE_SIDED * row.sell);
         read.absorption_low = average_cell > 0.0
-            && ((low_sell >= heavy && low_sell >= ABSORPTION_ONE_SIDED * low_buy) || heavy_sell_low)
+            && ((low_sell >= heavy && low_sell >= ABSORPTION_ONE_SIDED * low_buy)
+                || heavy_sell_low)
             && close >= middle
             && close >= open;
         read.absorption_high = average_cell > 0.0
-            && ((high_buy >= heavy && high_buy >= ABSORPTION_ONE_SIDED * high_sell) || heavy_buy_high)
+            && ((high_buy >= heavy && high_buy >= ABSORPTION_ONE_SIDED * high_sell)
+                || heavy_buy_high)
             && close <= middle
             && close <= open;
 
@@ -248,7 +251,8 @@ pub struct AbsLevel {
 fn heavy_run(rows: &[Row], average_row: f64, rule: &AbsRule, buyers: bool) -> Option<(Row, f64)> {
     let aggressor = |r: &Row| if buyers { r.buy } else { r.sell };
     let other = |r: &Row| if buyers { r.sell } else { r.buy };
-    let heavy = |r: &Row| aggressor(r) >= rule.ratio * other(r) && aggressor(r) >= rule.heavy * average_row;
+    let heavy =
+        |r: &Row| aggressor(r) >= rule.ratio * other(r) && aggressor(r) >= rule.heavy * average_row;
     let mut best: Option<(Row, f64)> = None;
     let mut i = 0;
     while i < rows.len() {
@@ -262,7 +266,10 @@ fn heavy_run(rows: &[Row], average_row: f64, rule: &AbsRule, buyers: bool) -> Op
         }
         if j - i >= rule.stack.max(1) {
             let total: f64 = rows[i..j].iter().map(aggressor).sum();
-            let key = rows[i..j].iter().copied().max_by(|a, b| aggressor(a).total_cmp(&aggressor(b)));
+            let key = rows[i..j]
+                .iter()
+                .copied()
+                .max_by(|a, b| aggressor(a).total_cmp(&aggressor(b)));
             if let Some(key) = key
                 && best.is_none_or(|(_, t)| total > t)
             {
@@ -277,8 +284,16 @@ fn heavy_run(rows: &[Row], average_row: f64, rule: &AbsRule, buyers: bool) -> Op
 /// Every absorption level of `bars` (oldest first; the last may still be trading) with its
 /// state now.
 pub fn absorption_levels(bars: &[AbsBar], rule: &AbsRule) -> Vec<AbsLevel> {
-    let ranges: Vec<f64> = bars.iter().filter(|b| b.average_row > 0.0).map(|b| b.high - b.low).collect();
-    let average_range = if ranges.is_empty() { 0.0 } else { ranges.iter().sum::<f64>() / ranges.len() as f64 };
+    let ranges: Vec<f64> = bars
+        .iter()
+        .filter(|b| b.average_row > 0.0)
+        .map(|b| b.high - b.low)
+        .collect();
+    let average_range = if ranges.is_empty() {
+        0.0
+    } else {
+        ranges.iter().sum::<f64>() / ranges.len() as f64
+    };
     let bounce = rule.bounce * average_range;
     let mut out = Vec::new();
     for (i, bar) in bars.iter().enumerate() {
@@ -287,20 +302,42 @@ pub fn absorption_levels(bars: &[AbsBar], rule: &AbsRule) -> Vec<AbsLevel> {
         }
         let tolerance = (rule.hold * (bar.high - bar.low)).max(1.0);
         for at_high in [false, true] {
-            let zone = if at_high { &bar.high_zone } else { &bar.low_zone };
+            let zone = if at_high {
+                &bar.high_zone
+            } else {
+                &bar.low_zone
+            };
             let Some((key, _)) = heavy_run(zone, bar.average_row, rule, at_high) else {
                 continue;
             };
             let level = key.level as f64;
             // price must not have gone on beyond the level (the aggression would have won)
-            let beyond = if at_high { bar.high - level } else { level - bar.low };
+            let beyond = if at_high {
+                bar.high - level
+            } else {
+                level - bar.low
+            };
             if beyond > tolerance {
                 continue;
             }
-            let moved_away = |price: f64| if at_high { price <= level - bounce } else { price >= level + bounce };
-            let mut state = if moved_away(bar.close) { AbsState::Confirmed } else { AbsState::Forming };
+            let moved_away = |price: f64| {
+                if at_high {
+                    price <= level - bounce
+                } else {
+                    price >= level + bounce
+                }
+            };
+            let mut state = if moved_away(bar.close) {
+                AbsState::Confirmed
+            } else {
+                AbsState::Forming
+            };
             for (j, later) in bars.iter().enumerate().skip(i + 1) {
-                let through = if at_high { later.high > level + tolerance } else { later.low < level - tolerance };
+                let through = if at_high {
+                    later.high > level + tolerance
+                } else {
+                    later.low < level - tolerance
+                };
                 if through {
                     state = AbsState::Failed(j);
                     break;
@@ -309,7 +346,11 @@ pub fn absorption_levels(bars: &[AbsBar], rule: &AbsRule) -> Vec<AbsLevel> {
                     state = AbsState::Confirmed;
                 }
             }
-            let (aggressor, other) = if at_high { (key.buy, key.sell) } else { (key.sell, key.buy) };
+            let (aggressor, other) = if at_high {
+                (key.buy, key.sell)
+            } else {
+                (key.sell, key.buy)
+            };
             out.push(AbsLevel {
                 bar: i,
                 at_high,
@@ -378,7 +419,11 @@ pub fn value_area<P>(rows: &[(P, f64, f64)], share: f64) -> Option<(usize, usize
     let mut inside = vol(poc);
     while inside < total * share && (lo > 0 || hi + 1 < rows.len()) {
         let below = if lo > 0 { vol(lo - 1) } else { -1.0 };
-        let above = if hi + 1 < rows.len() { vol(hi + 1) } else { -1.0 };
+        let above = if hi + 1 < rows.len() {
+            vol(hi + 1)
+        } else {
+            -1.0
+        };
         if above >= below {
             hi += 1;
             inside += above;
@@ -403,7 +448,11 @@ pub fn delta_divergence(open: f64, close: f64, buy: f64, sell: f64, min_delta_ra
 /// it, where resting stops sit, on at least `volume_ratio` x their average volume, and closes
 /// back inside. Returns (bar index, level run, true = buy stops above / false = sell stops below).
 /// `bars`: oldest first, (high, low, close, volume).
-pub fn stop_runs(bars: &[(f64, f64, f64, f64)], lookback: usize, volume_ratio: f64) -> Vec<(usize, f64, bool)> {
+pub fn stop_runs(
+    bars: &[(f64, f64, f64, f64)],
+    lookback: usize,
+    volume_ratio: f64,
+) -> Vec<(usize, f64, bool)> {
     let mut out = Vec::new();
     for i in lookback..bars.len() {
         let prior = &bars[i - lookback..i];
@@ -465,9 +514,22 @@ mod tests {
     #[test]
     fn stacked_buy_imbalance() {
         // (sell, buy) bottom to top: buys at rows 1..=3 are 3x the sells one row below
-        let r = rows(&[(10.0, 5.0), (10.0, 40.0), (10.0, 40.0), (10.0, 40.0), (50.0, 20.0)]);
+        let r = rows(&[
+            (10.0, 5.0),
+            (10.0, 40.0),
+            (10.0, 40.0),
+            (10.0, 40.0),
+            (50.0, 20.0),
+        ]);
         let read = read_bar(&r, 0.0, 4.0, 200, true);
-        assert_eq!(read.stacks, vec![Stack { buy: true, first: 1, last: 3 }]);
+        assert_eq!(
+            read.stacks,
+            vec![Stack {
+                buy: true,
+                first: 1,
+                last: 3
+            }]
+        );
         assert!(!read.imbalances[0].buy && !read.imbalances[4].buy);
     }
 
@@ -488,7 +550,14 @@ mod tests {
     #[test]
     fn absorption_at_the_low() {
         // heavy selling in the two lowest rows, bar closes at its high
-        let r = rows(&[(90.0, 10.0), (80.0, 12.0), (8.0, 9.0), (7.0, 9.0), (6.0, 8.0), (5.0, 9.0)]);
+        let r = rows(&[
+            (90.0, 10.0),
+            (80.0, 12.0),
+            (8.0, 9.0),
+            (7.0, 9.0),
+            (6.0, 8.0),
+            (5.0, 9.0),
+        ]);
         let read = read_bar(&r, 1.0, 5.0, 200, true);
         assert!(read.absorption_low);
         assert!(!read.absorption_high);
@@ -500,7 +569,11 @@ mod tests {
     fn absorption_a_few_rows_off_a_tall_bars_low() {
         // BTC 1h 2026-11-21 06:00 UTC: 1189 rows of $2.5; the wick's bottom rows are thin and
         // $27.9M of selling hit the third row up, then the bar closed near its high
-        let mut levels = vec![(36_439.0, 0.0), (168_475.0, 788_575.0), (27_944_850.0, 584_766.0)];
+        let mut levels = vec![
+            (36_439.0, 0.0),
+            (168_475.0, 788_575.0),
+            (27_944_850.0, 584_766.0),
+        ];
         levels.extend(std::iter::repeat_n((1_000_000.0, 1_200_000.0), 1186));
         let r = rows(&levels);
         let read = read_bar(&r, 261.0, 1160.0, 200, true);
@@ -511,12 +584,27 @@ mod tests {
     }
 
     fn abs_rule() -> AbsRule {
-        AbsRule { ratio: 3.0, heavy: 3.0, stack: 1, bounce: 0.3, hold: 0.15 }
+        AbsRule {
+            ratio: 3.0,
+            heavy: 3.0,
+            stack: 1,
+            bounce: 0.3,
+            hold: 0.15,
+        }
     }
 
-    fn abs_bar(low_zone: &[(i64, f64, f64)], average_row: f64, high: f64, low: f64, close: f64) -> AbsBar {
+    fn abs_bar(
+        low_zone: &[(i64, f64, f64)],
+        average_row: f64,
+        high: f64,
+        low: f64,
+        close: f64,
+    ) -> AbsBar {
         AbsBar {
-            low_zone: low_zone.iter().map(|&(level, sell, buy)| Row { level, buy, sell }).collect(),
+            low_zone: low_zone
+                .iter()
+                .map(|&(level, sell, buy)| Row { level, buy, sell })
+                .collect(),
             high_zone: Vec::new(),
             average_row,
             high,
@@ -529,7 +617,17 @@ mod tests {
     fn absorption_level_states() {
         // BTC 1h 2026-11-21 06:00 UTC in $2.5 rows: $27.9M sold into 55130 (1 row above the
         // low), 12.7x the average row, and the bar closed 1160 rows higher
-        let bar = abs_bar(&[(0, 42_613.0, 0.0), (1, 28_083_554.0, 1_362_314.0), (2, 81_210.0, 27_676.0)], 2_201_034.0, 1188.0, 0.0, 1160.0);
+        let bar = abs_bar(
+            &[
+                (0, 42_613.0, 0.0),
+                (1, 28_083_554.0, 1_362_314.0),
+                (2, 81_210.0, 27_676.0),
+            ],
+            2_201_034.0,
+            1188.0,
+            0.0,
+            1160.0,
+        );
         let calm = |low: f64, high: f64| abs_bar(&[], 1.0, high, low, high);
         let levels = absorption_levels(&[bar.clone(), calm(470.0, 700.0)], &abs_rule());
         assert_eq!(levels.len(), 1);
@@ -541,7 +639,10 @@ mod tests {
         let mut live = bar.clone();
         live.high = 40.0;
         live.close = 20.0;
-        assert_eq!(absorption_levels(&[calm(0.0, 300.0), live], &abs_rule())[0].state, AbsState::Forming);
+        assert_eq!(
+            absorption_levels(&[calm(0.0, 300.0), live], &abs_rule())[0].state,
+            AbsState::Forming
+        );
         // a later bar trades through it: failed there
         let levels = absorption_levels(&[bar.clone(), calm(-400.0, 600.0)], &abs_rule());
         assert_eq!(levels[0].state, AbsState::Failed(1));
@@ -550,14 +651,27 @@ mod tests {
         ran.low = -300.0;
         assert!(absorption_levels(&[ran], &abs_rule()).is_empty());
         // the same volume but balanced (buyers as heavy as sellers): not one-sided
-        let even = abs_bar(&[(1, 28_000_000.0, 20_000_000.0)], 2_201_034.0, 1188.0, 0.0, 1160.0);
+        let even = abs_bar(
+            &[(1, 28_000_000.0, 20_000_000.0)],
+            2_201_034.0,
+            1188.0,
+            0.0,
+            1160.0,
+        );
         assert!(absorption_levels(&[even], &abs_rule()).is_empty());
     }
 
     #[test]
     fn exhaustion_at_the_high() {
         // (sell, buy): buyers led up to a high where a single lot printed
-        let r = rows(&[(30.0, 20.0), (25.0, 30.0), (20.0, 40.0), (15.0, 45.0), (10.0, 35.0), (0.0, 1.0)]);
+        let r = rows(&[
+            (30.0, 20.0),
+            (25.0, 30.0),
+            (20.0, 40.0),
+            (15.0, 45.0),
+            (10.0, 35.0),
+            (0.0, 1.0),
+        ]);
         let read = read_bar(&r, 1.0, 3.0, 200, true);
         assert!(read.exhaustion_high);
         assert!(!read.exhaustion_low);
@@ -579,7 +693,13 @@ mod tests {
 
     #[test]
     fn value_area_grows_from_the_poc() {
-        let rows = [(1, 1.0, 1.0), (2, 5.0, 5.0), (3, 20.0, 20.0), (4, 8.0, 8.0), (5, 1.0, 1.0)];
+        let rows = [
+            (1, 1.0, 1.0),
+            (2, 5.0, 5.0),
+            (3, 20.0, 20.0),
+            (4, 8.0, 8.0),
+            (5, 1.0, 1.0),
+        ];
         // total 70, 70 % = 49: POC 40, then 16 above -> 56
         assert_eq!(value_area(&rows, 0.7), Some((2, 3)));
         assert_eq!(value_area(&rows, 1.0), Some((0, 4)));
@@ -588,7 +708,16 @@ mod tests {
 
     #[test]
     fn poc_runs_and_delta_flips() {
-        let pocs = [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(4.0), Some(3.0), Some(2.0)];
+        let pocs = [
+            Some(1.0),
+            Some(2.0),
+            Some(3.0),
+            Some(4.0),
+            Some(5.0),
+            Some(4.0),
+            Some(3.0),
+            Some(2.0),
+        ];
         assert_eq!(poc_runs(&pocs, 3), vec![(3, true), (7, false)]);
         let sides = [(60.0, 40.0), (30.0, 70.0), (52.0, 48.0), (80.0, 20.0)];
         assert_eq!(delta_flips(&sides, 0.15), vec![(1, false)]);
@@ -606,7 +735,11 @@ mod tests {
     fn unfinished_until_traded_through() {
         // bar 0: unfinished high at 10, taken out by bar 2 (high 11)
         // bar 1: unfinished low at 5, never traded through
-        let e = [(10.0, 7.0, true, false), (9.0, 5.0, false, true), (11.0, 6.0, false, false)];
+        let e = [
+            (10.0, 7.0, true, false),
+            (9.0, 5.0, false, true),
+            (11.0, 6.0, false, false),
+        ];
         assert_eq!(open_unfinished(&e), vec![(1, false)]);
         // a later bar coming back to exactly the level finishes it too (ATAS)
         let touched = [(10.0, 7.0, true, false), (10.0, 8.0, false, false)];

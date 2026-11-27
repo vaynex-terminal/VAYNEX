@@ -1245,8 +1245,8 @@ fn accent_color_spec(kind: &IndicatorId) -> Option<&data::chart::kline::Indicato
     kind.color_specs().iter().find(|spec| {
         spec.exact.is_none()
             && !matches!(
-            spec.default_role,
-            ThemeColorRole::Success | ThemeColorRole::Danger | ThemeColorRole::Warning
-        )
+                spec.default_role,
+                ThemeColorRole::Success | ThemeColorRole::Danger | ThemeColorRole::Warning
+            )
     })
 }

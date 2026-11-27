@@ -61,8 +61,20 @@ fn pivots(bars: &[Bar], p: usize, k: f64) -> Vec<(usize, f64, i8)> {
     for i in p..n - p {
         let (h, l) = (bars[i].high, bars[i].low);
         let around = || (i - p..=i + p).filter(move |j| *j != i);
-        let is_high = around().all(|j| if j < i { bars[j].high <= h } else { bars[j].high < h });
-        let is_low = around().all(|j| if j < i { bars[j].low >= l } else { bars[j].low > l });
+        let is_high = around().all(|j| {
+            if j < i {
+                bars[j].high <= h
+            } else {
+                bars[j].high < h
+            }
+        });
+        let is_low = around().all(|j| {
+            if j < i {
+                bars[j].low >= l
+            } else {
+                bars[j].low > l
+            }
+        });
         for (typ, price) in [(1i8, h), (-1i8, l)] {
             if (typ > 0 && !is_high) || (typ < 0 && !is_low) {
                 continue;
@@ -130,24 +142,50 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
         let (top, bottom) = (ar.1, sc_low);
         let height = top - bottom;
         // ST: the next swing low back in the lower half of the range, not far under the SC
-        let Some(st) = piv
-            .iter()
-            .find(|p| p.0 > ar.0 && p.2 < 0 && p.1 >= bottom - 0.5 * a && p.1 <= bottom + 0.5 * height)
-        else {
+        let Some(st) = piv.iter().find(|p| {
+            p.0 > ar.0 && p.2 < 0 && p.1 >= bottom - 0.5 * a && p.1 <= bottom + 0.5 * height
+        }) else {
             continue;
         };
         let mut events = vec![
-            Event { name: "SC", bar: sc_bar, price: sc_low, high: false, volume_ratio: sc_ratio },
-            Event { name: "AR", bar: ar.0, price: ar.1, high: true, volume_ratio: bars[ar.0].volume / base },
-            Event { name: "ST", bar: st.0, price: st.1, high: false, volume_ratio: bars[st.0].volume / base },
+            Event {
+                name: "SC",
+                bar: sc_bar,
+                price: sc_low,
+                high: false,
+                volume_ratio: sc_ratio,
+            },
+            Event {
+                name: "AR",
+                bar: ar.0,
+                price: ar.1,
+                high: true,
+                volume_ratio: bars[ar.0].volume / base,
+            },
+            Event {
+                name: "ST",
+                bar: st.0,
+                price: st.1,
+                high: false,
+                volume_ratio: bars[st.0].volume / base,
+            },
         ];
         // PS: an earlier heavy swing low that slowed the decline
         if let Some(ps) = piv.iter().rev().find(|p| {
-            p.2 < 0 && p.0 < sc_bar && p.0 + 40 >= sc_bar && bars[p.0].volume >= 1.4 * avg_volume(bars, p.0)
+            p.2 < 0
+                && p.0 < sc_bar
+                && p.0 + 40 >= sc_bar
+                && bars[p.0].volume >= 1.4 * avg_volume(bars, p.0)
         }) {
             events.insert(
                 0,
-                Event { name: "PS", bar: ps.0, price: ps.1, high: false, volume_ratio: bars[ps.0].volume / avg_volume(bars, ps.0) },
+                Event {
+                    name: "PS",
+                    bar: ps.0,
+                    price: ps.1,
+                    high: false,
+                    volume_ratio: bars[ps.0].volume / avg_volume(bars, ps.0),
+                },
             );
         }
         let mut phases = vec![('A', events[0].bar), ('B', st.0)];
@@ -162,11 +200,19 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
             if sos.is_none() && b.low < bottom {
                 // under the support: a spring when price closes back inside within 3 bars
                 let window_end = (i + 3).min(n - 1);
-                let dip = (i..=window_end).min_by(|x, y| bars[*x].low.total_cmp(&bars[*y].low)).unwrap_or(i);
+                let dip = (i..=window_end)
+                    .min_by(|x, y| bars[*x].low.total_cmp(&bars[*y].low))
+                    .unwrap_or(i);
                 let back = (i..=window_end).any(|j| bars[j].close > bottom);
                 if back && bottom - bars[dip].low <= 2.5 * a && spring.is_none() {
                     spring = Some((dip, bars[dip].low));
-                    events.push(Event { name: "Spring", bar: dip, price: bars[dip].low, high: false, volume_ratio: bars[dip].volume / base });
+                    events.push(Event {
+                        name: "Spring",
+                        bar: dip,
+                        price: bars[dip].low,
+                        high: false,
+                        volume_ratio: bars[dip].volume / base,
+                    });
                     phases.push(('C', dip));
                     i = window_end + 1;
                     continue;
@@ -180,7 +226,13 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
             }
             if sos.is_none() && b.close > top {
                 sos = Some(i);
-                events.push(Event { name: "SOS", bar: i, price: b.high, high: true, volume_ratio: b.volume / base });
+                events.push(Event {
+                    name: "SOS",
+                    bar: i,
+                    price: b.high,
+                    high: true,
+                    volume_ratio: b.volume / base,
+                });
                 if !phases.iter().any(|(p, _)| *p == 'C') {
                     // no spring: phase C is skipped, D starts at the jump over the creek
                 }
@@ -192,15 +244,34 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
         // Test: the first higher swing low after the spring, on lighter volume
         if let Some((spring_bar, spring_low)) = spring
             && let Some(test) = piv.iter().find(|p| {
-                p.2 < 0 && p.0 > spring_bar + 1 && p.1 > spring_low && p.1 < bottom + 0.6 * height && sos.is_none_or(|s| p.0 < s)
+                p.2 < 0
+                    && p.0 > spring_bar + 1
+                    && p.1 > spring_low
+                    && p.1 < bottom + 0.6 * height
+                    && sos.is_none_or(|s| p.0 < s)
             })
         {
-            events.push(Event { name: "Test", bar: test.0, price: test.1, high: false, volume_ratio: bars[test.0].volume / base });
+            events.push(Event {
+                name: "Test",
+                bar: test.0,
+                price: test.1,
+                high: false,
+                volume_ratio: bars[test.0].volume / base,
+            });
         }
         if let Some(sos_bar) = sos {
             // LPS: the next swing low that holds above the middle of the range
-            if let Some(lps) = piv.iter().find(|p| p.2 < 0 && p.0 > sos_bar && p.1 > bottom + 0.5 * height) {
-                events.push(Event { name: "LPS", bar: lps.0, price: lps.1, high: false, volume_ratio: bars[lps.0].volume / base });
+            if let Some(lps) = piv
+                .iter()
+                .find(|p| p.2 < 0 && p.0 > sos_bar && p.1 > bottom + 0.5 * height)
+            {
+                events.push(Event {
+                    name: "LPS",
+                    bar: lps.0,
+                    price: lps.1,
+                    high: false,
+                    volume_ratio: bars[lps.0].volume / base,
+                });
                 if bars[n - 1].close > top {
                     phases.push(('E', lps.0));
                 }
@@ -262,7 +333,12 @@ pub fn detect(bars: &[Bar]) -> Option<Schematic> {
     let acc = accumulation(bars);
     let mirrored: Vec<Bar> = bars
         .iter()
-        .map(|b| Bar { high: -b.low, low: -b.high, close: -b.close, volume: b.volume })
+        .map(|b| Bar {
+            high: -b.low,
+            low: -b.high,
+            close: -b.close,
+            volume: b.volume,
+        })
         .collect();
     let dist = accumulation(&mirrored).map(|s| Schematic {
         accumulation: false,
@@ -304,7 +380,12 @@ mod tests {
     use super::*;
 
     fn bar(price: f64, volume: f64) -> Bar {
-        Bar { high: price + 0.5, low: price - 0.5, close: price, volume }
+        Bar {
+            high: price + 0.5,
+            low: price - 0.5,
+            close: price,
+            volume,
+        }
     }
 
     #[test]
@@ -315,7 +396,12 @@ mod tests {
             bars.push(bar(160.0 - i as f64, 100.0));
         }
         // selling climax at 98 on heavy volume
-        bars.push(Bar { high: 101.0, low: 98.0, close: 100.0, volume: 400.0 });
+        bars.push(Bar {
+            high: 101.0,
+            low: 98.0,
+            close: 100.0,
+            volume: 400.0,
+        });
         // automatic rally to 112
         for i in 1..=12 {
             bars.push(bar(100.0 + i as f64, 120.0));
@@ -332,8 +418,18 @@ mod tests {
             bars.push(bar(107.0 - i as f64, 70.0));
         }
         // spring under 98 and back
-        bars.push(Bar { high: 99.5, low: 96.5, close: 97.5, volume: 150.0 });
-        bars.push(Bar { high: 100.5, low: 98.5, close: 100.0, volume: 90.0 });
+        bars.push(Bar {
+            high: 99.5,
+            low: 96.5,
+            close: 97.5,
+            volume: 150.0,
+        });
+        bars.push(Bar {
+            high: 100.5,
+            low: 98.5,
+            close: 100.0,
+            volume: 90.0,
+        });
         for i in 1..=6 {
             bars.push(bar(100.0 + i as f64, 60.0));
         }
@@ -358,16 +454,27 @@ mod tests {
         assert!(names.starts_with(&["SC", "AR", "ST"]), "{:?}", s.events);
         assert!(names.contains(&"Spring"), "{names:?}");
         assert!(names.contains(&"SOS"), "{names:?}");
-        assert!((s.bottom - 98.0).abs() < 1e-9 && (s.top - 112.5).abs() < 1e-9, "{s:?}");
+        assert!(
+            (s.bottom - 98.0).abs() < 1e-9 && (s.top - 112.5).abs() < 1e-9,
+            "{s:?}"
+        );
         // the mirrored series is the same schematic as distribution
         let mirrored: Vec<Bar> = bars
             .iter()
-            .map(|b| Bar { high: 300.0 - b.low, low: 300.0 - b.high, close: 300.0 - b.close, volume: b.volume })
+            .map(|b| Bar {
+                high: 300.0 - b.low,
+                low: 300.0 - b.high,
+                close: 300.0 - b.close,
+                volume: b.volume,
+            })
             .collect();
         let d = detect(&mirrored).expect("distribution");
         assert!(!d.accumulation);
         let names: Vec<&str> = d.events.iter().map(|e| e.name).collect();
         assert!(names.starts_with(&["BC", "AR", "ST"]), "{names:?}");
-        assert!(names.contains(&"UTAD") && names.contains(&"SOW"), "{names:?}");
+        assert!(
+            names.contains(&"UTAD") && names.contains(&"SOW"),
+            "{names:?}"
+        );
     }
 }

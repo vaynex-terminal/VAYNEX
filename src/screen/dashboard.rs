@@ -225,13 +225,12 @@ impl Dashboard {
                     // the new pane joins the split one's link group (symbol sync)
                     let mut new_state = pane::State::new();
                     new_state.link_group = self.panes.get(pane).and_then(|state| state.link_group);
-                    let focus_pane = if let Some((new_pane, _)) =
-                        self.panes.split(axis, pane, new_state)
-                    {
-                        Some(new_pane)
-                    } else {
-                        None
-                    };
+                    let focus_pane =
+                        if let Some((new_pane, _)) = self.panes.split(axis, pane, new_state) {
+                            Some(new_pane)
+                        } else {
+                            None
+                        };
 
                     if let Some(focus_pane) = focus_pane {
                         self.set_focus(window, focus_pane);
@@ -499,7 +498,8 @@ impl Dashboard {
         timeframe: exchange::Timeframe,
         main_window: window::Id,
     ) -> Task<Message> {
-        self.panes = pane_grid::State::with_configuration(template.configuration(ticker, timeframe));
+        self.panes =
+            pane_grid::State::with_configuration(template.configuration(ticker, timeframe));
         self.focus = None;
         self.load_layout(main_window)
     }
@@ -507,7 +507,10 @@ impl Dashboard {
     /// The main window is exactly the Bookmap template: a heatmap, a DOM and a tape.
     pub fn is_bookmap_workspace(&self) -> bool {
         let count = |wanted: fn(&pane::Content) -> bool| {
-            self.panes.iter().filter(|(_, state)| wanted(&state.content)).count()
+            self.panes
+                .iter()
+                .filter(|(_, state)| wanted(&state.content))
+                .count()
         };
         self.panes.len() == 3
             && count(|c| matches!(c, pane::Content::ShaderHeatmap(_))) == 1
@@ -517,7 +520,12 @@ impl Dashboard {
 
     /// Replace the pane grid with one candle or footprint chart.
     /// Put one saved pane back in place of `pane` (main window), its data loaded again.
-    pub fn restore_pane(&mut self, pane: pane_grid::Pane, saved: data::Pane, main_window: window::Id) -> Task<Message> {
+    pub fn restore_pane(
+        &mut self,
+        pane: pane_grid::Pane,
+        saved: data::Pane,
+        main_window: window::Id,
+    ) -> Task<Message> {
         let Configuration::Pane(state) = crate::layout::configuration(saved) else {
             return Task::none();
         };
@@ -541,7 +549,9 @@ impl Dashboard {
         footprint: bool,
         main_window: window::Id,
     ) -> Task<Message> {
-        self.panes = pane_grid::State::with_configuration(template::single_chart(ticker, timeframe, footprint));
+        self.panes = pane_grid::State::with_configuration(template::single_chart(
+            ticker, timeframe, footprint,
+        ));
         self.focus = None;
         self.load_layout(main_window)
     }
@@ -551,7 +561,9 @@ impl Dashboard {
         let mut infos: Vec<exchange::TickerInfo> = Vec::new();
         for (_, state) in self.panes.iter() {
             let info = match &state.content {
-                pane::Content::Kline { chart: Some(chart), .. } => Some(chart.base_ticker_info()),
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => Some(chart.base_ticker_info()),
                 // bookmap, DOM, time & sales: the symbol they stream
                 _ => state.stream_pair(),
             };
@@ -579,16 +591,22 @@ impl Dashboard {
 
     /// Last price of every chart in the main window, for price alerts.
     /// Charts with drawings whose bell is on: (symbol, last price, where the drawings are).
-    pub fn drawing_alert_targets(&self) -> Vec<(exchange::Ticker, f64, Vec<crate::alerts::DrawingTarget>)> {
+    pub fn drawing_alert_targets(
+        &self,
+    ) -> Vec<(exchange::Ticker, f64, Vec<crate::alerts::DrawingTarget>)> {
         self.panes
             .iter()
             .filter_map(|(_, state)| match &state.content {
-                pane::Content::Kline { chart: Some(chart), .. } => {
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => {
                     let targets = chart.drawing_alert_targets();
                     if targets.is_empty() {
                         return None;
                     }
-                    chart.last_price().map(|p| (chart.base_ticker(), p, targets))
+                    chart
+                        .last_price()
+                        .map(|p| (chart.base_ticker(), p, targets))
                 }
                 _ => None,
             })
@@ -599,9 +617,17 @@ impl Dashboard {
     pub fn alert_lines(&self) -> Vec<(pane_grid::Pane, u64, exchange::Ticker, f64, bool)> {
         let mut lines = Vec::new();
         for (pane, state) in self.panes.iter() {
-            if let pane::Content::Kline { chart: Some(chart), .. } = &state.content {
+            if let pane::Content::Kline {
+                chart: Some(chart), ..
+            } = &state.content
+            {
                 let ticker = chart.base_ticker();
-                lines.extend(chart.alert_lines().into_iter().map(|(id, price, on)| (*pane, id, ticker, price, on)));
+                lines.extend(
+                    chart
+                        .alert_lines()
+                        .into_iter()
+                        .map(|(id, price, on)| (*pane, id, ticker, price, on)),
+                );
             }
         }
         lines
@@ -615,7 +641,9 @@ impl Dashboard {
         command: pane::content::kline::AlertLineCommand,
     ) {
         if let Some(state) = self.panes.get_mut(pane)
-            && let pane::Content::Kline { chart: Some(chart), .. } = &mut state.content
+            && let pane::Content::Kline {
+                chart: Some(chart), ..
+            } = &mut state.content
         {
             chart.alert_line_command(id, command);
         }
@@ -625,9 +653,9 @@ impl Dashboard {
         self.panes
             .iter()
             .filter_map(|(_, state)| match &state.content {
-                pane::Content::Kline { chart: Some(chart), .. } => {
-                    chart.last_price().map(|p| (chart.base_ticker(), p))
-                }
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => chart.last_price().map(|p| (chart.base_ticker(), p)),
                 _ => None,
             })
             .collect()
@@ -650,11 +678,18 @@ impl Dashboard {
         })
     }
 
-    pub fn pane_state(&self, window: window::Id, pane: pane_grid::Pane, main_window: window::Id) -> Option<&pane::State> {
+    pub fn pane_state(
+        &self,
+        window: window::Id,
+        pane: pane_grid::Pane,
+        main_window: window::Id,
+    ) -> Option<&pane::State> {
         if window == main_window {
             self.panes.get(pane)
         } else {
-            self.popout.get(&window).and_then(|(panes, _)| panes.get(pane))
+            self.popout
+                .get(&window)
+                .and_then(|(panes, _)| panes.get(pane))
         }
     }
 
@@ -708,7 +743,11 @@ impl Dashboard {
     fn popout_pane(&mut self, main_window: &Window) -> Task<Message> {
         // the main window's last pane stays (the whole tab moves out from the tab strip instead,
         // see main.rs): no empty grid and no copy left behind
-        if self.focus.is_some_and(|(window, _)| window == main_window.id) && self.panes.len() <= 1 {
+        if self
+            .focus
+            .is_some_and(|(window, _)| window == main_window.id)
+            && self.panes.len() <= 1
+        {
             return Task::none();
         }
         if window::MULTI_WINDOW_SUPPORTED
@@ -751,7 +790,10 @@ impl Dashboard {
     /// The tab's grid and pop-outs, for a tab dragged into another window or tab.
     pub fn into_grid(
         mut self,
-    ) -> (pane_grid::State<pane::State>, HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>) {
+    ) -> (
+        pane_grid::State<pane::State>,
+        HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
+    ) {
         let popouts = std::mem::take(&mut self.popout);
         let panes = std::mem::replace(&mut self.panes, pane_grid::State::new(pane::State::new()).0);
         (panes, popouts)
@@ -796,7 +838,10 @@ impl Dashboard {
     }
 
     /// Takes a pop-out window's whole grid (the window is closing).
-    pub fn take_popout_grid(&mut self, window: window::Id) -> Option<pane_grid::State<pane::State>> {
+    pub fn take_popout_grid(
+        &mut self,
+        window: window::Id,
+    ) -> Option<pane_grid::State<pane::State>> {
         if self.focus.is_some_and(|(focused, _)| focused == window) {
             self.focus = None;
         }
@@ -867,8 +912,13 @@ impl Dashboard {
     }
 
     /// Hands the pop-out windows over to another tab (they stay open and live on a tab switch).
-    pub fn take_popouts(&mut self) -> HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)> {
-        if self.focus.is_some_and(|(window, _)| self.popout.contains_key(&window)) {
+    pub fn take_popouts(
+        &mut self,
+    ) -> HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)> {
+        if self
+            .focus
+            .is_some_and(|(window, _)| self.popout.contains_key(&window))
+        {
             self.focus = None;
         }
         std::mem::take(&mut self.popout)
@@ -1046,7 +1096,10 @@ impl Dashboard {
             .padding(8);
             let content = iced::widget::stack![
                 content,
-                container(crate::widget::dock::probe(crate::widget::dock::Key::Grid(window))).padding(8)
+                container(crate::widget::dock::probe(crate::widget::dock::Key::Grid(
+                    window
+                )))
+                .padding(8)
             ];
 
             Element::new(content).map(move |message| Message::Pane(window, message))
@@ -1155,7 +1208,10 @@ impl Dashboard {
             if let Some(recorder) = recording {
                 let secs = recorder.recorded_secs();
                 let (basis, step) = (recorder.basis, recorder.step);
-                if state.content.seed_heatmap_history(basis, step, recorder.into_history()) {
+                if state
+                    .content
+                    .seed_heatmap_history(basis, step, recorder.into_history())
+                {
                     log::info!("perf: heatmap opened with {secs} s of recorded book history");
                 }
             }
@@ -1395,26 +1451,35 @@ impl Dashboard {
     /// A stream came back after a drop: its charts fetch their last bars again.
     /// Test hook: each chart logs its last bars' footprint volume against the bar volume.
     pub fn debug_footprint_check(&mut self, main_window: window::Id) {
-        self.iter_all_panes_mut(main_window).for_each(|(_, _, pane_state)| {
-            if let pane::Content::Kline { chart: Some(chart), .. } = &pane_state.content {
-                chart.debug_footprint_check();
-            }
-        });
+        self.iter_all_panes_mut(main_window)
+            .for_each(|(_, _, pane_state)| {
+                if let pane::Content::Kline {
+                    chart: Some(chart), ..
+                } = &pane_state.content
+                {
+                    chart.debug_footprint_check();
+                }
+            });
     }
 
     /// Close every chart's settings panel (the app settings opened).
     pub fn close_chart_settings(&mut self, main_window: window::Id) {
-        self.iter_all_panes_mut(main_window).for_each(|(_, _, pane_state)| {
-            pane_state.close_chart_settings();
-        });
+        self.iter_all_panes_mut(main_window)
+            .for_each(|(_, _, pane_state)| {
+                pane_state.close_chart_settings();
+            });
     }
 
     pub fn on_streams_reconnected(&mut self, streams: &[StreamKind], main_window: window::Id) {
-        self.iter_all_panes_mut(main_window).for_each(|(_, _, pane_state)| {
-            if streams.iter().any(|stream| pane_state.matches_stream(stream)) {
-                pane_state.content.on_reconnected();
-            }
-        });
+        self.iter_all_panes_mut(main_window)
+            .for_each(|(_, _, pane_state)| {
+                if streams
+                    .iter()
+                    .any(|stream| pane_state.matches_stream(stream))
+                {
+                    pane_state.content.on_reconnected();
+                }
+            });
     }
 
     pub fn ingest_live_kline(
@@ -1608,7 +1673,10 @@ impl Dashboard {
     }
 
     /// The live streams for `streams` (the active tab's, plus the other tabs' candles and trades).
-    pub fn market_subscriptions(streams: &UniqueStreams, handles: &AdapterHandles) -> Subscription<exchange::Event> {
+    pub fn market_subscriptions(
+        streams: &UniqueStreams,
+        handles: &AdapterHandles,
+    ) -> Subscription<exchange::Event> {
         let unique_streams = streams
             .combined_used()
             .flat_map(|(exchange, specs)| {
@@ -1799,15 +1867,20 @@ impl Dashboard {
             Some(pane::Effect::CopyText(text)) => (iced::clipboard::write(text), None),
             Some(pane::Effect::SaveImage(bounds, name)) => (
                 // a moment first, so the closing right-click menu is not in the picture
-                Task::perform(tokio::time::sleep(std::time::Duration::from_millis(250)), |()| ())
-                    .then(move |()| iced::window::screenshot(window))
-                    .then(move |shot| {
+                Task::perform(
+                    tokio::time::sleep(std::time::Duration::from_millis(250)),
+                    |()| (),
+                )
+                .then(move |()| iced::window::screenshot(window))
+                .then(move |shot| {
                     let name = name.clone();
                     Task::perform(
                         async move { crate::chart_image::save(&shot, bounds, &name) },
                         |result| {
                             Message::Notification(match result {
-                                Ok(path) => Toast::info(format!("Chart image saved: {}", path.display())),
+                                Ok(path) => {
+                                    Toast::info(format!("Chart image saved: {}", path.display()))
+                                }
                                 Err(err) => Toast::error(format!("Chart image not saved: {err}")),
                             })
                         },
@@ -1877,7 +1950,11 @@ impl Dashboard {
         let focused = self
             .focus
             .and_then(|(window, pane)| self.get_pane(main_window, window, pane))
-            .or_else(|| (self.panes.len() == 1).then(|| self.panes.iter().next().map(|(_, s)| s)).flatten());
+            .or_else(|| {
+                (self.panes.len() == 1)
+                    .then(|| self.panes.iter().next().map(|(_, s)| s))
+                    .flatten()
+            });
         let wanted = focused
             .filter(|state| state.content.kind() == ContentKind::CandlestickChart)
             .and_then(pane::State::stream_pair)
@@ -1917,7 +1994,9 @@ impl Dashboard {
             {
                 let secs = recorder.recorded_secs();
                 if let Some(state) = self.get_mut_pane(main_window, window, pane)
-                    && state.content.seed_heatmap_history(basis, step, recorder.into_history())
+                    && state
+                        .content
+                        .seed_heatmap_history(basis, step, recorder.into_history())
                 {
                     log::info!("perf: Bookmap opened with {secs} s of recorded book history");
                 }
@@ -1927,7 +2006,10 @@ impl Dashboard {
         }
         self.depth_recorder = wanted.and_then(recorder::DepthRecorder::new);
         if let Some(recorder) = &self.depth_recorder {
-            log::info!("recording book of {} for the heatmap", recorder.ticker_info.ticker);
+            log::info!(
+                "recording book of {} for the heatmap",
+                recorder.ticker_info.ticker
+            );
         }
         let _ = self.refresh_streams(main_window);
     }

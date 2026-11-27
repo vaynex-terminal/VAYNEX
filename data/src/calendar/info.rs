@@ -19,14 +19,22 @@ pub struct Info {
 /// direction (speeches, minutes) or we do not know it.
 pub fn higher_is_better(title: &str) -> Option<bool> {
     let t = title.to_ascii_lowercase();
-    if t.contains("speaks") || t.contains("testifies") || t.contains("minutes") || t.contains("statement")
-        || t.contains("press conference") || t.contains("auction") || t.contains("holiday")
+    if t.contains("speaks")
+        || t.contains("testifies")
+        || t.contains("minutes")
+        || t.contains("statement")
+        || t.contains("press conference")
+        || t.contains("auction")
+        || t.contains("holiday")
     {
         return None;
     }
     // more people out of work, more stock piling up, a wider deficit: worse for the currency
-    if t.contains("unemployment") || t.contains("claimant count") || t.contains("jobless")
-        || t.contains("crude oil inventories") || t.contains("natural gas storage")
+    if t.contains("unemployment")
+        || t.contains("claimant count")
+        || t.contains("jobless")
+        || t.contains("crude oil inventories")
+        || t.contains("natural gas storage")
     {
         return Some(false);
     }
@@ -205,10 +213,17 @@ pub fn about(title: &str, country: &str) -> Option<&'static Info> {
     } else if usd && (has("federal funds rate") || has("fomc")) {
         &FOMC
     } else if has("speaks") || has("testifies") || has("press conference") {
-        let fed = usd && (has("fed") || has("fomc") || has("powell") || has("warsh") || has("treasury"));
+        let fed =
+            usd && (has("fed") || has("fomc") || has("powell") || has("warsh") || has("treasury"));
         if fed { &FED_SPEAKER } else { &CB_SPEAKER }
-    } else if has("rate decision") || has("cash rate") || has("bank rate") || has("refinancing rate")
-        || has("policy rate") || has("overnight rate") || has("interest rate") || has("monetary policy")
+    } else if has("rate decision")
+        || has("cash rate")
+        || has("bank rate")
+        || has("refinancing rate")
+        || has("policy rate")
+        || has("overnight rate")
+        || has("interest rate")
+        || has("monetary policy")
         || has("rate statement")
     {
         &RATE_DECISION
@@ -269,13 +284,28 @@ mod tests {
         assert_eq!(what("Federal Funds Rate", "USD"), Some(FOMC.what));
         assert_eq!(what("FOMC Press Conference", "USD"), Some(FOMC.what));
         assert_eq!(what("Official Bank Rate", "GBP"), Some(RATE_DECISION.what));
-        assert_eq!(what("Fed Chairman Warsh Speaks", "USD"), Some(FED_SPEAKER.what));
-        assert_eq!(what("ECB President Lagarde Speaks", "EUR"), Some(CB_SPEAKER.what));
-        assert_eq!(what("Revised UoM Consumer Sentiment", "USD"), Some(SENTIMENT.what));
-        assert_eq!(what("Revised UoM Inflation Expectations", "USD"), Some(INFLATION_EXPECTATIONS.what));
+        assert_eq!(
+            what("Fed Chairman Warsh Speaks", "USD"),
+            Some(FED_SPEAKER.what)
+        );
+        assert_eq!(
+            what("ECB President Lagarde Speaks", "EUR"),
+            Some(CB_SPEAKER.what)
+        );
+        assert_eq!(
+            what("Revised UoM Consumer Sentiment", "USD"),
+            Some(SENTIMENT.what)
+        );
+        assert_eq!(
+            what("Revised UoM Inflation Expectations", "USD"),
+            Some(INFLATION_EXPECTATIONS.what)
+        );
         assert_eq!(what("ISM Manufacturing PMI", "USD"), Some(PMI.what));
         assert_eq!(what("Average Earnings Index 3m/y", "GBP"), Some(WAGES.what));
-        assert_eq!(what("Philly Fed Manufacturing Index", "USD"), Some(REGIONAL.what));
+        assert_eq!(
+            what("Philly Fed Manufacturing Index", "USD"),
+            Some(REGIONAL.what)
+        );
         assert!(what("Bank Holiday", "JPY").is_none());
     }
 

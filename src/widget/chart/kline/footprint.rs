@@ -10,7 +10,8 @@ use data::chart::kline::poc::{NPoc, PocFillAt};
 use data::chart::kline::series::KlineSeries;
 use data::chart::kline::viewport::{TickIndex, XAxis};
 use data::chart::kline::{
-    CandlestickColorSlot, CandlestickConfig, FootprintConfig, FootprintPocColorSlot, FootprintStatsRow,
+    CandlestickColorSlot, CandlestickConfig, FootprintConfig, FootprintPocColorSlot,
+    FootprintStatsRow,
 };
 use data::config::theme::ACCENT_COUNT;
 use data::config::theme::{composite_color, contrast_ratio};
@@ -77,7 +78,11 @@ impl PixelRows {
             .map(|&index| {
                 let (buy, sell) = self.quantities[index];
                 match kind {
-                    ClusterKind::BidAsk | ClusterKind::BidAskDelta | ClusterKind::Imbalance | ClusterKind::Heatmap | ClusterKind::Table => buy.max(sell),
+                    ClusterKind::BidAsk
+                    | ClusterKind::BidAskDelta
+                    | ClusterKind::Imbalance
+                    | ClusterKind::Heatmap
+                    | ClusterKind::Table => buy.max(sell),
                     ClusterKind::VolumeProfile | ClusterKind::Compact => buy + sell,
                     ClusterKind::DeltaProfile => buy.abs_diff(sell),
                 }
@@ -170,7 +175,11 @@ fn grouped_footprint_rows(
 fn grouped_max_qty(kind: ClusterKind, rows: &[(Price, Qty, Qty)]) -> Qty {
     rows.iter()
         .map(|&(_, buy, sell)| match kind {
-            ClusterKind::BidAsk | ClusterKind::BidAskDelta | ClusterKind::Imbalance | ClusterKind::Heatmap | ClusterKind::Table => buy.max(sell),
+            ClusterKind::BidAsk
+            | ClusterKind::BidAskDelta
+            | ClusterKind::Imbalance
+            | ClusterKind::Heatmap
+            | ClusterKind::Table => buy.max(sell),
             ClusterKind::VolumeProfile | ClusterKind::Compact => buy + sell,
             ClusterKind::DeltaProfile => buy.abs_diff(sell),
         })
@@ -462,7 +471,10 @@ fn footprint_text_content_lengths(
         return [(widest * 3).div_ceil(2), 0];
     }
     match cluster_kind {
-        ClusterKind::BidAsk | ClusterKind::BidAskDelta | ClusterKind::Imbalance | ClusterKind::Heatmap => [
+        ClusterKind::BidAsk
+        | ClusterKind::BidAskDelta
+        | ClusterKind::Imbalance
+        | ClusterKind::Heatmap => [
             if sell_qty > 0.0 {
                 formatted_length(sell_qty)
             } else {
@@ -577,20 +589,48 @@ fn draw_footprint_cluster_row(
     match cluster_kind {
         ClusterKind::BidAskDelta => {
             draw_footprint_bid_ask_delta_row(
-                frame, layout, y, row_height, min_row_height, sell_qty, buy_qty, max_cluster_qty, text_mode, palette,
+                frame,
+                layout,
+                y,
+                row_height,
+                min_row_height,
+                sell_qty,
+                buy_qty,
+                max_cluster_qty,
+                text_mode,
+                palette,
             );
             return;
         }
         ClusterKind::Imbalance => {
             let sides = imbalance.as_ref().map(|i| i.sides(sell_qty, buy_qty));
             draw_footprint_imbalance_row(
-                frame, layout, y, row_height, min_row_height, sell_qty, buy_qty, max_cluster_qty, text_mode, palette, sides,
+                frame,
+                layout,
+                y,
+                row_height,
+                min_row_height,
+                sell_qty,
+                buy_qty,
+                max_cluster_qty,
+                text_mode,
+                palette,
+                sides,
             );
             return;
         }
         ClusterKind::Heatmap => {
             draw_footprint_heatmap_row(
-                frame, layout, y, row_height, min_row_height, sell_qty, buy_qty, max_cluster_qty, text_mode, palette,
+                frame,
+                layout,
+                y,
+                row_height,
+                min_row_height,
+                sell_qty,
+                buy_qty,
+                max_cluster_qty,
+                text_mode,
+                palette,
             );
             return;
         }
@@ -972,7 +1012,11 @@ fn fmt_qty(q: f64) -> String {
         return match PCT_BASE.get() {
             Some(total) if total > 0.0 => {
                 let pct = q / total * 100.0;
-                if pct.abs() >= 9.95 { format!("{pct:.0}%") } else { format!("{pct:.1}%") }
+                if pct.abs() >= 9.95 {
+                    format!("{pct:.0}%")
+                } else {
+                    format!("{pct:.1}%")
+                }
             }
             _ => "00.0%".to_owned(),
         };
@@ -983,7 +1027,11 @@ fn fmt_qty(q: f64) -> String {
 /// A size ratio (0..1) with the user's contrast: above 1 the big cells stand out more.
 fn shape(ratio: f32) -> f32 {
     let c = CONTRAST.get();
-    if (c - 1.0).abs() < 1e-3 { ratio } else { ratio.clamp(0.0, 1.0).powf(c) }
+    if (c - 1.0).abs() < 1e-3 {
+        ratio
+    } else {
+        ratio.clamp(0.0, 1.0).powf(c)
+    }
 }
 
 /// The footprint's palette: the user's buy / sell colours (or the colour-blind pair) and opacity.
@@ -994,7 +1042,10 @@ pub(super) fn footprint_palette(
 ) -> Extended {
     let mut p = *base;
     let (buy, sell) = if colors.colorblind {
-        (iced::Color::from_rgb8(0, 114, 178), iced::Color::from_rgb8(230, 159, 0))
+        (
+            iced::Color::from_rgb8(0, 114, 178),
+            iced::Color::from_rgb8(230, 159, 0),
+        )
     } else {
         (
             crate::widget::resolve_theme_color(colors.buy, base, accents),
@@ -1029,12 +1080,24 @@ fn draw_footprint_bid_ask_delta_row(
     let top = y - cell_height * 0.5;
     let full = layout.profile_cluster;
     let delta = buy_qty - sell_qty;
-    let ratio = if max_side_qty > 0.0 { shape((delta.abs() / max_side_qty).clamp(0.0, 1.0) as f32) } else { 0.0 };
-    let tint = if delta >= 0.0 { palette.success.base.color } else { palette.danger.base.color };
+    let ratio = if max_side_qty > 0.0 {
+        shape((delta.abs() / max_side_qty).clamp(0.0, 1.0) as f32)
+    } else {
+        0.0
+    };
+    let tint = if delta >= 0.0 {
+        palette.success.base.color
+    } else {
+        palette.danger.base.color
+    };
     let text_size = text_mode.size();
     let fill = (0.08 + 0.6 * ratio) * if text_size.is_some() { 0.55 } else { 1.0 };
     if full.width > 0.0 && (sell_qty > 0.0 || buy_qty > 0.0) {
-        frame.fill_rectangle(Point::new(full.left, top), Size::new(full.width, cell_height), tint.scale_alpha(fill));
+        frame.fill_rectangle(
+            Point::new(full.left, top),
+            Size::new(full.width, cell_height),
+            tint.scale_alpha(fill),
+        );
     }
     let Some(size) = text_size else {
         return;
@@ -1043,15 +1106,52 @@ fn draw_footprint_bid_ask_delta_row(
     let third = full.width / 3.0;
     let text = palette.background.weakest.text;
     if sell_qty > 0.0 {
-        draw_footprint_text(frame, fmt_qty(sell_qty), Point::new(full.left + third - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX, text_y), size, text, iced::Alignment::End);
+        draw_footprint_text(
+            frame,
+            fmt_qty(sell_qty),
+            Point::new(
+                full.left + third - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
+                text_y,
+            ),
+            size,
+            text,
+            iced::Alignment::End,
+        );
     }
     if sell_qty > 0.0 || buy_qty > 0.0 {
-        let content = if delta > 0.0 { format!("+{}", fmt_qty(delta)) } else if delta < 0.0 { format!("-{}", fmt_qty(-delta)) } else { "0".to_owned() };
-        let color = if delta >= 0.0 { palette.success.strong.color } else { palette.danger.strong.color };
-        draw_footprint_text(frame, content, Point::new(full.left + full.width * 0.5, text_y), size * 0.9, color, iced::Alignment::Center);
+        let content = if delta > 0.0 {
+            format!("+{}", fmt_qty(delta))
+        } else if delta < 0.0 {
+            format!("-{}", fmt_qty(-delta))
+        } else {
+            "0".to_owned()
+        };
+        let color = if delta >= 0.0 {
+            palette.success.strong.color
+        } else {
+            palette.danger.strong.color
+        };
+        draw_footprint_text(
+            frame,
+            content,
+            Point::new(full.left + full.width * 0.5, text_y),
+            size * 0.9,
+            color,
+            iced::Alignment::Center,
+        );
     }
     if buy_qty > 0.0 {
-        draw_footprint_text(frame, fmt_qty(buy_qty), Point::new(full.right() - third + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX, text_y), size, text, iced::Alignment::Start);
+        draw_footprint_text(
+            frame,
+            fmt_qty(buy_qty),
+            Point::new(
+                full.right() - third + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
+                text_y,
+            ),
+            size,
+            text,
+            iced::Alignment::Start,
+        );
     }
 }
 
@@ -1075,25 +1175,60 @@ fn draw_footprint_imbalance_row(
     let top = y - cell_height * 0.5;
     let text_size = text_mode.size();
     let lanes = [
-        (layout.sell_cluster, sell_qty, sell_hot, (palette.danger.base.color, palette.danger.strong.color), iced::Alignment::End),
-        (layout.buy_cluster, buy_qty, buy_hot, (palette.success.base.color, palette.success.strong.color), iced::Alignment::Start),
+        (
+            layout.sell_cluster,
+            sell_qty,
+            sell_hot,
+            (palette.danger.base.color, palette.danger.strong.color),
+            iced::Alignment::End,
+        ),
+        (
+            layout.buy_cluster,
+            buy_qty,
+            buy_hot,
+            (palette.success.base.color, palette.success.strong.color),
+            iced::Alignment::Start,
+        ),
     ];
     for (lane, qty, hot, colors, align) in lanes {
         if qty <= 0.0 || lane.width <= 0.0 {
             continue;
         }
-        let ratio = if max_side_qty > 0.0 { shape((qty / max_side_qty).clamp(0.0, 1.0) as f32) } else { 0.0 };
+        let ratio = if max_side_qty > 0.0 {
+            shape((qty / max_side_qty).clamp(0.0, 1.0) as f32)
+        } else {
+            0.0
+        };
         let width = (lane.width * ratio).max(min_row_height).min(lane.width);
-        let left = if matches!(align, iced::Alignment::End) { lane.right() - width } else { lane.left };
-        frame.fill_rectangle(Point::new(left, top), Size::new(width, cell_height), colors.0.scale_alpha(if hot { 0.75 } else { 0.07 }));
+        let left = if matches!(align, iced::Alignment::End) {
+            lane.right() - width
+        } else {
+            lane.left
+        };
+        frame.fill_rectangle(
+            Point::new(left, top),
+            Size::new(width, cell_height),
+            colors.0.scale_alpha(if hot { 0.75 } else { 0.07 }),
+        );
         if let Some(size) = text_size {
             let x = if matches!(align, iced::Alignment::End) {
                 lane.right() - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX
             } else {
                 lane.left + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX
             };
-            let color = if hot { palette.background.base.text } else { palette.background.weakest.text.scale_alpha(0.3) };
-            draw_footprint_text(frame, fmt_qty(qty), Point::new(x, y + size * 0.08), size, color, align);
+            let color = if hot {
+                palette.background.base.text
+            } else {
+                palette.background.weakest.text.scale_alpha(0.3)
+            };
+            draw_footprint_text(
+                frame,
+                fmt_qty(qty),
+                Point::new(x, y + size * 0.08),
+                size,
+                color,
+                align,
+            );
         }
     }
 }
@@ -1116,22 +1251,47 @@ fn draw_footprint_heatmap_row(
     let top = y - cell_height * 0.5;
     let text_size = text_mode.size();
     for (lane, qty, colors, align) in [
-        (layout.sell_cluster, sell_qty, (palette.danger.base.color, palette.danger.strong.color), iced::Alignment::End),
-        (layout.buy_cluster, buy_qty, (palette.success.base.color, palette.success.strong.color), iced::Alignment::Start),
+        (
+            layout.sell_cluster,
+            sell_qty,
+            (palette.danger.base.color, palette.danger.strong.color),
+            iced::Alignment::End,
+        ),
+        (
+            layout.buy_cluster,
+            buy_qty,
+            (palette.success.base.color, palette.success.strong.color),
+            iced::Alignment::Start,
+        ),
     ] {
         if qty <= 0.0 || lane.width <= 0.0 {
             continue;
         }
-        let ratio = if max_side_qty > 0.0 { shape((qty / max_side_qty).clamp(0.0, 1.0) as f32) } else { 0.0 };
+        let ratio = if max_side_qty > 0.0 {
+            shape((qty / max_side_qty).clamp(0.0, 1.0) as f32)
+        } else {
+            0.0
+        };
         let cell = colors.1.scale_alpha(0.06 + 0.86 * ratio);
-        frame.fill_rectangle(Point::new(lane.left, top), Size::new(lane.width, cell_height), cell);
+        frame.fill_rectangle(
+            Point::new(lane.left, top),
+            Size::new(lane.width, cell_height),
+            cell,
+        );
         if let Some(size) = text_size {
             let x = if matches!(align, iced::Alignment::End) {
                 lane.right() - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX
             } else {
                 lane.left + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX
             };
-            draw_footprint_text(frame, fmt_qty(qty), Point::new(x, y + size * 0.08), size, footprint_table_text_color(cell, palette), align);
+            draw_footprint_text(
+                frame,
+                fmt_qty(qty),
+                Point::new(x, y + size * 0.08),
+                size,
+                footprint_table_text_color(cell, palette),
+                align,
+            );
         }
     }
 }
@@ -1196,7 +1356,9 @@ fn draw_footprint_candle(
                     Point::new(layout.candle_center(), wick.start),
                     Point::new(layout.candle_center(), wick.start + wick.size),
                 ),
-                canvas::Stroke::default().with_width(stroke_width.max(1.0)).with_color(color),
+                canvas::Stroke::default()
+                    .with_width(stroke_width.max(1.0))
+                    .with_color(color),
             );
         }
         frame.fill_rectangle(
@@ -1265,7 +1427,12 @@ impl FootprintRenderer<'_> {
         scene: &Scene,
         cell: impl Fn(f32) -> (f32, f32),
     ) {
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let Some(tick_size) = self.series.first().map(KlineSeries::tick_size) else {
             return;
         };
@@ -1281,7 +1448,12 @@ impl FootprintRenderer<'_> {
             for (price, buy, sell) in grouped_footprint_rows(&point.footprint, tick_size, group) {
                 let (buy, sell) = (buy.to_f64(), sell.to_f64());
                 let volume = buy + sell;
-                cells.push((x, price, volume, if volume > 0.0 { buy / volume } else { 0.5 }));
+                cells.push((
+                    x,
+                    price,
+                    volume,
+                    if volume > 0.0 { buy / volume } else { 0.5 },
+                ));
             }
         });
         if cells.len() < 20 {
@@ -1299,7 +1471,9 @@ impl FootprintRenderer<'_> {
             if volume < threshold || volume <= 0.0 {
                 continue;
             }
-            let high = price.checked_add_steps(group - 1, tick_size).unwrap_or(price);
+            let high = price
+                .checked_add_steps(group - 1, tick_size)
+                .unwrap_or(price);
             let y = (scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor)
                 + scene.map_primary_plot_with_anchor_f32(high.to_f32_lossy(), anchor))
                 * 0.5;
@@ -1312,7 +1486,10 @@ impl FootprintRenderer<'_> {
                 ((h + 2.0) * 0.5).into(),
             );
             frame.fill(&ring, color.scale_alpha(0.16));
-            frame.stroke(&ring, canvas::Stroke::default().with_color(color).with_width(2.0));
+            frame.stroke(
+                &ring,
+                canvas::Stroke::default().with_color(color).with_width(2.0),
+            );
         }
     }
 
@@ -1320,7 +1497,12 @@ impl FootprintRenderer<'_> {
     /// bar by bar, drawn as stepped lines (POC yellow, VAH / VAL pale).
     fn fill_dynamic_levels(&self, frame: &mut PaintInputs, scene: &Scene, palette: &Extended) {
         const DAY_MS: u64 = 86_400_000;
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let half = scene.logical_bar_spacing() * 0.5;
         let mut profile: BTreeMap<Price, f64> = BTreeMap::new();
         let mut day = u64::MAX;
@@ -1336,7 +1518,8 @@ impl FootprintRenderer<'_> {
                 profile.clear();
             }
             for (price, group) in &point.footprint.trades {
-                *profile.entry(*price).or_default() += group.buy_qty.to_f64() + group.sell_qty.to_f64();
+                *profile.entry(*price).or_default() +=
+                    group.buy_qty.to_f64() + group.sell_qty.to_f64();
             }
             if x_unit < scene.x.min_unit || x_unit > scene.x.max_unit || profile.is_empty() {
                 return;
@@ -1355,7 +1538,11 @@ impl FootprintRenderer<'_> {
             let (mut lo, mut hi, mut inside) = (poc_i, poc_i, levels[poc_i].1);
             while inside < total * 0.7 && (lo > 0 || hi + 1 < levels.len()) {
                 let below = if lo > 0 { levels[lo - 1].1 } else { -1.0 };
-                let above = if hi + 1 < levels.len() { levels[hi + 1].1 } else { -1.0 };
+                let above = if hi + 1 < levels.len() {
+                    levels[hi + 1].1
+                } else {
+                    -1.0
+                };
                 if above >= below {
                     hi += 1;
                     inside += above;
@@ -1364,7 +1551,12 @@ impl FootprintRenderer<'_> {
                     inside += below;
                 }
             }
-            steps.push((scene.map_x_plot(x_unit), levels[poc_i].0, levels[hi].0, levels[lo].0));
+            steps.push((
+                scene.map_x_plot(x_unit),
+                levels[poc_i].0,
+                levels[hi].0,
+                levels[lo].0,
+            ));
         });
         let y = |p: Price| scene.map_primary_plot_with_anchor_f32(p.to_f32_lossy(), anchor);
         let poc_color = iced::Color::from_rgb8(255, 214, 10).scale_alpha(0.85);
@@ -1391,7 +1583,12 @@ impl FootprintRenderer<'_> {
                     b.line_to(Point::new(x + half, yy));
                 }
             });
-            frame.stroke(&path, canvas::Stroke::default().with_color(color).with_width(width));
+            frame.stroke(
+                &path,
+                canvas::Stroke::default()
+                    .with_color(color)
+                    .with_width(width),
+            );
         }
     }
 
@@ -1422,11 +1619,15 @@ impl FootprintRenderer<'_> {
         if rows.is_empty() {
             return;
         }
-        let y_of = |price: Price| scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor);
+        let y_of =
+            |price: Price| scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor);
         let h = (row_h - 1.0).max(1.0);
         let visible = |y: f32| y.is_finite() && y + h * 0.5 <= cells_bottom;
         if display.value_area
-            && let Some((lo, hi)) = footprint_reads::value_area(&rows, f64::from(display.value_area_pct.clamp(10, 100)) / 100.0)
+            && let Some((lo, hi)) = footprint_reads::value_area(
+                &rows,
+                f64::from(display.value_area_pct.clamp(10, 100)) / 100.0,
+            )
         {
             let (y_top, y_bot) = (y_of(rows[hi].0) - h * 0.5, y_of(rows[lo].0) + h * 0.5);
             if y_top.is_finite() && y_bot.is_finite() {
@@ -1438,7 +1639,10 @@ impl FootprintRenderer<'_> {
                 path.line_to(Point::new(x, y_top));
                 path.line_to(Point::new(x, y_bot));
                 path.line_to(Point::new(x + 3.0, y_bot));
-                frame.stroke(&path.build(), canvas::Stroke::default().with_color(color).with_width(1.5));
+                frame.stroke(
+                    &path.build(),
+                    canvas::Stroke::default().with_color(color).with_width(1.5),
+                );
             }
         }
         if display.large_cells {
@@ -1460,17 +1664,31 @@ impl FootprintRenderer<'_> {
         }
         if display.strongest {
             let biggest = |side: fn(&(Price, f64, f64)) -> f64| {
-                rows.iter().copied().max_by(|a, b| side(a).total_cmp(&side(b))).filter(|r| side(r) > 0.0)
+                rows.iter()
+                    .copied()
+                    .max_by(|a, b| side(a).total_cmp(&side(b)))
+                    .filter(|r| side(r) > 0.0)
             };
             for (row, lane, color) in [
-                (biggest(|r| r.1), layout.buy_cluster, palette.success.strong.color),
-                (biggest(|r| r.2), layout.sell_cluster, palette.danger.strong.color),
+                (
+                    biggest(|r| r.1),
+                    layout.buy_cluster,
+                    palette.success.strong.color,
+                ),
+                (
+                    biggest(|r| r.2),
+                    layout.sell_cluster,
+                    palette.danger.strong.color,
+                ),
             ] {
                 let Some((price, _, _)) = row else { continue };
                 let y = y_of(price);
                 if visible(y) {
                     frame.stroke(
-                        &canvas::Path::rectangle(Point::new(lane.left + 0.5, y - h * 0.5 + 0.5), Size::new((lane.width - 1.0).max(1.0), (h - 1.0).max(1.0))),
+                        &canvas::Path::rectangle(
+                            Point::new(lane.left + 0.5, y - h * 0.5 + 0.5),
+                            Size::new((lane.width - 1.0).max(1.0), (h - 1.0).max(1.0)),
+                        ),
                         canvas::Stroke::default().with_color(color).with_width(1.6),
                     );
                 }
@@ -1480,11 +1698,21 @@ impl FootprintRenderer<'_> {
 
     /// POC migration (the bars' POCs joined, "POC ↑" / "POC ↓" after three bars moving one way)
     /// and delta flips ("Δ flip" under / over a bar whose delta turned against the one before).
-    fn fill_poc_migration_and_flips(&self, frame: &mut PaintInputs, scene: &Scene, palette: &Extended) {
+    fn fill_poc_migration_and_flips(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &Extended,
+    ) {
         const RUN: usize = 3;
         const FLIP_RATIO: f64 = 0.15;
         let reads = &self.footprint.reads;
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let y_of = |p: f64| scene.map_primary_plot_with_anchor_f32(p as f32, anchor);
         let mut pocs: Vec<Option<f64>> = Vec::new();
         let mut sides: Vec<(f64, f64)> = Vec::new();
@@ -1497,22 +1725,45 @@ impl FootprintRenderer<'_> {
                 .footprint
                 .trades
                 .values()
-                .fold((0.0, 0.0), |(b, s), g| (b + g.buy_qty.to_f64(), s + g.sell_qty.to_f64()));
-            pocs.push(point.footprint.poc_price().map(|p| p.to_f64()).filter(|_| buy + sell > 0.0));
+                .fold((0.0, 0.0), |(b, s), g| {
+                    (b + g.buy_qty.to_f64(), s + g.sell_qty.to_f64())
+                });
+            pocs.push(
+                point
+                    .footprint
+                    .poc_price()
+                    .map(|p| p.to_f64())
+                    .filter(|_| buy + sell > 0.0),
+            );
             sides.push((buy, sell));
-            bars.push((x_unit, scene.map_x_plot(x_unit), point.kline.high.to_f64(), point.kline.low.to_f64()));
+            bars.push((
+                x_unit,
+                scene.map_x_plot(x_unit),
+                point.kline.high.to_f64(),
+                point.kline.low.to_f64(),
+            ));
         });
         let on_screen = |i: usize| bars[i].0 >= scene.x.min_unit && bars[i].0 <= scene.x.max_unit;
         let up_c = palette.success.strong.color;
         let down_c = palette.danger.strong.color;
-        let label = |frame: &mut PaintInputs, text: String, x: f32, y: f32, below: bool, color: iced::Color| {
+        let label = |frame: &mut PaintInputs,
+                     text: String,
+                     x: f32,
+                     y: f32,
+                     below: bool,
+                     color: iced::Color| {
             frame.fill_text(canvas::Text {
                 content: text,
                 position: Point::new(x, if below { y + 3.0 } else { y - 3.0 }),
                 color,
                 size: 9.5.into(),
                 align_x: iced::Alignment::Center.into(),
-                align_y: if below { iced::Alignment::Start } else { iced::Alignment::End }.into(),
+                align_y: if below {
+                    iced::Alignment::Start
+                } else {
+                    iced::Alignment::End
+                }
+                .into(),
                 font: style::MONO,
                 ..Default::default()
             });
@@ -1536,7 +1787,9 @@ impl FootprintRenderer<'_> {
             }
             frame.stroke(
                 &path.build(),
-                canvas::Stroke::default().with_color(iced::Color::from_rgb8(240, 200, 60).scale_alpha(0.55)).with_width(1.0),
+                canvas::Stroke::default()
+                    .with_color(iced::Color::from_rgb8(240, 200, 60).scale_alpha(0.55))
+                    .with_width(1.0),
             );
             for (i, up) in footprint_reads::poc_runs(&pocs, RUN) {
                 if !on_screen(i) {
@@ -1546,7 +1799,14 @@ impl FootprintRenderer<'_> {
                 let y = y_of(if up { low } else { high });
                 if y.is_finite() {
                     let text = if up { "POC \u{2191}" } else { "POC \u{2193}" };
-                    label(frame, text.to_owned(), x, y + if up { 11.0 } else { -11.0 }, up, if up { up_c } else { down_c });
+                    label(
+                        frame,
+                        text.to_owned(),
+                        x,
+                        y + if up { 11.0 } else { -11.0 },
+                        up,
+                        if up { up_c } else { down_c },
+                    );
                 }
             }
         }
@@ -1558,7 +1818,14 @@ impl FootprintRenderer<'_> {
                 let (_, x, high, low) = bars[i];
                 let y = y_of(if to_buying { low } else { high });
                 if y.is_finite() {
-                    label(frame, "\u{394} flip".to_owned(), x, y, to_buying, if to_buying { up_c } else { down_c });
+                    label(
+                        frame,
+                        "\u{394} flip".to_owned(),
+                        x,
+                        y,
+                        to_buying,
+                        if to_buying { up_c } else { down_c },
+                    );
                 }
             }
         }
@@ -1568,7 +1835,12 @@ impl FootprintRenderer<'_> {
     /// from the bars it was taken from to the run bar, named "BUY STOPS" / "SELL STOPS".
     fn fill_stop_runs(&self, frame: &mut PaintInputs, scene: &Scene, palette: &Extended) {
         const LOOKBACK: usize = 20;
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let mut bars: Vec<(f64, f64, f64, f64)> = Vec::new();
         let mut xs: Vec<(i64, f32)> = Vec::new();
         scene.for_each_bar(self.series, |series_index, _, _, x_unit, point| {
@@ -1604,19 +1876,32 @@ impl FootprintRenderer<'_> {
             frame.stroke(
                 &canvas::Path::line(Point::new(x0, y), Point::new(x + spacing * 0.5, y)),
                 canvas::Stroke {
-                    line_dash: canvas::LineDash { segments: &[4.0, 3.0], offset: 0 },
+                    line_dash: canvas::LineDash {
+                        segments: &[4.0, 3.0],
+                        offset: 0,
+                    },
                     ..Default::default()
                 }
                 .with_color(color.scale_alpha(0.9))
                 .with_width(1.5),
             );
             frame.fill_text(canvas::Text {
-                content: if buy_stops { "BUY STOPS run" } else { "SELL STOPS run" }.to_owned(),
+                content: if buy_stops {
+                    "BUY STOPS run"
+                } else {
+                    "SELL STOPS run"
+                }
+                .to_owned(),
                 position: Point::new(x0, if buy_stops { y - 3.0 } else { y + 3.0 }),
                 color,
                 size: 9.5.into(),
                 align_x: iced::Alignment::Start.into(),
-                align_y: if buy_stops { iced::Alignment::End } else { iced::Alignment::Start }.into(),
+                align_y: if buy_stops {
+                    iced::Alignment::End
+                } else {
+                    iced::Alignment::Start
+                }
+                .into(),
                 font: style::MONO,
                 ..Default::default()
             });
@@ -1654,7 +1939,12 @@ impl FootprintRenderer<'_> {
         pixels: PixelGeometry,
     ) {
         let primary_plot = *scene.primary_plot();
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let spacing = scene.logical_bar_spacing().max(1.0);
         let body_w = (spacing * 0.55).clamp(1.0, 14.0);
         let in_view = |x_unit: i64| x_unit >= scene.x.min_unit && x_unit <= scene.x.max_unit;
@@ -1686,7 +1976,9 @@ impl FootprintRenderer<'_> {
                 let color = self.candlestick_color(bullish, palette, generated_accents);
                 frame.stroke(
                     &canvas::Path::line(Point::new(x, yh), Point::new(x, yl)),
-                    canvas::Stroke::default().with_width(stroke).with_color(color),
+                    canvas::Stroke::default()
+                        .with_width(stroke)
+                        .with_color(color),
                 );
                 let top = yo.min(yc);
                 frame.fill_rectangle(
@@ -1729,7 +2021,11 @@ impl FootprintRenderer<'_> {
                 let step = tick.units.max(1);
                 let rows: Vec<Row> = cells
                     .iter()
-                    .map(|&(p, b, s)| Row { level: p.units.div_euclid(step), buy: b, sell: s })
+                    .map(|&(p, b, s)| Row {
+                        level: p.units.div_euclid(step),
+                        buy: b,
+                        sell: s,
+                    })
                     .collect();
                 let in_steps = |p: exchange::unit::Price| p.units as f64 / step as f64;
                 let read = footprint_reads::read_bar(
@@ -1763,7 +2059,12 @@ impl FootprintRenderer<'_> {
                         color,
                         size: 8.5.into(),
                         align_x: iced::Alignment::Center.into(),
-                        align_y: if below { iced::Alignment::Start } else { iced::Alignment::End }.into(),
+                        align_y: if below {
+                            iced::Alignment::Start
+                        } else {
+                            iced::Alignment::End
+                        }
+                        .into(),
                         font: style::MONO,
                         ..Default::default()
                     });
@@ -1774,7 +2075,11 @@ impl FootprintRenderer<'_> {
                     mark("EX", low_y, true, buy);
                 }
                 // above the high (under the volume box): the same for buyers
-                let label_h = if show_labels { label_size * 2.0 + 8.0 } else { 2.0 };
+                let label_h = if show_labels {
+                    label_size * 2.0 + 8.0
+                } else {
+                    2.0
+                };
                 let high_y = yh - label_h;
                 if reads.exhaustion && read.exhaustion_high {
                     mark("EX", high_y, false, sell);
@@ -1835,7 +2140,9 @@ impl FootprintRenderer<'_> {
                 );
                 frame.stroke(
                     &canvas::Path::rectangle(Point::new(x - w * 0.5, box_top), Size::new(w, h)),
-                    canvas::Stroke::default().with_width(1.0).with_color(frame_color),
+                    canvas::Stroke::default()
+                        .with_width(1.0)
+                        .with_color(frame_color),
                 );
                 for (i, (content, color)) in [
                     (vol_text, palette.background.base.text),
@@ -1892,7 +2199,8 @@ impl FootprintRenderer<'_> {
         };
         let custom_palette = footprint_palette(palette, &self.footprint.colors, generated_accents);
         let palette = &custom_palette;
-        CONTRAST.set((f32::from(self.footprint.colors.contrast_pct.clamp(25, 250)) / 100.0).max(0.25));
+        CONTRAST
+            .set((f32::from(self.footprint.colors.contrast_pct.clamp(25, 250)) / 100.0).max(0.25));
         PCT_MODE.set(self.footprint.display.percent);
         PCT_BASE.set(None);
         if self.footprint.cluster_kind == ClusterKind::Compact {
@@ -1915,8 +2223,13 @@ impl FootprintRenderer<'_> {
             1
         };
         let coalesce = row_group > 1;
-        let group_row_height = row_height(scene, scene.primary_domain_value_range().0, tick_size, anchor)
-            .max(0.0)
+        let group_row_height = row_height(
+            scene,
+            scene.primary_domain_value_range().0,
+            tick_size,
+            anchor,
+        )
+        .max(0.0)
             * row_group as f32;
 
         let mut grouped_rows = BTreeMap::new();
@@ -1977,9 +2290,8 @@ impl FootprintRenderer<'_> {
         // per-row marker lanes stay unused
         let imbalance: Option<(usize, bool, iced::Color)> = None;
         // the Imbalance cluster type judges each row itself (no marker lanes)
-        let imbalance_kind: Option<(usize, bool, iced::Color)> = (self.footprint.cluster_kind
-            == ClusterKind::Imbalance)
-            .then_some((
+        let imbalance_kind: Option<(usize, bool, iced::Color)> =
+            (self.footprint.cluster_kind == ClusterKind::Imbalance).then_some((
                 self.footprint.imbalance.threshold_percent,
                 self.footprint.imbalance.ignore_zeros,
                 iced::Color::TRANSPARENT,
@@ -2108,11 +2420,10 @@ impl FootprintRenderer<'_> {
                             let high = low
                                 .checked_add_steps(row_group - 1, tick_size)
                                 .unwrap_or(low);
-                            let y = (scene.map_primary_plot_with_anchor_f32(
-                                low.to_f32_lossy(),
-                                anchor,
-                            ) + scene
-                                .map_primary_plot_with_anchor_f32(high.to_f32_lossy(), anchor))
+                            let y = (scene
+                                .map_primary_plot_with_anchor_f32(low.to_f32_lossy(), anchor)
+                                + scene
+                                    .map_primary_plot_with_anchor_f32(high.to_f32_lossy(), anchor))
                                 * 0.5;
                             let cell_height = group_row_height.max(min_row_height);
                             if y + cell_height * 0.5 > cells_bottom {
@@ -2144,7 +2455,11 @@ impl FootprintRenderer<'_> {
                     } else if draw_clusters && !coalesce {
                         if self.footprint.display.percent {
                             PCT_BASE.set(Some(
-                                footprint.trades.values().map(|g| g.buy_qty.to_f64() + g.sell_qty.to_f64()).sum(),
+                                footprint
+                                    .trades
+                                    .values()
+                                    .map(|g| g.buy_qty.to_f64() + g.sell_qty.to_f64())
+                                    .sum(),
                             ));
                         }
                         let cluster_scale = self.footprint.cluster_scaling.effective_qty(
@@ -2179,23 +2494,35 @@ impl FootprintRenderer<'_> {
                                 cluster_scale,
                                 text_mode,
                                 palette,
-                                imbalance.or(imbalance_kind).map(|(threshold_percent, ignore_zeros, color)| {
-                                    FootprintImbalance::new(
-                                        footprint,
-                                        *price,
-                                        tick_size,
-                                        threshold_percent,
-                                        ignore_zeros,
-                                        color,
-                                    )
-                                }),
+                                imbalance.or(imbalance_kind).map(
+                                    |(threshold_percent, ignore_zeros, color)| {
+                                        FootprintImbalance::new(
+                                            footprint,
+                                            *price,
+                                            tick_size,
+                                            threshold_percent,
+                                            ignore_zeros,
+                                            color,
+                                        )
+                                    },
+                                ),
                             );
                         }
                     }
 
                     if draw_clusters && !coalesce && !footprint.trades.is_empty() {
-                        let row_h = row_height(scene, point.kline.close, tick_size, anchor).max(min_row_height);
-                        self.fill_bar_marks(frame, scene, palette, layout, footprint, anchor, row_h, cells_bottom);
+                        let row_h = row_height(scene, point.kline.close, tick_size, anchor)
+                            .max(min_row_height);
+                        self.fill_bar_marks(
+                            frame,
+                            scene,
+                            palette,
+                            layout,
+                            footprint,
+                            anchor,
+                            row_h,
+                            cells_bottom,
+                        );
                     }
                     if read_rows && !footprint.trades.is_empty() {
                         let mut cells: Vec<(Price, f64, f64)> = match grouped_rows.get(&index) {
@@ -2311,7 +2638,11 @@ impl FootprintRenderer<'_> {
                                     color.scale_alpha(0.22),
                                 );
                                 let edge = (footprint_width * 0.05).clamp(2.0, 4.0);
-                                let x = if stack.buy { lane.right() - edge } else { lane.left };
+                                let x = if stack.buy {
+                                    lane.right() - edge
+                                } else {
+                                    lane.left
+                                };
                                 frame.fill_rectangle(
                                     Point::new(x, top),
                                     Size::new(edge, bottom - top),
@@ -2488,10 +2819,13 @@ impl FootprintRenderer<'_> {
     /// that did not move price on), from the bar still trading on: "ABS?" faint while it
     /// holds, "ABS" solid once price moved away, "ABS x" dotted for a few bars after price
     /// traded through it.
-    pub(super) fn absorption_inputs(&self) -> Option<(Vec<UnixMs>, Vec<footprint_reads::AbsBar>, i64)> {
+    pub(super) fn absorption_inputs(
+        &self,
+    ) -> Option<(Vec<UnixMs>, Vec<footprint_reads::AbsBar>, i64)> {
         const LOOKBACK_BARS: usize = 400;
         let base_series = self.series.first()?;
-        let data::chart::kline::series::KlineSeriesPoints::Time(points) = base_series.points() else {
+        let data::chart::kline::series::KlineSeriesPoints::Time(points) = base_series.points()
+        else {
             return None;
         };
         let step = base_series.tick_size().units.max(1);
@@ -2503,7 +2837,12 @@ impl FootprintRenderer<'_> {
             let in_steps = |p: exchange::unit::Price| p.units as f64 / step as f64;
             let (high, low) = (in_steps(k.high), in_steps(k.low));
             let trades = &point.footprint.trades;
-            let mut bar = footprint_reads::AbsBar { high, low, close: in_steps(k.close), ..Default::default() };
+            let mut bar = footprint_reads::AbsBar {
+                high,
+                low,
+                close: in_steps(k.close),
+                ..Default::default()
+            };
             if !trades.is_empty() {
                 let third = (high - low) / 3.0;
                 let mut total = 0.0;
@@ -2511,7 +2850,11 @@ impl FootprintRenderer<'_> {
                     let (b, s) = (g.buy_qty.to_f64(), g.sell_qty.to_f64());
                     total += b + s;
                     let level = price.units.div_euclid(step);
-                    let row = footprint_reads::Row { level, buy: b, sell: s };
+                    let row = footprint_reads::Row {
+                        level,
+                        buy: b,
+                        sell: s,
+                    };
                     if (level as f64) <= low + third {
                         bar.low_zone.push(row);
                     } else if (level as f64) >= high - third {
@@ -2539,7 +2882,13 @@ impl FootprintRenderer<'_> {
         }
     }
 
-    fn fill_absorption_levels(&self, frame: &mut PaintInputs, scene: &Scene, palette: &Extended, anchor: Option<f32>) {
+    fn fill_absorption_levels(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &Extended,
+        anchor: Option<f32>,
+    ) {
         // a failed level stays this many bars, dotted, then goes
         const FAILED_BARS: usize = 10;
         let Some((times, bars, step)) = self.absorption_inputs() else {
@@ -2561,8 +2910,16 @@ impl FootprintRenderer<'_> {
         // the nearest to the price: N above and N below (0 = all)
         let lines = usize::from(self.footprint.reads.abs_lines);
         if lines > 0 {
-            let mut above: Vec<_> = shown.iter().copied().filter(|l| l.level as f64 >= now).collect();
-            let mut below: Vec<_> = shown.iter().copied().filter(|l| (l.level as f64) < now).collect();
+            let mut above: Vec<_> = shown
+                .iter()
+                .copied()
+                .filter(|l| l.level as f64 >= now)
+                .collect();
+            let mut below: Vec<_> = shown
+                .iter()
+                .copied()
+                .filter(|l| (l.level as f64) < now)
+                .collect();
             above.sort_by_key(|l| l.level);
             below.sort_by_key(|l| std::cmp::Reverse(l.level));
             above.truncate(lines);
@@ -2570,19 +2927,34 @@ impl FootprintRenderer<'_> {
             shown = above.into_iter().chain(below).collect();
         }
         let plot = *scene.primary_plot();
-        let end_x = plot.x + scene.map_x_plot(0) + (8.0 * scene.logical_bar_spacing()).clamp(30.0, 140.0);
+        let end_x =
+            plot.x + scene.map_x_plot(0) + (8.0 * scene.logical_bar_spacing()).clamp(30.0, 140.0);
         for level in shown {
             let price = exchange::unit::Price::from_units(level.level * step).to_f64();
             let y = scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
-            let Some(x) = scene.x.axis.unit_from_time_f32(times[level.bar]).map(|unit| scene.map_x_plot_f32(unit)) else {
+            let Some(x) = scene
+                .x
+                .axis
+                .unit_from_time_f32(times[level.bar])
+                .map(|unit| scene.map_x_plot_f32(unit))
+            else {
                 continue;
             };
-            if !x.is_finite() || !y.is_finite() || y < plot.y || y > plot.y + plot.height || x > end_x {
+            if !x.is_finite()
+                || !y.is_finite()
+                || y < plot.y
+                || y > plot.y + plot.height
+                || x > end_x
+            {
                 continue;
             }
             // who won the auction there: sellers absorbed at a low = buyers pushed back (green,
             // support); buyers absorbed at a high = sellers pushed back (red, resistance)
-            let base = if level.at_high { palette.danger.base.color } else { palette.success.base.color };
+            let base = if level.at_high {
+                palette.danger.base.color
+            } else {
+                palette.success.base.color
+            };
             // the how-manyth time this price (within 2 rows) was absorbed, either side: a level
             // defended again and again is a strong one (a thicker ring, "ABS x2")
             let times = 1 + levels
@@ -2600,9 +2972,15 @@ impl FootprintRenderer<'_> {
             let ring_w = (spacing * 0.9).clamp(12.0, 120.0);
             frame.stroke(
                 &canvas::Path::line(Point::new(x + ring_w * 0.5, y), Point::new(end_x, y)),
-                canvas::Stroke { line_dash: canvas::LineDash { segments: dash, offset: 0 }, ..Default::default() }
-                    .with_color(color)
-                    .with_width(width),
+                canvas::Stroke {
+                    line_dash: canvas::LineDash {
+                        segments: dash,
+                        offset: 0,
+                    },
+                    ..Default::default()
+                }
+                .with_color(color)
+                .with_width(width),
             );
             // the ring round the exact price that was absorbed, in its bar
             let next = exchange::unit::Price::from_units((level.level + 1) * step).to_f64();
@@ -2622,21 +3000,38 @@ impl FootprintRenderer<'_> {
             );
             // "ABS" under the bar (over it for a high), under the EX mark / over the volume box
             let label_size = if spacing < 27.0 { 8.0_f32 } else { 9.5_f32 };
-            let box_h = if spacing >= 4.0 * label_size * 0.6 + 4.0 { label_size * 2.0 + 8.0 } else { 2.0 };
+            let box_h = if spacing >= 4.0 * label_size * 0.6 + 4.0 {
+                label_size * 2.0 + 8.0
+            } else {
+                2.0
+            };
             let bar = &bars[level.bar];
-            let edge = exchange::unit::Price::from_units(((if level.at_high { bar.high } else { bar.low }) * step as f64).round() as i64).to_f64();
+            let edge = exchange::unit::Price::from_units(
+                ((if level.at_high { bar.high } else { bar.low }) * step as f64).round() as i64,
+            )
+            .to_f64();
             let edge_y = scene.map_primary_plot_with_anchor_f32(edge as f32, anchor);
             if edge_y.is_finite() {
                 // under the bar (over it for a high); where that falls off the chart, on the
                 // other side, so the tag never disappears
-                let (at, under) = abs_tag_y(edge_y, box_h, level.at_high, plot.y, plot.y + plot.height);
+                let (at, under) =
+                    abs_tag_y(edge_y, box_h, level.at_high, plot.y, plot.y + plot.height);
                 frame.fill_text(canvas::Text {
-                    content: if times > 1 { format!("{tag} \u{d7}{times}") } else { tag.to_string() },
+                    content: if times > 1 {
+                        format!("{tag} \u{d7}{times}")
+                    } else {
+                        tag.to_string()
+                    },
                     position: Point::new(x, at),
                     color: base.scale_alpha(alpha.max(0.5)),
                     size: 10.0.into(),
                     align_x: iced::Alignment::Center.into(),
-                    align_y: if under { iced::Alignment::Start } else { iced::Alignment::End }.into(),
+                    align_y: if under {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::End
+                    }
+                    .into(),
                     font: style::MONO,
                     ..Default::default()
                 });
@@ -2653,7 +3048,12 @@ impl FootprintRenderer<'_> {
 
     /// Unfinished auctions ("unfinished business"): highs / lows of closed bars where both
     /// sides traded at the exact extreme price, drawn until a later bar trades through them.
-    fn fill_unfinished_auctions(&self, frame: &mut PaintInputs, scene: &Scene, anchor: Option<f32>) {
+    fn fill_unfinished_auctions(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        anchor: Option<f32>,
+    ) {
         const LOOKBACK_BARS: usize = 400;
         let Some(base_series) = self.series.first() else {
             return;
@@ -2675,7 +3075,8 @@ impl FootprintRenderer<'_> {
                 let average_row = if trades.is_empty() {
                     0.0
                 } else {
-                    trades.values().map(|g| g.total_qty().to_f64()).sum::<f64>() / trades.len() as f64
+                    trades.values().map(|g| g.total_qty().to_f64()).sum::<f64>()
+                        / trades.len() as f64
                 };
                 let real = |price: Option<&exchange::unit::Price>| {
                     price.and_then(|p| trades.get(p)).is_some_and(|g| {
@@ -2703,20 +3104,32 @@ impl FootprintRenderer<'_> {
             live.3 = false;
             live.4 = false;
         }
-        let extremes: Vec<(f64, f64, bool, bool)> =
-            bars.iter().map(|bar| (bar.1, bar.2, bar.3, bar.4)).collect();
+        let extremes: Vec<(f64, f64, bool, bool)> = bars
+            .iter()
+            .map(|bar| (bar.1, bar.2, bar.3, bar.4))
+            .collect();
         let plot = *scene.primary_plot();
         let color = iced::Color::from_rgb8(255, 190, 60);
         // to a few bars past the live bar, like every level line: its label follows the end
-        let end_x = plot.x + scene.map_x_plot(0) + (8.0 * scene.logical_bar_spacing()).clamp(30.0, 140.0);
+        let end_x =
+            plot.x + scene.map_x_plot(0) + (8.0 * scene.logical_bar_spacing()).clamp(30.0, 140.0);
         let mut found = footprint_reads::open_unfinished(&extremes);
         // only the nearest to the price: N above and N below
         if let Some(nearest) = rule.lines
             && let Some(last) = bars.last().map(|b| (b.1 + b.2) / 2.0)
         {
-            let price_of = |(i, is_high): &(usize, bool)| if *is_high { bars[*i].1 } else { bars[*i].2 };
-            let mut above: Vec<(usize, bool)> = found.iter().copied().filter(|f| price_of(f) >= last).collect();
-            let mut below: Vec<(usize, bool)> = found.iter().copied().filter(|f| price_of(f) < last).collect();
+            let price_of =
+                |(i, is_high): &(usize, bool)| if *is_high { bars[*i].1 } else { bars[*i].2 };
+            let mut above: Vec<(usize, bool)> = found
+                .iter()
+                .copied()
+                .filter(|f| price_of(f) >= last)
+                .collect();
+            let mut below: Vec<(usize, bool)> = found
+                .iter()
+                .copied()
+                .filter(|f| price_of(f) < last)
+                .collect();
             above.sort_by(|a, b| price_of(a).total_cmp(&price_of(b)));
             below.sort_by(|a, b| price_of(b).total_cmp(&price_of(a)));
             above.truncate(nearest);
@@ -2727,7 +3140,9 @@ impl FootprintRenderer<'_> {
         if std::env::var("VAYNEX_DEBUG_UA").is_ok() {
             static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
             let points: Vec<_> = match base_series.points() {
-                data::chart::kline::series::KlineSeriesPoints::Time(points) => points.skip(skip).collect(),
+                data::chart::kline::series::KlineSeriesPoints::Time(points) => {
+                    points.skip(skip).collect()
+                }
                 _ => Vec::new(),
             };
             let text = found
@@ -2735,7 +3150,11 @@ impl FootprintRenderer<'_> {
                 .filter_map(|(index, is_high)| {
                     let (_, point) = points.get(*index)?;
                     let trades = &point.footprint.trades;
-                    let row = if *is_high { trades.keys().max()? } else { trades.keys().min()? };
+                    let row = if *is_high {
+                        trades.keys().max()?
+                    } else {
+                        trades.keys().min()?
+                    };
                     let g = trades.get(row)?;
                     Some(format!(
                         "{} {} row {:.1} buy {:.4} sell {:.4} (bar H {:.1} L {:.1})",
@@ -2775,40 +3194,48 @@ impl FootprintRenderer<'_> {
                         self.footprint.imbalance.threshold_percent,
                         self.footprint.imbalance.ignore_zeros,
                     );
-                    let flags = [
-                        (r.exhaustion_low, "EX_LOW"),
-                        (r.exhaustion_high, "EX_HIGH"),
-                    ];
+                    let flags = [(r.exhaustion_low, "EX_LOW"), (r.exhaustion_high, "EX_HIGH")];
                     let on: Vec<&str> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
-                    (!on.is_empty()).then(|| format!("{} {}", point.kline.time.as_u64(), on.join("+")))
+                    (!on.is_empty())
+                        .then(|| format!("{} {}", point.kline.time.as_u64(), on.join("+")))
                 })
                 .collect();
             let absorption = match self.absorption_inputs() {
-                Some((times, bars, step)) => footprint_reads::absorption_levels(&bars, &self.absorption_rule())
-                    .iter()
-                    .map(|l| {
-                        format!(
-                            "{} {} {:.1} {} agg {:.0} other {:.0} x{:.2}",
-                            times[l.bar].as_u64(),
-                            if l.at_high { "HIGH" } else { "LOW" },
-                            exchange::unit::Price::from_units(l.level * step).to_f64(),
-                            match l.state {
-                                footprint_reads::AbsState::Failed(at) => format!("Failed@{}", times[at].as_u64()),
-                                state => format!("{state:?}"),
-                            },
-                            l.aggressor,
-                            l.other,
-                            l.times_average
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" | "),
+                Some((times, bars, step)) => {
+                    footprint_reads::absorption_levels(&bars, &self.absorption_rule())
+                        .iter()
+                        .map(|l| {
+                            format!(
+                                "{} {} {:.1} {} agg {:.0} other {:.0} x{:.2}",
+                                times[l.bar].as_u64(),
+                                if l.at_high { "HIGH" } else { "LOW" },
+                                exchange::unit::Price::from_units(l.level * step).to_f64(),
+                                match l.state {
+                                    footprint_reads::AbsState::Failed(at) =>
+                                        format!("Failed@{}", times[at].as_u64()),
+                                    state => format!("{state:?}"),
+                                },
+                                l.aggressor,
+                                l.other,
+                                l.times_average
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                }
                 None => String::new(),
             };
-            let filled = points.iter().filter(|(_, p)| !p.footprint.trades.is_empty()).count();
+            let filled = points
+                .iter()
+                .filter(|(_, p)| !p.footprint.trades.is_empty())
+                .count();
             let text = format!(
                 "[{filled} bars with trades] {} || reads: {} || abs: {}",
-                if text.is_empty() { "none".to_string() } else { text },
+                if text.is_empty() {
+                    "none".to_string()
+                } else {
+                    text
+                },
                 reads.join(" | "),
                 absorption
             );
@@ -2831,7 +3258,11 @@ impl FootprintRenderer<'_> {
             else {
                 continue;
             };
-            if !x.is_finite() || !y.is_finite() || y < plot.y || y > plot.y + plot.height || x > end_x
+            if !x.is_finite()
+                || !y.is_finite()
+                || y < plot.y
+                || y > plot.y + plot.height
+                || x > end_x
             {
                 continue;
             }
@@ -2962,10 +3393,14 @@ impl FootprintRenderer<'_> {
         let changes: Vec<Option<f64>> = (0..bars.len())
             .map(|i| (i > 0).then(|| deltas[i] - deltas[i - 1]))
             .collect();
-        let sessions: Vec<Option<f64>> =
-            bars.iter().map(|bar| session_cvd.get(&bar.time.as_u64()).copied()).collect();
-        let totals: Vec<Option<f64>> =
-            bars.iter().map(|bar| total_cvd.get(&bar.time.as_u64()).copied()).collect();
+        let sessions: Vec<Option<f64>> = bars
+            .iter()
+            .map(|bar| session_cvd.get(&bar.time.as_u64()).copied())
+            .collect();
+        let totals: Vec<Option<f64>> = bars
+            .iter()
+            .map(|bar| total_cvd.get(&bar.time.as_u64()).copied())
+            .collect();
         let volumes: Vec<f64> = bars.iter().map(|bar| bar.buy + bar.sell).collect();
         let delta_pcts: Vec<Option<f64>> = deltas
             .iter()
@@ -2983,11 +3418,14 @@ impl FootprintRenderer<'_> {
             .map(|i| {
                 let symbol = liq_symbol.as_deref()?;
                 let from = bars[i].time.as_u64();
-                let to = bars.get(i + 1).map_or_else(exchange::clock::now_ms, |next| next.time.as_u64());
+                let to = bars
+                    .get(i + 1)
+                    .map_or_else(exchange::clock::now_ms, |next| next.time.as_u64());
                 crate::liquidations::totals(symbol, from, to.max(from + 1))
             })
             .collect();
-        let max_abs = |values: &mut dyn Iterator<Item = f64>| values.map(f64::abs).fold(0.0, f64::max);
+        let max_abs =
+            |values: &mut dyn Iterator<Item = f64>| values.map(f64::abs).fold(0.0, f64::max);
         let max_delta = max_abs(&mut deltas.iter().copied());
         let max_change = max_abs(&mut changes.iter().flatten().copied());
         let max_session = max_abs(&mut sessions.iter().flatten().copied());
@@ -3015,8 +3453,18 @@ impl FootprintRenderer<'_> {
         let text = palette.background.base.text;
         let cell_left = |x: f32| x - footprint_width * 0.5 + 0.5;
         let row_top = |row: f32| band_top + 2.0 + STATS_ROW_PX * row;
-        let cell = |frame: &mut PaintInputs, x: f32, row: f32, value: f64, max: f64, fill: iced::Color, label: String| {
-            let heat = if max > 0.0 { (value.abs() / max) as f32 } else { 0.0 };
+        let cell = |frame: &mut PaintInputs,
+                    x: f32,
+                    row: f32,
+                    value: f64,
+                    max: f64,
+                    fill: iced::Color,
+                    label: String| {
+            let heat = if max > 0.0 {
+                (value.abs() / max) as f32
+            } else {
+                0.0
+            };
             frame.fill_rectangle(
                 Point::new(cell_left(x), row_top(row)),
                 Size::new((footprint_width - 1.0).max(1.0), STATS_ROW_PX - 1.0),
@@ -3042,7 +3490,15 @@ impl FootprintRenderer<'_> {
                 match kind {
                     FootprintStatsRow::Delta => {
                         let delta = deltas[i];
-                        cell(frame, bar.x, row, delta, max_delta, side_color(delta), signed(delta));
+                        cell(
+                            frame,
+                            bar.x,
+                            row,
+                            delta,
+                            max_delta,
+                            side_color(delta),
+                            signed(delta),
+                        );
                         if self.footprint.reads.divergence && bar.diverges {
                             frame.stroke(
                                 &canvas::Path::rectangle(
@@ -3058,33 +3514,77 @@ impl FootprintRenderer<'_> {
                     // strength against a fully one-sided bar (100 %), not the screen's largest
                     FootprintStatsRow::DeltaPct => {
                         if let Some(pct) = delta_pcts[i] {
-                            let label = if pct.abs() < 0.5 { "0%".to_owned() } else { format!("{pct:+.0}%") };
+                            let label = if pct.abs() < 0.5 {
+                                "0%".to_owned()
+                            } else {
+                                format!("{pct:+.0}%")
+                            };
                             cell(frame, bar.x, row, pct, 60.0, side_color(pct), label);
                         }
                     }
                     FootprintStatsRow::SessionDelta => {
                         if let Some(session) = sessions[i] {
-                            cell(frame, bar.x, row, session, max_session, side_color(session), signed(session));
+                            cell(
+                                frame,
+                                bar.x,
+                                row,
+                                session,
+                                max_session,
+                                side_color(session),
+                                signed(session),
+                            );
                         }
                     }
                     FootprintStatsRow::DeltaChange => {
                         if let Some(change) = changes[i] {
-                            cell(frame, bar.x, row, change, max_change, side_color(change), signed(change));
+                            cell(
+                                frame,
+                                bar.x,
+                                row,
+                                change,
+                                max_change,
+                                side_color(change),
+                                signed(change),
+                            );
                         }
                     }
                     FootprintStatsRow::Cvd => {
                         if let Some(total) = totals[i] {
-                            cell(frame, bar.x, row, total, max_total, side_color(total), signed(total));
+                            cell(
+                                frame,
+                                bar.x,
+                                row,
+                                total,
+                                max_total,
+                                side_color(total),
+                                signed(total),
+                            );
                         }
                     }
                     FootprintStatsRow::Volume => {
                         let volume = volumes[i];
-                        cell(frame, bar.x, row, volume, max_volume, palette.background.strong.color, short_qty(volume));
+                        cell(
+                            frame,
+                            bar.x,
+                            row,
+                            volume,
+                            max_volume,
+                            palette.background.strong.color,
+                            short_qty(volume),
+                        );
                     }
                     // red = mostly longs liquidated (forced selling), green = mostly shorts
                     FootprintStatsRow::Liquidations => match liquidations[i] {
                         Some((long, short)) if long + short > 0.0 => {
-                            cell(frame, bar.x, row, long + short, max_liq, side_color(short - long), short_qty(long + short));
+                            cell(
+                                frame,
+                                bar.x,
+                                row,
+                                long + short,
+                                max_liq,
+                                side_color(short - long),
+                                short_qty(long + short),
+                            );
                         }
                         Some(_) => cell(frame, bar.x, row, 0.0, max_liq, muted, "0".to_owned()),
                         None if liq_symbol.is_some() && numbers => draw_footprint_text(
@@ -3285,7 +3785,11 @@ const STATS_MIN_WIDTH_PX: f32 = 30.0;
 /// Height of the statistics table under the footprint (0 with every row off).
 pub(super) fn stats_band_px(footprint: &FootprintConfig) -> f32 {
     let rows = footprint.stats.rows().len();
-    if rows == 0 { 0.0 } else { STATS_ROW_PX * rows as f32 + 4.0 }
+    if rows == 0 {
+        0.0
+    } else {
+        STATS_ROW_PX * rows as f32 + 4.0
+    }
 }
 
 impl FootprintRenderer<'_> {
@@ -3301,7 +3805,12 @@ impl FootprintRenderer<'_> {
         let Some(tick_size) = self.series.first().map(KlineSeries::tick_size) else {
             return;
         };
-        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
         let at = Point::new(cursor.x_plot, cursor.y_plot);
         let spacing = scene.logical_bar_spacing().max(1.0);
         let group = footprint_row_group(scene, tick_size, anchor);
@@ -3333,7 +3842,9 @@ impl FootprintRenderer<'_> {
             let rows = grouped_footprint_rows(&point.footprint, tick_size, group);
             let total: f64 = rows.iter().map(|r| r.1.to_f64() + r.2.to_f64()).sum();
             for (price, buy, sell) in rows {
-                let high = price.checked_add_steps(group - 1, tick_size).unwrap_or(price);
+                let high = price
+                    .checked_add_steps(group - 1, tick_size)
+                    .unwrap_or(price);
                 let y = (scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor)
                     + scene.map_primary_plot_with_anchor_f32(high.to_f32_lossy(), anchor))
                     * 0.5;
@@ -3353,25 +3864,39 @@ impl FootprintRenderer<'_> {
         let muted = text_color.scale_alpha(0.6);
         let mut lines: Vec<(String, iced::Color)> = Vec::new();
         if let Some((price, buy, sell, total)) = hit {
-        let volume = buy + sell;
-        let delta = buy - sell;
-        lines.extend([
-            (format!("Price   {price:.2}"), text_color),
-            (format!("Buy     {}  (ask, aggressive buyers)", short_qty(buy)), up),
-            (format!("Sell    {}  (bid, aggressive sellers)", short_qty(sell)), down),
-            (
-                format!("Delta   {}{}", if delta >= 0.0 { "+" } else { "-" }, short_qty(delta.abs())),
-                if delta >= 0.0 { up } else { down },
-            ),
-            (
-                format!(
-                    "Volume  {}  ({:.0}% of the candle)",
-                    short_qty(volume),
-                    if total > 0.0 { volume / total * 100.0 } else { 0.0 }
+            let volume = buy + sell;
+            let delta = buy - sell;
+            lines.extend([
+                (format!("Price   {price:.2}"), text_color),
+                (
+                    format!("Buy     {}  (ask, aggressive buyers)", short_qty(buy)),
+                    up,
                 ),
-                text_color,
-            ),
-        ]);
+                (
+                    format!("Sell    {}  (bid, aggressive sellers)", short_qty(sell)),
+                    down,
+                ),
+                (
+                    format!(
+                        "Delta   {}{}",
+                        if delta >= 0.0 { "+" } else { "-" },
+                        short_qty(delta.abs())
+                    ),
+                    if delta >= 0.0 { up } else { down },
+                ),
+                (
+                    format!(
+                        "Volume  {}  ({:.0}% of the candle)",
+                        short_qty(volume),
+                        if total > 0.0 {
+                            volume / total * 100.0
+                        } else {
+                            0.0
+                        }
+                    ),
+                    text_color,
+                ),
+            ]);
         }
         // the whole bar: its order flow at a glance
         if let Some(rows) = bar_rows.filter(|r| !r.is_empty()) {
@@ -3379,7 +3904,10 @@ impl FootprintRenderer<'_> {
             let sell: f64 = rows.iter().map(|r| r.2).sum();
             let volume = buy + sell;
             let delta = buy - sell;
-            let poc = rows.iter().max_by(|a, b| (a.1 + a.2).total_cmp(&(b.1 + b.2))).map(|r| r.0);
+            let poc = rows
+                .iter()
+                .max_by(|a, b| (a.1 + a.2).total_cmp(&(b.1 + b.2)))
+                .map(|r| r.0);
             let va_share = f64::from(self.footprint.display.value_area_pct.clamp(10, 100)) / 100.0;
             let va = footprint_reads::value_area(&rows, va_share);
             let biggest_ask = rows.iter().max_by(|a, b| a.1.total_cmp(&b.1));
@@ -3389,51 +3917,101 @@ impl FootprintRenderer<'_> {
             for i in 0..rows.len() {
                 // diagonal: the ask of a row against the bid one row below, the bid against the
                 // ask one row above
-                if i > 0 && rows[i].1 > 0.0 && rows[i].1 >= ratio * rows[i - 1].2 && rows[i - 1].2 > 0.0 {
+                if i > 0
+                    && rows[i].1 > 0.0
+                    && rows[i].1 >= ratio * rows[i - 1].2
+                    && rows[i - 1].2 > 0.0
+                {
                     buy_imb += 1;
                 }
-                if i + 1 < rows.len() && rows[i].2 > 0.0 && rows[i].2 >= ratio * rows[i + 1].1 && rows[i + 1].1 > 0.0 {
+                if i + 1 < rows.len()
+                    && rows[i].2 > 0.0
+                    && rows[i].2 >= ratio * rows[i + 1].1
+                    && rows[i + 1].1 > 0.0
+                {
                     sell_imb += 1;
                 }
             }
             if !lines.is_empty() {
                 lines.push(("────────── the bar ──────────".to_owned(), muted));
             }
-            let pct = if volume > 0.0 { delta / volume * 100.0 } else { 0.0 };
-            lines.push((format!("Volume  {}   rows {}", short_qty(volume), rows.len()), text_color));
-            lines.push((format!("Buy     {}   Sell {}", short_qty(buy), short_qty(sell)), text_color));
+            let pct = if volume > 0.0 {
+                delta / volume * 100.0
+            } else {
+                0.0
+            };
             lines.push((
-                format!("Delta   {}{}  ({pct:+.0}%)", if delta >= 0.0 { "+" } else { "-" }, short_qty(delta.abs())),
+                format!("Volume  {}   rows {}", short_qty(volume), rows.len()),
+                text_color,
+            ));
+            lines.push((
+                format!("Buy     {}   Sell {}", short_qty(buy), short_qty(sell)),
+                text_color,
+            ));
+            lines.push((
+                format!(
+                    "Delta   {}{}  ({pct:+.0}%)",
+                    if delta >= 0.0 { "+" } else { "-" },
+                    short_qty(delta.abs())
+                ),
                 if delta >= 0.0 { up } else { down },
             ));
             if let Some(poc) = poc {
-                lines.push((format!("POC     {:.2}", poc.to_f64()), iced::Color::from_rgb8(240, 200, 60)));
+                lines.push((
+                    format!("POC     {:.2}", poc.to_f64()),
+                    iced::Color::from_rgb8(240, 200, 60),
+                ));
             }
             if let Some((lo, hi)) = va {
                 lines.push((
-                    format!("VA {:.0}%  {:.2} - {:.2}", va_share * 100.0, rows[lo].0.to_f64(), rows[hi].0.to_f64()),
+                    format!(
+                        "VA {:.0}%  {:.2} - {:.2}",
+                        va_share * 100.0,
+                        rows[lo].0.to_f64(),
+                        rows[hi].0.to_f64()
+                    ),
                     text_color,
                 ));
             }
             if let Some(a) = biggest_ask {
-                lines.push((format!("Top ask {} @ {:.2}", short_qty(a.1), a.0.to_f64()), up));
+                lines.push((
+                    format!("Top ask {} @ {:.2}", short_qty(a.1), a.0.to_f64()),
+                    up,
+                ));
             }
             if let Some(b) = biggest_bid {
-                lines.push((format!("Top bid {} @ {:.2}", short_qty(b.2), b.0.to_f64()), down));
+                lines.push((
+                    format!("Top bid {} @ {:.2}", short_qty(b.2), b.0.to_f64()),
+                    down,
+                ));
             }
             lines.push((
-                format!("Imbalances  buy {buy_imb}  sell {sell_imb}  ({}%)", self.footprint.imbalance.threshold_percent),
+                format!(
+                    "Imbalances  buy {buy_imb}  sell {sell_imb}  ({}%)",
+                    self.footprint.imbalance.threshold_percent
+                ),
                 muted,
             ));
         }
         let plot = *scene.primary_plot();
-        let width = lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0) as f32 * 6.4 + 20.0;
+        let width =
+            lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0) as f32 * 6.4 + 20.0;
         let height = lines.len() as f32 * 15.0 + 10.0;
-        let x = (at.x + 16.0).min(plot.x + plot.width - width - 4.0).max(plot.x + 4.0);
-        let y = (at.y + 16.0).min(plot.y + plot.height - height - 4.0).max(plot.y + 4.0);
-        let rect = canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 5.0.into());
+        let x = (at.x + 16.0)
+            .min(plot.x + plot.width - width - 4.0)
+            .max(plot.x + 4.0);
+        let y = (at.y + 16.0)
+            .min(plot.y + plot.height - height - 4.0)
+            .max(plot.y + 4.0);
+        let rect =
+            canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 5.0.into());
         frame.fill(&rect, iced::Color::from_rgba8(20, 22, 30, 0.96));
-        frame.stroke(&rect, canvas::Stroke::default().with_color(text_color.scale_alpha(0.3)).with_width(1.0));
+        frame.stroke(
+            &rect,
+            canvas::Stroke::default()
+                .with_color(text_color.scale_alpha(0.3))
+                .with_width(1.0),
+        );
         for (i, (content, color)) in lines.into_iter().enumerate() {
             frame.fill_text(canvas::Text {
                 content,
@@ -3455,7 +4033,11 @@ fn abs_tag_y(edge_y: f32, box_h: f32, at_high: bool, top: f32, bottom_edge: f32)
     let above = edge_y - box_h - 16.0;
     let bottom = bottom_edge - 12.0;
     let (at, under) = if at_high {
-        if above - 12.0 >= top { (above, false) } else { (below, true) }
+        if above - 12.0 >= top {
+            (above, false)
+        } else {
+            (below, true)
+        }
     } else if below <= bottom {
         (below, true)
     } else {

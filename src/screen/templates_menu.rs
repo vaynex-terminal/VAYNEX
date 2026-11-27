@@ -8,7 +8,9 @@ use crate::screen::templates_gallery::{BUILTINS, Category};
 use crate::style::{self, Icon, icon_text};
 use data::layout::MAX_NAME_LENGTH;
 use data::layout::presets::Library;
-use iced::widget::{button, column, container, mouse_area, opaque, row, rule, space, stack, text, text_input};
+use iced::widget::{
+    button, column, container, mouse_area, opaque, row, rule, space, stack, text, text_input,
+};
 use iced::{Alignment, Element, Length, Rectangle, padding};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -104,7 +106,10 @@ impl State {
                 Outcome::Focus(self.input.clone())
             }
             Message::StartRename(id) => {
-                let name = library.get(Some(id)).map(|p| p.name.clone()).unwrap_or_default();
+                let name = library
+                    .get(Some(id))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
                 self.editing = Editing::Rename(id, name);
                 Outcome::Focus(self.input.clone())
             }
@@ -121,7 +126,9 @@ impl State {
                 Outcome::None
             }
             Message::Submit => match std::mem::replace(&mut self.editing, Editing::None) {
-                Editing::New(name) if !name.trim().is_empty() => Outcome::Editor(Editor::CreateNamed(name), false),
+                Editing::New(name) if !name.trim().is_empty() => {
+                    Outcome::Editor(Editor::CreateNamed(name), false)
+                }
                 Editing::Rename(id, name) if !name.trim().is_empty() => {
                     Outcome::Editor(Editor::RenameTo(id, name), false)
                 }
@@ -164,7 +171,11 @@ impl State {
     }
 
     /// `status`: the chart's applied template and whether the chart changed since.
-    pub fn view<'a>(&'a self, library: &'a Library, status: (Option<Uuid>, bool)) -> Element<'a, Message> {
+    pub fn view<'a>(
+        &'a self,
+        library: &'a Library,
+        status: (Option<Uuid>, bool),
+    ) -> Element<'a, Message> {
         let (selected, modified) = status;
         let hint = |s: &'static str| text(s).size(11).style(style::text_color::muted);
         let icon_button = |icon: Icon, tip: &'static str, message: Message| {
@@ -246,9 +257,13 @@ impl State {
             Editing::New(name) => Element::from(
                 column![
                     hint("Name the template (Enter to save):"),
-                    row![name_input("Template name", name), confirm(Message::Submit), cancel()]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
+                    row![
+                        name_input("Template name", name),
+                        confirm(Message::Submit),
+                        cancel()
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
                 ]
                 .spacing(4),
             ),
@@ -263,7 +278,9 @@ impl State {
         body = body.push(rule::horizontal(1));
 
         if library.entries().is_empty() {
-            body = body.push(hint("No templates yet. Set the chart up, then \"Save current as…\"."));
+            body = body.push(hint(
+                "No templates yet. Set the chart up, then \"Save current as…\".",
+            ));
         } else {
             body = body.push(hint("Click a template to apply it to this chart."));
         }
@@ -292,14 +309,19 @@ impl State {
                 .into(),
                 _ => {
                     let mut label = row![
-                        text(if is_selected && modified { format!("{}*", preset.name) } else { preset.name.clone() })
-                            .size(12.5)
-                            .wrapping(iced::widget::text::Wrapping::None),
+                        text(if is_selected && modified {
+                            format!("{}*", preset.name)
+                        } else {
+                            preset.name.clone()
+                        })
+                        .size(12.5)
+                        .wrapping(iced::widget::text::Wrapping::None),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center);
                     if is_selected {
-                        label = label.push(icon_text(Icon::Checkmark, 11).style(style::text_color::muted));
+                        label = label
+                            .push(icon_text(Icon::Checkmark, 11).style(style::text_color::muted));
                     }
                     row![
                         button(label)
@@ -324,17 +346,19 @@ impl State {
         }
         body = body.push(iced::widget::scrollable(list).height(Length::Shrink));
         body = body.push(rule::horizontal(1));
-        body = body.push(
-            crate::tooltip(
-                button(row![icon_text(Icon::Folder, 12), text("Import…").size(12.5)].spacing(8).align_y(Alignment::Center))
-                    .width(Length::Fill)
-                    .padding([6, 8])
-                    .style(style::button::manager_entry)
-                    .on_press(Message::Import),
-                Some("Add a .vaynex-template file exported on this or another PC."),
-                iced::widget::tooltip::Position::Bottom,
-            ),
-        );
+        body = body.push(crate::tooltip(
+            button(
+                row![icon_text(Icon::Folder, 12), text("Import…").size(12.5)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(style::button::manager_entry)
+            .on_press(Message::Import),
+            Some("Add a .vaynex-template file exported on this or another PC."),
+            iced::widget::tooltip::Position::Bottom,
+        ));
 
         self.place(body)
     }
@@ -353,10 +377,19 @@ impl State {
                 })
                 .on_press(message)
         };
-        let mut chips = row![chip("All", self.category.is_none(), Message::Category(None))].spacing(2);
+        let mut chips = row![chip(
+            "All",
+            self.category.is_none(),
+            Message::Category(None)
+        )]
+        .spacing(2);
         let mut chips2 = row![].spacing(2);
         for (i, category) in Category::ALL.into_iter().enumerate() {
-            let c = chip(category.label(), self.category == Some(category), Message::Category(Some(category)));
+            let c = chip(
+                category.label(),
+                self.category == Some(category),
+                Message::Category(Some(category)),
+            );
             if i < 3 {
                 chips = chips.push(c);
             } else {
@@ -380,7 +413,9 @@ impl State {
                     row![
                         text(part.clone()).size(12),
                         space::horizontal(),
-                        text("On the chart").size(11).style(style::text_color::muted),
+                        text("On the chart")
+                            .size(11)
+                            .style(style::text_color::muted),
                     ]
                     .padding([6, 2]),
                 );
@@ -391,15 +426,23 @@ impl State {
                     .style(|theme, status| style::button::transparent(theme, status, false))
                     .on_press(Message::ShowBuiltin(None)),
                 text(template.name).size(16).font(style::UI_SEMIBOLD),
-                text(template.category.label()).size(11).style(style::text_color::muted),
+                text(template.category.label())
+                    .size(11)
+                    .style(style::text_color::muted),
                 text(template.description).size(12),
                 text("What's inside").size(12).font(style::UI_SEMIBOLD),
                 inside,
-                button(text("Use template").size(12.5).font(style::UI_SEMIBOLD).width(Length::Fill).align_x(Alignment::Center))
-                    .width(Length::Fill)
-                    .padding([8, 10])
-                    .style(|theme, status| style::button::accent_toggle(theme, status, true))
-                    .on_press(Message::ApplyBuiltin(index)),
+                button(
+                    text("Use template")
+                        .size(12.5)
+                        .font(style::UI_SEMIBOLD)
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center)
+                )
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(|theme, status| style::button::accent_toggle(theme, status, true))
+                .on_press(Message::ApplyBuiltin(index)),
                 text("Replaces this chart's indicators. Drawings and the symbol stay.")
                     .size(10.5)
                     .style(style::text_color::muted),
@@ -417,8 +460,13 @@ impl State {
             if self.category.is_none() && current != Some(template.category) {
                 current = Some(template.category);
                 cards = cards.push(
-                    container(text(template.category.label().to_uppercase()).size(10.5).font(style::UI_SEMIBOLD).style(style::text_color::muted))
-                        .padding(padding::top(if index == 0 { 0 } else { 8 }).bottom(2)),
+                    container(
+                        text(template.category.label().to_uppercase())
+                            .size(10.5)
+                            .font(style::UI_SEMIBOLD)
+                            .style(style::text_color::muted),
+                    )
+                    .padding(padding::top(if index == 0 { 0 } else { 8 }).bottom(2)),
                 );
             }
             let tag = if template.footprint { "Footprint" } else { "" };
@@ -453,7 +501,10 @@ impl State {
     }
 
     fn place<'a>(&self, body: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
-        let panel = container(body.width(WIDTH)).padding(12).style(style::context_menu).max_height(560);
+        let panel = container(body.width(WIDTH))
+            .padding(12)
+            .style(style::context_menu)
+            .max_height(560);
         let anchor = ANCHOR.lock().ok().and_then(|a| *a);
         // under the button, kept inside the window (a narrow window hides the button itself)
         let (x, y) = anchor.map_or((360.0, 44.0), |(a, window_width)| {
@@ -461,7 +512,8 @@ impl State {
         });
         stack![
             // a click anywhere else closes the menu
-            mouse_area(container(text("")).width(Length::Fill).height(Length::Fill)).on_press(Message::Close),
+            mouse_area(container(text("")).width(Length::Fill).height(Length::Fill))
+                .on_press(Message::Close),
             container(opaque(panel)).padding(padding::top(y).left(x.max(4.0))),
         ]
         .into()

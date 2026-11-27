@@ -36,13 +36,55 @@ pub struct Harmonic {
 /// (name, AB/XA range, BC/AB range, CD/BC range, AD/XA range): Scott Carney's ratios with the
 /// ~5 % tolerance harmonic scanners use. The Cypher is measured differently (see `fit`).
 const HARMONICS: [(&str, (f64, f64), (f64, f64), (f64, f64), (f64, f64)); 7] = [
-    ("Gartley", (0.58, 0.66), (0.35, 0.92), (1.10, 1.70), (0.75, 0.82)),
-    ("Bat", (0.35, 0.52), (0.35, 0.92), (1.55, 2.70), (0.85, 0.92)),
-    ("Alt Bat", (0.30, 0.40), (0.35, 0.92), (1.95, 3.70), (1.09, 1.17)),
-    ("Butterfly", (0.75, 0.82), (0.35, 0.92), (1.55, 2.30), (1.22, 1.45)),
-    ("Crab", (0.35, 0.66), (0.35, 0.92), (2.10, 3.70), (1.55, 1.70)),
-    ("Deep Crab", (0.85, 0.92), (0.35, 0.92), (1.95, 3.70), (1.55, 1.70)),
-    ("Shark", (0.0, 99.0), (1.10, 1.65), (1.55, 2.30), (0.85, 1.15)),
+    (
+        "Gartley",
+        (0.58, 0.66),
+        (0.35, 0.92),
+        (1.10, 1.70),
+        (0.75, 0.82),
+    ),
+    (
+        "Bat",
+        (0.35, 0.52),
+        (0.35, 0.92),
+        (1.55, 2.70),
+        (0.85, 0.92),
+    ),
+    (
+        "Alt Bat",
+        (0.30, 0.40),
+        (0.35, 0.92),
+        (1.95, 3.70),
+        (1.09, 1.17),
+    ),
+    (
+        "Butterfly",
+        (0.75, 0.82),
+        (0.35, 0.92),
+        (1.55, 2.30),
+        (1.22, 1.45),
+    ),
+    (
+        "Crab",
+        (0.35, 0.66),
+        (0.35, 0.92),
+        (2.10, 3.70),
+        (1.55, 1.70),
+    ),
+    (
+        "Deep Crab",
+        (0.85, 0.92),
+        (0.35, 0.92),
+        (1.95, 3.70),
+        (1.55, 1.70),
+    ),
+    (
+        "Shark",
+        (0.0, 99.0),
+        (1.10, 1.65),
+        (1.55, 2.30),
+        (0.85, 1.15),
+    ),
 ];
 
 /// Cypher: B 0.382-0.618 of XA, C beyond A at 1.13-1.414 of XA (from X), D 0.786 of XC.
@@ -206,8 +248,6 @@ pub fn with_live_pivot(bars: &[Kline], pivots: &[Pivot], k: f64) -> Vec<Pivot> {
     out
 }
 
-
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Elliott {
     /// 0 (start), 1, 2, 3, 4, 5
@@ -264,7 +304,13 @@ pub struct CriticalZone {
 /// Swing highs / lows (`p` bars each side) of the last `look` bars clustered within
 /// `tolerance_atr` x range14 of each other; clusters with at least `min_touches` turns, the
 /// strongest first.
-pub fn critical_zones(bars: &[Kline], p: usize, look: usize, tolerance_atr: f64, min_touches: usize) -> Vec<CriticalZone> {
+pub fn critical_zones(
+    bars: &[Kline],
+    p: usize,
+    look: usize,
+    tolerance_atr: f64,
+    min_touches: usize,
+) -> Vec<CriticalZone> {
     let n = bars.len();
     if n < 2 * p + 20 {
         return Vec::new();
@@ -316,7 +362,13 @@ mod tests {
     #[test]
     fn bullish_gartley_is_found() {
         // X=100 (low), A=200, B=138.2 (0.618), C=176.4 (0.618 of AB), D=121.4 (0.786 XA)
-        let p = [(0, 100.0, -1), (10, 200.0, 1), (20, 138.2, -1), (30, 176.4, 1), (40, 121.4, -1)];
+        let p = [
+            (0, 100.0, -1),
+            (10, 200.0, 1),
+            (20, 138.2, -1),
+            (30, 176.4, 1),
+            (40, 121.4, -1),
+        ];
         let h = harmonics(&p);
         assert_eq!(h.len(), 1, "{h:?}");
         assert_eq!(h[0].name, "Gartley");
@@ -326,7 +378,13 @@ mod tests {
     #[test]
     fn cypher_is_measured_from_xc() {
         // X=100, A=200, B=150 (0.5 XA), C=230 (1.3 XA from X), D=230-0.786*130=127.8
-        let p = [(0, 100.0, -1), (10, 200.0, 1), (20, 150.0, -1), (30, 230.0, 1), (40, 127.8, -1)];
+        let p = [
+            (0, 100.0, -1),
+            (10, 200.0, 1),
+            (20, 150.0, -1),
+            (30, 230.0, 1),
+            (40, 127.8, -1),
+        ];
         let h = harmonics(&p);
         assert_eq!(h.len(), 1, "{h:?}");
         assert_eq!(h[0].name, "Cypher");

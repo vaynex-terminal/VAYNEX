@@ -11,8 +11,8 @@ use super::{
     BinanceLimiter, HttpHub, INVERSE_PERP_DOMAIN, LINEAR_PERP_DOMAIN, MarketKind, SPOT_DOMAIN,
     THIRTY_DAYS_MS, exchange_from_market_type, raw_qty_unit_from_market_type,
 };
-use crate::adapter::hub::AdapterError;
 use crate::adapter::aggtrades::{AggFrom, AggTrade, PAGE_LIMIT};
+use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use csv::ReaderBuilder;
 use serde::Deserialize;
@@ -626,7 +626,9 @@ pub(super) async fn fetch_agg_trades(
     };
     let url = match from {
         AggFrom::Id(id) => format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&fromId={id}"),
-        AggFrom::Time(ms) => format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&startTime={ms}"),
+        AggFrom::Time(ms) => {
+            format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&startTime={ms}")
+        }
     };
     let de_trades: Vec<DeTrade> = hub.http_json_with_limiter(&url, weight, None, None).await?;
     Ok(de_trades

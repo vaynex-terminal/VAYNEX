@@ -427,7 +427,12 @@ fn fill_test_htf() {
     if test_asset() == 0 {
         return;
     }
-    for (tf_ms, count) in [(86_400_000i64, 700i64), (604_800_000, 120), (14_400_000, 700), (3_600_000, 700)] {
+    for (tf_ms, count) in [
+        (86_400_000i64, 700i64),
+        (604_800_000, 120),
+        (14_400_000, 700),
+        (3_600_000, 700),
+    ] {
         let bars = (0..count)
             .map(|i| {
                 let time = (i - count + 8) * tf_ms;
@@ -484,8 +489,8 @@ fn smoke_frame(index: usize) -> IndicatorFrame {
         basis: TimeOrTick::Time,
         instrument: InstrumentContext {
             min_tick: Some(0.1),
-                key: 0,
-                asset: test_asset(),
+            key: 0,
+            asset: test_asset(),
         },
         chart: ChartFrame {
             open: Some(close - 0.5),

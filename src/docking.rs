@@ -36,10 +36,15 @@ pub enum Target {
     },
     /// The middle of the main window: a whole tab of its own, shown (Chrome style).
     /// `zone` is the area highlighted while over it (window coordinates).
-    FullTab { zone: Rectangle },
+    FullTab {
+        zone: Rectangle,
+    },
     /// The shown tab over the edge of its own charts: it keeps that half and the tab next to it
     /// fills the other half (Chrome split view). `zone` is the half highlighted.
-    SplitWithNeighbor { edge: Edge, zone: Rectangle },
+    SplitWithNeighbor {
+        edge: Edge,
+        zone: Rectangle,
+    },
     /// A window of its own at this screen point (physical pixels).
     NewWindow((i32, i32)),
     Nothing,
@@ -130,7 +135,9 @@ impl Flowsurface {
         };
         let id = match drag.source {
             Source::Tab(id) => id,
-            Source::Pane(window, pane) if drag.via_grip => return self.dock_pane_released(window, pane),
+            Source::Pane(window, pane) if drag.via_grip => {
+                return self.dock_pane_released(window, pane);
+            }
             Source::Pane(..) => return Task::none(),
         };
         self.dock = None;
@@ -142,7 +149,11 @@ impl Flowsurface {
     }
 
     /// A pane header was released outside its grid's own drop regions.
-    pub(crate) fn dock_pane_released(&mut self, window: window::Id, pane: pane_grid::Pane) -> Task<Message> {
+    pub(crate) fn dock_pane_released(
+        &mut self,
+        window: window::Id,
+        pane: pane_grid::Pane,
+    ) -> Task<Message> {
         let drag = self.dock.take();
         let Some(mut drag) = drag.filter(|drag| drag.source == Source::Pane(window, pane)) else {
             return Task::none();
@@ -183,7 +194,9 @@ impl Flowsurface {
     /// The main window's only pane is its whole tab.
     fn normalize(&self, source: Source) -> Source {
         match source {
-            Source::Pane(window, _) if window == self.main_window.id && self.active_dashboard().panes.len() <= 1 => {
+            Source::Pane(window, _)
+                if window == self.main_window.id && self.active_dashboard().panes.len() <= 1 =>
+            {
                 match self.layout_manager.active_layout_id() {
                     Some(active) => Source::Tab(active.unique),
                     None => source,
@@ -196,7 +209,9 @@ impl Flowsurface {
     fn can_leave(&self, source: Source) -> bool {
         match self.normalize(source) {
             Source::Tab(_) => self.layout_manager.layouts.len() > 1,
-            Source::Pane(window, _) if window == self.main_window.id => self.active_dashboard().panes.len() > 1,
+            Source::Pane(window, _) if window == self.main_window.id => {
+                self.active_dashboard().panes.len() > 1
+            }
             Source::Pane(window, _) => self
                 .active_dashboard()
                 .popout
@@ -211,7 +226,11 @@ impl Flowsurface {
         let active = self.layout_manager.active_layout_id().map(|l| l.unique);
         let screen = zones::cursor();
         let located = match screen {
-            Some(point) => zones::locate(point, &self.window_handles, f32::from(self.settings.scale_factor)),
+            Some(point) => zones::locate(
+                point,
+                &self.window_handles,
+                f32::from(self.settings.scale_factor),
+            ),
             None => drag.last_local,
         };
         let Some((window, point)) = located else {
@@ -230,12 +249,17 @@ impl Flowsurface {
             // the middle of the charts: the dragged chart becomes a whole tab of its own
             if let Some(bounds) = zones::bounds(Key::Grid(main)) {
                 let middle = Rectangle::new(
-                    Point::new(bounds.x + bounds.width * 0.3, bounds.y + bounds.height * 0.3),
+                    Point::new(
+                        bounds.x + bounds.width * 0.3,
+                        bounds.y + bounds.height * 0.3,
+                    ),
                     Size::new(bounds.width * 0.4, bounds.height * 0.4),
                 );
                 let already_whole = match source {
                     Source::Tab(id) => Some(id) == active,
-                    Source::Pane(window, _) => window == main && self.active_dashboard().panes.len() <= 1,
+                    Source::Pane(window, _) => {
+                        window == main && self.active_dashboard().panes.len() <= 1
+                    }
                 };
                 if middle.contains(point) && !already_whole {
                     return Target::FullTab { zone: bounds };
@@ -249,14 +273,20 @@ impl Flowsurface {
                 && bounds.contains(point)
             {
                 let middle = Rectangle::new(
-                    Point::new(bounds.x + bounds.width * 0.3, bounds.y + bounds.height * 0.3),
+                    Point::new(
+                        bounds.x + bounds.width * 0.3,
+                        bounds.y + bounds.height * 0.3,
+                    ),
                     Size::new(bounds.width * 0.4, bounds.height * 0.4),
                 );
                 if middle.contains(point) {
                     return Target::Nothing;
                 }
                 let edge = dock::edge_at(bounds, point);
-                return Target::SplitWithNeighbor { edge, zone: dock::half(bounds, edge) };
+                return Target::SplitWithNeighbor {
+                    edge,
+                    zone: dock::half(bounds, edge),
+                };
             }
             let over_own_tab = matches!(source, Source::Tab(id) if Some(id) == active);
             if !over_own_tab
@@ -271,7 +301,12 @@ impl Flowsurface {
                 // a chart of this window beside another one of it (not beside itself)
                 && !matches!(source, Source::Pane(from, dragged) if from == main && dragged == pane)
             {
-                return Target::Split { window: main, pane: Some(pane), edge, zone };
+                return Target::Split {
+                    window: main,
+                    pane: Some(pane),
+                    edge,
+                    zone,
+                };
             }
             return Target::Nothing;
         }
@@ -286,10 +321,20 @@ impl Flowsurface {
         };
         if !own
             && let Some(bounds) = zones::bounds(Key::Grid(window))
-            && let Some((pane, edge, zone)) =
-                dock::hover(panes, bounds, dashboard::GRID_SPACING, dashboard::POPOUT_MIN_PANE, point)
+            && let Some((pane, edge, zone)) = dock::hover(
+                panes,
+                bounds,
+                dashboard::GRID_SPACING,
+                dashboard::POPOUT_MIN_PANE,
+                point,
+            )
         {
-            return Target::Split { window, pane: Some(pane), edge, zone };
+            return Target::Split {
+                window,
+                pane: Some(pane),
+                edge,
+                zone,
+            };
         }
         Target::Nothing
     }
@@ -339,7 +384,8 @@ impl Flowsurface {
                     Edge::Top => Edge::Bottom,
                     Edge::Bottom => Edge::Top,
                 };
-                self.active_dashboard_mut().dock_into(main, None, opposite, config, main);
+                self.active_dashboard_mut()
+                    .dock_into(main, None, opposite, config, main);
                 switch
             }
             (Source::Pane(..), Target::SplitWithNeighbor { .. }) => Task::none(),
@@ -356,7 +402,12 @@ impl Flowsurface {
                 }
                 Task::none()
             }
-            (Source::Tab(id), Target::Split { window, pane, edge, .. }) => {
+            (
+                Source::Tab(id),
+                Target::Split {
+                    window, pane, edge, ..
+                },
+            ) => {
                 let Some((grid, switch)) = self.take_tab(id) else {
                     return Task::none();
                 };
@@ -364,7 +415,8 @@ impl Flowsurface {
                     return switch;
                 };
                 // a pop-out target moved along to the newly active tab with the switch
-                self.active_dashboard_mut().dock_into(window, pane, edge, config, main);
+                self.active_dashboard_mut()
+                    .dock_into(window, pane, edge, config, main);
                 switch
             }
             (Source::Tab(id), Target::NewWindow(point)) => {
@@ -381,13 +433,28 @@ impl Flowsurface {
                     return close;
                 };
                 let id = self.insert_tab(index, pane_grid::State::new(state).0);
-                close.chain(self.update(Message::Layouts(modal::layout_manager::Message::SelectActive(id))))
+                close.chain(self.update(Message::Layouts(
+                    modal::layout_manager::Message::SelectActive(id),
+                )))
             }
-            (Source::Pane(window, pane), Target::Split { window: into, pane: beside, edge, .. }) => {
+            (
+                Source::Pane(window, pane),
+                Target::Split {
+                    window: into,
+                    pane: beside,
+                    edge,
+                    ..
+                },
+            ) => {
                 let (taken, close) = self.active_dashboard_mut().take_pane(window, pane, main);
                 if let Some(state) = taken {
-                    self.active_dashboard_mut()
-                        .dock_into(into, beside, edge, Configuration::Pane(state), main);
+                    self.active_dashboard_mut().dock_into(
+                        into,
+                        beside,
+                        edge,
+                        Configuration::Pane(state),
+                        main,
+                    );
                 }
                 self.map_dashboard_task(close, None)
             }
@@ -404,7 +471,10 @@ impl Flowsurface {
 
     /// Takes a tab out of the strip (switching to its neighbour first when it is active).
     /// The last tab stays.
-    fn take_tab(&mut self, id: uuid::Uuid) -> Option<(pane_grid::State<pane::State>, Task<Message>)> {
+    fn take_tab(
+        &mut self,
+        id: uuid::Uuid,
+    ) -> Option<(pane_grid::State<pane::State>, Task<Message>)> {
         let layouts = &self.layout_manager.layouts;
         if layouts.len() <= 1 {
             return None;
@@ -413,9 +483,15 @@ impl Flowsurface {
         let mut switch = Task::none();
         if self.layout_manager.active_layout_id().map(|l| l.unique) == Some(id) {
             let neighbour = layouts[if index > 0 { index - 1 } else { 1 }].id.unique;
-            switch = self.update(Message::Layouts(modal::layout_manager::Message::SelectActive(neighbour)));
+            switch = self.update(Message::Layouts(
+                modal::layout_manager::Message::SelectActive(neighbour),
+            ));
         }
-        let index = self.layout_manager.layouts.iter().position(|l| l.id.unique == id)?;
+        let index = self
+            .layout_manager
+            .layouts
+            .iter()
+            .position(|l| l.id.unique == id)?;
         let layout = self.layout_manager.layouts.remove(index);
         zones::forget(Key::Tab(id));
         let (grid, popouts) = layout.dashboard.into_grid();
@@ -444,15 +520,26 @@ impl Flowsurface {
         unique
     }
 
-    fn open_window(&mut self, grid: pane_grid::State<pane::State>, point: (i32, i32)) -> Task<Message> {
+    fn open_window(
+        &mut self,
+        grid: pane_grid::State<pane::State>,
+        point: (i32, i32),
+    ) -> Task<Message> {
         let main = self.main_window.id;
         // the window's title bar under the cursor
         let at = zones::logical(point, &self.window_handles);
         let position = Point::new((at.x - 160.0).max(0.0), (at.y - 14.0).max(0.0));
         let size = zones::bounds(Key::Grid(main))
-            .map(|grid| Size::new(grid.width.clamp(640.0, 1400.0), grid.height.clamp(420.0, 900.0)))
+            .map(|grid| {
+                Size::new(
+                    grid.width.clamp(640.0, 1400.0),
+                    grid.height.clamp(420.0, 900.0),
+                )
+            })
             .unwrap_or(Size::new(1000.0, 700.0));
-        let task = self.active_dashboard_mut().open_window(grid, Some(position), size, main);
+        let task = self
+            .active_dashboard_mut()
+            .open_window(grid, Some(position), size, main);
         self.map_dashboard_task(task, None)
     }
 
@@ -465,7 +552,10 @@ impl Flowsurface {
     pub(crate) fn tab_popout(&mut self, id: uuid::Uuid) -> Task<Message> {
         let point = self.popout_point();
         if self.layout_manager.layouts.len() > 1 {
-            return self.dock_apply(Source::Tab(id), Target::NewWindow((point.0 + 40, point.1 + 40)));
+            return self.dock_apply(
+                Source::Tab(id),
+                Target::NewWindow((point.0 + 40, point.1 + 40)),
+            );
         }
         // the only tab: its focused pane goes, when there are others
         let main = self.main_window.id;
@@ -476,7 +566,10 @@ impl Flowsurface {
                 _ => dashboard.panes.iter().next().map(|(pane, _)| *pane),
             };
             if let Some(pane) = pane {
-                return self.dock_apply(Source::Pane(main, pane), Target::NewWindow((point.0 + 40, point.1 + 40)));
+                return self.dock_apply(
+                    Source::Pane(main, pane),
+                    Target::NewWindow((point.0 + 40, point.1 + 40)),
+                );
             }
         }
         self.notifications.push(Toast::warn(
@@ -508,7 +601,10 @@ impl Flowsurface {
 
     /// A pop-out window is closing: its charts come back as a tab instead of being lost.
     pub(crate) fn dock_window_closed(&mut self, window: window::Id) -> Task<Message> {
-        if self.dock.is_some_and(|drag| matches!(drag.source, Source::Pane(from, _) if from == window)) {
+        if self
+            .dock
+            .is_some_and(|drag| matches!(drag.source, Source::Pane(from, _) if from == window))
+        {
             self.dock = None;
         }
         zones::forget(Key::Grid(window));
@@ -523,8 +619,9 @@ impl Flowsurface {
             if !empty {
                 let end = self.layout_manager.layouts.len();
                 self.insert_tab(end, grid);
-                self.notifications
-                    .push(Toast::info("The window's chart is back as a tab".to_string()));
+                self.notifications.push(Toast::info(
+                    "The window's chart is back as a tab".to_string(),
+                ));
             }
         }
         window::close(window)
@@ -545,12 +642,17 @@ impl Flowsurface {
                     };
                     if let Some((x, tab)) = x {
                         rects.push((
-                            Rectangle::new(Point::new(x, tab.y - 2.0), Size::new(3.0, tab.height + 4.0)),
+                            Rectangle::new(
+                                Point::new(x, tab.y - 2.0),
+                                Size::new(3.0, tab.height + 4.0),
+                            ),
                             accent,
                         ));
                     }
                 }
-                Target::Split { window: into, zone, .. } if into == window => {
+                Target::Split {
+                    window: into, zone, ..
+                } if into == window => {
                     rects.push((zone.shrink(2.0), Color { a: 0.22, ..accent }));
                 }
                 Target::FullTab { zone } if window == self.main_window.id => {

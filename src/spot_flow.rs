@@ -42,8 +42,12 @@ pub fn spot_symbol(symbol: &str) -> Option<String> {
         .or_else(|| joined.strip_suffix("USD"))
         // Hyperliquid names the coin alone ("BTC")
         .unwrap_or(joined);
-    (!base.is_empty() && base.len() <= 10 && base.chars().all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit()))
-        .then(|| format!("{base}USDT"))
+    (!base.is_empty()
+        && base.len() <= 10
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit()))
+    .then(|| format!("{base}USDT"))
 }
 
 /// The latest spot bars of `spot` on `interval` (Binance names: "1m", "4h", "1w"...), asking for
@@ -53,29 +57,40 @@ pub fn bars(spot: &str, interval: &str) -> Arc<Vec<SpotBar>> {
     let Ok(mut map) = store().lock() else {
         return Arc::default();
     };
-    let entry = map.entry(key.clone()).or_insert(Entry { bars: Arc::default(), fetched: None, busy: false });
+    let entry = map.entry(key.clone()).or_insert(Entry {
+        bars: Arc::default(),
+        fetched: None,
+        busy: false,
+    });
     let stale = entry.fetched.is_none_or(|at| at.elapsed() >= REFRESH);
     if stale && !entry.busy {
         entry.busy = true;
-        let _ = std::thread::Builder::new().name("vaynex-spot-flow".into()).spawn(move || {
-            let got = fetch(&key.0, &key.1);
-            if let Ok(mut store) = store().lock()
-                && let Some(entry) = store.get_mut(&key)
-            {
-                entry.busy = false;
-                entry.fetched = Some(Instant::now());
-                if let Some(bars) = got {
-                    entry.bars = Arc::new(bars);
+        let _ = std::thread::Builder::new()
+            .name("vaynex-spot-flow".into())
+            .spawn(move || {
+                let got = fetch(&key.0, &key.1);
+                if let Ok(mut store) = store().lock()
+                    && let Some(entry) = store.get_mut(&key)
+                {
+                    entry.busy = false;
+                    entry.fetched = Some(Instant::now());
+                    if let Some(bars) = got {
+                        entry.bars = Arc::new(bars);
+                    }
                 }
-            }
-        });
+            });
     }
     entry.bars.clone()
 }
 
 fn fetch(spot: &str, interval: &str) -> Option<Vec<SpotBar>> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let url = format!("https://api.binance.com/api/v3/klines?symbol={spot}&interval={interval}&limit=1000");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let url = format!(
+        "https://api.binance.com/api/v3/klines?symbol={spot}&interval={interval}&limit=1000"
+    );
     let rows: Vec<Vec<serde_json::Value>> = runtime.block_on(async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
@@ -84,7 +99,11 @@ fn fetch(spot: &str, interval: &str) -> Option<Vec<SpotBar>> {
             .ok()?;
         client.get(url).send().await.ok()?.json().await.ok()
     })?;
-    let num = |v: &serde_json::Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64());
+    let num = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| v.as_f64())
+    };
     Some(
         rows.iter()
             .filter_map(|r| {

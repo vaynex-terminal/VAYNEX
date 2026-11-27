@@ -89,20 +89,36 @@ pub fn generate(program: &Program, id: &str) -> String {
     );
     let layer = program.short_title.as_deref().unwrap_or(title);
     if program.overlay {
-        let _ = writeln!(out, "display(view = \"primary_overlay\", layer_name = {})", quote(layer));
+        let _ = writeln!(
+            out,
+            "display(view = \"primary_overlay\", layer_name = {})",
+            quote(layer)
+        );
     } else {
-        let _ = writeln!(out, "display(attachment = \"panel\", layer_name = {})", quote(layer));
+        let _ = writeln!(
+            out,
+            "display(attachment = \"panel\", layer_name = {})",
+            quote(layer)
+        );
         let precision = match program.precision {
             Some(decimals) => format!("fixed_step:{}", number(10f64.powi(-i32::from(decimals)))),
             None => "base_ticker_min_tick".to_owned(),
         };
-        let labels = if program.volume_format { ", axis_labels = \"abbreviated\"" } else { "" };
+        let labels = if program.volume_format {
+            ", axis_labels = \"abbreviated\""
+        } else {
+            ""
+        };
         let _ = writeln!(out, "format(precision = {}{labels})", quote(&precision));
     }
 
     for (index, input) in program.inputs.iter().enumerate() {
         let name = input_id(index);
-        let label = if input.title.is_empty() { format!("Input {}", index + 1) } else { input.title.clone() };
+        let label = if input.title.is_empty() {
+            format!("Input {}", index + 1)
+        } else {
+            input.title.clone()
+        };
         let mut extra = String::new();
         if let Some(group) = &input.group {
             let _ = write!(extra, ", group = {}", quote(group));
@@ -143,7 +159,12 @@ pub fn generate(program: &Program, id: &str) -> String {
                     V::Float(v) => super::value::format_number(*v),
                     _ => String::new(),
                 };
-                format!("{name} = input.string({}, {}, options = [{}]{extra})", quote(&default), quote(&label), options(&input.options))
+                format!(
+                    "{name} = input.string({}, {}, options = [{}]{extra})",
+                    quote(&default),
+                    quote(&label),
+                    options(&input.options)
+                )
             }
             InputKind::Int => {
                 bounds(&mut extra);
@@ -155,10 +176,18 @@ pub fn generate(program: &Program, id: &str) -> String {
             }
             InputKind::Float => {
                 bounds(&mut extra);
-                format!("{name} = input.float({}, {}{extra})", number(input.default.f()), quote(&label))
+                format!(
+                    "{name} = input.float({}, {}{extra})",
+                    number(input.default.f()),
+                    quote(&label)
+                )
             }
             InputKind::Bool => {
-                format!("{name} = input.bool({}, {}{extra})", input.default.truthy(), quote(&label))
+                format!(
+                    "{name} = input.bool({}, {}{extra})",
+                    input.default.truthy(),
+                    quote(&label)
+                )
             }
             InputKind::Str => {
                 let default = input.default.as_str().unwrap_or("").to_owned();
@@ -167,11 +196,19 @@ pub fn generate(program: &Program, id: &str) -> String {
                 } else {
                     format!(", options = [{}]", options(&input.options))
                 };
-                format!("{name} = input.string({}, {}{opts}{extra})", quote(&default), quote(&label))
+                format!(
+                    "{name} = input.string({}, {}{opts}{extra})",
+                    quote(&default),
+                    quote(&label)
+                )
             }
             InputKind::Color => {
                 let color = input.default.color().unwrap_or(0xffff_ffff);
-                format!("{name} = input.color({}, {}{extra})", color_literal(color), quote(&label))
+                format!(
+                    "{name} = input.color({}, {}{extra})",
+                    color_literal(color),
+                    quote(&label)
+                )
             }
             InputKind::Source => {
                 let field = match input.source_field.unwrap_or(Field::Close) {
@@ -217,11 +254,19 @@ pub fn generate(program: &Program, id: &str) -> String {
             Some(decimals) => format!("decimals:{decimals}"),
             None => "instrument".to_owned(),
         };
-        let visibility = if plot.hidden { ", display = \"none\", layer = false" } else { "" };
+        let visibility = if plot.hidden {
+            ", display = \"none\", layer = false"
+        } else {
+            ""
+        };
         if !plot.hidden {
             has_layer = true;
         }
-        let offset = if plot.offset != 0 { format!(", offset = {}", plot.offset) } else { String::new() };
+        let offset = if plot.offset != 0 {
+            format!(", offset = {}", plot.offset)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
             "plot(0.0, id = {}, title = {}, style = {}, width = {}, precision = {}, color_slot = {}{mark}{offset}{visibility})",
@@ -244,7 +289,9 @@ pub fn generate(program: &Program, id: &str) -> String {
     for (index, plot) in program.plots.iter().enumerate() {
         let role = plot.color.map_or("primary", role_of);
         let line = plot.dash;
-        let exact = plot.color.map_or(String::new(), |c| format!(", color = {}", quote(&hex(c))));
+        let exact = plot
+            .color
+            .map_or(String::new(), |c| format!(", color = {}", quote(&hex(c))));
         let _ = writeln!(
             out,
             "style(\"c{index}\", title = {}, role = {}, line = {}{exact})",

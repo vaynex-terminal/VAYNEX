@@ -641,10 +641,12 @@ impl IndicatorInstance {
             ),
             intrinsics: Arc::new(BTreeMap::new()),
         };
-        let pine = compiled
-            .pine
-            .as_ref()
-            .map(|program| Box::new(crate::pine::runtime::PineInstance::new(Arc::clone(program), &config)));
+        let pine = compiled.pine.as_ref().map(|program| {
+            Box::new(crate::pine::runtime::PineInstance::new(
+                Arc::clone(program),
+                &config,
+            ))
+        });
         Ok(Self {
             pine,
             working: WorkingState::from_committed(&committed, compiled.program.series),
@@ -675,7 +677,9 @@ impl IndicatorInstance {
         previewing: bool,
     ) -> Result<FrameOutput, RuntimeError> {
         if let Some(pine) = &mut self.pine {
-            return pine.evaluate(&frame, previewing).map_err(RuntimeError::Pine);
+            return pine
+                .evaluate(&frame, previewing)
+                .map_err(RuntimeError::Pine);
         }
         if let Some(error) = &self.quarantined {
             return Err(error.clone());

@@ -44,7 +44,9 @@ pub const CLASSIFYING_VENUES: [&str; 3] = ["Binance", "Bybit", "Mexc"];
 /// Whether this venue's market list was classified; a market list from the cache of an
 /// older version was not, and has to be fetched once.
 pub fn has_venue(venue: &str) -> bool {
-    store().read().is_ok_and(|s| s.registry.venues.contains(venue))
+    store()
+        .read()
+        .is_ok_and(|s| s.registry.venues.contains(venue))
 }
 
 struct Store {
@@ -59,7 +61,12 @@ struct Store {
 fn store() -> &'static RwLock<Store> {
     static STORE: OnceLock<RwLock<Store>> = OnceLock::new();
     STORE.get_or_init(|| {
-        RwLock::new(Store { registry: Registry::default(), path: None, names: HashMap::new(), classes: HashMap::new() })
+        RwLock::new(Store {
+            registry: Registry::default(),
+            path: None,
+            names: HashMap::new(),
+            classes: HashMap::new(),
+        })
     })
 }
 
@@ -93,7 +100,10 @@ fn rebuild(store: &mut Store) {
         let symbol = market.rsplit(':').next().unwrap_or(market);
         let base = base_of(symbol);
         if let Some(name) = &entry.name {
-            store.names.entry(base.clone()).or_insert_with(|| name.clone());
+            store
+                .names
+                .entry(base.clone())
+                .or_insert_with(|| name.clone());
         }
         if entry.class != AssetClass::TradFi {
             store.classes.entry(base).or_insert(entry.class);
@@ -122,7 +132,9 @@ pub fn record_venue(venue: &str, entries: Vec<(Ticker, AssetClass, Option<String
     s.registry.venues.insert(venue.to_owned());
     for (ticker, class, name) in entries {
         let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
-        s.registry.markets.insert(key(&ticker), Entry { class, name });
+        s.registry
+            .markets
+            .insert(key(&ticker), Entry { class, name });
     }
     rebuild(&mut s);
     if let Some(path) = s.path.clone()
@@ -138,7 +150,12 @@ pub fn class_of(ticker: &Ticker) -> Option<AssetClass> {
     let s = store().read().ok()?;
     let entry = s.registry.markets.get(&key(ticker))?;
     if entry.class == AssetClass::TradFi {
-        return Some(s.classes.get(&base_of(ticker.as_str())).copied().unwrap_or(AssetClass::TradFi));
+        return Some(
+            s.classes
+                .get(&base_of(ticker.as_str()))
+                .copied()
+                .unwrap_or(AssetClass::TradFi),
+        );
     }
     Some(entry.class)
 }

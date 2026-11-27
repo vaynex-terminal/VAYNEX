@@ -127,7 +127,9 @@ pub(super) async fn fetch_ticker_metadata(
             let class = match item["symbolType"].as_str() {
                 Some("stock") => Some(AssetClass::Stock),
                 Some("ETF") => Some(AssetClass::Fund),
-                Some("commodity") if matches!(base, "XAU" | "XAG" | "XPT" | "XPD" | "COPPER") => Some(AssetClass::Metal),
+                Some("commodity") if matches!(base, "XAU" | "XAG" | "XPT" | "XPD" | "COPPER") => {
+                    Some(AssetClass::Metal)
+                }
                 Some("commodity") => Some(AssetClass::Commodity),
                 Some("forex") => Some(AssetClass::Forex),
                 _ => None,

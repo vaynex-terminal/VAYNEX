@@ -94,12 +94,19 @@ pub fn request_coverage(instrument_key: u64, tf_ms: u64, from: i64) {
 
 /// Earliest time asked for, if any.
 pub fn coverage_from(instrument_key: u64, tf_ms: u64) -> Option<i64> {
-    demands().read().ok()?.0.get(&(instrument_key, tf_ms)).copied()
+    demands()
+        .read()
+        .ok()?
+        .0
+        .get(&(instrument_key, tf_ms))
+        .copied()
 }
 
 /// True once after a new coverage request for this instrument.
 pub fn take_pending(instrument_key: u64) -> bool {
-    let Ok(mut demands) = demands().write() else { return false };
+    let Ok(mut demands) = demands().write() else {
+        return false;
+    };
     let before = demands.1.len();
     demands.1.retain(|key| *key != instrument_key);
     demands.1.len() != before
@@ -107,7 +114,10 @@ pub fn take_pending(instrument_key: u64) -> bool {
 
 /// Calendar-month code ("M" / "MN" / "1M"): built from the daily bars.
 pub fn is_month(code: &str) -> bool {
-    matches!(code.trim().to_ascii_uppercase().as_str(), "M" | "MN" | "MN1" | "1M")
+    matches!(
+        code.trim().to_ascii_uppercase().as_str(),
+        "M" | "MN" | "MN1" | "1M"
+    )
 }
 
 /// Bars of a time frame code for an instrument; "M" is aggregated from D1 by UTC month.
@@ -158,8 +168,16 @@ pub fn field(bar: &HtfBar, name: &str) -> Option<f64> {
 
 /// Values of `field` for bars `from_ago..=to_ago` before the bar containing `time`; None when
 /// any bar in the range is missing.
-pub fn range_values(bars: &[HtfBar], time: i64, from_ago: usize, to_ago: usize, name: &str) -> Option<Vec<f64>> {
-    let containing = bars.partition_point(|bar| bar.time <= time).checked_sub(1)?;
+pub fn range_values(
+    bars: &[HtfBar],
+    time: i64,
+    from_ago: usize,
+    to_ago: usize,
+    name: &str,
+) -> Option<Vec<f64>> {
+    let containing = bars
+        .partition_point(|bar| bar.time <= time)
+        .checked_sub(1)?;
     if to_ago < from_ago || to_ago > containing {
         return None;
     }
@@ -197,7 +215,9 @@ pub fn timeframe_ms(code: &str) -> Option<u64> {
 
 /// The bar `ago` bars before the one containing `time` (0 = that bar itself).
 pub fn bar_at(bars: &[HtfBar], time: i64, ago: usize) -> Option<HtfBar> {
-    let containing = bars.partition_point(|bar| bar.time <= time).checked_sub(1)?;
+    let containing = bars
+        .partition_point(|bar| bar.time <= time)
+        .checked_sub(1)?;
     bars.get(containing.checked_sub(ago)?).copied()
 }
 
@@ -206,7 +226,14 @@ mod tests {
     use super::*;
 
     fn bar(time: i64, high: f64) -> HtfBar {
-        HtfBar { time, open: 0.0, high, low: 0.0, close: 0.0, volume: 0.0 }
+        HtfBar {
+            time,
+            open: 0.0,
+            high,
+            low: 0.0,
+            close: 0.0,
+            volume: 0.0,
+        }
     }
 
     #[test]
@@ -227,9 +254,19 @@ mod tests {
         assert_eq!(year_month(jan30), (2026, 1));
         assert_eq!(year_month(jan30 + 2 * day), (2026, 2));
         let bars: Vec<HtfBar> = (0..4)
-            .map(|i| HtfBar { time: jan30 + i * day, open: i as f64, high: 10.0 + i as f64, low: 5.0 - i as f64, close: 0.0, volume: 1.0 })
+            .map(|i| HtfBar {
+                time: jan30 + i * day,
+                open: i as f64,
+                high: 10.0 + i as f64,
+                low: 5.0 - i as f64,
+                close: 0.0,
+                volume: 1.0,
+            })
             .collect();
-        assert_eq!(range_values(&bars, jan30 + 3 * day, 1, 2, "high"), Some(vec![12.0, 11.0]));
+        assert_eq!(
+            range_values(&bars, jan30 + 3 * day, 1, 2, "high"),
+            Some(vec![12.0, 11.0])
+        );
         assert_eq!(range_values(&bars, jan30 + 3 * day, 1, 5, "high"), None);
     }
 

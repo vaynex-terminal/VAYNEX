@@ -6,7 +6,8 @@
 //! - gamma flip = first strike where cumulative call-minus-put gamma exposure changes sign.
 
 use super::{
-    DAY_MS, HORIZON_DAYS, MIN_DAYS, Snapshot, StrikeOi, add_strike, bs_gamma, gamma_flip, heaviest_strike,
+    DAY_MS, HORIZON_DAYS, MIN_DAYS, Snapshot, StrikeOi, add_strike, bs_gamma, gamma_flip,
+    heaviest_strike,
 };
 use serde_json::Value;
 
@@ -87,7 +88,11 @@ pub(super) fn strikes_in_horizon<'a>(rows: &'a [OptionRow], now_ms: f64) -> Vec<
 
 /// Rows expiring `min_days`..35 days out. The strikes keep the expiring dailies too (from 0
 /// days), for the OI Zones "Nearest" expiry choice; the longer choices drop them again.
-pub(super) fn rows_in_horizon<'a>(rows: &'a [OptionRow], now_ms: f64, min_days: f64) -> Vec<&'a OptionRow> {
+pub(super) fn rows_in_horizon<'a>(
+    rows: &'a [OptionRow],
+    now_ms: f64,
+    min_days: f64,
+) -> Vec<&'a OptionRow> {
     rows.iter()
         .filter(|r| (min_days..=HORIZON_DAYS).contains(&((r.expiry_ms - now_ms) / DAY_MS)))
         .filter(|r| r.oi > 0.0 && r.strike > 0.0)
@@ -97,17 +102,33 @@ pub(super) fn rows_in_horizon<'a>(rows: &'a [OptionRow], now_ms: f64, min_days: 
 /// Signed gamma exposure of one row at `reference` (0 without a reference or an IV).
 fn row_gex(r: &OptionRow, reference: f64, now_ms: f64) -> f64 {
     let t = ((r.expiry_ms - now_ms) / DAY_MS).max(1.0) / 365.0;
-    let gamma = if r.gamma != 0.0 { r.gamma } else { bs_gamma(reference, r.strike, r.iv, t) };
+    let gamma = if r.gamma != 0.0 {
+        r.gamma
+    } else {
+        bs_gamma(reference, r.strike, r.iv, t)
+    };
     let g = gamma * r.oi * reference * reference * 0.01;
     if r.is_call { g } else { -g }
 }
 
 /// OI summed per strike, side and expiry, each with its gamma exposure at `reference`.
-pub(super) fn sum_strikes(used: &[&OptionRow], reference: f64, now_ms: f64) -> Result<Vec<StrikeOi>, String> {
+pub(super) fn sum_strikes(
+    used: &[&OptionRow],
+    reference: f64,
+    now_ms: f64,
+) -> Result<Vec<StrikeOi>, String> {
     let mut strikes = Vec::new();
     for r in used {
         let gex = row_gex(r, reference, now_ms);
-        add_strike(&mut strikes, r.strike, r.oi, !r.is_call, r.expiry_ms / 1000.0, gex, r.iv);
+        add_strike(
+            &mut strikes,
+            r.strike,
+            r.oi,
+            !r.is_call,
+            r.expiry_ms / 1000.0,
+            gex,
+            r.iv,
+        );
     }
     let strongest = heaviest_strike(&strikes);
     if strongest < MIN_STRIKE_OI {
@@ -118,23 +139,43 @@ pub(super) fn sum_strikes(used: &[&OptionRow], reference: f64, now_ms: f64) -> R
 
 /// Gamma flip from per-row IVs, each expiry with its own time to expiry.
 pub(super) fn flip_from_rows(used: &[&OptionRow], reference: f64, now_ms: f64) -> Option<f64> {
-    gamma_flip(used.iter().map(|r| (r.strike, row_gex(r, reference, now_ms))).collect())
+    gamma_flip(
+        used.iter()
+            .map(|r| (r.strike, row_gex(r, reference, now_ms)))
+            .collect(),
+    )
 }
 
 /// Mean IV of the four strikes nearest the money on the front expiry in use.
 pub(super) fn atm_iv(used: &[&OptionRow], reference: f64) -> f64 {
-    let front = used.iter().map(|r| r.expiry_ms).fold(f64::INFINITY, f64::min);
+    let front = used
+        .iter()
+        .map(|r| r.expiry_ms)
+        .fold(f64::INFINITY, f64::min);
     let mut atm: Vec<&&OptionRow> = used
         .iter()
         .filter(|r| r.expiry_ms == front && r.iv > 0.0)
         .collect();
-    atm.sort_by(|a, b| (a.strike - reference).abs().total_cmp(&(b.strike - reference).abs()));
+    atm.sort_by(|a, b| {
+        (a.strike - reference)
+            .abs()
+            .total_cmp(&(b.strike - reference).abs())
+    });
     let take: Vec<f64> = atm.iter().take(4).map(|r| r.iv).collect();
-    if take.is_empty() { 0.0 } else { take.iter().sum::<f64>() / take.len() as f64 }
+    if take.is_empty() {
+        0.0
+    } else {
+        take.iter().sum::<f64>() / take.len() as f64
+    }
 }
 
 pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
-    let book = get(client, "get_book_summary_by_currency", "currency=BTC&kind=option").await?;
+    let book = get(
+        client,
+        "get_book_summary_by_currency",
+        "currency=BTC&kind=option",
+    )
+    .await?;
     let reference = get(client, "get_index_price", "index_name=btc_usd")
         .await?
         .get("index_price")
@@ -186,7 +227,11 @@ pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, St
     let used = strikes_in_horizon(&rows, now_ms);
     let strikes = sum_strikes(&rows_in_horizon(&rows, now_ms, 0.0), reference, now_ms)?;
     let gamma_flip = flip_from_rows(&used, reference, now_ms);
-    let iv = if dvol > 0.0 { dvol / 100.0 } else { atm_iv(&used, reference) };
+    let iv = if dvol > 0.0 {
+        dvol / 100.0
+    } else {
+        atm_iv(&used, reference)
+    };
     let em_day = reference * iv * (1.0_f64 / 365.0).sqrt();
 
     let rv = if closes.len() >= 21 {
@@ -195,7 +240,8 @@ pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, St
             .map(|w| (w[1] / w[0]).ln())
             .collect();
         let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-        let var = returns.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64;
+        let var =
+            returns.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64;
         var.sqrt() * 365.0_f64.sqrt() * 100.0
     } else {
         0.0
@@ -220,12 +266,16 @@ fn parse_book(book: &Value) -> Result<Vec<OptionRow>, String> {
         .ok_or("book is not a list")?
         .iter()
         .filter_map(|b| {
-            let (expiry_ms, strike, is_call) = parse_instrument(b.get("instrument_name")?.as_str()?)?;
+            let (expiry_ms, strike, is_call) =
+                parse_instrument(b.get("instrument_name")?.as_str()?)?;
             Some(OptionRow {
                 expiry_ms,
                 strike,
                 is_call,
-                oi: b.get("open_interest").and_then(Value::as_f64).unwrap_or(0.0),
+                oi: b
+                    .get("open_interest")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
                 iv: b.get("mark_iv").and_then(Value::as_f64).unwrap_or(0.0) / 100.0,
                 gamma: 0.0,
             })
@@ -241,7 +291,10 @@ mod tests {
     fn expiry_code_to_utc_8am() {
         // 14 Nov 2026 08:00 UTC
         assert_eq!(expiry_ms("14NOV26"), Some(1_794_643_200_000.0));
-        assert_eq!(expiry_ms("1JAN27").map(|ms| (ms / DAY_MS).floor()), Some(20_819.0));
+        assert_eq!(
+            expiry_ms("1JAN27").map(|ms| (ms / DAY_MS).floor()),
+            Some(20_819.0)
+        );
         assert_eq!(expiry_ms("BAD"), None);
     }
 

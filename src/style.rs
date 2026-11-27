@@ -165,9 +165,7 @@ pub fn venue_icon(venue: exchange::adapter::Venue) -> Icon {
         exchange::adapter::Venue::Hyperliquid => Icon::HyperliquidLogo,
         exchange::adapter::Venue::Okex => Icon::OkexLogo,
         exchange::adapter::Venue::Mexc => Icon::MexcLogo,
-        exchange::adapter::Venue::Mt5
-        | exchange::adapter::Venue::Dukascopy
- => Icon::ChartOutline,
+        exchange::adapter::Venue::Mt5 | exchange::adapter::Venue::Dukascopy => Icon::ChartOutline,
     }
 }
 
@@ -312,8 +310,16 @@ pub mod button {
             _ => palette.background.weak.text,
         };
         let background = match (status, is_active) {
-            (_, true) => Some(iced::Color { a: 0.22, ..palette.primary.base.color }.into()),
-            (Status::Hovered | Status::Pressed, false) => Some(palette.background.weak.color.into()),
+            (_, true) => Some(
+                iced::Color {
+                    a: 0.22,
+                    ..palette.primary.base.color
+                }
+                .into(),
+            ),
+            (Status::Hovered | Status::Pressed, false) => {
+                Some(palette.background.weak.color.into())
+            }
             _ => None,
         };
         Style {
@@ -323,7 +329,10 @@ pub mod button {
                 radius: 5.0.into(),
                 width: if is_active { 1.0 } else { 0.0 },
                 color: if is_active {
-                    iced::Color { a: 0.75, ..palette.primary.base.color }
+                    iced::Color {
+                        a: 0.75,
+                        ..palette.primary.base.color
+                    }
                 } else {
                     iced::Color::TRANSPARENT
                 },
@@ -348,7 +357,11 @@ pub mod button {
             ))),
             border: Border {
                 radius: 5.0.into(),
-                width: if matches!(status, Status::Hovered) { 1.0 } else { 0.0 },
+                width: if matches!(status, Status::Hovered) {
+                    1.0
+                } else {
+                    0.0
+                },
                 color: base,
             },
             ..Default::default()
@@ -1150,7 +1163,6 @@ pub fn dashed_line_from_palette(palette: &'_ Extended) -> Stroke<'_> {
             .scale_alpha(if palette.is_dark { 0.8 } else { 1.0 }),
     )
 }
-
 
 /// The application top bar: one step lighter than the chart background, hairline below.
 pub fn top_bar(theme: &Theme) -> Style {

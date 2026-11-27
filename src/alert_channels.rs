@@ -91,7 +91,11 @@ pub struct Ntfy {
 
 impl Default for Ntfy {
     fn default() -> Self {
-        Self { on: false, topic: String::new(), server: NTFY_SERVER.to_owned() }
+        Self {
+            on: false,
+            topic: String::new(),
+            server: NTFY_SERVER.to_owned(),
+        }
     }
 }
 
@@ -116,7 +120,14 @@ pub enum Provider {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 6] = [Self::Gmail, Self::Outlook, Self::Yahoo, Self::ICloud, Self::Zoho, Self::Custom];
+    pub const ALL: [Provider; 6] = [
+        Self::Gmail,
+        Self::Outlook,
+        Self::Yahoo,
+        Self::ICloud,
+        Self::Zoho,
+        Self::Custom,
+    ];
 
     /// Server and port the provider's help page gives (None: typed by the trader).
     pub fn server(self) -> Option<(&'static str, u16)> {
@@ -133,12 +144,24 @@ impl Provider {
     /// What to type as the password, in one line.
     pub fn password_note(self) -> &'static str {
         match self {
-            Self::Gmail => "App password (16 letters): turn on 2-Step Verification, then myaccount.google.com/apppasswords.",
-            Self::Outlook => "Microsoft turned off password sign-in for Outlook.com / Hotmail mail apps on 16 Sep 2024 (OAuth only), so sending will most likely be refused. Use ntfy or Telegram instead.",
-            Self::Yahoo => "App password: Yahoo Account security → Generate app password (your normal password is refused).",
-            Self::ICloud => "App-specific password (needs two-factor authentication): account.apple.com → Sign-In and Security → App-Specific Passwords. User = full @icloud.com address.",
-            Self::Zoho => "Your Zoho password, or an application-specific password when two-factor is on. Own domain on Zoho? Use Custom with smtppro.zoho.com.",
-            Self::Custom => "Ask your mail provider or IT for the SMTP server, port (587 STARTTLS or 465 SSL) and the password to use.",
+            Self::Gmail => {
+                "App password (16 letters): turn on 2-Step Verification, then myaccount.google.com/apppasswords."
+            }
+            Self::Outlook => {
+                "Microsoft turned off password sign-in for Outlook.com / Hotmail mail apps on 16 Sep 2024 (OAuth only), so sending will most likely be refused. Use ntfy or Telegram instead."
+            }
+            Self::Yahoo => {
+                "App password: Yahoo Account security → Generate app password (your normal password is refused)."
+            }
+            Self::ICloud => {
+                "App-specific password (needs two-factor authentication): account.apple.com → Sign-In and Security → App-Specific Passwords. User = full @icloud.com address."
+            }
+            Self::Zoho => {
+                "Your Zoho password, or an application-specific password when two-factor is on. Own domain on Zoho? Use Custom with smtppro.zoho.com."
+            }
+            Self::Custom => {
+                "Ask your mail provider or IT for the SMTP server, port (587 STARTTLS or 465 SSL) and the password to use."
+            }
         }
     }
 
@@ -189,7 +212,11 @@ impl Default for Email {
 
 /// ntfy topics: letters, digits, - and _, up to 64.
 pub fn valid_topic(topic: &str) -> bool {
-    !topic.is_empty() && topic.len() <= 64 && topic.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !topic.is_empty()
+        && topic.len() <= 64
+        && topic
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// A topic nobody will guess (anyone who knows a topic can read it).
@@ -200,9 +227,14 @@ pub fn random_topic() -> String {
 
 pub fn valid_webhook(url: &str) -> bool {
     let url = url.trim();
-    ["https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/", "https://ptb.discord.com/api/webhooks/", "https://canary.discord.com/api/webhooks/"]
-        .iter()
-        .any(|prefix| url.starts_with(prefix) && url.len() > prefix.len() + 10)
+    [
+        "https://discord.com/api/webhooks/",
+        "https://discordapp.com/api/webhooks/",
+        "https://ptb.discord.com/api/webhooks/",
+        "https://canary.discord.com/api/webhooks/",
+    ]
+    .iter()
+    .any(|prefix| url.starts_with(prefix) && url.len() > prefix.len() + 10)
 }
 
 impl Ntfy {
@@ -219,11 +251,18 @@ impl Discord {
 
 impl Email {
     pub fn ready(&self) -> bool {
-        !self.host.trim().is_empty() && self.port > 0 && self.user.contains('@') && !self.password.is_empty()
+        !self.host.trim().is_empty()
+            && self.port > 0
+            && self.user.contains('@')
+            && !self.password.is_empty()
     }
 
     pub fn recipient(&self) -> &str {
-        if self.to.trim().is_empty() { self.user.trim() } else { self.to.trim() }
+        if self.to.trim().is_empty() {
+            self.user.trim()
+        } else {
+            self.to.trim()
+        }
     }
 }
 
@@ -238,7 +277,11 @@ pub struct Note {
 
 impl Note {
     pub fn alert(title: &str, body: &str) -> Self {
-        Self { title: title.to_owned(), body: body.to_owned(), news: false }
+        Self {
+            title: title.to_owned(),
+            body: body.to_owned(),
+            news: false,
+        }
     }
 }
 
@@ -246,9 +289,26 @@ impl Note {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outgoing {
     /// `sound`: an `alert_sound` id played by VAYNEX (`windows`: the notification's own sound).
-    Desktop { title: String, body: String, sound: String, volume: u8 },
-    Json { channel: Channel, url: String, body: serde_json::Value },
-    Mail { host: String, port: u16, user: String, password: String, to: String, subject: String, body: String },
+    Desktop {
+        title: String,
+        body: String,
+        sound: String,
+        volume: u8,
+    },
+    Json {
+        channel: Channel,
+        url: String,
+        body: serde_json::Value,
+    },
+    Mail {
+        host: String,
+        port: u16,
+        user: String,
+        password: String,
+        to: String,
+        subject: String,
+        body: String,
+    },
 }
 
 impl Outgoing {
@@ -267,7 +327,11 @@ pub fn plan(config: &Config, note: &Note, only: Option<Channel>) -> Vec<Outgoing
     let wanted = |channel: Channel, on: bool| only.map_or(on, |c| c == channel);
     let mut out = Vec::new();
     if wanted(Channel::Desktop, config.desktop) {
-        let sound = if note.news { &config.sound.news } else { &config.sound.alert };
+        let sound = if note.news {
+            &config.sound.news
+        } else {
+            &config.sound.alert
+        };
         out.push(Outgoing::Desktop {
             title: note.title.clone(),
             body: note.body.clone(),
@@ -277,7 +341,11 @@ pub fn plan(config: &Config, note: &Note, only: Option<Channel>) -> Vec<Outgoing
     }
     if wanted(Channel::Ntfy, config.ntfy.on) && config.ntfy.ready() {
         let server = config.ntfy.server.trim().trim_end_matches('/');
-        let server = if server.starts_with("https://") || server.starts_with("http://") { server } else { NTFY_SERVER };
+        let server = if server.starts_with("https://") || server.starts_with("http://") {
+            server
+        } else {
+            NTFY_SERVER
+        };
         out.push(Outgoing::Json {
             channel: Channel::Ntfy,
             url: server.to_owned(),
@@ -349,12 +417,18 @@ fn shared() -> &'static Mutex<Shared> {
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
-        Mutex::new(Shared { config, status: HashMap::new() })
+        Mutex::new(Shared {
+            config,
+            status: HashMap::new(),
+        })
     })
 }
 
 pub fn config() -> Config {
-    shared().lock().map(|s| s.config.clone()).unwrap_or_default()
+    shared()
+        .lock()
+        .map(|s| s.config.clone())
+        .unwrap_or_default()
 }
 
 /// Change the settings (saved at once to the data folder).
@@ -446,7 +520,17 @@ pub fn news(title: &str, body: &str) {
     crate::telegram::news_reminder(&format!("{title}\n{body}"));
     let config = config();
     if config.news {
-        submit(plan(&config, &Note { news: true, ..Note::alert(title, body) }, None), false);
+        submit(
+            plan(
+                &config,
+                &Note {
+                    news: true,
+                    ..Note::alert(title, body)
+                },
+                None,
+            ),
+            false,
+        );
     }
 }
 
@@ -454,7 +538,8 @@ pub fn news(title: &str, body: &str) {
 pub fn wants_news() -> bool {
     let config = config();
     let tg = crate::telegram::config();
-    (tg.connected() && tg.news) || (config.news && !plan(&config, &Note::alert("", ""), None).is_empty())
+    (tg.connected() && tg.news)
+        || (config.news && !plan(&config, &Note::alert("", ""), None).is_empty())
 }
 
 /// "Send test" of one channel, whether its switch is on or not.
@@ -465,7 +550,10 @@ pub fn send_test(channel: Channel) {
     );
     let messages = plan(&config(), &note, Some(channel));
     if messages.is_empty() {
-        set_status(channel, Status::Error("fill in the settings first".to_owned()));
+        set_status(
+            channel,
+            Status::Error("fill in the settings first".to_owned()),
+        );
         return;
     }
     set_status(channel, Status::Sending);
@@ -481,7 +569,10 @@ struct NetTransport {
 
 impl NetTransport {
     fn new() -> Option<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("VAYNEX/", env!("CARGO_PKG_VERSION")))
@@ -505,7 +596,12 @@ fn clean(err: &reqwest::Error) -> String {
 impl Transport for NetTransport {
     fn send(&self, message: &Outgoing) -> Result<(), String> {
         match message {
-            Outgoing::Desktop { title, body, sound, volume } => {
+            Outgoing::Desktop {
+                title,
+                body,
+                sound,
+                volume,
+            } => {
                 crate::alert_sound::play(sound, *volume);
                 desktop_notification(title, body, sound == crate::alert_sound::WINDOWS)
             }
@@ -519,27 +615,49 @@ impl Transport for NetTransport {
                     return Ok(());
                 }
                 Err(match (channel, code.as_u16()) {
-                    (Channel::Discord, 401 | 404) => "Discord does not know this webhook: copy it again".to_owned(),
+                    (Channel::Discord, 401 | 404) => {
+                        "Discord does not know this webhook: copy it again".to_owned()
+                    }
                     (Channel::Ntfy, 429) => "ntfy: too many messages, try again later".to_owned(),
-                    (Channel::Ntfy, 401 | 403) => "ntfy: this topic is protected on the server".to_owned(),
+                    (Channel::Ntfy, 401 | 403) => {
+                        "ntfy: this topic is protected on the server".to_owned()
+                    }
                     (_, 429) => "too many messages, try again later".to_owned(),
                     (_, status) => format!("the service refused the message (HTTP {status})"),
                 })
             }
-            Outgoing::Mail { host, port, user, password, to, subject, body } => {
-                send_mail(host, *port, user, password, to, subject, body)
-            }
+            Outgoing::Mail {
+                host,
+                port,
+                user,
+                password,
+                to,
+                subject,
+                body,
+            } => send_mail(host, *port, user, password, to, subject, body),
         }
     }
 }
 
-fn send_mail(host: &str, port: u16, user: &str, password: &str, to: &str, subject: &str, body: &str) -> Result<(), String> {
+fn send_mail(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+) -> Result<(), String> {
     use lettre::message::header::ContentType;
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::{Message, SmtpTransport, Transport as _};
 
-    let from = user.parse().map_err(|_| "the sender address is not valid".to_owned())?;
-    let to = to.parse().map_err(|_| "the \"to\" address is not valid".to_owned())?;
+    let from = user
+        .parse()
+        .map_err(|_| "the sender address is not valid".to_owned())?;
+    let to = to
+        .parse()
+        .map_err(|_| "the \"to\" address is not valid".to_owned())?;
     let email = Message::builder()
         .from(from)
         .to(to)
@@ -548,15 +666,21 @@ fn send_mail(host: &str, port: u16, user: &str, password: &str, to: &str, subjec
         .body(body.to_owned())
         .map_err(|_| "could not build the e-mail".to_owned())?;
     // 465: TLS from the start; anything else (587): STARTTLS
-    let builder = if port == 465 { SmtpTransport::relay(host) } else { SmtpTransport::starttls_relay(host) }
-        .map_err(|_| "the SMTP server name is not valid".to_owned())?;
+    let builder = if port == 465 {
+        SmtpTransport::relay(host)
+    } else {
+        SmtpTransport::starttls_relay(host)
+    }
+    .map_err(|_| "the SMTP server name is not valid".to_owned())?;
     let mailer = builder
         .port(port)
         .credentials(Credentials::new(user.to_owned(), password.to_owned()))
         .timeout(Some(Duration::from_secs(20)))
         .build();
     mailer.send(&email).map(|_| ()).map_err(|err| {
-        let code = err.status().and_then(|code| code.to_string().parse::<u16>().ok());
+        let code = err
+            .status()
+            .and_then(|code| code.to_string().parse::<u16>().ok());
         let kind = if err.is_timeout() {
             SmtpFailure::Timeout
         } else if err.is_tls() {
@@ -579,7 +703,12 @@ enum SmtpFailure {
 }
 
 /// The mail server's answer in plain English, with its own words (secrets cut out) after it.
-fn explain_smtp(kind: SmtpFailure, code: Option<u16>, server_text: &str, secrets: &[&str]) -> String {
+fn explain_smtp(
+    kind: SmtpFailure,
+    code: Option<u16>,
+    server_text: &str,
+    secrets: &[&str],
+) -> String {
     let lower = server_text.to_ascii_lowercase();
     let reason = match (kind, code) {
         (SmtpFailure::Timeout, _) => "the mail server did not answer: check the server name and port, or a firewall".to_owned(),
@@ -595,12 +724,22 @@ fn explain_smtp(kind: SmtpFailure, code: Option<u16>, server_text: &str, secrets
         (_, Some(421 | 450 | 451 | 452)) => "the mail server is busy: try again in a few minutes".to_owned(),
         _ => "the mail server refused".to_owned(),
     };
-    let mut detail: String = server_text.lines().next().unwrap_or_default().chars().take(140).collect();
+    let mut detail: String = server_text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(140)
+        .collect();
     for secret in secrets.iter().filter(|s| s.len() >= 4) {
         detail = detail.replace(secret, "***");
     }
     let detail = detail.trim();
-    if detail.is_empty() { reason } else { format!("{reason} (server said: {detail})") }
+    if detail.is_empty() {
+        reason
+    } else {
+        format!("{reason} (server said: {detail})")
+    }
 }
 
 /// The notifications' sender as Windows shows it: an AppUserModelID registered for the user
@@ -620,9 +759,22 @@ fn ensure_app_id() {
             let _ = std::fs::write(&icon, include_bytes!("../assets/app-icon/vaynex.ico"));
         }
         let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
-        for (name, value) in [("DisplayName", "VAYNEX".to_owned()), ("IconUri", icon.display().to_string())] {
+        for (name, value) in [
+            ("DisplayName", "VAYNEX".to_owned()),
+            ("IconUri", icon.display().to_string()),
+        ] {
             let _ = std::process::Command::new("reg")
-                .args(["add", &key, "/v", name, "/t", "REG_EXPAND_SZ", "/d", &value, "/f"])
+                .args([
+                    "add",
+                    &key,
+                    "/v",
+                    name,
+                    "/t",
+                    "REG_EXPAND_SZ",
+                    "/d",
+                    &value,
+                    "/f",
+                ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
         }
@@ -631,7 +783,11 @@ fn ensure_app_id() {
 
 /// Test hook (VAYNEX_DEBUG_NOTIFY): one desktop notification, to check the name Windows shows.
 pub fn debug_desktop_test() {
-    let result = desktop_notification("VAYNEX test", "Desktop notifications show the VAYNEX name.", false);
+    let result = desktop_notification(
+        "VAYNEX test",
+        "Desktop notifications show the VAYNEX name.",
+        false,
+    );
     log::info!("debug notify: {result:?}");
 }
 
@@ -639,15 +795,19 @@ pub fn debug_desktop_test() {
 fn desktop_notification(title: &str, body: &str, windows_sound: bool) -> Result<(), String> {
     ensure_app_id();
     let mut notification = notify_rust::Notification::new();
-    notification.appname("VAYNEX").app_id(APP_ID).summary(title).body(body);
+    notification
+        .appname("VAYNEX")
+        .app_id(APP_ID)
+        .summary(title)
+        .body(body);
     // VAYNEX plays its own sound; the notification stays silent then
     if windows_sound {
         notification.sound_name("Default");
     }
-    notification
-        .show()
-        .map(|_| ())
-        .map_err(|_| "Windows did not show the notification (check Focus assist / notification settings)".to_owned())
+    notification.show().map(|_| ()).map_err(|_| {
+        "Windows did not show the notification (check Focus assist / notification settings)"
+            .to_owned()
+    })
 }
 
 #[cfg(not(windows))]
@@ -690,8 +850,15 @@ mod tests {
         Config {
             desktop: true,
             news: true,
-            ntfy: Ntfy { on: true, topic: "vaynex-0123456789abcdef".to_owned(), server: NTFY_SERVER.to_owned() },
-            discord: Discord { on: true, webhook: "https://discord.com/api/webhooks/123/abcdefghijk".to_owned() },
+            ntfy: Ntfy {
+                on: true,
+                topic: "vaynex-0123456789abcdef".to_owned(),
+                server: NTFY_SERVER.to_owned(),
+            },
+            discord: Discord {
+                on: true,
+                webhook: "https://discord.com/api/webhooks/123/abcdefghijk".to_owned(),
+            },
             email: Email {
                 on: true,
                 host: "smtp.gmail.com".to_owned(),
@@ -710,23 +877,50 @@ mod tests {
         let plan = plan(&Config::default(), &note(), None);
         assert_eq!(plan.len(), 1);
         assert!(matches!(&plan[0], Outgoing::Desktop { sound, .. } if sound == "chime"));
-        let news = super::plan(&Config::default(), &Note { news: true, ..note() }, None);
-        assert!(matches!(&news[0], Outgoing::Desktop { sound, .. } if sound == "ding"), "news has its own sound");
+        let news = super::plan(
+            &Config::default(),
+            &Note {
+                news: true,
+                ..note()
+            },
+            None,
+        );
+        assert!(
+            matches!(&news[0], Outgoing::Desktop { sound, .. } if sound == "ding"),
+            "news has its own sound"
+        );
     }
 
     #[test]
     fn every_channel_that_is_on_gets_the_alert() {
         let plan = plan(&all_set_up(), &note(), None);
         let channels: Vec<_> = plan.iter().map(Outgoing::channel).collect();
-        assert_eq!(channels, [Channel::Desktop, Channel::Ntfy, Channel::Discord, Channel::Email]);
-        let Outgoing::Json { url, body, .. } = &plan[1] else { panic!() };
+        assert_eq!(
+            channels,
+            [
+                Channel::Desktop,
+                Channel::Ntfy,
+                Channel::Discord,
+                Channel::Email
+            ]
+        );
+        let Outgoing::Json { url, body, .. } = &plan[1] else {
+            panic!()
+        };
         assert_eq!(url, "https://ntfy.sh");
         assert_eq!(body["topic"], "vaynex-0123456789abcdef");
         assert_eq!(body["message"], "Last 3547.10");
-        let Outgoing::Json { url, body, .. } = &plan[2] else { panic!() };
+        let Outgoing::Json { url, body, .. } = &plan[2] else {
+            panic!()
+        };
         assert!(url.starts_with("https://discord.com/api/webhooks/"));
         assert!(body["content"].as_str().unwrap().contains("3546.95"));
-        let Outgoing::Mail { to, subject, port, .. } = &plan[3] else { panic!() };
+        let Outgoing::Mail {
+            to, subject, port, ..
+        } = &plan[3]
+        else {
+            panic!()
+        };
         assert_eq!(to, "trader@example.com", "no \"to\": the account itself");
         assert_eq!(*port, 587);
         assert!(subject.starts_with("VAYNEX: "));
@@ -753,7 +947,10 @@ mod tests {
 
     #[test]
     fn one_failing_channel_does_not_stop_the_others() {
-        let recorder = Recorder { sent: Mutex::new(RefCell::new(Vec::new())), failing: vec![Channel::Ntfy] };
+        let recorder = Recorder {
+            sent: Mutex::new(RefCell::new(Vec::new())),
+            failing: vec![Channel::Ntfy],
+        };
         let messages = plan(&all_set_up(), &note(), None);
         deliver(&recorder, &messages, false);
         let sent = recorder.sent.lock().unwrap().borrow().len();
@@ -768,19 +965,44 @@ mod tests {
         assert_ne!(random_topic(), random_topic());
         assert!(!valid_topic(""));
         assert!(!valid_topic("a b"));
-        assert!(valid_webhook("https://discord.com/api/webhooks/1234567/token_abc"));
-        assert!(!valid_webhook("http://discord.com/api/webhooks/1234567/token_abc"));
+        assert!(valid_webhook(
+            "https://discord.com/api/webhooks/1234567/token_abc"
+        ));
+        assert!(!valid_webhook(
+            "http://discord.com/api/webhooks/1234567/token_abc"
+        ));
     }
 
     #[test]
     fn smtp_errors_in_plain_english() {
-        let wrong = explain_smtp(SmtpFailure::Refused, Some(535), "535 5.7.8 Username and Password not accepted", &["hunter22"]);
-        assert!(wrong.starts_with("wrong user or password: use an app password"), "{wrong}");
+        let wrong = explain_smtp(
+            SmtpFailure::Refused,
+            Some(535),
+            "535 5.7.8 Username and Password not accepted",
+            &["hunter22"],
+        );
+        assert!(
+            wrong.starts_with("wrong user or password: use an app password"),
+            "{wrong}"
+        );
         assert!(wrong.contains("Username and Password not accepted"));
-        let oauth = explain_smtp(SmtpFailure::Refused, Some(535), "535 5.7.139 Authentication unsuccessful, basic authentication is disabled", &[]);
+        let oauth = explain_smtp(
+            SmtpFailure::Refused,
+            Some(535),
+            "535 5.7.139 Authentication unsuccessful, basic authentication is disabled",
+            &[],
+        );
         assert!(oauth.contains("OAuth"), "{oauth}");
-        let leaked = explain_smtp(SmtpFailure::Refused, Some(535), "535 bad password hunter22 for trader@example.com", &["hunter22", "trader@example.com"]);
-        assert!(!leaked.contains("hunter22") && !leaked.contains("trader@example.com"), "{leaked}");
+        let leaked = explain_smtp(
+            SmtpFailure::Refused,
+            Some(535),
+            "535 bad password hunter22 for trader@example.com",
+            &["hunter22", "trader@example.com"],
+        );
+        assert!(
+            !leaked.contains("hunter22") && !leaked.contains("trader@example.com"),
+            "{leaked}"
+        );
         assert!(explain_smtp(SmtpFailure::Connect, None, "", &[]).starts_with("could not reach"));
         assert!(explain_smtp(SmtpFailure::Tls, None, "", &[]).contains("587"));
     }
@@ -799,7 +1021,9 @@ mod tests {
         config.desktop = false;
         let long = Note::alert("t", &"x".repeat(5000));
         let plan = plan(&config, &long, Some(Channel::Discord));
-        let Outgoing::Json { body, .. } = &plan[0] else { panic!() };
+        let Outgoing::Json { body, .. } = &plan[0] else {
+            panic!()
+        };
         assert!(body["content"].as_str().unwrap().chars().count() <= DISCORD_MAX);
     }
 }

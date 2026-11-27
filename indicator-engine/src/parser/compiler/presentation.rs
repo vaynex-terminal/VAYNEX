@@ -250,7 +250,10 @@ impl LoweringContext {
             return None;
         }
         self.validate_positional_arguments(call, 2, "style");
-        self.validate_named_arguments(call, &["id", "title", "role", "shade", "requires", "line", "color"]);
+        self.validate_named_arguments(
+            call,
+            &["id", "title", "role", "shade", "requires", "line", "color"],
+        );
         let id = self.presentation_string(call, "id", Some(0))?;
         let label = if call
             .arguments
@@ -279,19 +282,27 @@ impl LoweringContext {
             .presentation_string(call, "line", None)
             .unwrap_or_else(|| "solid".to_owned());
         if !matches!(line.as_str(), "solid" | "dashed" | "dotted") {
-            self.error(call.span, "style line must be \"solid\", \"dashed\" or \"dotted\"");
+            self.error(
+                call.span,
+                "style line must be \"solid\", \"dashed\" or \"dotted\"",
+            );
         }
-        let color = self.presentation_string(call, "color", None).and_then(|text| {
-            let hex = text.strip_prefix('#')?;
-            let value = u32::from_str_radix(hex, 16).ok()?;
-            match hex.len() {
-                6 => Some(0xff00_0000 | value),
-                8 => Some(((value & 0xff) << 24) | (value >> 8)),
-                _ => None,
-            }
-        });
+        let color = self
+            .presentation_string(call, "color", None)
+            .and_then(|text| {
+                let hex = text.strip_prefix('#')?;
+                let value = u32::from_str_radix(hex, 16).ok()?;
+                match hex.len() {
+                    6 => Some(0xff00_0000 | value),
+                    8 => Some(((value & 0xff) << 24) | (value >> 8)),
+                    _ => None,
+                }
+            });
         if self.presentation_string(call, "color", None).is_some() && color.is_none() {
-            self.error(call.span, "style color must be \"#RRGGBB\" or \"#RRGGBBAA\"");
+            self.error(
+                call.span,
+                "style color must be \"#RRGGBB\" or \"#RRGGBBAA\"",
+            );
         }
         self.presentation.spans.styles.insert(id.clone(), call.span);
         self.presentation.data.styles.push(PresentationStyle {

@@ -65,11 +65,23 @@ impl std::fmt::Display for Choice {
 pub fn choices(imported: &[Imported]) -> Vec<Choice> {
     let mut list: Vec<Choice> = BUILT_IN
         .iter()
-        .map(|(id, label)| Choice { id: (*id).to_owned(), label: (*label).to_owned() })
+        .map(|(id, label)| Choice {
+            id: (*id).to_owned(),
+            label: (*label).to_owned(),
+        })
         .collect();
-    list.extend(imported.iter().map(|i| Choice { id: i.id(), label: format!("♪ {}", i.name) }));
-    list.push(Choice { id: WINDOWS.to_owned(), label: "Windows notification sound".to_owned() });
-    list.push(Choice { id: NONE.to_owned(), label: "No sound".to_owned() });
+    list.extend(imported.iter().map(|i| Choice {
+        id: i.id(),
+        label: format!("♪ {}", i.name),
+    }));
+    list.push(Choice {
+        id: WINDOWS.to_owned(),
+        label: "Windows notification sound".to_owned(),
+    });
+    list.push(Choice {
+        id: NONE.to_owned(),
+        label: "No sound".to_owned(),
+    });
     list
 }
 
@@ -79,11 +91,21 @@ pub fn sounds_dir() -> PathBuf {
 
 // ---- the built-in sounds -----------------------------------------------------------------
 
-fn tone(out: &mut [f32], start: f32, freq: f32, seconds: f32, decay: f32, gain: f32, partials: &[(f32, f32)]) {
+fn tone(
+    out: &mut [f32],
+    start: f32,
+    freq: f32,
+    seconds: f32,
+    decay: f32,
+    gain: f32,
+    partials: &[(f32, f32)],
+) {
     let first = (start * RATE as f32) as usize;
     let count = (seconds * RATE as f32) as usize;
     for i in 0..count {
-        let Some(slot) = out.get_mut(first + i) else { break };
+        let Some(slot) = out.get_mut(first + i) else {
+            break;
+        };
         let t = i as f32 / RATE as f32;
         let attack = (t / 0.004).min(1.0);
         let envelope = attack * (-t * decay).exp();
@@ -123,7 +145,15 @@ pub fn synth(id: &str) -> Option<Vec<f32>> {
         }
         "bell" => {
             let mut out = seconds(1.8);
-            tone(&mut out, 0.0, 660.0, 1.8, 2.2, 1.0, &[(2.0, 0.5), (2.76, 0.35), (5.4, 0.15)]);
+            tone(
+                &mut out,
+                0.0,
+                660.0,
+                1.8,
+                2.2,
+                1.0,
+                &[(2.0, 0.5), (2.76, 0.35), (5.4, 0.15)],
+            );
             out
         }
         "ding" => {
@@ -149,7 +179,15 @@ pub fn synth(id: &str) -> Option<Vec<f32>> {
             let mut out = seconds(1.25);
             for k in 0..8 {
                 let freq = if k % 2 == 0 { 880.0 } else { 660.0 };
-                tone(&mut out, k as f32 * 0.15, freq, 0.14, 1.0, 1.0, &[(3.0, 0.3)]);
+                tone(
+                    &mut out,
+                    k as f32 * 0.15,
+                    freq,
+                    0.14,
+                    1.0,
+                    1.0,
+                    &[(3.0, 0.3)],
+                );
             }
             out
         }
@@ -183,7 +221,9 @@ fn decode(path: &Path) -> Result<(u16, u32, Vec<f32>), String> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         builder = builder.with_hint(&ext.to_ascii_lowercase());
     }
-    let decoder = builder.build().map_err(|_| "the sound file cannot be read (broken or not audio)".to_owned())?;
+    let decoder = builder
+        .build()
+        .map_err(|_| "the sound file cannot be read (broken or not audio)".to_owned())?;
     let channels = decoder.channels().get();
     let rate = decoder.sample_rate().get();
     let keep = rate as usize * channels as usize * MAX_SECONDS as usize;
@@ -202,7 +242,9 @@ pub fn import_into(source: &Path, dir: &Path) -> Result<Imported, String> {
         .map(str::to_ascii_lowercase)
         .filter(|e| EXTENSIONS.contains(&e.as_str()))
         .ok_or_else(|| "pick an mp3, wav, ogg or flac file".to_owned())?;
-    let size = std::fs::metadata(source).map_err(|_| "the file cannot be opened".to_owned())?.len();
+    let size = std::fs::metadata(source)
+        .map_err(|_| "the file cannot be opened".to_owned())?
+        .len();
     if size > MAX_FILE_BYTES {
         return Err("the file is too large for an alert sound (over 20 MB)".to_owned());
     }
@@ -217,7 +259,13 @@ pub fn import_into(source: &Path, dir: &Path) -> Result<Imported, String> {
         .collect();
     let safe: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     std::fs::create_dir_all(dir).map_err(|_| "cannot write to the data folder".to_owned())?;
     let mut file = format!("{safe}.{ext}");
@@ -227,8 +275,16 @@ pub fn import_into(source: &Path, dir: &Path) -> Result<Imported, String> {
         }
         file = format!("{safe}-{n}.{ext}");
     }
-    std::fs::copy(source, dir.join(&file)).map_err(|_| "could not copy the file into the data folder".to_owned())?;
-    Ok(Imported { name: if name.trim().is_empty() { "sound".to_owned() } else { name }, file })
+    std::fs::copy(source, dir.join(&file))
+        .map_err(|_| "could not copy the file into the data folder".to_owned())?;
+    Ok(Imported {
+        name: if name.trim().is_empty() {
+            "sound".to_owned()
+        } else {
+            name
+        },
+        file,
+    })
 }
 
 /// "Import sound…": the file dialog, then the copy (run as a task, off the UI thread).
@@ -286,7 +342,9 @@ fn player() -> &'static Mutex<Sender<Play>> {
     static PLAYER: OnceLock<Mutex<Sender<Play>>> = OnceLock::new();
     PLAYER.get_or_init(|| {
         let (tx, rx) = channel();
-        let _ = std::thread::Builder::new().name("vaynex-alert-sound".into()).spawn(move || run(rx));
+        let _ = std::thread::Builder::new()
+            .name("vaynex-alert-sound".into())
+            .spawn(move || run(rx));
         Mutex::new(tx)
     })
 }
@@ -297,7 +355,10 @@ pub fn play(id: &str, volume: u8) {
         return;
     }
     if let Ok(tx) = player().lock() {
-        let _ = tx.send(Play { id: id.to_owned(), volume: f32::from(volume.min(100)) / 100.0 });
+        let _ = tx.send(Play {
+            id: id.to_owned(),
+            volume: f32::from(volume.min(100)) / 100.0,
+        });
     }
 }
 
@@ -311,7 +372,8 @@ fn buffer(channels: u16, rate: u32, samples: Vec<f32>) -> Option<rodio::buffer::
 
 /// The sound to play for an id: built-in, or the imported file (Chime when it fails).
 fn load(id: &str) -> Result<rodio::buffer::SamplesBuffer, (String, rodio::buffer::SamplesBuffer)> {
-    let chime = || buffer(1, RATE, synth(DEFAULT_ALERT).unwrap_or_default()).expect("mono 44.1 kHz");
+    let chime =
+        || buffer(1, RATE, synth(DEFAULT_ALERT).unwrap_or_default()).expect("mono 44.1 kHz");
     if let Some(samples) = synth(id) {
         return buffer(1, RATE, samples).ok_or_else(|| (String::new(), chime()));
     }
@@ -320,7 +382,10 @@ fn load(id: &str) -> Result<rodio::buffer::SamplesBuffer, (String, rodio::buffer
     };
     match decode(&sounds_dir().join(file)).map(|(c, r, s)| buffer(c, r, s)) {
         Ok(Some(buffer)) => Ok(buffer),
-        Ok(None) => Err(("the sound file cannot be read; playing the Chime".to_owned(), chime())),
+        Ok(None) => Err((
+            "the sound file cannot be read; playing the Chime".to_owned(),
+            chime(),
+        )),
         Err(err) => Err((format!("{err}; playing the Chime"), chime())),
     }
 }
@@ -371,7 +436,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vaynex-sound-test-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("vaynex-sound-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -414,7 +480,10 @@ mod tests {
 
     #[test]
     fn the_list_has_built_ins_imported_and_silence() {
-        let imported = [Imported { name: "my horn".to_owned(), file: "my_horn.mp3".to_owned() }];
+        let imported = [Imported {
+            name: "my horn".to_owned(),
+            file: "my_horn.mp3".to_owned(),
+        }];
         let list = choices(&imported);
         assert_eq!(list.len(), 6 + 1 + 2);
         assert_eq!(list[6].id, "file:my_horn.mp3");
@@ -442,7 +511,10 @@ mod tests {
         assert!(import_into(&broken, &into).is_err());
         let text = dir.join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
-        assert_eq!(import_into(&text, &into).unwrap_err(), "pick an mp3, wav, ogg or flac file");
+        assert_eq!(
+            import_into(&text, &into).unwrap_err(),
+            "pick an mp3, wav, ogg or flac file"
+        );
         assert!(decode(&dir.join("missing.wav")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

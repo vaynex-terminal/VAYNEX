@@ -1287,7 +1287,11 @@ impl<'a> IndicatorView<'a> {
                     // not set by the user: the line style the indicator declares for the slot
                     .or_else(|| {
                         self.indicator_kind(id)
-                            .and_then(|kind| kind.color_specs().iter().find(|spec| spec.id == channel.color_slot))
+                            .and_then(|kind| {
+                                kind.color_specs()
+                                    .iter()
+                                    .find(|spec| spec.id == channel.color_slot)
+                            })
                             .map(|spec| spec.default_stroke)
                     })
             })

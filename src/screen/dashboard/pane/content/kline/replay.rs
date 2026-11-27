@@ -7,7 +7,10 @@
 //! chart as history, so every indicator sees only what was known then.
 
 use exchange::Kline;
-use iced::widget::{button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input};
+use iced::widget::{
+    button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, text,
+    text_input,
+};
 use iced::{Alignment, Element, Length};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -233,7 +236,10 @@ pub fn lot_units(symbol: &str) -> f64 {
         100.0
     } else if s.contains("XAG") {
         5000.0
-    } else if ["EUR", "GBP", "AUD", "NZD", "CAD", "CHF", "JPY"].iter().any(|c| s.contains(c)) {
+    } else if ["EUR", "GBP", "AUD", "NZD", "CAD", "CHF", "JPY"]
+        .iter()
+        .any(|c| s.contains(c))
+    {
         100_000.0
     } else {
         1.0
@@ -250,18 +256,35 @@ const SPREADS: [&str; 7] = ["0", "0.01", "0.1", "0.2", "0.3", "0.5", "1"];
 
 /// Every closed practice trade is kept in `replay-journal.csv` (data folder), across sessions.
 #[allow(clippy::too_many_arguments)]
-fn journal(label: &str, long: bool, entry: f64, exit: f64, pnl: f64, r: f64, why: &str, opened: u64, closed: u64) {
+fn journal(
+    label: &str,
+    long: bool,
+    entry: f64,
+    exit: f64,
+    pnl: f64,
+    r: f64,
+    why: &str,
+    opened: u64,
+    closed: u64,
+) {
     if cfg!(test) {
         return;
     }
     use std::io::Write as _;
     let path = data::data_path(Some("replay-journal.csv"));
     let new = !path.exists();
-    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else {
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    else {
         return;
     };
     if new {
-        let _ = writeln!(file, "market,side,opened_utc,closed_utc,entry,exit,pnl,r,exit_reason,recorded");
+        let _ = writeln!(
+            file,
+            "market,side,opened_utc,closed_utc,entry,exit,pnl,r,exit_reason,recorded"
+        );
     }
     let _ = writeln!(
         file,
@@ -274,7 +297,8 @@ fn journal(label: &str, long: bool, entry: f64, exit: f64, pnl: f64, r: f64, why
 }
 
 fn time_text(ms: u64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms as i64).map_or_else(String::new, |d| d.format("%Y-%m-%d %H:%M").to_string())
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map_or_else(String::new, |d| d.format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// "2025-03-14" or "2025-03-14 09:30" (UTC) as Unix ms.
@@ -282,7 +306,11 @@ pub fn parse_date(text: &str) -> Option<u64> {
     let text = text.trim();
     let at = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
         .ok()
-        .or_else(|| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)))?;
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        })?;
     u64::try_from(at.and_utc().timestamp_millis()).ok()
 }
 
@@ -302,7 +330,14 @@ pub fn saved_sessions() -> Vec<String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.ends_with(".json").then(|| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), name))
+            name.ends_with(".json").then(|| {
+                (
+                    e.metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH),
+                    name,
+                )
+            })
         })
         .collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
@@ -332,7 +367,12 @@ pub struct Stats {
 
 impl Stats {
     pub fn of(closed: &[ClosedTrade], start_balance: f64) -> Self {
-        let mut s = Stats { equity: vec![start_balance], best_r: f64::MIN, worst_r: f64::MAX, ..Default::default() };
+        let mut s = Stats {
+            equity: vec![start_balance],
+            best_r: f64::MIN,
+            worst_r: f64::MAX,
+            ..Default::default()
+        };
         let (mut win_run, mut loss_run) = (0, 0);
         let (mut balance, mut peak) = (start_balance, start_balance);
         for t in closed {
@@ -373,7 +413,11 @@ impl Stats {
     }
 
     pub fn win_rate(&self) -> f64 {
-        if self.trades == 0 { 0.0 } else { self.wins as f64 / self.trades as f64 * 100.0 }
+        if self.trades == 0 {
+            0.0
+        } else {
+            self.wins as f64 / self.trades as f64 * 100.0
+        }
     }
 
     pub fn profit_factor(&self) -> Option<f64> {
@@ -381,15 +425,29 @@ impl Stats {
     }
 
     pub fn expectancy_r(&self) -> f64 {
-        if self.trades == 0 { 0.0 } else { self.total_r / self.trades as f64 }
+        if self.trades == 0 {
+            0.0
+        } else {
+            self.total_r / self.trades as f64
+        }
     }
 }
 
 impl Replay {
     pub fn new(full: Vec<Kline>, pos: usize, contract: f64) -> Self {
         // a stop a little wider than the average bar
-        let ranges: Vec<f64> = full.iter().take(pos + 1).rev().take(50).map(|k| k.high.to_f64() - k.low.to_f64()).collect();
-        let avg = if ranges.is_empty() { 1.0 } else { ranges.iter().sum::<f64>() / ranges.len() as f64 };
+        let ranges: Vec<f64> = full
+            .iter()
+            .take(pos + 1)
+            .rev()
+            .take(50)
+            .map(|k| k.high.to_f64() - k.low.to_f64())
+            .collect();
+        let avg = if ranges.is_empty() {
+            1.0
+        } else {
+            ranges.iter().sum::<f64>() / ranges.len() as f64
+        };
         let stop = avg * 1.5;
         Self {
             full,
@@ -445,7 +503,11 @@ impl Replay {
             return self;
         };
         let mut accounts = file.accounts;
-        if let Some(i) = accounts.iter().position(|a| a.name == file.active).or((!accounts.is_empty()).then_some(0)) {
+        if let Some(i) = accounts
+            .iter()
+            .position(|a| a.name == file.active)
+            .or((!accounts.is_empty()).then_some(0))
+        {
             let a = accounts.remove(i);
             self.load_account(a);
         }
@@ -482,7 +544,10 @@ impl Replay {
         }
         let mut accounts = vec![self.current_account()];
         accounts.extend(self.other_accounts.iter().cloned());
-        let file = AccountsFile { active: self.account_name.clone(), accounts };
+        let file = AccountsFile {
+            active: self.account_name.clone(),
+            accounts,
+        };
         if let Ok(json) = serde_json::to_string_pretty(&file) {
             let _ = std::fs::write(accounts_path(), json);
         }
@@ -500,34 +565,60 @@ impl Replay {
         self.other_accounts.push(current);
         self.load_account(next);
         self.save_accounts();
-        self.note = format!("Account \"{}\": balance {:.2}, {} trades.", self.account_name, self.balance, self.closed.len());
+        self.note = format!(
+            "Account \"{}\": balance {:.2}, {} trades.",
+            self.account_name,
+            self.balance,
+            self.closed.len()
+        );
     }
 
     fn add_account(&mut self) {
         let name = self.new_account_name.trim().to_owned();
-        let name = if name.is_empty() { format!("Account {}", self.other_accounts.len() + 2) } else { name };
+        let name = if name.is_empty() {
+            format!("Account {}", self.other_accounts.len() + 2)
+        } else {
+            name
+        };
         if name == self.account_name || self.other_accounts.iter().any(|a| a.name == name) {
             self.note = format!("There is already an account \"{name}\".");
             return;
         }
-        let start = self.balance_text.trim().parse::<f64>().ok().filter(|b| *b > 0.0).unwrap_or(10_000.0);
+        let start = self
+            .balance_text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|b| *b > 0.0)
+            .unwrap_or(10_000.0);
         let current = self.current_account();
         self.other_accounts.push(current);
-        self.load_account(StoredAccount { name: name.clone(), start_balance: start, balance: start, peak: start, max_drawdown: 0.0, closed: Vec::new() });
+        self.load_account(StoredAccount {
+            name: name.clone(),
+            start_balance: start,
+            balance: start,
+            peak: start,
+            max_drawdown: 0.0,
+            closed: Vec::new(),
+        });
         self.new_account_name.clear();
         self.save_accounts();
         self.note = format!("New account \"{name}\" with {start:.0}: it is the active one now.");
     }
 
     fn delete_account(&mut self) {
-        let Some(next) = (!self.other_accounts.is_empty()).then(|| self.other_accounts.remove(0)) else {
+        let Some(next) = (!self.other_accounts.is_empty()).then(|| self.other_accounts.remove(0))
+        else {
             self.note = "This is the only account: Reset it instead.".to_owned();
             return;
         };
         let gone = std::mem::take(&mut self.account_name);
         self.load_account(next);
         self.save_accounts();
-        self.note = format!("Account \"{gone}\" deleted; \"{}\" is active.", self.account_name);
+        self.note = format!(
+            "Account \"{gone}\" deleted; \"{}\" is active.",
+            self.account_name
+        );
     }
 
     /// The account the chart's position boxes size themselves from.
@@ -535,14 +626,21 @@ impl Replay {
         crate::widget::chart::kline::sync::ReplayAccount {
             balance: self.balance,
             risk_pct: self.risk_pct,
-            lots: self.size_in_lots.then(|| self.lots_text.trim().parse::<f64>().unwrap_or(0.0)),
+            lots: self
+                .size_in_lots
+                .then(|| self.lots_text.trim().parse::<f64>().unwrap_or(0.0)),
             contract: self.contract,
         }
     }
 
     /// The stop a new position box starts with (price distance).
     pub fn default_stop(&self) -> f64 {
-        self.stop_text.trim().parse::<f64>().ok().filter(|v| *v > 0.0).unwrap_or(1.0)
+        self.stop_text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| *v > 0.0)
+            .unwrap_or(1.0)
     }
 
     /// A position box's Place order: market at the bar's close when the entry is there, else a
@@ -569,17 +667,37 @@ impl Replay {
         if near {
             self.kind = OrderKind::Market;
             let at = k.time.as_u64();
-            self.fill(long, close, (close - stop).abs(), (target - close).abs(), at);
+            self.fill(
+                long,
+                close,
+                (close - stop).abs(),
+                (target - close).abs(),
+                at,
+            );
             return;
         }
-        let kind = if (entry < close) == long { OrderKind::Limit } else { OrderKind::Stop };
+        let kind = if (entry < close) == long {
+            OrderKind::Limit
+        } else {
+            OrderKind::Stop
+        };
         self.kind = kind;
         self.price_text = format!("{entry:.2}");
-        self.pending = Some(Pending { long, kind, price: entry, stop_dist, target_dist });
+        self.pending = Some(Pending {
+            long,
+            kind,
+            price: entry,
+            stop_dist,
+            target_dist,
+        });
         self.note = format!(
             "{} {} at {entry:.2} waiting (SL {stop:.2}, TP {target:.2})",
             if long { "Buy" } else { "Sell" },
-            if kind == OrderKind::Limit { "limit" } else { "stop" }
+            if kind == OrderKind::Limit {
+                "limit"
+            } else {
+                "stop"
+            }
         );
     }
 
@@ -624,7 +742,13 @@ impl Replay {
             };
             if reached {
                 self.pending = None;
-                self.fill(order.long, order.price, order.stop_dist, order.target_dist, k.time.as_u64());
+                self.fill(
+                    order.long,
+                    order.price,
+                    order.stop_dist,
+                    order.target_dist,
+                    k.time.as_u64(),
+                );
                 return;
             }
         }
@@ -632,21 +756,38 @@ impl Replay {
             if k.time.as_u64() <= p.opened_at {
                 return;
             }
-            let stop_hit = if p.long { low <= p.stop } else { high >= p.stop };
-            let target_hit = if p.long { high >= p.target } else { low <= p.target };
+            let stop_hit = if p.long {
+                low <= p.stop
+            } else {
+                high >= p.stop
+            };
+            let target_hit = if p.long {
+                high >= p.target
+            } else {
+                low <= p.target
+            };
             if stop_hit {
-                let why = if (p.stop - p.entry).abs() < 1e-9 { "break-even" } else { "stop loss" };
+                let why = if (p.stop - p.entry).abs() < 1e-9 {
+                    "break-even"
+                } else {
+                    "stop loss"
+                };
                 self.close_at(p.stop, why);
             } else if target_hit {
                 self.close_at(p.target, "take profit");
             } else if self.auto_be {
                 let one_r = (p.entry - p.first_stop).abs();
-                let ran = if p.long { high - p.entry } else { p.entry - low };
+                let ran = if p.long {
+                    high - p.entry
+                } else {
+                    p.entry - low
+                };
                 if one_r > 0.0 && ran >= one_r && (p.stop - p.entry).abs() > 1e-9 {
                     if let Some(pos) = self.position.as_mut() {
                         pos.stop = pos.entry;
                     }
-                    self.note = "Price went 1R: the stop moved to the entry (break-even).".to_owned();
+                    self.note =
+                        "Price went 1R: the stop moved to the entry (break-even).".to_owned();
                 }
             }
         }
@@ -656,13 +797,19 @@ impl Replay {
         let Some(p) = self.position.take() else {
             return;
         };
-        let move_ = if p.long { price - p.entry } else { p.entry - price };
+        let move_ = if p.long {
+            price - p.entry
+        } else {
+            p.entry - price
+        };
         let pnl = move_ * p.units;
         let r = if p.risk > 0.0 { pnl / p.risk } else { 0.0 };
         self.balance += pnl;
         self.peak = self.peak.max(self.balance);
         if self.peak > 0.0 {
-            self.max_drawdown = self.max_drawdown.max((self.peak - self.balance) / self.peak * 100.0);
+            self.max_drawdown = self
+                .max_drawdown
+                .max((self.peak - self.balance) / self.peak * 100.0);
         }
         let closed_at = self.current().map_or(0, |k| k.time.as_u64());
         self.closed.push(ClosedTrade {
@@ -677,13 +824,30 @@ impl Replay {
             target: p.target,
             reason: why.to_owned(),
         });
-        journal(&self.label, p.long, p.entry, price, pnl, r, why, p.opened_at, closed_at);
+        journal(
+            &self.label,
+            p.long,
+            p.entry,
+            price,
+            pnl,
+            r,
+            why,
+            p.opened_at,
+            closed_at,
+        );
         self.save_accounts();
-        self.note = format!("{} closed at {price:.2} ({why}): {pnl:+.2} ({r:+.2}R)", if p.long { "Long" } else { "Short" });
+        self.note = format!(
+            "{} closed at {price:.2} ({why}): {pnl:+.2} ({r:+.2}R)",
+            if p.long { "Long" } else { "Short" }
+        );
     }
 
     fn distances(&self) -> Result<(f64, f64), &'static str> {
-        let stop = self.stop_text.trim().parse::<f64>().map_err(|_| "Type the stop loss as a price distance.")?;
+        let stop = self
+            .stop_text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Type the stop loss as a price distance.")?;
         if stop <= 0.0 {
             return Err("The stop loss distance must be above 0.");
         }
@@ -715,16 +879,31 @@ impl Replay {
                 self.note = "Type the order's price.".to_owned();
                 return;
             };
-            self.pending = Some(Pending { long, kind: self.kind, price, stop_dist, target_dist });
+            self.pending = Some(Pending {
+                long,
+                kind: self.kind,
+                price,
+                stop_dist,
+                target_dist,
+            });
             self.note = format!(
                 "{} {} at {price:.2} waiting",
                 if long { "Buy" } else { "Sell" },
-                if self.kind == OrderKind::Limit { "limit" } else { "stop" }
+                if self.kind == OrderKind::Limit {
+                    "limit"
+                } else {
+                    "stop"
+                }
             );
             return;
         }
         // a market order pays half the spread on the way in (the bid / ask around the close)
-        let entry = k.close.to_f64() + if long { self.spread / 2.0 } else { -self.spread / 2.0 };
+        let entry = k.close.to_f64()
+            + if long {
+                self.spread / 2.0
+            } else {
+                -self.spread / 2.0
+            };
         self.fill(long, entry, stop_dist, target_dist, k.time.as_u64());
     }
 
@@ -739,10 +918,23 @@ impl Replay {
     fn fill(&mut self, long: bool, entry: f64, stop_dist: f64, target_dist: f64, at: u64) {
         let units = self.units_for(stop_dist);
         let risk = units * stop_dist;
-        let (stop, target) = if long { (entry - stop_dist, entry + target_dist) } else { (entry + stop_dist, entry - target_dist) };
+        let (stop, target) = if long {
+            (entry - stop_dist, entry + target_dist)
+        } else {
+            (entry + stop_dist, entry - target_dist)
+        };
         // the spread's other half on the way out, paid now
         self.balance -= self.spread / 2.0 * units;
-        self.position = Some(Position { long, entry, stop, first_stop: stop, target, units, risk, opened_at: at });
+        self.position = Some(Position {
+            long,
+            entry,
+            stop,
+            first_stop: stop,
+            target,
+            units,
+            risk,
+            opened_at: at,
+        });
         self.note = format!(
             "{} {} at {entry:.2}, SL {stop:.2}, TP {target:.2}, risk {risk:.2}",
             if long { "Long" } else { "Short" },
@@ -759,19 +951,35 @@ impl Replay {
         if self.closed.is_empty() {
             return "R: no trades yet".to_owned();
         }
-        const EDGES: [(f64, &str); 5] = [(-1.0, "<=-1R"), (0.0, "-1..0"), (1.0, "0..1"), (2.0, "1..2"), (f64::INFINITY, ">=2R")];
+        const EDGES: [(f64, &str); 5] = [
+            (-1.0, "<=-1R"),
+            (0.0, "-1..0"),
+            (1.0, "0..1"),
+            (2.0, "1..2"),
+            (f64::INFINITY, ">=2R"),
+        ];
         let mut counts = [0usize; 5];
         for t in &self.closed {
-            let bucket = EDGES.iter().position(|(edge, _)| t.r < *edge || (*edge == -1.0 && t.r <= -1.0 + 1e-9)).unwrap_or(4);
+            let bucket = EDGES
+                .iter()
+                .position(|(edge, _)| t.r < *edge || (*edge == -1.0 && t.r <= -1.0 + 1e-9))
+                .unwrap_or(4);
             counts[bucket] += 1;
         }
         let max = counts.iter().copied().max().unwrap_or(1).max(1);
-        const BLOCKS: [char; 8] = ['\u{2581}', '\u{2582}', '\u{2583}', '\u{2584}', '\u{2585}', '\u{2586}', '\u{2587}', '\u{2588}'];
+        const BLOCKS: [char; 8] = [
+            '\u{2581}', '\u{2582}', '\u{2583}', '\u{2584}', '\u{2585}', '\u{2586}', '\u{2587}',
+            '\u{2588}',
+        ];
         let hist: Vec<String> = EDGES
             .iter()
             .zip(counts)
             .map(|((_, name), n)| {
-                let bar = if n == 0 { ' ' } else { BLOCKS[(n * 7).div_ceil(max).min(7)] };
+                let bar = if n == 0 {
+                    ' '
+                } else {
+                    BLOCKS[(n * 7).div_ceil(max).min(7)]
+                };
                 format!("{name} {bar}{n}")
             })
             .collect();
@@ -809,7 +1017,13 @@ impl Replay {
 
     fn open_pnl(&self) -> f64 {
         match (self.position, self.current()) {
-            (Some(p), Some(k)) => (if p.long { k.close.to_f64() - p.entry } else { p.entry - k.close.to_f64() }) * p.units,
+            (Some(p), Some(k)) => {
+                (if p.long {
+                    k.close.to_f64() - p.entry
+                } else {
+                    p.entry - k.close.to_f64()
+                }) * p.units
+            }
             _ => 0.0,
         }
     }
@@ -841,7 +1055,11 @@ impl Replay {
                 target: p.target,
                 closed: None,
                 pnl: self.open_pnl(),
-                r: if p.risk > 0.0 { self.open_pnl() / p.risk } else { 0.0 },
+                r: if p.risk > 0.0 {
+                    self.open_pnl() / p.risk
+                } else {
+                    0.0
+                },
             });
         }
         ReplayMarks {
@@ -854,7 +1072,11 @@ impl Replay {
                     format!(
                         "{} {} {:.2}",
                         if o.long { "BUY" } else { "SELL" },
-                        if o.kind == OrderKind::Limit { "LIMIT" } else { "STOP" },
+                        if o.kind == OrderKind::Limit {
+                            "LIMIT"
+                        } else {
+                            "STOP"
+                        },
                         o.price
                     ),
                 )
@@ -880,9 +1102,18 @@ impl Replay {
         };
         let dir = sessions_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let safe: String = self.label.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-        let name = format!("{safe}_{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S"));
-        self.note = match serde_json::to_string_pretty(&session).map(|json| std::fs::write(dir.join(&name), json)) {
+        let safe: String = self
+            .label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let name = format!(
+            "{safe}_{}.json",
+            chrono::Local::now().format("%Y%m%d_%H%M%S")
+        );
+        self.note = match serde_json::to_string_pretty(&session)
+            .map(|json| std::fs::write(dir.join(&name), json))
+        {
             Ok(Ok(())) => format!("Session saved: {name} (resume it from Journal > Sessions)."),
             _ => "The session could not be saved.".to_owned(),
         };
@@ -908,9 +1139,16 @@ impl Replay {
         self.position = None;
         self.pending = None;
         self.resume_at = Some(session.at);
-        self.note = format!("Session resumed ({} trades, saved {}).", self.closed.len(), session.saved);
+        self.note = format!(
+            "Session resumed ({} trades, saved {}).",
+            self.closed.len(),
+            session.saved
+        );
         if session.label != self.label {
-            self.note.push_str(&format!(" It was saved on {}: open that chart for its bars.", session.label));
+            self.note.push_str(&format!(
+                " It was saved on {}: open that chart for its bars.",
+                session.label
+            ));
         }
     }
 
@@ -923,7 +1161,9 @@ impl Replay {
                 self.next_at = Instant::now();
             }
             Message::Speed(s) => self.speed = pct(s) as f32,
-            Message::Scrub(v) => self.scrub = Some((*v as usize).min(self.full.len().saturating_sub(1))),
+            Message::Scrub(v) => {
+                self.scrub = Some((*v as usize).min(self.full.len().saturating_sub(1)))
+            }
             Message::Panel(p) => self.panel = if self.panel == *p { None } else { *p },
             Message::Side(long) => self.long_side = *long,
             Message::OrderKind(k) | Message::OrderType(k) => {
@@ -932,7 +1172,8 @@ impl Replay {
                     "Stop" => OrderKind::Stop,
                     _ => OrderKind::Market,
                 };
-                if self.kind != OrderKind::Market && self.price_text.is_empty()
+                if self.kind != OrderKind::Market
+                    && self.price_text.is_empty()
                     && let Some(k) = self.current()
                 {
                     self.price_text = format!("{:.2}", k.close.to_f64());
@@ -979,11 +1220,23 @@ impl Replay {
                 }
             }
             Message::AutoBreakEven(on) => self.auto_be = *on,
-            Message::Mode(s) => self.mode = if s.starts_with("CFD") { Mode::Cfd } else { Mode::Futures },
+            Message::Mode(s) => {
+                self.mode = if s.starts_with("CFD") {
+                    Mode::Cfd
+                } else {
+                    Mode::Futures
+                }
+            }
             Message::Spread(s) => self.spread = s.parse().unwrap_or(0.0),
             Message::BalanceInput(s) => self.balance_text.clone_from(s),
             Message::ResetAccount => {
-                let start = self.balance_text.trim().parse::<f64>().ok().filter(|b| *b > 0.0).unwrap_or(10_000.0);
+                let start = self
+                    .balance_text
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|b| *b > 0.0)
+                    .unwrap_or(10_000.0);
                 self.start_balance = start;
                 self.balance = start;
                 self.peak = start;
@@ -1009,12 +1262,20 @@ impl Replay {
     pub fn bottom_view(&self) -> Element<'_, Message> {
         let k = self.current();
         let shown = self.scrub.unwrap_or(self.pos);
-        let when = self.full.get(shown).map_or_else(String::new, |k| format!("{} UTC", time_text(k.time.as_u64())));
+        let when = self.full.get(shown).map_or_else(String::new, |k| {
+            format!("{} UTC", time_text(k.time.as_u64()))
+        });
         let small = |s: String| text(s).size(12);
         let icon = |label: &'static str, msg: Message| {
-            button(text(label).size(13)).padding([3, 9]).style(iced::widget::button::secondary).on_press(msg)
+            button(text(label).size(13))
+                .padding([3, 9])
+                .style(iced::widget::button::secondary)
+                .on_press(msg)
         };
-        let speed_label = SPEEDS.iter().copied().find(|s| (pct(s) as f32 - self.speed).abs() < 0.01);
+        let speed_label = SPEEDS
+            .iter()
+            .copied()
+            .find(|s| (pct(s) as f32 - self.speed).abs() < 0.01);
         let play = button(text(if self.playing { "\u{23F8}" } else { "\u{25B6}" }).size(14))
             .padding([3, 14])
             .style(iced::widget::button::success)
@@ -1025,21 +1286,39 @@ impl Replay {
             let active = self.panel == Some(panel);
             button(text(label).size(12))
                 .padding([3, 10])
-                .style(if active { iced::widget::button::primary } else { iced::widget::button::secondary })
+                .style(if active {
+                    iced::widget::button::primary
+                } else {
+                    iced::widget::button::secondary
+                })
                 .on_press(Message::Panel(Some(panel)))
         };
-        let eq_color = if equity >= self.start_balance { iced::Color::from_rgb8(40, 200, 120) } else { iced::Color::from_rgb8(240, 80, 80) };
+        let eq_color = if equity >= self.start_balance {
+            iced::Color::from_rgb8(40, 200, 120)
+        } else {
+            iced::Color::from_rgb8(240, 80, 80)
+        };
         let controls = row![
-            container(text("TRAINING").size(10).font(crate::style::UI_BOLD)).padding([2, 6]).style(container::rounded_box),
+            container(text("TRAINING").size(10).font(crate::style::UI_BOLD))
+                .padding([2, 6])
+                .style(container::rounded_box),
             small(when),
             icon("\u{23EE}", Message::ToStart),
             icon("\u{25C0}", Message::Back),
             play,
             icon("\u{25B6}|", Message::Step),
             icon("\u{00BB}10", Message::StepTen),
-            pick_list(SPEEDS, speed_label, Message::Speed).text_size(12).padding([2, 6]),
-            button(text("\u{2197} Long").size(12)).padding([3, 10]).style(iced::widget::button::success).on_press(Message::PositionTool(true)),
-            button(text("\u{2198} Short").size(12)).padding([3, 10]).style(iced::widget::button::danger).on_press(Message::PositionTool(false)),
+            pick_list(SPEEDS, speed_label, Message::Speed)
+                .text_size(12)
+                .padding([2, 6]),
+            button(text("\u{2197} Long").size(12))
+                .padding([3, 10])
+                .style(iced::widget::button::success)
+                .on_press(Message::PositionTool(true)),
+            button(text("\u{2198} Short").size(12))
+                .padding([3, 10])
+                .style(iced::widget::button::danger)
+                .on_press(Message::PositionTool(false)),
             iced::widget::space::horizontal(),
             small(self.account_name.clone()),
             small(format!("Bal {:.2}", self.balance)),
@@ -1049,7 +1328,11 @@ impl Replay {
         .spacing(6)
         .align_y(Alignment::Center);
         let tools = row![
-            text_input("start at YYYY-MM-DD hh:mm", &self.date_text).on_input(Message::DateInput).on_submit(Message::GoTo).size(12).width(170),
+            text_input("start at YYYY-MM-DD hh:mm", &self.date_text)
+                .on_input(Message::DateInput)
+                .on_submit(Message::GoTo)
+                .size(12)
+                .width(170),
             icon("Go", Message::GoTo),
             icon("Random", Message::Random),
             iced::widget::space::horizontal(),
@@ -1057,23 +1340,33 @@ impl Replay {
             tab("Stats", Panel::Stats),
             tab("Journal", Panel::Journal),
             icon("Save", Message::SaveSession),
-            button(text("Exit").size(12)).padding([3, 10]).style(iced::widget::button::danger).on_press(Message::Exit),
+            button(text("Exit").size(12))
+                .padding([3, 10])
+                .style(iced::widget::button::danger)
+                .on_press(Message::Exit),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
         let last = self.full.len().saturating_sub(1).max(1) as f32;
         let timeline = row![
-            slider(0.0..=last, shown as f32, Message::Scrub).on_release(Message::ScrubDone).step(1.0).width(Length::Fill),
+            slider(0.0..=last, shown as f32, Message::Scrub)
+                .on_release(Message::ScrubDone)
+                .step(1.0)
+                .width(Length::Fill),
             small(format!("{} / {}", shown + 1, self.full.len())),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
         let _ = k;
-        container(column![controls, timeline, tools, small(self.note.clone())].spacing(4).width(Length::Fill))
-            .padding([6, 10])
-            .style(crate::style::chart_modal)
-            .width(Length::Fill)
-            .into()
+        container(
+            column![controls, timeline, tools, small(self.note.clone())]
+                .spacing(4)
+                .width(Length::Fill),
+        )
+        .padding([6, 10])
+        .style(crate::style::chart_modal)
+        .width(Length::Fill)
+        .into()
     }
 
     /// The panel beside the chart: order ticket, statistics or journal.
@@ -1095,20 +1388,33 @@ impl Replay {
 
     fn order_view(&self) -> Element<'_, Message> {
         let small = |s: String| text(s).size(12);
-        let label = |s: &'static str| text(s).size(11).color(iced::Color::from_rgb8(150, 150, 160));
+        let label = |s: &'static str| {
+            text(s)
+                .size(11)
+                .color(iced::Color::from_rgb8(150, 150, 160))
+        };
         let side_button = |name: &'static str, long: bool| {
             let active = self.long_side == long;
-            button(text(name).size(13).width(Length::Fill).align_x(Alignment::Center))
-                .width(Length::Fill)
-                .padding([6, 8])
-                .style(move |theme, status| {
-                    if active {
-                        if long { iced::widget::button::success(theme, status) } else { iced::widget::button::danger(theme, status) }
+            button(
+                text(name)
+                    .size(13)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(move |theme, status| {
+                if active {
+                    if long {
+                        iced::widget::button::success(theme, status)
                     } else {
-                        iced::widget::button::secondary(theme, status)
+                        iced::widget::button::danger(theme, status)
                     }
-                })
-                .on_press(Message::Side(long))
+                } else {
+                    iced::widget::button::secondary(theme, status)
+                }
+            })
+            .on_press(Message::Side(long))
         };
         let kind_label = match self.kind {
             OrderKind::Market => "Market",
@@ -1116,11 +1422,19 @@ impl Replay {
             OrderKind::Stop => "Stop",
         };
         let close = self.current().map_or(0.0, |k| k.close.to_f64());
-        let entry = if self.kind == OrderKind::Market { close } else { self.price_text.trim().parse().unwrap_or(close) };
+        let entry = if self.kind == OrderKind::Market {
+            close
+        } else {
+            self.price_text.trim().parse().unwrap_or(close)
+        };
         let (sl_price, tp_price, preview) = match self.distances() {
             Ok((s, t)) => {
                 let units = self.units_for(s);
-                let (sl, tp) = if self.long_side { (entry - s, entry + t) } else { (entry + s, entry - t) };
+                let (sl, tp) = if self.long_side {
+                    (entry - s, entry + t)
+                } else {
+                    (entry + s, entry - t)
+                };
                 (
                     format!("{sl:.2}"),
                     format!("{tp:.2}"),
@@ -1138,45 +1452,100 @@ impl Replay {
         };
         let mut col = column![
             text("Place order").size(14).font(crate::style::UI_BOLD),
-            row![side_button("Long / Buy", true), side_button("Short / Sell", false)].spacing(6),
-            row![label("Type"), pick_list(KINDS, Some(kind_label), Message::OrderKind).text_size(12).padding([2, 6])]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            row![
+                side_button("Long / Buy", true),
+                side_button("Short / Sell", false)
+            ]
+            .spacing(6),
+            row![
+                label("Type"),
+                pick_list(KINDS, Some(kind_label), Message::OrderKind)
+                    .text_size(12)
+                    .padding([2, 6])
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(8);
         if self.kind != OrderKind::Market {
             col = col.push(
-                row![label("Price"), text_input("order price", &self.price_text).on_input(Message::PriceInput).size(12)]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                row![
+                    label("Price"),
+                    text_input("order price", &self.price_text)
+                        .on_input(Message::PriceInput)
+                        .size(12)
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             );
         }
-        let rr_label = RRS.iter().copied().find(|s| (pct(s) - self.reward_risk).abs() < 1e-9);
-        let risk_label = RISKS.iter().copied().find(|s| (pct(s) - self.risk_pct).abs() < 1e-9);
+        let rr_label = RRS
+            .iter()
+            .copied()
+            .find(|s| (pct(s) - self.reward_risk).abs() < 1e-9);
+        let risk_label = RISKS
+            .iter()
+            .copied()
+            .find(|s| (pct(s) - self.risk_pct).abs() < 1e-9);
         col = col
             .push(
-                row![label("Stop loss"), text_input("distance", &self.stop_text).on_input(Message::SlInput).size(12).width(80), small(format!("@ {sl_price}"))]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                row![
+                    label("Stop loss"),
+                    text_input("distance", &self.stop_text)
+                        .on_input(Message::SlInput)
+                        .size(12)
+                        .width(80),
+                    small(format!("@ {sl_price}"))
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             )
             .push(
-                row![label("Take profit"), text_input("distance", &self.tp_text).on_input(Message::TpInput).size(12).width(80), small(format!("@ {tp_price}"))]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                row![
+                    label("Take profit"),
+                    text_input("distance", &self.tp_text)
+                        .on_input(Message::TpInput)
+                        .size(12)
+                        .width(80),
+                    small(format!("@ {tp_price}"))
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             )
             .push(
-                row![label("TP from"), pick_list(RRS, rr_label, Message::RewardRisk).text_size(12).padding([2, 6]), label("x the stop")]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                row![
+                    label("TP from"),
+                    pick_list(RRS, rr_label, Message::RewardRisk)
+                        .text_size(12)
+                        .padding([2, 6]),
+                    label("x the stop")
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             )
             .push(
                 row![
                     label("Size"),
-                    pick_list(SIZE_MODES, Some(if self.size_in_lots { "Lots" } else { "Risk %" }), Message::SizeMode).text_size(12).padding([2, 6]),
+                    pick_list(
+                        SIZE_MODES,
+                        Some(if self.size_in_lots { "Lots" } else { "Risk %" }),
+                        Message::SizeMode
+                    )
+                    .text_size(12)
+                    .padding([2, 6]),
                     if self.size_in_lots {
-                        Element::from(text_input("lots", &self.lots_text).on_input(Message::LotsInput).size(12).width(70))
+                        Element::from(
+                            text_input("lots", &self.lots_text)
+                                .on_input(Message::LotsInput)
+                                .size(12)
+                                .width(70),
+                        )
                     } else {
-                        Element::from(pick_list(RISKS, risk_label, Message::Risk).text_size(12).padding([2, 6]))
+                        Element::from(
+                            pick_list(RISKS, risk_label, Message::Risk)
+                                .text_size(12)
+                                .padding([2, 6]),
+                        )
                     },
                 ]
                 .spacing(8)
@@ -1185,17 +1554,30 @@ impl Replay {
             .push(text(preview).size(11))
             .push(
                 button(
-                    text(format!("{} {}", if self.long_side { "Buy" } else { "Sell" }, kind_label))
-                        .size(14)
-                        .width(Length::Fill)
-                        .align_x(Alignment::Center),
+                    text(format!(
+                        "{} {}",
+                        if self.long_side { "Buy" } else { "Sell" },
+                        kind_label
+                    ))
+                    .size(14)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([8, 8])
-                .style(if self.long_side { iced::widget::button::success } else { iced::widget::button::danger })
+                .style(if self.long_side {
+                    iced::widget::button::success
+                } else {
+                    iced::widget::button::danger
+                })
                 .on_press(Message::PlaceOrder),
             )
-            .push(checkbox(self.auto_be).label("Auto break-even at +1R").on_toggle(Message::AutoBreakEven).text_size(12));
+            .push(
+                checkbox(self.auto_be)
+                    .label("Auto break-even at +1R")
+                    .on_toggle(Message::AutoBreakEven)
+                    .text_size(12),
+            );
 
         // the open position and the waiting order
         if let (Some(p), Some(k)) = (self.position, self.current()) {
@@ -1203,14 +1585,36 @@ impl Replay {
             col = col.push(
                 container(
                     column![
-                        text(format!("{} {}", if p.long { "LONG" } else { "SHORT" }, self.size_text(p.units))).size(13).font(crate::style::UI_BOLD),
-                        small(format!("Entry {:.2}  SL {:.2}  TP {:.2}", p.entry, p.stop, p.target)),
-                        text(format!("Open {open:+.2}  ({:+.2}R)  at {:.2}", if p.risk > 0.0 { open / p.risk } else { 0.0 }, k.close.to_f64()))
-                            .size(12)
-                            .color(if open >= 0.0 { iced::Color::from_rgb8(40, 200, 120) } else { iced::Color::from_rgb8(240, 80, 80) }),
+                        text(format!(
+                            "{} {}",
+                            if p.long { "LONG" } else { "SHORT" },
+                            self.size_text(p.units)
+                        ))
+                        .size(13)
+                        .font(crate::style::UI_BOLD),
+                        small(format!(
+                            "Entry {:.2}  SL {:.2}  TP {:.2}",
+                            p.entry, p.stop, p.target
+                        )),
+                        text(format!(
+                            "Open {open:+.2}  ({:+.2}R)  at {:.2}",
+                            if p.risk > 0.0 { open / p.risk } else { 0.0 },
+                            k.close.to_f64()
+                        ))
+                        .size(12)
+                        .color(if open >= 0.0 {
+                            iced::Color::from_rgb8(40, 200, 120)
+                        } else {
+                            iced::Color::from_rgb8(240, 80, 80)
+                        }),
                         row![
-                            button(text("Close").size(12)).padding([3, 10]).style(iced::widget::button::danger).on_press(Message::ClosePosition),
-                            button(text("SL to entry").size(12)).padding([3, 10]).on_press(Message::BreakEven),
+                            button(text("Close").size(12))
+                                .padding([3, 10])
+                                .style(iced::widget::button::danger)
+                                .on_press(Message::ClosePosition),
+                            button(text("SL to entry").size(12))
+                                .padding([3, 10])
+                                .on_press(Message::BreakEven),
                         ]
                         .spacing(6),
                     ]
@@ -1226,84 +1630,195 @@ impl Replay {
                     small(format!(
                         "{} {} {:.2} waiting",
                         if o.long { "Buy" } else { "Sell" },
-                        if o.kind == OrderKind::Limit { "limit" } else { "stop" },
+                        if o.kind == OrderKind::Limit {
+                            "limit"
+                        } else {
+                            "stop"
+                        },
                         o.price
                     )),
-                    button(text("Cancel").size(12)).padding([3, 10]).on_press(Message::CancelOrder),
+                    button(text("Cancel").size(12))
+                        .padding([3, 10])
+                        .on_press(Message::CancelOrder),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
-        let mode_label = Some(if self.mode == Mode::Cfd { MODES[0] } else { MODES[1] });
-        let spread_label = SPREADS.iter().copied().find(|s| s.parse::<f64>().ok() == Some(self.spread));
+        let mode_label = Some(if self.mode == Mode::Cfd {
+            MODES[0]
+        } else {
+            MODES[1]
+        });
+        let spread_label = SPREADS
+            .iter()
+            .copied()
+            .find(|s| s.parse::<f64>().ok() == Some(self.spread));
         col = col
             .push(text("Account").size(13).font(crate::style::UI_BOLD))
             .push(
-                row![label("Market"), pick_list(MODES, mode_label, Message::Mode).text_size(12).padding([2, 6]), label("Spread"), pick_list(SPREADS, spread_label, Message::Spread).text_size(12).padding([2, 6])]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+                row![
+                    label("Market"),
+                    pick_list(MODES, mode_label, Message::Mode)
+                        .text_size(12)
+                        .padding([2, 6]),
+                    label("Spread"),
+                    pick_list(SPREADS, spread_label, Message::Spread)
+                        .text_size(12)
+                        .padding([2, 6])
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             )
             .push({
                 let mut names: Vec<String> = vec![self.account_name.clone()];
                 names.extend(self.other_accounts.iter().map(|a| a.name.clone()));
                 row![
                     label("Account"),
-                    pick_list(names, Some(self.account_name.clone()), Message::AccountPick).text_size(12).padding([2, 6]),
-                    button(text("Reset").size(12)).padding([3, 8]).on_press(Message::ResetAccount),
-                    button(text("Delete").size(12)).padding([3, 8]).on_press(Message::DeleteAccount),
+                    pick_list(names, Some(self.account_name.clone()), Message::AccountPick)
+                        .text_size(12)
+                        .padding([2, 6]),
+                    button(text("Reset").size(12))
+                        .padding([3, 8])
+                        .on_press(Message::ResetAccount),
+                    button(text("Delete").size(12))
+                        .padding([3, 8])
+                        .on_press(Message::DeleteAccount),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
             })
             .push(
                 row![
-                    text_input("new account name", &self.new_account_name).on_input(Message::NewAccountName).size(12).width(120),
-                    text_input("balance", &self.balance_text).on_input(Message::BalanceInput).size(12).width(70),
-                    button(text("+ Add account").size(12)).padding([3, 8]).style(iced::widget::button::primary).on_press(Message::AddAccount),
+                    text_input("new account name", &self.new_account_name)
+                        .on_input(Message::NewAccountName)
+                        .size(12)
+                        .width(120),
+                    text_input("balance", &self.balance_text)
+                        .on_input(Message::BalanceInput)
+                        .size(12)
+                        .width(70),
+                    button(text("+ Add account").size(12))
+                        .padding([3, 8])
+                        .style(iced::widget::button::primary)
+                        .on_press(Message::AddAccount),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .push(column(
-                std::iter::once((self.account_name.clone(), self.start_balance, self.balance + self.open_pnl(), self.closed.len(), true))
-                    .chain(self.other_accounts.iter().map(|a| (a.name.clone(), a.start_balance, a.balance, a.closed.len(), false)))
+            .push(
+                column(
+                    std::iter::once((
+                        self.account_name.clone(),
+                        self.start_balance,
+                        self.balance + self.open_pnl(),
+                        self.closed.len(),
+                        true,
+                    ))
+                    .chain(self.other_accounts.iter().map(|a| {
+                        (
+                            a.name.clone(),
+                            a.start_balance,
+                            a.balance,
+                            a.closed.len(),
+                            false,
+                        )
+                    }))
                     .map(|(name, start, bal, n, active)| {
-                        let ret = if start > 0.0 { (bal / start - 1.0) * 100.0 } else { 0.0 };
-                        text(format!("{}{name}: {bal:.2} ({ret:+.2}%), {n} trades", if active { "\u{25CF} " } else { "   " }))
-                            .size(11)
-                            .color(if ret >= 0.0 { iced::Color::from_rgb8(40, 200, 120) } else { iced::Color::from_rgb8(240, 80, 80) })
-                            .into()
+                        let ret = if start > 0.0 {
+                            (bal / start - 1.0) * 100.0
+                        } else {
+                            0.0
+                        };
+                        text(format!(
+                            "{}{name}: {bal:.2} ({ret:+.2}%), {n} trades",
+                            if active { "\u{25CF} " } else { "   " }
+                        ))
+                        .size(11)
+                        .color(if ret >= 0.0 {
+                            iced::Color::from_rgb8(40, 200, 120)
+                        } else {
+                            iced::Color::from_rgb8(240, 80, 80)
+                        })
+                        .into()
                     }),
-            ).spacing(2))
-            .push(small(format!("Leverage 1:{:.0}  |  1 lot = {:.0} units", self.leverage(), self.contract)));
+                )
+                .spacing(2),
+            )
+            .push(small(format!(
+                "Leverage 1:{:.0}  |  1 lot = {:.0} units",
+                self.leverage(),
+                self.contract
+            )));
         col.into()
     }
 
     fn stats_view(&self) -> Element<'_, Message> {
         let s = Stats::of(&self.closed, self.start_balance);
         let line = |name: &'static str, value: String| {
-            row![text(name).size(12).width(Length::FillPortion(3)), text(value).size(12).width(Length::FillPortion(2)).align_x(Alignment::End)]
+            row![
+                text(name).size(12).width(Length::FillPortion(3)),
+                text(value)
+                    .size(12)
+                    .width(Length::FillPortion(2))
+                    .align_x(Alignment::End)
+            ]
         };
-        let ret = if self.start_balance > 0.0 { s.net / self.start_balance * 100.0 } else { 0.0 };
-        let side = |(n, w): (usize, usize)| if n == 0 { "-".to_owned() } else { format!("{n} ({:.0}% win)", w as f64 / n as f64 * 100.0) };
+        let ret = if self.start_balance > 0.0 {
+            s.net / self.start_balance * 100.0
+        } else {
+            0.0
+        };
+        let side = |(n, w): (usize, usize)| {
+            if n == 0 {
+                "-".to_owned()
+            } else {
+                format!("{n} ({:.0}% win)", w as f64 / n as f64 * 100.0)
+            }
+        };
         column![
             text("Performance").size(14).font(crate::style::UI_BOLD),
-            canvas(EquityCurve(s.equity.clone())).width(Length::Fill).height(90),
+            canvas(EquityCurve(s.equity.clone()))
+                .width(Length::Fill)
+                .height(90),
             line("Net profit", format!("{:+.2} ({ret:+.2}%)", s.net)),
             line("Trades", s.trades.to_string()),
-            line("Win rate", format!("{:.1}%  ({}W / {}L)", s.win_rate(), s.wins, s.losses)),
-            line("Profit factor", s.profit_factor().map_or_else(|| "-".to_owned(), |pf| format!("{pf:.2}"))),
+            line(
+                "Win rate",
+                format!("{:.1}%  ({}W / {}L)", s.win_rate(), s.wins, s.losses)
+            ),
+            line(
+                "Profit factor",
+                s.profit_factor()
+                    .map_or_else(|| "-".to_owned(), |pf| format!("{pf:.2}"))
+            ),
             line("Expectancy", format!("{:+.2}R a trade", s.expectancy_r())),
             line("Total R", format!("{:+.2}R", s.total_r)),
-            line("Best / worst", format!("{:+.2}R / {:+.2}R", s.best_r, s.worst_r)),
-            line("Avg win / loss", format!(
-                "{:.2} / {:.2}",
-                if s.wins > 0 { s.gross_profit / s.wins as f64 } else { 0.0 },
-                if s.losses > 0 { s.gross_loss / s.losses as f64 } else { 0.0 }
-            )),
+            line(
+                "Best / worst",
+                format!("{:+.2}R / {:+.2}R", s.best_r, s.worst_r)
+            ),
+            line(
+                "Avg win / loss",
+                format!(
+                    "{:.2} / {:.2}",
+                    if s.wins > 0 {
+                        s.gross_profit / s.wins as f64
+                    } else {
+                        0.0
+                    },
+                    if s.losses > 0 {
+                        s.gross_loss / s.losses as f64
+                    } else {
+                        0.0
+                    }
+                )
+            ),
             line("Max drawdown", format!("{:.2}%", s.max_drawdown_pct)),
-            line("Win / loss streak", format!("{} / {}", s.max_win_streak, s.max_loss_streak)),
+            line(
+                "Win / loss streak",
+                format!("{} / {}", s.max_win_streak, s.max_loss_streak)
+            ),
             line("Longs", side(s.longs)),
             line("Shorts", side(s.shorts)),
             text(self.breakdown()).size(11),
@@ -1318,15 +1833,34 @@ impl Replay {
             col = col.push(text("No trades yet.").size(12));
         }
         for (i, t) in self.closed.iter().enumerate().rev() {
-            let color = if t.pnl >= 0.0 { iced::Color::from_rgb8(40, 200, 120) } else { iced::Color::from_rgb8(240, 80, 80) };
+            let color = if t.pnl >= 0.0 {
+                iced::Color::from_rgb8(40, 200, 120)
+            } else {
+                iced::Color::from_rgb8(240, 80, 80)
+            };
             col = col.push(
                 column![
                     row![
-                        text(format!("#{} {}", i + 1, if t.long { "LONG" } else { "SHORT" })).size(12).font(crate::style::UI_BOLD),
+                        text(format!(
+                            "#{} {}",
+                            i + 1,
+                            if t.long { "LONG" } else { "SHORT" }
+                        ))
+                        .size(12)
+                        .font(crate::style::UI_BOLD),
                         iced::widget::space::horizontal(),
-                        text(format!("{:+.2}  {:+.2}R", t.pnl, t.r)).size(12).color(color),
+                        text(format!("{:+.2}  {:+.2}R", t.pnl, t.r))
+                            .size(12)
+                            .color(color),
                     ],
-                    text(format!("{}  {:.2} \u{2192} {:.2}  ({})", time_text(t.opened_at), t.entry, t.exit, t.reason)).size(11),
+                    text(format!(
+                        "{}  {:.2} \u{2192} {:.2}  ({})",
+                        time_text(t.opened_at),
+                        t.entry,
+                        t.exit,
+                        t.reason
+                    ))
+                    .size(11),
                 ]
                 .spacing(1),
             );
@@ -1334,7 +1868,10 @@ impl Replay {
         col = col.push(text("Sessions").size(14).font(crate::style::UI_BOLD));
         let sessions = saved_sessions();
         if sessions.is_empty() {
-            col = col.push(text("Save keeps this session (account, trades, the bar) to resume later.").size(11));
+            col = col.push(
+                text("Save keeps this session (account, trades, the bar) to resume later.")
+                    .size(11),
+            );
         }
         for name in sessions {
             col = col.push(
@@ -1364,30 +1901,49 @@ impl<M> canvas::Program<M> for EquityCurve {
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let palette = theme.extended_palette();
-        frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), palette.background.weak.color.scale_alpha(0.4));
+        frame.fill_rectangle(
+            iced::Point::ORIGIN,
+            bounds.size(),
+            palette.background.weak.color.scale_alpha(0.4),
+        );
         let values = &self.0;
         if values.len() >= 2 {
-            let (lo, hi) = values.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+            let (lo, hi) = values
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
             let span = (hi - lo).max(1e-9);
             let (w, h) = (bounds.width, bounds.height);
             let point = |i: usize, v: f64| {
-                iced::Point::new(i as f32 / (values.len() - 1) as f32 * (w - 8.0) + 4.0, h - 6.0 - ((v - lo) / span) as f32 * (h - 12.0))
+                iced::Point::new(
+                    i as f32 / (values.len() - 1) as f32 * (w - 8.0) + 4.0,
+                    h - 6.0 - ((v - lo) / span) as f32 * (h - 12.0),
+                )
             };
             let start = values[0];
             let y0 = point(0, start).y;
             frame.stroke(
                 &canvas::Path::line(iced::Point::new(0.0, y0), iced::Point::new(w, y0)),
-                canvas::Stroke::default().with_color(palette.background.strong.color).with_width(1.0),
+                canvas::Stroke::default()
+                    .with_color(palette.background.strong.color)
+                    .with_width(1.0),
             );
             let mut path = canvas::path::Builder::new();
             for (i, v) in values.iter().enumerate() {
-                if i == 0 { path.move_to(point(i, *v)) } else { path.line_to(point(i, *v)) }
+                if i == 0 {
+                    path.move_to(point(i, *v))
+                } else {
+                    path.line_to(point(i, *v))
+                }
             }
             let up = values.last().copied().unwrap_or(start) >= start;
             frame.stroke(
                 &path.build(),
                 canvas::Stroke::default()
-                    .with_color(if up { iced::Color::from_rgb8(40, 200, 120) } else { iced::Color::from_rgb8(240, 80, 80) })
+                    .with_color(if up {
+                        iced::Color::from_rgb8(40, 200, 120)
+                    } else {
+                        iced::Color::from_rgb8(240, 80, 80)
+                    })
                     .with_width(2.0),
             );
         } else {
@@ -1409,16 +1965,39 @@ mod tests {
     use super::*;
 
     fn bar(t: u64, o: f64, h: f64, l: f64, c: f64) -> Kline {
-        Kline::new(t, o, h, l, c, exchange::Volume::TotalOnly(exchange::unit::Qty::from_f64(1.0)), exchange::unit::MinTicksize::from(0.01_f32))
+        Kline::new(
+            t,
+            o,
+            h,
+            l,
+            c,
+            exchange::Volume::TotalOnly(exchange::unit::Qty::from_f64(1.0)),
+            exchange::unit::MinTicksize::from(0.01_f32),
+        )
     }
 
     fn closed(long: bool, pnl: f64, r: f64, at: u64) -> ClosedTrade {
-        ClosedTrade { long, pnl, r, closed_at: at, opened_at: at, entry: 0.0, exit: 0.0, stop: 0.0, target: 0.0, reason: String::new() }
+        ClosedTrade {
+            long,
+            pnl,
+            r,
+            closed_at: at,
+            opened_at: at,
+            entry: 0.0,
+            exit: 0.0,
+            stop: 0.0,
+            target: 0.0,
+            reason: String::new(),
+        }
     }
 
     #[test]
     fn a_long_hits_its_target_and_a_short_its_stop() {
-        let full = vec![bar(0, 100.0, 101.0, 99.0, 100.0), bar(1, 100.0, 104.5, 99.5, 104.0), bar(2, 104.0, 106.0, 103.0, 105.0)];
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 104.5, 99.5, 104.0),
+            bar(2, 104.0, 106.0, 103.0, 105.0),
+        ];
         let mut r = Replay::new(full, 0, 100.0);
         r.stop_text = "2".to_owned();
         r.update(&Message::RewardRisk("2R")); // TP distance 4
@@ -1438,7 +2017,10 @@ mod tests {
     #[test]
     fn dates_and_the_breakdown() {
         assert_eq!(parse_date("2025-03-14"), Some(1_741_910_400_000));
-        assert_eq!(parse_date("2025-03-14 09:30"), Some(1_741_910_400_000 + 34_200_000));
+        assert_eq!(
+            parse_date("2025-03-14 09:30"),
+            Some(1_741_910_400_000 + 34_200_000)
+        );
         assert_eq!(parse_date("14/03/2025"), None);
         let mut r = Replay::new(vec![bar(0, 100.0, 101.0, 99.0, 100.0)], 0, 1.0);
         r.closed.push(closed(true, 2.0, 2.0, 1_741_910_400_000));
@@ -1449,7 +2031,11 @@ mod tests {
 
     #[test]
     fn a_limit_and_a_stop_order_fill_when_reached() {
-        let full = vec![bar(0, 100.0, 101.0, 99.5, 100.0), bar(1, 100.0, 100.5, 97.5, 98.0), bar(2, 98.0, 103.0, 97.9, 102.0)];
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.5, 100.0),
+            bar(1, 100.0, 100.5, 97.5, 98.0),
+            bar(2, 98.0, 103.0, 97.9, 102.0),
+        ];
         let mut r = Replay::new(full.clone(), 0, 1.0);
         r.stop_text = "1".to_owned();
         r.update(&Message::RewardRisk("2R"));
@@ -1477,7 +2063,11 @@ mod tests {
 
     #[test]
     fn auto_break_even_moves_the_stop_after_one_r() {
-        let full = vec![bar(0, 100.0, 100.5, 99.5, 100.0), bar(1, 100.0, 101.2, 99.8, 101.0), bar(2, 101.0, 101.0, 99.9, 100.0)];
+        let full = vec![
+            bar(0, 100.0, 100.5, 99.5, 100.0),
+            bar(1, 100.0, 101.2, 99.8, 101.0),
+            bar(2, 101.0, 101.0, 99.9, 100.0),
+        ];
         let mut r = Replay::new(full, 0, 1.0);
         r.stop_text = "1".to_owned();
         r.tp_text = "5".to_owned();
@@ -1494,7 +2084,10 @@ mod tests {
 
     #[test]
     fn a_box_places_market_limit_or_stop_orders() {
-        let full = vec![bar(0, 100.0, 101.0, 99.0, 100.0), bar(1, 100.0, 100.5, 96.0, 97.0)];
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 100.5, 96.0, 97.0),
+        ];
         // the entry at the close: a market order with the box's SL / TP
         let mut r = Replay::new(full.clone(), 0, 1.0);
         r.place_bracket(true, 100.0, 98.0, 104.0);
@@ -1506,16 +2099,27 @@ mod tests {
         assert!(r.pending.is_some_and(|o| o.kind == OrderKind::Limit));
         r.pos = 1;
         r.on_bar();
-        assert!(r.position.is_some_and(|p| (p.entry - 97.0).abs() < 1e-9 && (p.stop - 95.0).abs() < 1e-9));
+        assert!(
+            r.position
+                .is_some_and(|p| (p.entry - 97.0).abs() < 1e-9 && (p.stop - 95.0).abs() < 1e-9)
+        );
         // a short entry under the price: a sell stop
         let mut r = Replay::new(full, 0, 1.0);
         r.place_bracket(false, 97.0, 99.0, 93.0);
-        assert!(r.pending.is_some_and(|o| o.kind == OrderKind::Stop && !o.long));
+        assert!(
+            r.pending
+                .is_some_and(|o| o.kind == OrderKind::Stop && !o.long)
+        );
     }
 
     #[test]
     fn statistics_add_up() {
-        let trades = vec![closed(true, 200.0, 2.0, 1), closed(true, -100.0, -1.0, 2), closed(false, -100.0, -1.0, 3), closed(false, 300.0, 3.0, 4)];
+        let trades = vec![
+            closed(true, 200.0, 2.0, 1),
+            closed(true, -100.0, -1.0, 2),
+            closed(false, -100.0, -1.0, 3),
+            closed(false, 300.0, 3.0, 4),
+        ];
         let s = Stats::of(&trades, 10_000.0);
         assert_eq!((s.trades, s.wins, s.losses), (4, 2, 2));
         assert!((s.net - 300.0).abs() < 1e-9);

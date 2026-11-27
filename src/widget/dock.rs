@@ -57,7 +57,12 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
         Size::new(Length::Shrink, Length::Shrink)
     }
 
-    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
         layout::Node::new(limits.max())
     }
 
@@ -89,7 +94,12 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
         Size::new(Length::Shrink, Length::Shrink)
     }
 
-    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
         layout::Node::new(limits.max())
     }
 
@@ -109,7 +119,11 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
                     bounds: *rect,
                     border: Border {
                         color: Color { a: 0.9, ..*color },
-                        width: if rect.width > 6.0 && rect.height > 6.0 { 2.0 } else { 0.0 },
+                        width: if rect.width > 6.0 && rect.height > 6.0 {
+                            2.0
+                        } else {
+                            0.0
+                        },
                         radius: 3.0.into(),
                     },
                     ..renderer::Quad::default()
@@ -127,7 +141,11 @@ pub fn cursor() -> Option<(i32, i32)> {
 
 /// Our window under the screen point and the point in that window's layout coordinates.
 /// `windows` maps our windows to their native handles; `ui_scale` is the app's own zoom.
-pub fn locate(point: (i32, i32), windows: &HashMap<window::Id, u64>, ui_scale: f32) -> Option<(window::Id, iced::Point)> {
+pub fn locate(
+    point: (i32, i32),
+    windows: &HashMap<window::Id, u64>,
+    ui_scale: f32,
+) -> Option<(window::Id, iced::Point)> {
     platform::locate(point, windows, ui_scale)
 }
 
@@ -147,11 +165,13 @@ pub fn keep_painting(handles: impl Iterator<Item = u64>) {
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("vaynex-window-paint".into())
-            .spawn(|| loop {
-                std::thread::sleep(std::time::Duration::from_millis(33));
-                let windows = WINDOWS.lock().map(|w| w.clone()).unwrap_or_default();
-                if windows.len() > 1 {
-                    platform::repaint(windows.into_iter());
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(33));
+                    let windows = WINDOWS.lock().map(|w| w.clone()).unwrap_or_default();
+                    if windows.len() > 1 {
+                        platform::repaint(windows.into_iter());
+                    }
                 }
             });
     });
@@ -192,14 +212,22 @@ mod platform {
         fn GetAncestor(hwnd: isize, flags: u32) -> isize;
         fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
         fn GetDpiForWindow(hwnd: isize) -> u32;
-        fn RedrawWindow(hwnd: isize, rect: *const std::ffi::c_void, region: isize, flags: u32) -> i32;
+        fn RedrawWindow(
+            hwnd: isize,
+            rect: *const std::ffi::c_void,
+            region: isize,
+            flags: u32,
+        ) -> i32;
         fn GetForegroundWindow() -> isize;
     }
 
     pub fn repaint(handles: impl Iterator<Item = u64>) {
         // SAFETY: handles of our windows; a stale one is rejected by the OS.
         let foreground = unsafe { GetForegroundWindow() };
-        for hwnd in handles.map(|hwnd| hwnd as isize).filter(|hwnd| *hwnd != foreground) {
+        for hwnd in handles
+            .map(|hwnd| hwnd as isize)
+            .filter(|hwnd| *hwnd != foreground)
+        {
             // RDW_INVALIDATE | RDW_UPDATENOW: WM_PAINT is sent before this returns
             unsafe { RedrawWindow(hwnd, std::ptr::null(), 0, 0x0001 | 0x0100) };
         }
@@ -219,8 +247,15 @@ mod platform {
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
     }
 
-    pub fn locate(point: (i32, i32), windows: &HashMap<window::Id, u64>, ui_scale: f32) -> Option<(window::Id, iced::Point)> {
-        let screen = Point { x: point.0, y: point.1 };
+    pub fn locate(
+        point: (i32, i32),
+        windows: &HashMap<window::Id, u64>,
+        ui_scale: f32,
+    ) -> Option<(window::Id, iced::Point)> {
+        let screen = Point {
+            x: point.0,
+            y: point.1,
+        };
         // SAFETY: handles come from the OS and are only compared / passed back to it.
         let root = unsafe { GetAncestor(WindowFromPoint(screen), GA_ROOT) };
         let (id, hwnd) = windows.iter().find(|(_, hwnd)| **hwnd as isize == root)?;
@@ -230,11 +265,18 @@ mod platform {
             return None;
         }
         let scale = dpi_scale(*hwnd as isize) * ui_scale.max(0.1);
-        Some((*id, iced::Point::new(client.x as f32 / scale, client.y as f32 / scale)))
+        Some((
+            *id,
+            iced::Point::new(client.x as f32 / scale, client.y as f32 / scale),
+        ))
     }
 
     pub fn logical(point: (i32, i32), windows: &HashMap<window::Id, u64>) -> iced::Point {
-        let scale = windows.values().next().map(|hwnd| dpi_scale(*hwnd as isize)).unwrap_or(1.0);
+        let scale = windows
+            .values()
+            .next()
+            .map(|hwnd| dpi_scale(*hwnd as isize))
+            .unwrap_or(1.0);
         iced::Point::new(point.0 as f32 / scale, point.1 as f32 / scale)
     }
 
@@ -294,7 +336,15 @@ mod platform {
         ) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
         fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
-        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
         fn BeginPaint(hwnd: isize, ps: *mut PaintStruct) -> isize;
         fn EndPaint(hwnd: isize, ps: *const PaintStruct) -> i32;
         fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
@@ -351,7 +401,8 @@ mod platform {
     }
 
     static GHOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-    static GHOST_TEXT: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+    static GHOST_TEXT: std::sync::Mutex<(String, String)> =
+        std::sync::Mutex::new((String::new(), String::new()));
     static GHOST_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn wide(s: &str) -> Vec<u16> {
@@ -406,8 +457,38 @@ mod platform {
                     SetBkMode(hdc, 1);
                     let k = scale();
                     let face = wide("Segoe UI");
-                    let bold = CreateFontW(-(15.0 * k) as i32, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-                    let small = CreateFontW(-(12.0 * k) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+                    let bold = CreateFontW(
+                        -(15.0 * k) as i32,
+                        0,
+                        0,
+                        0,
+                        600,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        5,
+                        0,
+                        face.as_ptr(),
+                    );
+                    let small = CreateFontW(
+                        -(12.0 * k) as i32,
+                        0,
+                        0,
+                        0,
+                        400,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        5,
+                        0,
+                        face.as_ptr(),
+                    );
                     let (title, hint) = GHOST_TEXT.lock().map(|t| t.clone()).unwrap_or_default();
                     let pad = (10.0 * k) as i32;
                     inner = Rect {
@@ -453,22 +534,32 @@ mod platform {
         static STARTED: std::sync::Once = std::sync::Once::new();
         let (tx, rx) = std::sync::mpsc::channel::<isize>();
         STARTED.call_once(move || {
-            let _ = std::thread::Builder::new().name("vaynex-drag-card".into()).spawn(move || {
-                let hwnd = create_ghost();
-                GHOST.store(hwnd, std::sync::atomic::Ordering::Relaxed);
-                let _ = tx.send(hwnd);
-                if hwnd == 0 {
-                    return;
-                }
-                let mut msg = Msg { hwnd: 0, message: 0, w: 0, l: 0, time: 0, pt: Point::default(), private: 0 };
-                // SAFETY: the standard message loop of this thread's window.
-                while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
-                    unsafe {
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+            let _ = std::thread::Builder::new()
+                .name("vaynex-drag-card".into())
+                .spawn(move || {
+                    let hwnd = create_ghost();
+                    GHOST.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+                    let _ = tx.send(hwnd);
+                    if hwnd == 0 {
+                        return;
                     }
-                }
-            });
+                    let mut msg = Msg {
+                        hwnd: 0,
+                        message: 0,
+                        w: 0,
+                        l: 0,
+                        time: 0,
+                        pt: Point::default(),
+                        private: 0,
+                    };
+                    // SAFETY: the standard message loop of this thread's window.
+                    while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
+                        unsafe {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                });
         });
         rx.recv_timeout(std::time::Duration::from_millis(500))
             .unwrap_or_else(|_| GHOST.load(std::sync::atomic::Ordering::Relaxed))
@@ -535,7 +626,15 @@ mod platform {
         let first = !GHOST_SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: our own window. HWND_TOPMOST; SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW.
         unsafe {
-            SetWindowPos(hwnd, -1, at.0, at.1, 0, 0, 0x0001 | 0x0010 | 0x0040 | 0x4000);
+            SetWindowPos(
+                hwnd,
+                -1,
+                at.0,
+                at.1,
+                0,
+                0,
+                0x0001 | 0x0010 | 0x0040 | 0x4000,
+            );
             if changed || first {
                 InvalidateRect(hwnd, std::ptr::null(), 1);
             }
@@ -564,7 +663,11 @@ mod platform {
 
     pub fn repaint(_handles: impl Iterator<Item = u64>) {}
 
-    pub fn locate(_point: (i32, i32), _windows: &HashMap<window::Id, u64>, _ui_scale: f32) -> Option<(window::Id, iced::Point)> {
+    pub fn locate(
+        _point: (i32, i32),
+        _windows: &HashMap<window::Id, u64>,
+        _ui_scale: f32,
+    ) -> Option<(window::Id, iced::Point)> {
         None
     }
 

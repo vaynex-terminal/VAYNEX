@@ -211,7 +211,10 @@ impl Worker {
         let limiter = HyperliquidLimiter::new(config.limiter_config());
         let hub = HttpHub::with_client(client, limiter);
 
-        Ok(Self { hub, stats_cache: Default::default() })
+        Ok(Self {
+            hub,
+            stats_cache: Default::default(),
+        })
     }
 }
 
@@ -234,7 +237,8 @@ impl super::FetchCommandHandler<MarketKind> for Worker {
                 return Ok(stats.clone());
             }
             let stats = fetch::fetch_ticker_stats(&mut self.hub, market_scope).await?;
-            self.stats_cache.insert(market_scope, (std::time::Instant::now(), stats.clone()));
+            self.stats_cache
+                .insert(market_scope, (std::time::Instant::now(), stats.clone()));
             Ok(stats)
         })
     }
@@ -281,14 +285,23 @@ mod calendar_live_tests {
     #[tokio::test]
     #[ignore = "network"]
     async fn weekly_and_monthly_bars_follow_the_calendar() {
-        let info = TickerInfo::new(Ticker::new("BTC", Exchange::HyperliquidLinear), 1.0, 0.00001, None);
+        let info = TickerInfo::new(
+            Ticker::new("BTC", Exchange::HyperliquidLinear),
+            1.0,
+            0.00001,
+            None,
+        );
         let handle = HyperliquidHandle::new(reqwest::Client::new(), None).unwrap();
 
         for tf in [Timeframe::W1, Timeframe::MN1] {
             let bars = handle.fetch_klines(info, tf, None).await.unwrap();
             assert!(bars.len() > 10, "{tf}: {} bars", bars.len());
             for bar in &bars {
-                assert_eq!(tf.bucket_start(bar.time.as_u64()), bar.time.as_u64(), "{tf}");
+                assert_eq!(
+                    tf.bucket_start(bar.time.as_u64()),
+                    bar.time.as_u64(),
+                    "{tf}"
+                );
             }
             // The latest bar equals its days folded together.
             let last = *bars.last().unwrap();
@@ -305,7 +318,11 @@ mod calendar_live_tests {
             println!("{tf}: {} bars, latest {:?}", bars.len(), last);
 
             // The live stream continues that same bar.
-            let mut stream = Box::pin(handle.clone().connect_kline_stream(vec![(info, tf)], MarketKind::LinearPerps));
+            let mut stream = Box::pin(
+                handle
+                    .clone()
+                    .connect_kline_stream(vec![(info, tf)], MarketKind::LinearPerps),
+            );
             let live = tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 while let Some(event) = stream.next().await {
                     if let Event::KlineReceived(_, kline) = event {

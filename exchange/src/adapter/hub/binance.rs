@@ -76,7 +76,6 @@ impl BinanceConfig {
 
 pub type BinanceLimiter = crate::adapter::limiter::HeaderDynamicRateLimiter;
 
-
 /// Trade history pages (footprint backfill, 20 weight each on futures) may use up to 92% of the
 /// minute's weight (110 pages a minute, the most Binance allows is 120); the rest (about 190
 /// weight) stays free for candles, books and market lists, which weigh 1-10 a request.
@@ -225,7 +224,11 @@ impl BinanceHandle {
         from: crate::adapter::aggtrades::AggFrom,
     ) -> Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError> {
         self.request_port
-            .request(move |reply| BinanceCommand::AggTrades { ticker, from, reply })
+            .request(move |reply| BinanceCommand::AggTrades {
+                ticker,
+                from,
+                reply,
+            })
             .await
     }
 
@@ -413,8 +416,10 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         &mut self,
         ticker_info: TickerInfo,
         from: crate::adapter::aggtrades::AggFrom,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError>>
-    {
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError>,
+    > {
         let market = ticker_info.market_type();
         Box::pin(async move {
             fetch::fetch_agg_trades(self.hub_for_market(market), ticker_info, from).await

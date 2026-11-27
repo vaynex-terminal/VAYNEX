@@ -128,10 +128,12 @@ pub struct MenuState {
 /// the time frames and chart types become drop-downs, so nothing is cut off on a laptop or a
 /// half-screen window.
 pub fn view<'a>(target: Target, menus: MenuState) -> Element<'a, Message> {
-    container(iced::widget::responsive(move |size| view_at(target, menus, size.width)))
-        .height(HEIGHT)
-        .width(Length::Fill)
-        .into()
+    container(iced::widget::responsive(move |size| {
+        view_at(target, menus, size.width)
+    }))
+    .height(HEIGHT)
+    .width(Length::Fill)
+    .into()
 }
 
 #[allow(clippy::too_many_lines)]
@@ -158,7 +160,10 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
                     "CFD" => "CFD · est. flow",
                     _ => "Perp",
                 };
-                (described.symbol, format!("{} · {contract}", described.venue))
+                (
+                    described.symbol,
+                    format!("{} · {contract}", described.venue),
+                )
             }
             None => ("Select symbol".to_string(), String::new()),
         };
@@ -187,22 +192,30 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
     };
     let has_chart = target.chart.is_some();
     let timeframes: Element<'a, Message> = if tight {
-        iced::widget::pick_list(&TF_CHOICES[..], selected_tf.map(TfChoice), |c: TfChoice| Message::Timeframe(c.0))
-            .placeholder("TF")
-            .text_size(12.5)
-            .padding([4, 8])
-            .into()
-    } else {
-        QUICK_TIMEFRAMES.iter().fold(row![].spacing(2), |r, tf| {
-        let active = selected_tf == Some(*tf);
-        r.push(
-            button(text(short_tf(*tf)).size(12.5).font(if active { style::UI_SEMIBOLD } else { style::UI }))
-                .padding([5, 6])
-                .style(move |theme, status| style::button::top_bar(theme, status, active))
-                .on_press_maybe(has_chart.then_some(Message::Timeframe(*tf))),
-        )
+        iced::widget::pick_list(&TF_CHOICES[..], selected_tf.map(TfChoice), |c: TfChoice| {
+            Message::Timeframe(c.0)
         })
+        .placeholder("TF")
+        .text_size(12.5)
+        .padding([4, 8])
         .into()
+    } else {
+        QUICK_TIMEFRAMES
+            .iter()
+            .fold(row![].spacing(2), |r, tf| {
+                let active = selected_tf == Some(*tf);
+                r.push(
+                    button(text(short_tf(*tf)).size(12.5).font(if active {
+                        style::UI_SEMIBOLD
+                    } else {
+                        style::UI
+                    }))
+                    .padding([5, 6])
+                    .style(move |theme, status| style::button::top_bar(theme, status, active))
+                    .on_press_maybe(has_chart.then_some(Message::Timeframe(*tf))),
+                )
+            })
+            .into()
     };
 
     let chart_kinds: Element<'a, Message> = if tight {
@@ -212,29 +225,36 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
             .padding([4, 8])
             .into()
     } else {
-        ChartKind::ALL.iter().fold(row![].spacing(2), |r, kind| {
-        let active = target.chart == Some(*kind);
-        r.push(
-            button(text(kind.label()).size(12.5))
-                .padding([5, 7])
-                .style(move |theme, status| style::button::top_bar(theme, status, active))
-                .on_press_maybe(target.ticker.is_some().then_some(Message::Chart(*kind))),
-        )
-        })
-        .into()
+        ChartKind::ALL
+            .iter()
+            .fold(row![].spacing(2), |r, kind| {
+                let active = target.chart == Some(*kind);
+                r.push(
+                    button(text(kind.label()).size(12.5))
+                        .padding([5, 7])
+                        .style(move |theme, status| style::button::top_bar(theme, status, active))
+                        .on_press_maybe(target.ticker.is_some().then_some(Message::Chart(*kind))),
+                )
+            })
+            .into()
     };
 
     let indicators = {
         let active = target.indicators_open;
-        let enabled = matches!(target.chart, Some(ChartKind::Candles | ChartKind::Footprint));
-        let mut label = row![text("ƒx").font(style::UI_BOLD).size(13)].spacing(6).align_y(Alignment::Center);
+        let enabled = matches!(
+            target.chart,
+            Some(ChartKind::Candles | ChartKind::Footprint)
+        );
+        let mut label = row![text("ƒx").font(style::UI_BOLD).size(13)]
+            .spacing(6)
+            .align_y(Alignment::Center);
         if !compact {
             label = label.push(text("Indicators").size(12.5));
         }
         button(label)
-        .padding([5, 10])
-        .style(move |theme, status| style::button::top_bar(theme, status, active))
-        .on_press_maybe(enabled.then_some(Message::Indicators))
+            .padding([5, 10])
+            .style(move |theme, status| style::button::top_bar(theme, status, active))
+            .on_press_maybe(enabled.then_some(Message::Indicators))
     };
 
     let icon_button = |icon: Icon, msg: Message, active: bool, tip: &'static str| {
@@ -243,7 +263,9 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
                 .padding([6, 7])
                 .style(move |theme, status| style::button::top_bar(theme, status, active))
                 .on_press(msg),
-            container(text(tip).size(11.5)).padding([4, 8]).style(style::tooltip),
+            container(text(tip).size(11.5))
+                .padding([4, 8])
+                .style(style::tooltip),
             tooltip::Position::Bottom,
         )
     };
@@ -254,7 +276,9 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
         let button = crate::widget::decorate::decorate(
             button(text("Templates").size(12.5))
                 .padding([5, 10])
-                .style(move |theme, status| style::button::top_bar(theme, status, menus.templates_open))
+                .style(move |theme, status| {
+                    style::button::top_bar(theme, status, menus.templates_open)
+                })
                 .on_press_maybe(target.chart.is_some().then_some(Message::Templates)),
         )
         .draw(
@@ -267,8 +291,13 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
              layout: iced::advanced::Layout<'_>,
              cursor: mouse::Cursor,
              viewport: &Rectangle| {
-                crate::screen::templates_menu::set_anchor(layout.bounds(), viewport.x + viewport.width);
-                inner.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+                crate::screen::templates_menu::set_anchor(
+                    layout.bounds(),
+                    viewport.x + viewport.width,
+                );
+                inner
+                    .as_widget()
+                    .draw(tree, renderer, theme, style, layout, cursor, viewport);
             },
         );
         if menus.templates_open {
@@ -394,7 +423,6 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
         .into()
 }
 
-
 fn oi_button<'a>(state: Option<bool>, compact: bool) -> Element<'a, Message> {
     let on = state == Some(true);
     button(
@@ -404,8 +432,8 @@ fn oi_button<'a>(state: Option<bool>, compact: bool) -> Element<'a, Message> {
                 .size(12.5)
                 .wrapping(iced::widget::text::Wrapping::None)
         ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .padding([5, 10])
     .style(move |theme, status| style::button::accent_toggle(theme, status, on))
@@ -458,7 +486,11 @@ impl<Message> canvas::Program<Message> for LogoMark {
         let p = |x: f32, y: f32| Point::new(x * s, y * s);
 
         frame.fill(
-            &Path::rounded_rectangle(p(0.0, 0.0), iced::Size::new(64.0 * s, 64.0 * s), (14.0 * s).into()),
+            &Path::rounded_rectangle(
+                p(0.0, 0.0),
+                iced::Size::new(64.0 * s, 64.0 * s),
+                (14.0 * s).into(),
+            ),
             Color::from_rgb8(0x16, 0x18, 0x1d),
         );
 
@@ -485,7 +517,11 @@ impl<Message> canvas::Program<Message> for LogoMark {
         frame.fill(&right, Color::from_rgba8(0xd8, 0x22, 0x33, 0.55));
 
         frame.fill(
-            &Path::rounded_rectangle(p(30.5, 8.0), iced::Size::new(3.0 * s, 11.0 * s), (1.5 * s).into()),
+            &Path::rounded_rectangle(
+                p(30.5, 8.0),
+                iced::Size::new(3.0 * s, 11.0 * s),
+                (1.5 * s).into(),
+            ),
             Color::from_rgb8(0xff, 0x5a, 0x4a),
         );
 
@@ -494,7 +530,9 @@ impl<Message> canvas::Program<Message> for LogoMark {
 }
 
 /// Clean / Pro / Institutional / Custom while the chart shows its footprint (nothing otherwise).
-fn footprint_mode_picker<'a>(mode: Option<data::chart::kline::FootprintMode>) -> Element<'a, Message> {
+fn footprint_mode_picker<'a>(
+    mode: Option<data::chart::kline::FootprintMode>,
+) -> Element<'a, Message> {
     match mode {
         Some(mode) => tooltip(
             iced::widget::pick_list(&data::chart::kline::FootprintMode::ALL[..], Some(mode), Message::FootprintMode)

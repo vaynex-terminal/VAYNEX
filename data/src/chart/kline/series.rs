@@ -938,13 +938,18 @@ impl KlineSeries {
         match cached {
             Some(data) if basis_cache_is_live(data, timeframe, now, self.tick_size()) => None,
             // refresh from the newest cached candle: it may have closed since
-            Some(PlotData::TimeBased(series)) if series.tick_size == self.tick_size() => series
-                .datapoints
-                .keys()
-                .next_back()
-                .copied()
-                .or_else(|| Some(now.floor_to(timeframe).offset_by_timeframe(timeframe, -PREFETCH_BARS))),
-            _ => Some(now.floor_to(timeframe).offset_by_timeframe(timeframe, -PREFETCH_BARS)),
+            Some(PlotData::TimeBased(series)) if series.tick_size == self.tick_size() => {
+                series.datapoints.keys().next_back().copied().or_else(|| {
+                    Some(
+                        now.floor_to(timeframe)
+                            .offset_by_timeframe(timeframe, -PREFETCH_BARS),
+                    )
+                })
+            }
+            _ => Some(
+                now.floor_to(timeframe)
+                    .offset_by_timeframe(timeframe, -PREFETCH_BARS),
+            ),
         }
     }
 
@@ -1097,7 +1102,9 @@ impl KlineSeries {
     /// Chart facts for Pine scripts (time frame, ticker, newest bar).
     fn chart_context(&self) -> std::sync::Arc<indicator_engine::ChartContext> {
         let last_index = self.point_count().saturating_sub(1);
-        let last_time = self.time_at_index(last_index).map_or(0, |t| t.as_u64() as i64);
+        let last_time = self
+            .time_at_index(last_index)
+            .map_or(0, |t| t.as_u64() as i64);
         let interval_ms = match self.basis() {
             Basis::Time(timeframe) => timeframe.to_milliseconds(),
             _ => 0,
@@ -1673,8 +1680,12 @@ impl KlineSeries {
         let (interval, day) = (series.interval, series.trading_day);
         let store = &self.raw_trades;
         let trades = self.raw_trade_runs.iter().flat_map(|run| {
-            let start = store.partition_point_time(run.clone(), |time| time.floor_to_in(interval, day) < earliest);
-            let end = store.partition_point_time(run.clone(), |time| time.floor_to_in(interval, day) <= latest);
+            let start = store.partition_point_time(run.clone(), |time| {
+                time.floor_to_in(interval, day) < earliest
+            });
+            let end = store.partition_point_time(run.clone(), |time| {
+                time.floor_to_in(interval, day) <= latest
+            });
             store.range_iter(start..end)
         });
         series.backfill_new_buckets(trades, newborn);
@@ -1946,7 +1957,9 @@ fn basis_cache_is_live(
             .is_some_and(|latest| *latest >= current_bucket)
 }
 
-fn calculate_trade_time_range(trades: &crate::chart::kline::trade_store::TradeStore) -> Option<(UnixMs, UnixMs)> {
+fn calculate_trade_time_range(
+    trades: &crate::chart::kline::trade_store::TradeStore,
+) -> Option<(UnixMs, UnixMs)> {
     trades
         .iter()
         .map(|trade| trade.time)

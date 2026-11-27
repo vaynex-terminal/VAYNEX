@@ -405,7 +405,15 @@ mod wide_volume_tests {
         let days: Vec<Kline> = (0..30)
             .map(|d| {
                 let half = Qty::from_f64(daily / 2.0);
-                Kline::new(start + d * day_ms, 1.0, 2.0, 0.5, 1.5, Volume::BuySell(half, half), MinTicksize::new(-2))
+                Kline::new(
+                    start + d * day_ms,
+                    1.0,
+                    2.0,
+                    0.5,
+                    1.5,
+                    Volume::BuySell(half, half),
+                    MinTicksize::new(-2),
+                )
             })
             .collect();
         let months = aggregate_klines(&days, Timeframe::MN1);
@@ -415,7 +423,10 @@ mod wide_volume_tests {
         assert!(total.to_f64() > 92.3e9);
         // 1e-8 precision is kept for tiny base quantities.
         assert_eq!(Qty::from_f64(0.000_000_01), Qty::from_units(1));
-        assert_eq!(Qty::from_f64(1e12) + Qty::from_f64(0.000_000_01), Qty::from_units(100_000_000_000_000_000_001));
+        assert_eq!(
+            Qty::from_f64(1e12) + Qty::from_f64(0.000_000_01),
+            Qty::from_units(100_000_000_000_000_000_001)
+        );
         // Saturation guard still holds.
         assert_eq!(Qty::MAX + Qty::from_f64(1.0), Qty::MAX);
     }
@@ -424,7 +435,10 @@ mod wide_volume_tests {
     fn serde_old_format_loads_and_wide_values_round_trip() {
         let old: Qty = serde_json::from_str(r#"{"units":123456789}"#).unwrap();
         assert_eq!(old, Qty::from_units(123_456_789));
-        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"units":123456789}"#);
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"units":123456789}"#
+        );
         let wide = Qty::from_f64(1e12);
         let json = serde_json::to_string(&wide).unwrap();
         assert_eq!(serde_json::from_str::<Qty>(&json).unwrap(), wide);

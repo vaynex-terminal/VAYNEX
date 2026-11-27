@@ -31,7 +31,10 @@ struct Ring {
 
 impl Ring {
     fn new(cap: usize) -> Self {
-        Self { buf: VecDeque::with_capacity(cap.min(64)), cap: cap.max(1) }
+        Self {
+            buf: VecDeque::with_capacity(cap.min(64)),
+            cap: cap.max(1),
+        }
     }
 
     fn push(&mut self, value: V) {
@@ -68,7 +71,11 @@ struct SlotState {
 impl SlotState {
     fn new(meta: &SlotMeta, max_bars_back: usize) -> Self {
         let cap = meta.history.capacity(max_bars_back);
-        Self { cur: V::Na, hist: (cap > 0).then(|| Ring::new(cap)), init: false }
+        Self {
+            cur: V::Na,
+            hist: (cap > 0).then(|| Ring::new(cap)),
+            init: false,
+        }
     }
 
     fn push(&mut self, value: V) {
@@ -165,7 +172,11 @@ impl Win {
     }
 
     fn mean(&self) -> f64 {
-        if self.clean() { self.sum / self.cap as f64 } else { f64::NAN }
+        if self.clean() {
+            self.sum / self.cap as f64
+        } else {
+            f64::NAN
+        }
     }
 }
 
@@ -175,13 +186,24 @@ enum Ta {
     Empty,
     Win(Win),
     Win2(Win, Win),
-    Ema { value: f64, win: Win },
+    Ema {
+        value: f64,
+        win: Win,
+    },
     Cum(f64),
-    Prev { a: f64, b: f64, init: bool },
+    Prev {
+        a: f64,
+        b: f64,
+        init: bool,
+    },
     Values(VecDeque<V>),
     Since(Option<i64>),
     Fix(V),
-    Vwap { day: i64, pv: f64, v: f64 },
+    Vwap {
+        day: i64,
+        pv: f64,
+        v: f64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -195,7 +217,11 @@ struct Ctx {
 impl Ctx {
     fn new(layout: &Layout, max_bars_back: usize) -> Self {
         Self {
-            slots: layout.slots.iter().map(|meta| SlotState::new(meta, max_bars_back)).collect(),
+            slots: layout
+                .slots
+                .iter()
+                .map(|meta| SlotState::new(meta, max_bars_back))
+                .collect(),
             ta: vec![Ta::Empty; layout.n_ta as usize],
             calls: vec![None; layout.calls.len()],
             hist: layout
@@ -218,12 +244,18 @@ const BAR_COLUMNS: usize = 6;
 
 impl Bars {
     fn new(columns: usize, cap: usize) -> Self {
-        Self { cols: vec![VecDeque::new(); columns], cap: cap.max(1) }
+        Self {
+            cols: vec![VecDeque::new(); columns],
+            cap: cap.max(1),
+        }
     }
 
     fn push(&mut self, row: &[f64]) -> Option<Vec<f64>> {
         let evicted = (self.cols[0].len() == self.cap).then(|| {
-            self.cols.iter_mut().map(|col| col.pop_front().unwrap_or(f64::NAN)).collect()
+            self.cols
+                .iter_mut()
+                .map(|col| col.pop_front().unwrap_or(f64::NAN))
+                .collect()
         });
         for (col, value) in self.cols.iter_mut().zip(row) {
             col.push_back(*value);
@@ -278,15 +310,27 @@ pub fn tf_string(ms: u64) -> String {
     let day = 86_400_000;
     if ms % (30 * day) == 0 && ms >= 28 * day {
         let n = ms / (30 * day);
-        return if n == 1 { "M".to_owned() } else { format!("{n}M") };
+        return if n == 1 {
+            "M".to_owned()
+        } else {
+            format!("{n}M")
+        };
     }
     if ms % (7 * day) == 0 {
         let n = ms / (7 * day);
-        return if n == 1 { "W".to_owned() } else { format!("{n}W") };
+        return if n == 1 {
+            "W".to_owned()
+        } else {
+            format!("{n}W")
+        };
     }
     if ms % day == 0 {
         let n = ms / day;
-        return if n == 1 { "D".to_owned() } else { format!("{n}D") };
+        return if n == 1 {
+            "D".to_owned()
+        } else {
+            format!("{n}D")
+        };
     }
     if ms % 60_000 == 0 {
         return (ms / 60_000).to_string();
@@ -304,7 +348,11 @@ pub fn tf_ms(text: &str, chart: u64) -> Option<u64> {
         Some(at) => (&text[..at], &text[at..]),
         None => (text.as_str(), ""),
     };
-    let n: u64 = if number.is_empty() { 1 } else { number.parse().ok()? };
+    let n: u64 = if number.is_empty() {
+        1
+    } else {
+        number.parse().ok()?
+    };
     Some(match unit {
         "" => n * 60_000,
         "S" => n * 1000,
@@ -337,7 +385,9 @@ impl Child {
             source,
             tf_ms,
             state: State::new(prog),
-            owner: spec.owner.map(|func| Ctx::new(&prog.funcs[func as usize].layout, prog.max_bars_back)),
+            owner: spec
+                .owner
+                .map(|func| Ctx::new(&prog.funcs[func as usize].layout, prog.max_bars_back)),
             bars: Bars::new(BAR_COLUMNS + prog.source_history.len(), cap),
             results: Vec::new(),
             last_served: None,
@@ -347,7 +397,14 @@ impl Child {
 }
 
 fn htf_row(prog: &Program, bar: &crate::htf::HtfBar) -> Vec<f64> {
-    let mut row = vec![bar.open, bar.high, bar.low, bar.close, bar.volume, bar.time as f64];
+    let mut row = vec![
+        bar.open,
+        bar.high,
+        bar.low,
+        bar.close,
+        bar.volume,
+        bar.time as f64,
+    ];
     for spec in &prog.inputs {
         if spec.kind == InputKind::Source {
             row.push(match spec.source_field.unwrap_or(Field::Close) {
@@ -392,7 +449,14 @@ fn child_step(
     };
     let spec = &prog.securities[site];
     let run_on = |state: &mut State, owner: Option<&mut Ctx>, bars: &Bars| -> R<V> {
-        let State { globals, root, backgrounds, heap, draw, .. } = state;
+        let State {
+            globals,
+            root,
+            backgrounds,
+            heap,
+            draw,
+            ..
+        } = state;
         let mut run = Run {
             strategy: None,
             backgrounds,
@@ -421,7 +485,18 @@ fn child_step(
         // objects of the other context cannot cross over: keep plain values
         Ok(match value {
             V::Ref(_) => V::Na,
-            V::Tuple(items) => V::Tuple(items.iter().map(|v| if matches!(v, V::Ref(_)) { V::Na } else { v.clone() }).collect()),
+            V::Tuple(items) => V::Tuple(
+                items
+                    .iter()
+                    .map(|v| {
+                        if matches!(v, V::Ref(_)) {
+                            V::Na
+                        } else {
+                            v.clone()
+                        }
+                    })
+                    .collect(),
+            ),
             other => other,
         })
     };
@@ -483,7 +558,10 @@ pub struct PineInstance {
 
 impl std::fmt::Debug for PineInstance {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("PineInstance").field("title", &self.prog.title).finish_non_exhaustive()
+        formatter
+            .debug_struct("PineInstance")
+            .field("title", &self.prog.title)
+            .finish_non_exhaustive()
     }
 }
 
@@ -544,7 +622,10 @@ impl PineInstance {
         BarInfo {
             index: frame.index as i64,
             time: frame.time,
-            interval_ms: context.map(|c| c.interval_ms).filter(|ms| *ms > 0).unwrap_or(self.inferred_interval),
+            interval_ms: context
+                .map(|c| c.interval_ms)
+                .filter(|ms| *ms > 0)
+                .unwrap_or(self.inferred_interval),
             last_index: context.map(|c| c.last_index as i64),
             last_time: context.map(|c| c.last_time),
             min_tick: frame.instrument.min_tick,
@@ -560,7 +641,11 @@ impl PineInstance {
         self.committed
     }
 
-    pub fn evaluate(&mut self, frame: &IndicatorFrame, preview: bool) -> Result<FrameOutput, String> {
+    pub fn evaluate(
+        &mut self,
+        frame: &IndicatorFrame,
+        preview: bool,
+    ) -> Result<FrameOutput, String> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
@@ -584,7 +669,16 @@ impl PineInstance {
         let evicted = self.bars.push(&row);
         let result = if preview {
             let mut state = self.state.clone();
-            let result = run_bar(&self.prog, &self.inputs, &self.source_ordinal, &mut state, &self.bars, &info, true, &mut self.children);
+            let result = run_bar(
+                &self.prog,
+                &self.inputs,
+                &self.source_ordinal,
+                &mut state,
+                &self.bars,
+                &info,
+                true,
+                &mut self.children,
+            );
             // varip keeps its realtime updates across ticks of the open bar
             for (index, meta) in self.prog.globals.iter().enumerate() {
                 if meta.varip {
@@ -594,7 +688,16 @@ impl PineInstance {
             self.bars.pop(evicted);
             result
         } else {
-            let result = run_bar(&self.prog, &self.inputs, &self.source_ordinal, &mut self.state, &self.bars, &info, false, &mut self.children);
+            let result = run_bar(
+                &self.prog,
+                &self.inputs,
+                &self.source_ordinal,
+                &mut self.state,
+                &self.bars,
+                &info,
+                false,
+                &mut self.children,
+            );
             if result.is_ok() {
                 self.committed = Some(frame.index);
                 self.last_time_seen = Some(frame.time);
@@ -611,7 +714,10 @@ impl PineInstance {
             self.failed = Some(error.clone());
         }
         match &result {
-            Ok(output) if preview => self.last_preview = Some((std::time::Instant::now(), started.elapsed(), output.clone())),
+            Ok(output) if preview => {
+                self.last_preview =
+                    Some((std::time::Instant::now(), started.elapsed(), output.clone()))
+            }
             _ if !preview => self.last_preview = None,
             _ => {}
         }
@@ -648,7 +754,13 @@ fn source_value(spec: &InputSpec, frame: &IndicatorFrame, ordinal: usize) -> f64
             Field::Hlc3 => BaseSeriesSource::Hlc3,
             Field::Ohlc4 => BaseSeriesSource::Ohlc4,
             Field::Hlcc4 => BaseSeriesSource::Hlcc4,
-            Field::Volume => return frame.chart.volume.filter(|v| v.is_finite()).unwrap_or(f64::NAN),
+            Field::Volume => {
+                return frame
+                    .chart
+                    .volume
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(f64::NAN);
+            }
             _ => return f64::NAN,
         };
         source.value(frame).unwrap_or(f64::NAN)
@@ -670,8 +782,14 @@ fn configured_input(spec: &InputSpec, configured: Option<&InputValue>) -> V {
         (InputKind::Color, Some(InputValue::Color(v))) => V::Color(*v),
         (InputKind::Str, Some(InputValue::String(v))) => V::str(v),
         // numeric inputs with options are stored as their option text
-        (InputKind::Int, Some(InputValue::String(text))) => text.trim().parse::<i64>().map_or(spec.default.clone(), V::Int),
-        (InputKind::Float, Some(InputValue::String(text))) => text.trim().parse::<f64>().map_or(spec.default.clone(), V::Float),
+        (InputKind::Int, Some(InputValue::String(text))) => text
+            .trim()
+            .parse::<i64>()
+            .map_or(spec.default.clone(), V::Int),
+        (InputKind::Float, Some(InputValue::String(text))) => text
+            .trim()
+            .parse::<f64>()
+            .map_or(spec.default.clone(), V::Float),
         _ => spec.default.clone(),
     };
     value
@@ -680,12 +798,24 @@ fn configured_input(spec: &InputSpec, configured: Option<&InputValue>) -> V {
 impl State {
     fn new(prog: &Program) -> Self {
         State {
-            globals: prog.globals.iter().map(|meta| SlotState::new(meta, prog.max_bars_back)).collect(),
+            globals: prog
+                .globals
+                .iter()
+                .map(|meta| SlotState::new(meta, prog.max_bars_back))
+                .collect(),
             root: Ctx::new(&prog.root, prog.max_bars_back),
             backgrounds: vec![None; prog.backgrounds as usize],
             heap: Heap::default(),
-            draw: DrawState::new(prog.max_lines, prog.max_labels, prog.max_boxes, prog.max_polylines),
-            strategy: prog.strategy.clone().map(super::strategy::StrategyState::new),
+            draw: DrawState::new(
+                prog.max_lines,
+                prog.max_labels,
+                prog.max_boxes,
+                prog.max_polylines,
+            ),
+            strategy: prog
+                .strategy
+                .clone()
+                .map(super::strategy::StrategyState::new),
         }
     }
 
@@ -706,7 +836,12 @@ fn slot_values(slot: &SlotState, out: &mut Vec<V>) {
         out.push(slot.cur.clone());
     }
     if let Some(hist) = &slot.hist {
-        out.extend(hist.buf.iter().filter(|v| matches!(v, V::Ref(_) | V::Tuple(_))).cloned());
+        out.extend(
+            hist.buf
+                .iter()
+                .filter(|v| matches!(v, V::Ref(_) | V::Tuple(_)))
+                .cloned(),
+        );
     }
 }
 
@@ -715,7 +850,12 @@ fn ctx_values(ctx: &Ctx, out: &mut Vec<V>) {
         slot_values(slot, out);
     }
     for ring in &ctx.hist {
-        out.extend(ring.buf.iter().filter(|v| matches!(v, V::Ref(_) | V::Tuple(_))).cloned());
+        out.extend(
+            ring.buf
+                .iter()
+                .filter(|v| matches!(v, V::Ref(_) | V::Tuple(_)))
+                .cloned(),
+        );
     }
     for ta in &ctx.ta {
         match ta {
@@ -739,8 +879,20 @@ fn run_bar(
     preview: bool,
     children: &mut Vec<Option<Child>>,
 ) -> Result<FrameOutput, String> {
-    let State { globals, root, backgrounds, heap, draw, strategy } = state;
-    let (open, high, low, close) = (bars.get(0, 0), bars.get(1, 0), bars.get(2, 0), bars.get(3, 0));
+    let State {
+        globals,
+        root,
+        backgrounds,
+        heap,
+        draw,
+        strategy,
+    } = state;
+    let (open, high, low, close) = (
+        bars.get(0, 0),
+        bars.get(1, 0),
+        bars.get(2, 0),
+        bars.get(3, 0),
+    );
     let tick = info.min_tick.unwrap_or(0.01);
     if let Some(strategy) = strategy.as_mut() {
         // orders from earlier bars fill on this one
@@ -860,7 +1012,11 @@ impl Run<'_> {
             Field::Volume => column(4),
             Field::Time => {
                 let t = column(5);
-                return if t.is_finite() { V::Int(t as i64) } else { V::Na };
+                return if t.is_finite() {
+                    V::Int(t as i64)
+                } else {
+                    V::Na
+                };
             }
             Field::Hl2 => (column(1) + column(2)) / 2.0,
             Field::Hlc3 => (column(1) + column(2) + column(3)) / 3.0,
@@ -895,12 +1051,20 @@ impl Run<'_> {
     fn exec(&mut self, ctx: &mut Ctx, st: &St) -> R<Flow> {
         self.tick()?;
         Ok(Flow::Normal(match st {
-            St::Decl { target, value, coerce } => {
+            St::Decl {
+                target,
+                value,
+                coerce,
+            } => {
                 let value = coerce_value(self.eval(ctx, value)?, *coerce);
                 self.target_get(ctx, *target).push(value.clone());
                 value
             }
-            St::VarDecl { target, value, coerce } => {
+            St::VarDecl {
+                target,
+                value,
+                coerce,
+            } => {
                 let initialized = self.target_get(ctx, *target).init;
                 if initialized {
                     let slot = self.target_get(ctx, *target);
@@ -924,10 +1088,17 @@ impl Run<'_> {
                     return Ok(Flow::Normal(V::Na));
                 }
                 let V::Tuple(items) = &value else {
-                    return Err(format!("expected a tuple result, got {}", value.type_name()));
+                    return Err(format!(
+                        "expected a tuple result, got {}",
+                        value.type_name()
+                    ));
                 };
                 if items.len() != targets.len() {
-                    return Err(format!("expected {} values, the function returned {}", targets.len(), items.len()));
+                    return Err(format!(
+                        "expected {} values, the function returned {}",
+                        targets.len(),
+                        items.len()
+                    ));
                 }
                 for (target, item) in targets.iter().zip(items.iter()) {
                     self.target_get(ctx, *target).push(item.clone());
@@ -954,7 +1125,12 @@ impl Run<'_> {
                 self.target_get(ctx, *target).set(new.clone());
                 new
             }
-            St::AssignField { obj, field, op, value } => {
+            St::AssignField {
+                obj,
+                field,
+                op,
+                value,
+            } => {
                 let obj = self.eval(ctx, obj)?;
                 let rhs = self.eval(ctx, value)?;
                 let current = self.field_get(&obj, field)?;
@@ -975,7 +1151,11 @@ impl Run<'_> {
             },
             St::Break => return Ok(Flow::Break),
             St::Continue => return Ok(Flow::Continue),
-            St::Plot { index, value, color } => {
+            St::Plot {
+                index,
+                value,
+                color,
+            } => {
                 let value = self.eval(ctx, value)?;
                 let color = match color {
                     Some(color) => self.eval(ctx, color)?,
@@ -987,10 +1167,18 @@ impl Run<'_> {
                     V::Color(c) => (to_engine(&value), Some(Color(c))),
                     _ => (Value::Na, None),
                 };
-                self.out.plots.push(PlotOutput { id: spec.id.clone(), value, color });
+                self.out.plots.push(PlotOutput {
+                    id: spec.id.clone(),
+                    value,
+                    color,
+                });
                 V::Na
             }
-            St::Background { index, color, offset } => {
+            St::Background {
+                index,
+                color,
+                offset,
+            } => {
                 let color = self.eval(ctx, color)?;
                 let at = self.bar_index + i64::from(*offset);
                 let id = format!("bg{index}");
@@ -998,7 +1186,11 @@ impl Run<'_> {
                 match color {
                     V::Color(c) if (c >> 24) != 0 && at >= 0 => {
                         let start = match *run {
-                            Some((start, color, last)) if color == c && last + 1 >= at && start <= at => start,
+                            Some((start, color, last))
+                                if color == c && last + 1 >= at && start <= at =>
+                            {
+                                start
+                            }
                             _ => at,
                         };
                         *run = Some((start, c, at));
@@ -1021,7 +1213,13 @@ impl Run<'_> {
                 }
                 V::Na
             }
-            St::Shape { index, series, location, color, text } => {
+            St::Shape {
+                index,
+                series,
+                location,
+                color,
+                text,
+            } => {
                 let series = self.eval(ctx, series)?;
                 let color = match color {
                     Some(color) => self.eval(ctx, color)?,
@@ -1105,7 +1303,11 @@ impl Run<'_> {
                     (UnOp::Plus, value) => value,
                     (UnOp::Not, V::Bool(v)) => V::Bool(!v),
                     (UnOp::Not, value) if value.is_na() => {
-                        if self.prog.version >= 6 { V::Bool(true) } else { V::Na }
+                        if self.prog.version >= 6 {
+                            V::Bool(true)
+                        } else {
+                            V::Na
+                        }
                     }
                     (UnOp::Not, value) => V::Bool(!value.truthy()),
                 }
@@ -1158,13 +1360,24 @@ impl Run<'_> {
                 let obj = self.eval(ctx, obj)?;
                 self.field_get(&obj, name)?
             }
-            Ex::Obj { f, args, point_args } => {
+            Ex::Obj {
+                f,
+                args,
+                point_args,
+            } => {
                 let first = match args.first() {
                     Some(Some(first)) => Some(self.eval(ctx, first)?),
                     _ => None,
                 };
-                let points = point_args.is_some() && first.as_ref().is_some_and(|v| self.heap.kind(v) == Kind::Struct(POINT_TYPE));
-                let binding = if points { point_args.as_ref().expect("checked") } else { args };
+                let points = point_args.is_some()
+                    && first
+                        .as_ref()
+                        .is_some_and(|v| self.heap.kind(v) == Kind::Struct(POINT_TYPE));
+                let binding = if points {
+                    point_args.as_ref().expect("checked")
+                } else {
+                    args
+                };
                 let mut values = Vec::with_capacity(binding.len());
                 for (index, arg) in binding.iter().enumerate() {
                     values.push(match (index, arg) {
@@ -1175,7 +1388,12 @@ impl Run<'_> {
                 }
                 self.obj_call(*f, &values, points)?
             }
-            Ex::Method { recv, name, args, targets } => {
+            Ex::Method {
+                recv,
+                name,
+                args,
+                targets,
+            } => {
                 let recv = self.eval(ctx, recv)?;
                 // fast paths for the hot array calls of loops: no temporary vectors
                 if let V::Ref(id) = recv
@@ -1187,7 +1405,9 @@ impl Run<'_> {
                         Some(arg) => Some(self.eval(ctx, arg)?),
                         None => None,
                     };
-                    let Some(Obj::Array(items)) = self.heap.get(id) else { unreachable!() };
+                    let Some(Obj::Array(items)) = self.heap.get(id) else {
+                        unreachable!()
+                    };
                     return match (&**name, index) {
                         ("size", None) => Ok(V::Int(items.len() as i64)),
                         ("get", Some(index)) => {
@@ -1196,14 +1416,27 @@ impl Run<'_> {
                                 return Err("array.get index is na".to_owned());
                             }
                             let raw = raw as i64;
-                            let at = if raw < 0 { items.len() as i64 + raw } else { raw };
+                            let at = if raw < 0 {
+                                items.len() as i64 + raw
+                            } else {
+                                raw
+                            };
                             if at < 0 || at >= items.len() as i64 {
-                                return Err(format!("index {raw} is out of bounds (array size is {})", items.len()));
+                                return Err(format!(
+                                    "index {raw} is out of bounds (array size is {})",
+                                    items.len()
+                                ));
                             }
                             Ok(items[at as usize].clone())
                         }
-                        ("last", None) => items.last().cloned().ok_or_else(|| "the array is empty".to_owned()),
-                        ("first", None) => items.first().cloned().ok_or_else(|| "the array is empty".to_owned()),
+                        ("last", None) => items
+                            .last()
+                            .cloned()
+                            .ok_or_else(|| "the array is empty".to_owned()),
+                        ("first", None) => items
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| "the array is empty".to_owned()),
                         _ => Err(format!("{name}() was called with the wrong arguments")),
                     };
                 }
@@ -1227,10 +1460,23 @@ impl Run<'_> {
                 }
                 self.heap.alloc(Obj::Struct { ty: *ty, fields })
             }
-            Ex::Security { site, sym, tf, gaps, lookahead } => {
+            Ex::Security {
+                site,
+                sym,
+                tf,
+                gaps,
+                lookahead,
+            } => {
                 let sym = self.eval(ctx, sym)?;
                 let tf_value = self.eval(ctx, tf)?;
-                self.security(ctx, *site as usize, &sym, tf_value.as_str().unwrap_or(""), *gaps, *lookahead)?
+                self.security(
+                    ctx,
+                    *site as usize,
+                    &sym,
+                    tf_value.as_str().unwrap_or(""),
+                    *gaps,
+                    *lookahead,
+                )?
             }
             Ex::Strategy { op, args } => {
                 let mut values = Vec::with_capacity(args.len());
@@ -1252,16 +1498,26 @@ impl Run<'_> {
                     Some(tf) => {
                         let text = self.eval(ctx, tf)?;
                         let text = text.as_str().unwrap_or("").to_owned();
-                        tf_ms(&text, self.info.interval_ms).ok_or_else(|| format!("unknown time frame '{text}'"))?
+                        tf_ms(&text, self.info.interval_ms)
+                            .ok_or_else(|| format!("unknown time frame '{text}'"))?
                     }
                 };
                 V::Int((ms / 1000) as i64)
             }
             Ex::TfFromSeconds(seconds) => {
                 let seconds = self.eval(ctx, seconds)?.f();
-                if seconds.is_finite() && seconds > 0.0 { V::str(&tf_string(seconds as u64 * 1000)) } else { V::Na }
+                if seconds.is_finite() && seconds > 0.0 {
+                    V::str(&tf_string(seconds as u64 * 1000))
+                } else {
+                    V::Na
+                }
             }
-            Ex::ForIn { index, item, iterable, body } => {
+            Ex::ForIn {
+                index,
+                item,
+                iterable,
+                body,
+            } => {
                 let iterable = self.eval(ctx, iterable)?;
                 let items: Vec<V> = match &iterable {
                     V::Ref(id) => match self.heap.get(*id) {
@@ -1270,7 +1526,9 @@ impl Run<'_> {
                         Some(Obj::Matrix { cols, data, .. }) => {
                             let cols = (*cols).max(1);
                             let rows: Vec<Vec<V>> = data.chunks(cols).map(<[V]>::to_vec).collect();
-                            rows.into_iter().map(|row| self.heap.alloc(Obj::Array(row))).collect()
+                            rows.into_iter()
+                                .map(|row| self.heap.alloc(Obj::Array(row)))
+                                .collect()
                         }
                         _ => return Err("for ... in needs an array".to_owned()),
                     },
@@ -1297,7 +1555,13 @@ impl Run<'_> {
                 Flow::Normal(value) => value,
                 _ => return Err("break/continue cannot be used inside an expression".to_owned()),
             },
-            Ex::For { var, from, to, step, body } => {
+            Ex::For {
+                var,
+                from,
+                to,
+                step,
+                body,
+            } => {
                 let from = self.eval(ctx, from)?;
                 let to = self.eval(ctx, to)?;
                 let (start, end) = (from.f(), to.f());
@@ -1319,7 +1583,11 @@ impl Run<'_> {
                     if (down && i < end) || (!down && i > end) {
                         break;
                     }
-                    let counter = if integer { V::Int(i as i64) } else { V::Float(i) };
+                    let counter = if integer {
+                        V::Int(i as i64)
+                    } else {
+                        V::Float(i)
+                    };
                     self.target_get(ctx, *var).push(counter);
                     match self.exec_body(ctx, body)? {
                         Flow::Normal(value) => last = value,
@@ -1348,7 +1616,11 @@ impl Run<'_> {
     /// `if` / `switch`: their blocks may `break` / `continue` an enclosing loop.
     fn eval_flow(&mut self, ctx: &mut Ctx, e: &Ex) -> R<Flow> {
         match e {
-            Ex::If { cond, then, otherwise } => {
+            Ex::If {
+                cond,
+                then,
+                otherwise,
+            } => {
                 if self.eval(ctx, cond)?.truthy() {
                     self.exec_body(ctx, then)
                 } else if let Some(otherwise) = otherwise {
@@ -1383,16 +1655,29 @@ impl Run<'_> {
         }
     }
 
-    fn security(&mut self, ctx: &mut Ctx, site: usize, sym: &V, tf_text: &str, gaps: bool, lookahead: bool) -> R<V> {
+    fn security(
+        &mut self,
+        ctx: &mut Ctx,
+        site: usize,
+        sym: &V,
+        tf_text: &str,
+        gaps: bool,
+        lookahead: bool,
+    ) -> R<V> {
         let prog = self.prog;
         let spec = &prog.securities[site];
         let symbol = sym.as_str().unwrap_or("").trim().to_owned();
         let own = symbol.is_empty()
             || symbol.eq_ignore_ascii_case(&self.info.ticker)
             || symbol.eq_ignore_ascii_case(&format!("{}:{}", self.info.exchange, self.info.ticker))
-            || symbol.rsplit(':').next().is_some_and(|s| s.eq_ignore_ascii_case(&self.info.ticker));
+            || symbol
+                .rsplit(':')
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&self.info.ticker));
         if !own {
-            return Err(format!("request.security on another symbol ({symbol}) is not supported yet; only this chart's symbol"));
+            return Err(format!(
+                "request.security on another symbol ({symbol}) is not supported yet; only this chart's symbol"
+            ));
         }
         let chart_ms = self.info.interval_ms;
         let Some(tf) = tf_ms(tf_text, chart_ms) else {
@@ -1412,7 +1697,16 @@ impl Run<'_> {
                 Some(width) => {
                     let columns: Vec<V> = (0..width)
                         .map(|c| {
-                            let column = values.iter().map(|v| if let V::Tuple(t) = v { t[c].clone() } else { V::Na }).collect();
+                            let column = values
+                                .iter()
+                                .map(|v| {
+                                    if let V::Tuple(t) = v {
+                                        t[c].clone()
+                                    } else {
+                                        V::Na
+                                    }
+                                })
+                                .collect();
                             run.heap.alloc(Obj::Array(column))
                         })
                         .collect();
@@ -1423,7 +1717,11 @@ impl Run<'_> {
         };
         if tf == chart_ms || (tf_text.is_empty()) {
             let value = self.eval(ctx, &spec.expr)?;
-            return Ok(if spec.lower { wrap(self, vec![value]) } else { value });
+            return Ok(if spec.lower {
+                wrap(self, vec![value])
+            } else {
+                value
+            });
         }
         let Some(children) = self.children.take() else {
             // nested in another security context: run in place
@@ -1453,12 +1751,20 @@ impl Run<'_> {
                 crate::htf::bars(self.info.htf_key, tf)
             };
             // ask the host for this time frame back to the chart's first bar (TradingView has it all)
-            if source.as_ref().is_none_or(|s| s.first().is_none_or(|b| b.time > self.info.first_time)) && tf < 28 * 86_400_000 {
+            if source
+                .as_ref()
+                .is_none_or(|s| s.first().is_none_or(|b| b.time > self.info.first_time))
+                && tf < 28 * 86_400_000
+            {
                 crate::htf::request_coverage(self.info.htf_key, tf, self.info.first_time);
             }
             let Some(source) = source.filter(|s| !s.is_empty()) else {
                 // the bars of that time frame are not loaded (yet): the chart rebuilds when they arrive
-                return Ok(if spec.lower { wrap(self, Vec::new()) } else { V::Na });
+                return Ok(if spec.lower {
+                    wrap(self, Vec::new())
+                } else {
+                    V::Na
+                });
             };
             children[site] = Some(Child::new(prog, site, source, tf));
         }
@@ -1468,7 +1774,17 @@ impl Run<'_> {
             while child.results.len() < upto.min(child.source.len()) {
                 let index = child.results.len();
                 let bar = child.source[index];
-                let value = child_step(prog, inputs, source_ordinal, site, child, index, bar, info, false)?;
+                let value = child_step(
+                    prog,
+                    inputs,
+                    source_ordinal,
+                    site,
+                    child,
+                    index,
+                    bar,
+                    info,
+                    false,
+                )?;
                 child.results.push(value);
             }
             Ok(())
@@ -1485,7 +1801,11 @@ impl Run<'_> {
                 return Ok(wrap(self, values));
             }
             // the open bar: the newest intrabar there is, even if its minute is not stored yet
-            return Ok(if upto > from || (self.preview && upto > 0) { child.results[upto - 1].clone() } else { V::Na });
+            return Ok(if upto > from || (self.preview && upto > 0) {
+                child.results[upto - 1].clone()
+            } else {
+                V::Na
+            });
         }
         let Some(k) = child.source.partition_point(|b| b.time <= t).checked_sub(1) else {
             return Ok(V::Na);
@@ -1494,7 +1814,11 @@ impl Run<'_> {
             Some(next) => t + chart_ms >= next.time,
             None => t + chart_ms >= child.source[k].time + tf as i64,
         };
-        let want = if self.preview || lookahead || closes { Some(k) } else { k.checked_sub(1) };
+        let want = if self.preview || lookahead || closes {
+            Some(k)
+        } else {
+            k.checked_sub(1)
+        };
         let Some(want) = want else { return Ok(V::Na) };
         let value = if want + 1 < n {
             // a completed bar of the other time frame: its final value
@@ -1505,7 +1829,11 @@ impl Run<'_> {
             advance(child, want)?;
             let mut bar = child.source[want];
             if t >= bar.time {
-                let (high, low, close) = (self.field(Field::High, 0).f(), self.field(Field::Low, 0).f(), self.field(Field::Close, 0).f());
+                let (high, low, close) = (
+                    self.field(Field::High, 0).f(),
+                    self.field(Field::Low, 0).f(),
+                    self.field(Field::Close, 0).f(),
+                );
                 if high.is_finite() {
                     bar.high = bar.high.max(high);
                 }
@@ -1516,11 +1844,26 @@ impl Run<'_> {
                     bar.close = close;
                 }
             }
-            let key = (want, bar.high.to_bits(), bar.low.to_bits(), bar.close.to_bits());
+            let key = (
+                want,
+                bar.high.to_bits(),
+                bar.low.to_bits(),
+                bar.close.to_bits(),
+            );
             match &child.developing {
                 Some((cached, value)) if *cached == key => value.clone(),
                 _ => {
-                    let value = child_step(prog, inputs, source_ordinal, site, child, want, bar, info, true)?;
+                    let value = child_step(
+                        prog,
+                        inputs,
+                        source_ordinal,
+                        site,
+                        child,
+                        want,
+                        bar,
+                        info,
+                        true,
+                    )?;
                     child.developing = Some((key, value.clone()));
                     value
                 }
@@ -1540,7 +1883,8 @@ impl Run<'_> {
     fn call_user(&mut self, ctx: &mut Ctx, func: u32, site: u32, values: Vec<V>) -> R<V> {
         let prog = self.prog;
         let func = &prog.funcs[func as usize];
-        let child = ctx.calls[site as usize].get_or_insert_with(|| Box::new(Ctx::new(&func.layout, prog.max_bars_back)));
+        let child = ctx.calls[site as usize]
+            .get_or_insert_with(|| Box::new(Ctx::new(&func.layout, prog.max_bars_back)));
         for (slot, value) in func.params.iter().zip(values) {
             child.slots[*slot as usize].push(value);
         }
@@ -1557,11 +1901,23 @@ impl Run<'_> {
     }
 
     fn obj_call(&mut self, f: super::objects::F, values: &[Option<V>], points: bool) -> R<V> {
-        let mut env = calls::Env { heap: &mut *self.heap, draw: &mut *self.draw, bar_index: self.info.index, time: self.info.time };
+        let mut env = calls::Env {
+            heap: &mut *self.heap,
+            draw: &mut *self.draw,
+            bar_index: self.info.index,
+            time: self.info.time,
+        };
         calls::call(&mut env, f, values, points)
     }
 
-    fn method(&mut self, ctx: &mut Ctx, recv: &V, name: &str, values: &[V], targets: &[MethodTarget]) -> R<V> {
+    fn method(
+        &mut self,
+        ctx: &mut Ctx,
+        recv: &V,
+        name: &str,
+        values: &[V],
+        targets: &[MethodTarget],
+    ) -> R<V> {
         let kind = self.heap.kind(recv);
         if name == "copy"
             && let (Kind::Struct(_), V::Ref(id)) = (kind, recv)
@@ -1588,37 +1944,61 @@ impl Run<'_> {
                     self.call_user(ctx, *func, *site, args)
                 }
                 MethodCall::Obj { f, map, .. } => {
-                    let bound: Vec<Option<V>> = map.iter().map(|entry| entry.map(|at| values[at].clone())).collect();
+                    let bound: Vec<Option<V>> = map
+                        .iter()
+                        .map(|entry| entry.map(|at| values[at].clone()))
+                        .collect();
                     self.obj_call(*f, &bound, false)
                 }
             };
         }
         if recv.is_na() {
             // methods on an na drawing do nothing in Pine; on other objects they fail
-            if targets.iter().any(|t| matches!(t.kind, Kind::Line | Kind::Label | Kind::Box | Kind::Polyline | Kind::Linefill | Kind::Table)) {
+            if targets.iter().any(|t| {
+                matches!(
+                    t.kind,
+                    Kind::Line
+                        | Kind::Label
+                        | Kind::Box
+                        | Kind::Polyline
+                        | Kind::Linefill
+                        | Kind::Table
+                )
+            }) {
                 return Ok(V::Na);
             }
             return Err(format!("{name}() was called on an na object"));
         }
-        Err(format!("{name}() does not apply to a {}", match kind {
-            Kind::Struct(_) => "user-defined type object",
-            Kind::Other => recv.type_name(),
-            other => other.namespace(),
-        }))
+        Err(format!(
+            "{name}() does not apply to a {}",
+            match kind {
+                Kind::Struct(_) => "user-defined type object",
+                Kind::Other => recv.type_name(),
+                other => other.namespace(),
+            }
+        ))
     }
 
     fn field_index(&self, ty: u32, name: &str) -> R<usize> {
         if ty == POINT_TYPE {
-            return ["time", "index", "price"].iter().position(|f| *f == name).ok_or_else(|| format!("chart.point has no field '{name}'"));
+            return ["time", "index", "price"]
+                .iter()
+                .position(|f| *f == name)
+                .ok_or_else(|| format!("chart.point has no field '{name}'"));
         }
         let def = &self.prog.types[ty as usize];
-        def.fields.iter().position(|(f, _)| f == name).ok_or_else(|| format!("type {} has no field '{name}'", def.name))
+        def.fields
+            .iter()
+            .position(|(f, _)| f == name)
+            .ok_or_else(|| format!("type {} has no field '{name}'", def.name))
     }
 
     fn field_get(&self, obj: &V, name: &str) -> R<V> {
         match obj {
             V::Ref(id) => match self.heap.get(*id) {
-                Some(Obj::Struct { ty, fields }) => Ok(fields[self.field_index(*ty, name)?].clone()),
+                Some(Obj::Struct { ty, fields }) => {
+                    Ok(fields[self.field_index(*ty, name)?].clone())
+                }
                 _ => Err(format!("'.{name}': not an object with fields")),
             },
             V::Na => Ok(V::Na),
@@ -1646,16 +2026,26 @@ impl Run<'_> {
         let part = |f: fn(&chrono::DateTime<Utc>) -> i64| time().map_or(V::Na, |t| V::Int(f(&t)));
         match builtin {
             BuiltinVar::IsFirst => V::Bool(self.bar_index == 0),
-            BuiltinVar::IsLast => V::Bool(self.preview || self.info.last_index == Some(self.bar_index)),
+            BuiltinVar::IsLast => {
+                V::Bool(self.preview || self.info.last_index == Some(self.bar_index))
+            }
             BuiltinVar::IsRealtime => V::Bool(self.preview),
-            BuiltinVar::IsLastConfirmedHistory => V::Bool(!self.preview && self.info.last_index == Some(self.bar_index + 1)),
+            BuiltinVar::IsLastConfirmedHistory => {
+                V::Bool(!self.preview && self.info.last_index == Some(self.bar_index + 1))
+            }
             BuiltinVar::LastBarIndex => self.info.last_index.map_or(V::Na, V::Int),
             BuiltinVar::LastBarTime => self.info.last_time.map_or(V::Na, V::Int),
             BuiltinVar::TimeNow => V::Int(
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64),
             ),
             BuiltinVar::TimeClose => {
-                if self.info.interval_ms > 0 { V::Int(self.info.time + self.info.interval_ms as i64) } else { V::Na }
+                if self.info.interval_ms > 0 {
+                    V::Int(self.info.time + self.info.interval_ms as i64)
+                } else {
+                    V::Na
+                }
             }
             BuiltinVar::TfPeriod => V::str(&tf_string(self.info.interval_ms)),
             BuiltinVar::TfMultiplier => {
@@ -1664,30 +2054,53 @@ impl Run<'_> {
                 V::Int(digits.parse().unwrap_or(1))
             }
             BuiltinVar::TfIsIntraday => V::Bool(self.info.interval_ms < 86_400_000),
-            BuiltinVar::TfIsDaily => V::Bool(self.info.interval_ms >= 86_400_000 && self.info.interval_ms < 7 * 86_400_000),
-            BuiltinVar::TfIsWeekly => V::Bool(self.info.interval_ms >= 7 * 86_400_000 && self.info.interval_ms < 28 * 86_400_000),
+            BuiltinVar::TfIsDaily => V::Bool(
+                self.info.interval_ms >= 86_400_000 && self.info.interval_ms < 7 * 86_400_000,
+            ),
+            BuiltinVar::TfIsWeekly => V::Bool(
+                self.info.interval_ms >= 7 * 86_400_000 && self.info.interval_ms < 28 * 86_400_000,
+            ),
             BuiltinVar::TfIsMonthly => V::Bool(self.info.interval_ms >= 28 * 86_400_000),
-            BuiltinVar::TfIsMinutes => V::Bool(self.info.interval_ms % 60_000 == 0 && self.info.interval_ms < 86_400_000),
-            BuiltinVar::TfIsSeconds => V::Bool(self.info.interval_ms < 60_000 || self.info.interval_ms % 60_000 != 0),
+            BuiltinVar::TfIsMinutes => {
+                V::Bool(self.info.interval_ms % 60_000 == 0 && self.info.interval_ms < 86_400_000)
+            }
+            BuiltinVar::TfIsSeconds => {
+                V::Bool(self.info.interval_ms < 60_000 || self.info.interval_ms % 60_000 != 0)
+            }
             BuiltinVar::TfIsDwm => V::Bool(self.info.interval_ms >= 86_400_000),
-            BuiltinVar::SymTicker | BuiltinVar::SymRoot | BuiltinVar::SymDescription => V::Str(self.info.ticker.clone()),
-            BuiltinVar::SymTickerId => V::str(&format!("{}:{}", self.info.exchange, self.info.ticker)),
+            BuiltinVar::SymTicker | BuiltinVar::SymRoot | BuiltinVar::SymDescription => {
+                V::Str(self.info.ticker.clone())
+            }
+            BuiltinVar::SymTickerId => {
+                V::str(&format!("{}:{}", self.info.exchange, self.info.ticker))
+            }
             BuiltinVar::SymPrefix => V::Str(self.info.exchange.clone()),
             BuiltinVar::SymCurrency => {
                 let ticker = self.info.ticker.to_ascii_uppercase();
-                V::str(["USDT", "USDC", "USD", "EUR", "BTC"].iter().find(|c| ticker.ends_with(*c)).copied().unwrap_or("USD"))
+                V::str(
+                    ["USDT", "USDC", "USD", "EUR", "BTC"]
+                        .iter()
+                        .find(|c| ticker.ends_with(*c))
+                        .copied()
+                        .unwrap_or("USD"),
+                )
             }
             BuiltinVar::SymType => V::str("crypto"),
             BuiltinVar::SymPointValue => V::Float(1.0),
             BuiltinVar::ChartLeftTime => match self.info.visible {
                 Some((left, _)) => V::Int(left),
-                None => self.info.last_time.map_or(V::Na, |t| V::Int(t - 150 * self.info.interval_ms as i64)),
+                None => self
+                    .info
+                    .last_time
+                    .map_or(V::Na, |t| V::Int(t - 150 * self.info.interval_ms as i64)),
             },
             BuiltinVar::ChartRightTime => match self.info.visible {
                 Some((_, right)) => V::Int(right),
                 None => self.info.last_time.map_or(V::Na, V::Int),
             },
-            BuiltinVar::IsConfirmed | BuiltinVar::IsNew | BuiltinVar::IsHistory => V::Bool(!self.preview),
+            BuiltinVar::IsConfirmed | BuiltinVar::IsNew | BuiltinVar::IsHistory => {
+                V::Bool(!self.preview)
+            }
             BuiltinVar::MinTick => self.info.min_tick.map_or(V::Na, V::float),
             BuiltinVar::Year => part(|t| i64::from(t.year())),
             BuiltinVar::Month => part(|t| i64::from(t.month())),
@@ -1746,8 +2159,8 @@ impl Run<'_> {
             }};
         }
         Ok(match f {
-            Sma | Sum | Wma | Swma | Alma | Stdev | Variance | Dev | Highest | Lowest | HighestBars
-            | LowestBars | Median | Linreg => {
+            Sma | Sum | Wma | Swma | Alma | Stdev | Variance | Dev | Highest | Lowest
+            | HighestBars | LowestBars | Median | Linreg => {
                 let len = if f == Swma { Some(4) } else { length(1)? };
                 let Some(len) = len else { return Ok(V::Na) };
                 let src = num(0);
@@ -1755,7 +2168,11 @@ impl Run<'_> {
                 match f {
                     Sma => V::float(win.mean()),
                     Sum => {
-                        if win.clean() { V::float(win.sum) } else { V::Na }
+                        if win.clean() {
+                            V::float(win.sum)
+                        } else {
+                            V::Na
+                        }
                     }
                     Wma => {
                         if !win.clean() {
@@ -1773,7 +2190,12 @@ impl Run<'_> {
                         if !win.clean() {
                             return Ok(V::Na);
                         }
-                        V::float(win.at(3) / 6.0 + win.at(2) * 2.0 / 6.0 + win.at(1) * 2.0 / 6.0 + win.at(0) / 6.0)
+                        V::float(
+                            win.at(3) / 6.0
+                                + win.at(2) * 2.0 / 6.0
+                                + win.at(1) * 2.0 / 6.0
+                                + win.at(0) / 6.0,
+                        )
                     }
                     Alma => {
                         if !win.clean() {
@@ -1782,7 +2204,11 @@ impl Run<'_> {
                         let offset = if given(2) { num(2) } else { 0.85 };
                         let sigma = if given(3) { num(3) } else { 6.0 };
                         let floor = arg(4).truthy();
-                        let m = if floor { (offset * (len as f64 - 1.0)).floor() } else { offset * (len as f64 - 1.0) };
+                        let m = if floor {
+                            (offset * (len as f64 - 1.0)).floor()
+                        } else {
+                            offset * (len as f64 - 1.0)
+                        };
                         let s = len as f64 / sigma;
                         let (mut norm, mut sum) = (0.0, 0.0);
                         for i in 0..len {
@@ -1808,7 +2234,11 @@ impl Run<'_> {
                         }
                         let divisor = if biased { len as f64 } else { len as f64 - 1.0 };
                         let variance = squares / divisor;
-                        V::float(if f == Stdev { variance.sqrt() } else { variance })
+                        V::float(if f == Stdev {
+                            variance.sqrt()
+                        } else {
+                            variance
+                        })
                     }
                     Dev => {
                         if !win.clean() {
@@ -1831,7 +2261,13 @@ impl Run<'_> {
                             }
                             let better = match best {
                                 None => true,
-                                Some((_, b)) => if high { value > b } else { value < b },
+                                Some((_, b)) => {
+                                    if high {
+                                        value > b
+                                    } else {
+                                        value < b
+                                    }
+                                }
                             };
                             if better {
                                 best = Some((i, value));
@@ -1850,7 +2286,11 @@ impl Run<'_> {
                         let mut sorted: Vec<f64> = win.buf.iter().copied().collect();
                         sorted.sort_by(f64::total_cmp);
                         let mid = sorted.len() / 2;
-                        V::float(if sorted.len() % 2 == 0 { (sorted[mid - 1] + sorted[mid]) / 2.0 } else { sorted[mid] })
+                        V::float(if sorted.len() % 2 == 0 {
+                            (sorted[mid - 1] + sorted[mid]) / 2.0
+                        } else {
+                            sorted[mid]
+                        })
                     }
                     Linreg => {
                         if !win.clean() {
@@ -1869,7 +2309,11 @@ impl Run<'_> {
                             sxx += x * x;
                         }
                         let denominator = n * sxx - sx * sx;
-                        let slope = if denominator == 0.0 { 0.0 } else { (n * sxy - sx * sy) / denominator };
+                        let slope = if denominator == 0.0 {
+                            0.0
+                        } else {
+                            (n * sxy - sx * sy) / denominator
+                        };
                         let intercept = (sy - slope * sx) / n;
                         V::float(intercept + slope * (n - 1.0 - offset))
                     }
@@ -1877,14 +2321,25 @@ impl Run<'_> {
                 }
             }
             Ema | Rma => {
-                let Some(len) = length(1)? else { return Ok(V::Na) };
+                let Some(len) = length(1)? else {
+                    return Ok(V::Na);
+                };
                 let src = num(0);
                 if !matches!(state, Ta::Ema { .. }) {
-                    *state = Ta::Ema { value: f64::NAN, win: Win::default() };
+                    *state = Ta::Ema {
+                        value: f64::NAN,
+                        win: Win::default(),
+                    };
                 }
-                let Ta::Ema { value, win } = state else { unreachable!() };
+                let Ta::Ema { value, win } = state else {
+                    unreachable!()
+                };
                 win.push(src, len);
-                let alpha = if f == Ema { 2.0 / (len as f64 + 1.0) } else { 1.0 / len as f64 };
+                let alpha = if f == Ema {
+                    2.0 / (len as f64 + 1.0)
+                } else {
+                    1.0 / len as f64
+                };
                 *value = if value.is_finite() {
                     alpha * src + (1.0 - alpha) * *value
                 } else {
@@ -1896,7 +2351,9 @@ impl Run<'_> {
                 V::float(*value)
             }
             Vwma | Correlation => {
-                let Some(len) = length(if f == Correlation { 2 } else { 1 })? else { return Ok(V::Na) };
+                let Some(len) = length(if f == Correlation { 2 } else { 1 })? else {
+                    return Ok(V::Na);
+                };
                 let (a, b) = if f == Vwma {
                     let volume = self_volume(self.bars);
                     (num(0) * volume, volume)
@@ -1906,7 +2363,9 @@ impl Run<'_> {
                 if !matches!(state, Ta::Win2(..)) {
                     *state = Ta::Win2(Win::default(), Win::default());
                 }
-                let Ta::Win2(wa, wb) = state else { unreachable!() };
+                let Ta::Win2(wa, wb) = state else {
+                    unreachable!()
+                };
                 wa.push(a, len);
                 wb.push(b, len);
                 if !wa.clean() || !wb.clean() {
@@ -1930,7 +2389,9 @@ impl Run<'_> {
                 if !matches!(state, Ta::Cum(_)) {
                     *state = Ta::Cum(0.0);
                 }
-                let Ta::Cum(total) = state else { unreachable!() };
+                let Ta::Cum(total) = state else {
+                    unreachable!()
+                };
                 let value = num(0);
                 if value.is_finite() {
                     *total += value;
@@ -1958,7 +2419,13 @@ impl Run<'_> {
                         if !win.clean() {
                             return Ok(V::Bool(false));
                         }
-                        V::Bool((1..=len).all(|i| if f == Rising { now > win.at(i) } else { now < win.at(i) }))
+                        V::Bool((1..=len).all(|i| {
+                            if f == Rising {
+                                now > win.at(i)
+                            } else {
+                                now < win.at(i)
+                            }
+                        }))
                     }
                     PercentRank => {
                         if !win.clean() {
@@ -1973,9 +2440,15 @@ impl Run<'_> {
             Crossover | Crossunder | Cross => {
                 let (a, b) = (num(0), num(1));
                 if !matches!(state, Ta::Prev { .. }) {
-                    *state = Ta::Prev { a: f64::NAN, b: f64::NAN, init: false };
+                    *state = Ta::Prev {
+                        a: f64::NAN,
+                        b: f64::NAN,
+                        init: false,
+                    };
                 }
-                let Ta::Prev { a: pa, b: pb, init } = state else { unreachable!() };
+                let Ta::Prev { a: pa, b: pb, init } = state else {
+                    unreachable!()
+                };
                 let over = *init && a > b && *pa <= *pb;
                 let under = *init && a < b && *pa >= *pb;
                 *pa = a;
@@ -1991,27 +2464,37 @@ impl Run<'_> {
                 if !matches!(state, Ta::Values(_)) {
                     *state = Ta::Values(VecDeque::new());
                 }
-                let Ta::Values(values) = state else { unreachable!() };
+                let Ta::Values(values) = state else {
+                    unreachable!()
+                };
                 if arg(0).truthy() {
                     values.push_front(arg(1));
                     values.truncate(5000);
                 }
                 let occurrence = num(2);
-                let occurrence = if occurrence.is_finite() { occurrence.max(0.0) as usize } else { 0 };
+                let occurrence = if occurrence.is_finite() {
+                    occurrence.max(0.0) as usize
+                } else {
+                    0
+                };
                 values.get(occurrence).cloned().unwrap_or(V::Na)
             }
             BarsSince => {
                 if !matches!(state, Ta::Since(_)) {
                     *state = Ta::Since(None);
                 }
-                let Ta::Since(last) = state else { unreachable!() };
+                let Ta::Since(last) = state else {
+                    unreachable!()
+                };
                 if arg(0).truthy() {
                     *last = Some(self.bar_index);
                 }
                 last.map_or(V::Na, |last| V::Int(self.bar_index - last))
             }
             PivotHigh | PivotLow => {
-                let (Some(left), Some(right)) = (length(1)?, length(2)?) else { return Ok(V::Na) };
+                let (Some(left), Some(right)) = (length(1)?, length(2)?) else {
+                    return Ok(V::Na);
+                };
                 let win = win!(num(0), left + right + 1);
                 if !win.clean() {
                     return Ok(V::Na);
@@ -2024,18 +2507,34 @@ impl Run<'_> {
                 });
                 let right_ok = (1..=right).all(|i| {
                     let value = win.at(right - i);
-                    if high { center >= value } else { center <= value }
+                    if high {
+                        center >= value
+                    } else {
+                        center <= value
+                    }
                 });
-                if left_ok && right_ok { V::Float(center) } else { V::Na }
+                if left_ok && right_ok {
+                    V::Float(center)
+                } else {
+                    V::Na
+                }
             }
             Tr => {
                 let handle_na = arg(0).truthy();
                 let (high, low) = (self.bars.get(1, 0), self.bars.get(2, 0));
                 let previous_close = self.bars.get(3, 1);
                 if !previous_close.is_finite() {
-                    if handle_na { V::float(high - low) } else { V::Na }
+                    if handle_na {
+                        V::float(high - low)
+                    } else {
+                        V::Na
+                    }
                 } else {
-                    V::float((high - low).max((high - previous_close).abs()).max((low - previous_close).abs()))
+                    V::float(
+                        (high - low)
+                            .max((high - previous_close).abs())
+                            .max((low - previous_close).abs()),
+                    )
                 }
             }
             Fixnan => {
@@ -2052,9 +2551,20 @@ impl Run<'_> {
             Vwap => {
                 let day = self.info.time.div_euclid(86_400_000);
                 if !matches!(state, Ta::Vwap { .. }) {
-                    *state = Ta::Vwap { day, pv: 0.0, v: 0.0 };
+                    *state = Ta::Vwap {
+                        day,
+                        pv: 0.0,
+                        v: 0.0,
+                    };
                 }
-                let Ta::Vwap { day: current, pv, v } = state else { unreachable!() };
+                let Ta::Vwap {
+                    day: current,
+                    pv,
+                    v,
+                } = state
+                else {
+                    unreachable!()
+                };
                 if *current != day {
                     *current = day;
                     *pv = 0.0;
@@ -2138,7 +2648,9 @@ pub fn binary(op: BinOp, left: &V, right: &V, int_division: bool, version: u8) -
             (V::Ref(a), V::Ref(b)) => Some(a.cmp(b)),
             (a, b) => a.f().partial_cmp(&b.f()),
         };
-        let Some(ordering) = ordering else { return V::Na };
+        let Some(ordering) = ordering else {
+            return V::Na;
+        };
         use std::cmp::Ordering::*;
         return V::Bool(match op {
             Eq => ordering == Equal,
@@ -2164,13 +2676,25 @@ pub fn binary(op: BinOp, left: &V, right: &V, int_division: bool, version: u8) -
             Sub => a.checked_sub(*b).map_or(V::Na, V::Int),
             Mul => a.checked_mul(*b).map_or(V::Na, V::Int),
             Div if int_division => {
-                if *b == 0 { V::Na } else { V::Int(a / b) }
+                if *b == 0 {
+                    V::Na
+                } else {
+                    V::Int(a / b)
+                }
             }
             Div => {
-                if *b == 0 { V::Na } else { V::float(*a as f64 / *b as f64) }
+                if *b == 0 {
+                    V::Na
+                } else {
+                    V::float(*a as f64 / *b as f64)
+                }
             }
             Mod => {
-                if *b == 0 { V::Na } else { V::Int(a % b) }
+                if *b == 0 {
+                    V::Na
+                } else {
+                    V::Int(a % b)
+                }
             }
             _ => unreachable!(),
         };
@@ -2181,10 +2705,18 @@ pub fn binary(op: BinOp, left: &V, right: &V, int_division: bool, version: u8) -
         Sub => V::float(a - b),
         Mul => V::float(a * b),
         Div => {
-            if b == 0.0 { V::Na } else { V::float(a / b) }
+            if b == 0.0 {
+                V::Na
+            } else {
+                V::float(a / b)
+            }
         }
         Mod => {
-            if b == 0.0 { V::Na } else { V::float(a % b) }
+            if b == 0.0 {
+                V::Na
+            } else {
+                V::float(a % b)
+            }
         }
         _ => unreachable!(),
     }
@@ -2216,7 +2748,11 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
         }
         ToInt => {
             let value = num(0);
-            if value.is_finite() { V::Int(value.trunc() as i64) } else { V::Na }
+            if value.is_finite() {
+                V::Int(value.trunc() as i64)
+            } else {
+                V::Na
+            }
         }
         ToFloat => V::float(num(0)),
         Abs => match arg(0) {
@@ -2228,7 +2764,11 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
             if !value.is_finite() {
                 V::Na
             } else {
-                V::Int(if f == Ceil { value.ceil() } else { value.floor() } as i64)
+                V::Int(if f == Ceil {
+                    value.ceil()
+                } else {
+                    value.floor()
+                } as i64)
             }
         }
         Round => {
@@ -2245,16 +2785,28 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
         }
         Sqrt => {
             let value = num(0);
-            if value < 0.0 { V::Na } else { V::float(value.sqrt()) }
+            if value < 0.0 {
+                V::Na
+            } else {
+                V::float(value.sqrt())
+            }
         }
         Pow => V::float(num(0).powf(num(1))),
         Log => {
             let value = num(0);
-            if value <= 0.0 { V::Na } else { V::float(value.ln()) }
+            if value <= 0.0 {
+                V::Na
+            } else {
+                V::float(value.ln())
+            }
         }
         Log10 => {
             let value = num(0);
-            if value <= 0.0 { V::Na } else { V::float(value.log10()) }
+            if value <= 0.0 {
+                V::Na
+            } else {
+                V::float(value.log10())
+            }
         }
         Exp => unary(f64::exp),
         Sign => {
@@ -2262,7 +2814,13 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
             if !value.is_finite() {
                 V::Na
             } else {
-                V::Float(if value > 0.0 { 1.0 } else if value < 0.0 { -1.0 } else { 0.0 })
+                V::Float(if value > 0.0 {
+                    1.0
+                } else if value < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                })
             }
         }
         Max | Min | Avg => {
@@ -2271,14 +2829,24 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
                 return Ok(V::Na);
             }
             if f == Avg {
-                return Ok(V::float(all.iter().map(V::f).sum::<f64>() / all.len() as f64));
+                return Ok(V::float(
+                    all.iter().map(V::f).sum::<f64>() / all.len() as f64,
+                ));
             }
             if all.iter().all(|v| matches!(v, V::Int(_))) {
                 let ints = all.iter().map(|v| if let V::Int(i) = v { *i } else { 0 });
-                return Ok(V::Int(if f == Max { ints.max().unwrap_or(0) } else { ints.min().unwrap_or(0) }));
+                return Ok(V::Int(if f == Max {
+                    ints.max().unwrap_or(0)
+                } else {
+                    ints.min().unwrap_or(0)
+                }));
             }
             let floats = all.iter().map(V::f);
-            V::float(if f == Max { floats.fold(f64::NEG_INFINITY, f64::max) } else { floats.fold(f64::INFINITY, f64::min) })
+            V::float(if f == Max {
+                floats.fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                floats.fold(f64::INFINITY, f64::min)
+            })
         }
         Sin => unary(f64::sin),
         Cos => unary(f64::cos),
@@ -2295,19 +2863,28 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
         ColorNew => match arg(0) {
             V::Color(color) => {
                 let transp = if given(1) { num(1) } else { 0.0 };
-                if !transp.is_finite() { V::Na } else { V::Color(with_transparency(color, transp)) }
+                if !transp.is_finite() {
+                    V::Na
+                } else {
+                    V::Color(with_transparency(color, transp))
+                }
             }
             _ => V::Na,
         },
         ColorRgb => {
             let channel = |index: usize| -> Option<u32> {
                 let value = num(index);
-                value.is_finite().then(|| value.clamp(0.0, 255.0).round() as u32)
+                value
+                    .is_finite()
+                    .then(|| value.clamp(0.0, 255.0).round() as u32)
             };
             match (channel(0), channel(1), channel(2)) {
                 (Some(r), Some(g), Some(b)) => {
                     let transp = if given(3) { num(3) } else { 0.0 };
-                    V::Color(with_transparency((r << 16) | (g << 8) | b, if transp.is_finite() { transp } else { 0.0 }))
+                    V::Color(with_transparency(
+                        (r << 16) | (g << 8) | b,
+                        if transp.is_finite() { transp } else { 0.0 },
+                    ))
                 }
                 _ => V::Na,
             }
@@ -2323,11 +2900,17 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
         },
         ColorFromGradient => {
             let (value, bottom, top) = (num(0), num(1), num(2));
-            let (Some(low), Some(high)) = (arg(3).color(), arg(4).color()) else { return Ok(V::Na) };
+            let (Some(low), Some(high)) = (arg(3).color(), arg(4).color()) else {
+                return Ok(V::Na);
+            };
             if !value.is_finite() || !bottom.is_finite() || !top.is_finite() {
                 return Ok(V::Na);
             }
-            let ratio = if top == bottom { 0.0 } else { ((value - bottom) / (top - bottom)).clamp(0.0, 1.0) };
+            let ratio = if top == bottom {
+                0.0
+            } else {
+                ((value - bottom) / (top - bottom)).clamp(0.0, 1.0)
+            };
             let mix = |shift: u32| -> u32 {
                 let a = f64::from((low >> shift) & 0xff);
                 let b = f64::from((high >> shift) & 0xff);
@@ -2336,8 +2919,13 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
             V::Color(mix(24) | mix(16) | mix(8) | mix(0))
         }
         StrToString => V::str(&to_string(&arg(0), arg(1).as_str())),
-        StrToNumber => arg(0).as_str().and_then(|s| s.trim().parse::<f64>().ok()).map_or(V::Na, V::float),
-        StrLength => arg(0).as_str().map_or(V::Na, |s| V::Int(s.chars().count() as i64)),
+        StrToNumber => arg(0)
+            .as_str()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map_or(V::Na, V::float),
+        StrLength => arg(0)
+            .as_str()
+            .map_or(V::Na, |s| V::Int(s.chars().count() as i64)),
         StrContains => match (arg(0).as_str(), arg(1).as_str()) {
             (Some(a), Some(b)) => V::Bool(a.contains(b)),
             _ => V::Na,
@@ -2360,29 +2948,39 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
             Some(text) => {
                 let chars: Vec<char> = text.chars().collect();
                 let begin = (num(1).max(0.0) as usize).min(chars.len());
-                let end = if given(2) { (num(2).max(0.0) as usize).min(chars.len()) } else { chars.len() };
+                let end = if given(2) {
+                    (num(2).max(0.0) as usize).min(chars.len())
+                } else {
+                    chars.len()
+                };
                 V::str(&chars[begin..end.max(begin)].iter().collect::<String>())
             }
             None => V::Na,
         },
         StrFormat => {
-            let Some(pattern) = arg(0).as_str().map(str::to_owned) else { return Ok(V::Na) };
+            let Some(pattern) = arg(0).as_str().map(str::to_owned) else {
+                return Ok(V::Na);
+            };
             let mut text = pattern;
             for index in 1..values.len() {
                 text = text.replace(&format!("{{{}}}", index - 1), &to_string(&arg(index), None));
             }
             V::str(&text)
         }
-        TimeYear | TimeMonth | TimeDayOfMonth | TimeDayOfWeek | TimeHour | TimeMinute | TimeSecond | TimeWeekOfYear => {
+        TimeYear | TimeMonth | TimeDayOfMonth | TimeDayOfWeek | TimeHour | TimeMinute
+        | TimeSecond | TimeWeekOfYear => {
             let millis = num(0);
             if !millis.is_finite() {
                 return Ok(V::Na);
             }
             let offset = match arg(1).as_str() {
-                Some(zone) => zone_offset(zone).ok_or_else(|| format!("time zone '{zone}' is not supported yet"))?,
+                Some(zone) => zone_offset(zone)
+                    .ok_or_else(|| format!("time zone '{zone}' is not supported yet"))?,
                 None => 0,
             };
-            let Some(t) = Utc.timestamp_millis_opt(millis as i64 + offset).single() else { return Ok(V::Na) };
+            let Some(t) = Utc.timestamp_millis_opt(millis as i64 + offset).single() else {
+                return Ok(V::Na);
+            };
             V::Int(match f {
                 TimeYear => i64::from(t.year()),
                 TimeMonth => i64::from(t.month()),
@@ -2394,7 +2992,12 @@ fn stateless(f: Native, values: &[Option<V>], min_tick: Option<f64>, version: u8
                 _ => i64::from(t.iso_week().week()),
             })
         }
-        RuntimeError => return Err(format!("runtime.error: {}", arg(0).as_str().unwrap_or("error"))),
+        RuntimeError => {
+            return Err(format!(
+                "runtime.error: {}",
+                arg(0).as_str().unwrap_or("error")
+            ));
+        }
         Ignore => V::Na,
         _ => return Err(format!("{f:?} is not implemented")),
     })
@@ -2408,14 +3011,23 @@ fn to_string(value: &V, format: Option<&str>) -> String {
             _ => v.to_string(),
         },
         V::Float(v) => match format {
-            Some(pattern) if pattern.contains('#') || pattern.contains('0') => format_with(*v, pattern),
+            Some(pattern) if pattern.contains('#') || pattern.contains('0') => {
+                format_with(*v, pattern)
+            }
             Some("format.percent") => format!("{}%", format_number(*v)),
             _ => format_number(*v),
         },
         V::Bool(v) => v.to_string(),
         V::Str(text) => text.to_string(),
         V::Color(color) => format!("#{:06X}", color & 0xffffff),
-        V::Tuple(items) => format!("[{}]", items.iter().map(|v| to_string(v, None)).collect::<Vec<_>>().join(", ")),
+        V::Tuple(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|v| to_string(v, None))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         V::PlotRef(_) => "plot".to_owned(),
         V::Ref(_) => "object".to_owned(),
     }
@@ -2423,8 +3035,13 @@ fn to_string(value: &V, format: Option<&str>) -> String {
 
 /// `#.##` / `0.00` style patterns: the decimals after '.' set the precision.
 fn format_with(value: f64, pattern: &str) -> String {
-    let decimals = pattern.split('.').nth(1).map_or(0, |tail| tail.chars().filter(|c| *c == '#' || *c == '0').count());
-    let fixed = pattern.split('.').nth(1).is_some_and(|tail| tail.contains('0'));
+    let decimals = pattern.split('.').nth(1).map_or(0, |tail| {
+        tail.chars().filter(|c| *c == '#' || *c == '0').count()
+    });
+    let fixed = pattern
+        .split('.')
+        .nth(1)
+        .is_some_and(|tail| tail.contains('0'));
     let text = format!("{value:.decimals$}");
     if fixed || !text.contains('.') {
         text

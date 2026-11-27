@@ -6,7 +6,8 @@ use super::deribit::{OptionRow, rows_in_horizon, sum_strikes};
 use super::{DAY_MS, Snapshot, days_from_civil, num};
 use serde_json::Value;
 
-const URL: &str = "https://www.okx.com/api/v5/public/open-interest?instType=OPTION&instFamily=BTC-USD";
+const URL: &str =
+    "https://www.okx.com/api/v5/public/open-interest?instType=OPTION&instFamily=BTC-USD";
 
 pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
     let value: Value = client
@@ -23,7 +24,13 @@ pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, St
 /// "BTC-USD-261120-70000-C" -> (expiry at 08:00 UTC in ms, strike, is call).
 fn parse_inst(id: &str) -> Option<(f64, f64, bool)> {
     let mut parts = id.split('-');
-    let (_, _, date, strike, cp) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let (_, _, date, strike, cp) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
     if date.len() != 6 {
         return None;
     }
@@ -46,7 +53,10 @@ fn parse_inst(id: &str) -> Option<(f64, f64, bool)> {
 
 fn parse(value: &Value, now_ms: f64) -> Result<Snapshot, String> {
     if value.get("code").and_then(Value::as_str) != Some("0") {
-        let msg = value.get("msg").and_then(Value::as_str).unwrap_or("bad reply");
+        let msg = value
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or("bad reply");
         return Err(msg.to_string());
     }
     let rows: Vec<OptionRow> = value
@@ -87,7 +97,10 @@ mod tests {
     fn parses_open_interest() {
         let (exp, strike, call) = parse_inst("BTC-USD-261120-70000-C").unwrap();
         assert_eq!((strike, call), (70_000.0, true));
-        assert_eq!(exp, (days_from_civil(2026, 11, 20) as f64 + 8.0 / 24.0) * DAY_MS);
+        assert_eq!(
+            exp,
+            (days_from_civil(2026, 11, 20) as f64 + 8.0 / 24.0) * DAY_MS
+        );
         let json = r#"{"code":"0","msg":"","data":[
             {"instId":"BTC-USD-261120-70000-C","instType":"OPTION","oi":"9000","oiCcy":"90","ts":"1"},
             {"instId":"BTC-USD-261120-60000-P","instType":"OPTION","oi":"5000","oiCcy":"50","ts":"1"}]}"#;

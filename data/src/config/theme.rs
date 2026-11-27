@@ -349,12 +349,7 @@ impl Serialize for Theme {
         if let iced_core::Theme::Custom(custom) = &self.0 {
             let is_default_theme = custom.to_string() == "VAYNEX";
             let ser_theme = SerTheme {
-                name: if is_default_theme {
-                    "vaynex"
-                } else {
-                    "custom"
-                }
-                .to_string(),
+                name: if is_default_theme { "vaynex" } else { "custom" }.to_string(),
                 palette: if is_default_theme {
                     None
                 } else {

@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 
-use crate::{
-    Deferred, screen::sidebar, style, theme::ThemeState, version, widget::tooltip,
-};
+use crate::{Deferred, screen::sidebar, style, theme::ThemeState, version, widget::tooltip};
 
 use data::{
     config::theme::default_theme,
@@ -139,7 +137,9 @@ impl Settings {
 
             let default_theme = iced_core::Theme::Custom(default_theme().into());
             themes.push(default_theme);
-            themes.push(iced_core::Theme::Custom(data::config::theme::light_theme().into()));
+            themes.push(iced_core::Theme::Custom(
+                data::config::theme::light_theme().into(),
+            ));
 
             if let Some(custom_theme) = custom_theme {
                 themes.push(custom_theme.clone());
@@ -397,7 +397,9 @@ impl Settings {
         .spacing(8);
 
         let section = |title: &'static str, body: Element<'a, Message>| -> Element<'a, Message> {
-            column![text(title).size(crate::style::text_size::SECTION), body].spacing(10).into()
+            column![text(title).size(crate::style::text_size::SECTION), body]
+                .spacing(10)
+                .into()
         };
         let page: Element<'a, Message> = match self.tab {
             SettingsTab::General => column![
@@ -468,8 +470,13 @@ impl Settings {
         .width(130);
 
         let content = scrollable::Scrollable::with_direction(
-            container(page).padding(iced::Padding { right: 12.0, ..iced::Padding::ZERO }),
-            scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(8).scroller_width(6)),
+            container(page).padding(iced::Padding {
+                right: 12.0,
+                ..iced::Padding::ZERO
+            }),
+            scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(8).scroller_width(6),
+            ),
         )
         .width(320);
 

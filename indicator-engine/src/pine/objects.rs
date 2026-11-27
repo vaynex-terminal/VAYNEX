@@ -50,7 +50,9 @@ impl MapObj {
     }
 
     pub fn put(&mut self, key: V, value: V) -> V {
-        let Some(k) = MapKey::of(&key) else { return V::Na };
+        let Some(k) = MapKey::of(&key) else {
+            return V::Na;
+        };
         match self.index.get(&k) {
             Some(i) => std::mem::replace(&mut self.values[*i], value),
             None => {
@@ -63,8 +65,12 @@ impl MapObj {
     }
 
     pub fn remove(&mut self, key: &V) -> V {
-        let Some(k) = MapKey::of(key) else { return V::Na };
-        let Some(i) = self.index.remove(&k) else { return V::Na };
+        let Some(k) = MapKey::of(key) else {
+            return V::Na;
+        };
+        let Some(i) = self.index.remove(&k) else {
+            return V::Na;
+        };
         self.keys.remove(i);
         let old = self.values.remove(i);
         for slot in self.index.values_mut() {
@@ -79,9 +85,16 @@ impl MapObj {
 #[derive(Debug, Clone)]
 pub enum Obj {
     Array(Vec<V>),
-    Matrix { rows: usize, cols: usize, data: Vec<V> },
+    Matrix {
+        rows: usize,
+        cols: usize,
+        data: Vec<V>,
+    },
     Map(MapObj),
-    Struct { ty: u32, fields: Vec<V> },
+    Struct {
+        ty: u32,
+        fields: Vec<V>,
+    },
     Line(LineObj),
     Label(LabelObj),
     Box(BoxObj),
@@ -231,7 +244,9 @@ impl Heap {
             marked[index] = true;
             let Some(obj) = self.get(id) else { continue };
             match obj {
-                Obj::Array(items) | Obj::Matrix { data: items, .. } | Obj::Struct { fields: items, .. } => {
+                Obj::Array(items)
+                | Obj::Matrix { data: items, .. }
+                | Obj::Struct { fields: items, .. } => {
                     for item in items {
                         push(item, &mut stack);
                     }
@@ -460,15 +475,54 @@ pub enum F {
 }
 
 const ARR: &[&str] = &["id"];
-const LINE_NEW: &[&str] = &["x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"];
+const LINE_NEW: &[&str] = &[
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "xloc",
+    "extend",
+    "color",
+    "style",
+    "width",
+    "force_overlay",
+];
 const LABEL_NEW: &[&str] = &[
-    "x", "y", "text", "xloc", "yloc", "color", "style", "textcolor", "size", "textalign", "tooltip",
-    "text_font_family", "force_overlay", "text_formatting",
+    "x",
+    "y",
+    "text",
+    "xloc",
+    "yloc",
+    "color",
+    "style",
+    "textcolor",
+    "size",
+    "textalign",
+    "tooltip",
+    "text_font_family",
+    "force_overlay",
+    "text_formatting",
 ];
 const BOX_NEW: &[&str] = &[
-    "left", "top", "right", "bottom", "border_color", "border_width", "border_style", "extend", "xloc",
-    "bgcolor", "text", "text_size", "text_color", "text_halign", "text_valign", "text_wrap",
-    "text_font_family", "force_overlay", "text_formatting",
+    "left",
+    "top",
+    "right",
+    "bottom",
+    "border_color",
+    "border_width",
+    "border_style",
+    "extend",
+    "xloc",
+    "bgcolor",
+    "text",
+    "text_size",
+    "text_color",
+    "text_halign",
+    "text_valign",
+    "text_wrap",
+    "text_font_family",
+    "force_overlay",
+    "text_formatting",
 ];
 
 /// (`namespace.name`, function, parameter names). Variadic functions list no names.
@@ -483,7 +537,11 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("array.new_label", F::ArrayNew, &["size", "initial_value"]),
     ("array.new_box", F::ArrayNew, &["size", "initial_value"]),
     ("array.new_table", F::ArrayNew, &["size", "initial_value"]),
-    ("array.new_linefill", F::ArrayNew, &["size", "initial_value"]),
+    (
+        "array.new_linefill",
+        F::ArrayNew,
+        &["size", "initial_value"],
+    ),
     ("array.from", F::ArrayFrom, &[]),
     ("array.push", F::ArrayPush, &["id", "value"]),
     ("array.pop", F::ArrayPop, ARR),
@@ -495,11 +553,19 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("array.set", F::ArraySet, &["id", "index", "value"]),
     ("array.size", F::ArraySize, ARR),
     ("array.clear", F::ArrayClear, ARR),
-    ("array.fill", F::ArrayFill, &["id", "value", "index_from", "index_to"]),
+    (
+        "array.fill",
+        F::ArrayFill,
+        &["id", "value", "index_from", "index_to"],
+    ),
     ("array.includes", F::ArrayIncludes, &["id", "value"]),
     ("array.indexof", F::ArrayIndexOf, &["id", "value"]),
     ("array.lastindexof", F::ArrayLastIndexOf, &["id", "value"]),
-    ("array.slice", F::ArraySlice, &["id", "index_from", "index_to"]),
+    (
+        "array.slice",
+        F::ArraySlice,
+        &["id", "index_from", "index_to"],
+    ),
     ("array.concat", F::ArrayConcat, &["id1", "id2"]),
     ("array.copy", F::ArrayCopy, ARR),
     ("array.reverse", F::ArrayReverse, ARR),
@@ -521,21 +587,56 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("array.some", F::ArraySome, ARR),
     ("array.abs", F::ArrayAbs, ARR),
     ("array.binary_search", F::ArrayBinarySearch, &["id", "val"]),
-    ("array.percentile_nearest_rank", F::ArrayPercentileNearestRank, &["id", "percentage"]),
+    (
+        "array.percentile_nearest_rank",
+        F::ArrayPercentileNearestRank,
+        &["id", "percentage"],
+    ),
     ("array.percentrank", F::ArrayPercentRank, &["id", "index"]),
     ("array.standardize", F::ArrayStandardize, ARR),
-    ("array.covariance", F::ArrayCovariance, &["id1", "id2", "biased"]),
-    ("matrix.new", F::MatrixNew, &["rows", "columns", "initial_value"]),
+    (
+        "array.covariance",
+        F::ArrayCovariance,
+        &["id1", "id2", "biased"],
+    ),
+    (
+        "matrix.new",
+        F::MatrixNew,
+        &["rows", "columns", "initial_value"],
+    ),
     ("matrix.get", F::MatrixGet, &["id", "row", "column"]),
-    ("matrix.set", F::MatrixSet, &["id", "row", "column", "value"]),
+    (
+        "matrix.set",
+        F::MatrixSet,
+        &["id", "row", "column", "value"],
+    ),
     ("matrix.rows", F::MatrixRows, ARR),
     ("matrix.columns", F::MatrixColumns, ARR),
-    ("matrix.fill", F::MatrixFill, &["id", "value", "from_row", "to_row", "from_column", "to_column"]),
+    (
+        "matrix.fill",
+        F::MatrixFill,
+        &[
+            "id",
+            "value",
+            "from_row",
+            "to_row",
+            "from_column",
+            "to_column",
+        ],
+    ),
     ("matrix.copy", F::MatrixCopy, ARR),
     ("matrix.row", F::MatrixRow, &["id", "row"]),
     ("matrix.col", F::MatrixCol, &["id", "column"]),
-    ("matrix.add_row", F::MatrixAddRow, &["id", "row", "array_id"]),
-    ("matrix.add_col", F::MatrixAddCol, &["id", "column", "array_id"]),
+    (
+        "matrix.add_row",
+        F::MatrixAddRow,
+        &["id", "row", "array_id"],
+    ),
+    (
+        "matrix.add_col",
+        F::MatrixAddCol,
+        &["id", "column", "array_id"],
+    ),
     ("matrix.remove_row", F::MatrixRemoveRow, &["id", "row"]),
     ("matrix.remove_col", F::MatrixRemoveCol, &["id", "column"]),
     ("matrix.elements_count", F::MatrixElementsCount, ARR),
@@ -555,15 +656,31 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("map.copy", F::MapCopy, ARR),
     ("map.put_all", F::MapPutAll, &["id", "id2"]),
     ("chart.point.new", F::PointNew, &["time", "index", "price"]),
-    ("chart.point.from_time", F::PointFromTime, &["time", "price"]),
-    ("chart.point.from_index", F::PointFromIndex, &["index", "price"]),
+    (
+        "chart.point.from_time",
+        F::PointFromTime,
+        &["time", "price"],
+    ),
+    (
+        "chart.point.from_index",
+        F::PointFromIndex,
+        &["index", "price"],
+    ),
     ("chart.point.now", F::PointNow, &["price"]),
     ("chart.point.copy", F::PointCopy, ARR),
     ("str.split", F::StrSplit, &["string", "separator"]),
     ("str.trim", F::StrTrim, &["source"]),
     ("str.pos", F::StrPos, &["source", "str"]),
-    ("str.replace", F::StrReplace, &["source", "target", "replacement", "occurrence"]),
-    ("str.repeat", F::StrRepeat, &["source", "repeat", "separator"]),
+    (
+        "str.replace",
+        F::StrReplace,
+        &["source", "target", "replacement", "occurrence"],
+    ),
+    (
+        "str.repeat",
+        F::StrRepeat,
+        &["source", "repeat", "separator"],
+    ),
     ("str.match", F::StrMatch, &["source", "regex"]),
     ("line.new", F::LineNew, LINE_NEW),
     ("line.delete", F::LineDelete, ARR),
@@ -584,8 +701,16 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("line.set_style", F::LineSetStyle, &["id", "style"]),
     ("line.set_extend", F::LineSetExtend, &["id", "extend"]),
     ("line.set_xloc", F::LineSetXloc, &["id", "x1", "x2", "xloc"]),
-    ("line.set_first_point", F::LineSetFirstPoint, &["id", "point"]),
-    ("line.set_second_point", F::LineSetSecondPoint, &["id", "point"]),
+    (
+        "line.set_first_point",
+        F::LineSetFirstPoint,
+        &["id", "point"],
+    ),
+    (
+        "line.set_second_point",
+        F::LineSetSecondPoint,
+        &["id", "point"],
+    ),
     ("label.new", F::LabelNew, LABEL_NEW),
     ("label.delete", F::LabelDelete, ARR),
     ("label.copy", F::LabelCopy, ARR),
@@ -597,15 +722,27 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("label.set_xy", F::LabelSetXy, &["id", "x", "y"]),
     ("label.set_text", F::LabelSetText, &["id", "text"]),
     ("label.set_color", F::LabelSetColor, &["id", "color"]),
-    ("label.set_textcolor", F::LabelSetTextColor, &["id", "textcolor"]),
+    (
+        "label.set_textcolor",
+        F::LabelSetTextColor,
+        &["id", "textcolor"],
+    ),
     ("label.set_style", F::LabelSetStyle, &["id", "style"]),
     ("label.set_size", F::LabelSetSize, &["id", "size"]),
-    ("label.set_textalign", F::LabelSetTextAlign, &["id", "textalign"]),
+    (
+        "label.set_textalign",
+        F::LabelSetTextAlign,
+        &["id", "textalign"],
+    ),
     ("label.set_tooltip", F::LabelSetTooltip, &["id", "tooltip"]),
     ("label.set_xloc", F::LabelSetXloc, &["id", "x", "xloc"]),
     ("label.set_yloc", F::LabelSetYloc, &["id", "yloc"]),
     ("label.set_point", F::LabelSetPoint, &["id", "point"]),
-    ("label.set_text_font_family", F::LabelSetFont, &["id", "text_font_family"]),
+    (
+        "label.set_text_font_family",
+        F::LabelSetFont,
+        &["id", "text_font_family"],
+    ),
     ("box.new", F::BoxNew, BOX_NEW),
     ("box.delete", F::BoxDelete, ARR),
     ("box.copy", F::BoxCopy, ARR),
@@ -618,61 +755,276 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
     ("box.set_right", F::BoxSetRight, &["id", "right"]),
     ("box.set_bottom", F::BoxSetBottom, &["id", "bottom"]),
     ("box.set_lefttop", F::BoxSetLeftTop, &["id", "left", "top"]),
-    ("box.set_rightbottom", F::BoxSetRightBottom, &["id", "right", "bottom"]),
-    ("box.set_top_left_point", F::BoxSetTopLeftPoint, &["id", "point"]),
-    ("box.set_bottom_right_point", F::BoxSetBottomRightPoint, &["id", "point"]),
-    ("box.set_border_color", F::BoxSetBorderColor, &["id", "color"]),
-    ("box.set_border_width", F::BoxSetBorderWidth, &["id", "width"]),
-    ("box.set_border_style", F::BoxSetBorderStyle, &["id", "style"]),
+    (
+        "box.set_rightbottom",
+        F::BoxSetRightBottom,
+        &["id", "right", "bottom"],
+    ),
+    (
+        "box.set_top_left_point",
+        F::BoxSetTopLeftPoint,
+        &["id", "point"],
+    ),
+    (
+        "box.set_bottom_right_point",
+        F::BoxSetBottomRightPoint,
+        &["id", "point"],
+    ),
+    (
+        "box.set_border_color",
+        F::BoxSetBorderColor,
+        &["id", "color"],
+    ),
+    (
+        "box.set_border_width",
+        F::BoxSetBorderWidth,
+        &["id", "width"],
+    ),
+    (
+        "box.set_border_style",
+        F::BoxSetBorderStyle,
+        &["id", "style"],
+    ),
     ("box.set_bgcolor", F::BoxSetBgColor, &["id", "color"]),
     ("box.set_extend", F::BoxSetExtend, &["id", "extend"]),
     ("box.set_text", F::BoxSetText, &["id", "text"]),
-    ("box.set_text_color", F::BoxSetTextColor, &["id", "text_color"]),
+    (
+        "box.set_text_color",
+        F::BoxSetTextColor,
+        &["id", "text_color"],
+    ),
     ("box.set_text_size", F::BoxSetTextSize, &["id", "text_size"]),
-    ("box.set_text_halign", F::BoxSetTextHalign, &["id", "text_halign"]),
-    ("box.set_text_valign", F::BoxSetTextValign, &["id", "text_valign"]),
-    ("box.set_text_font_family", F::BoxSetTextFont, &["id", "text_font_family"]),
+    (
+        "box.set_text_halign",
+        F::BoxSetTextHalign,
+        &["id", "text_halign"],
+    ),
+    (
+        "box.set_text_valign",
+        F::BoxSetTextValign,
+        &["id", "text_valign"],
+    ),
+    (
+        "box.set_text_font_family",
+        F::BoxSetTextFont,
+        &["id", "text_font_family"],
+    ),
     ("box.set_text_wrap", F::BoxSetTextWrap, &["id", "text_wrap"]),
-    ("polyline.new", F::PolylineNew, &["points", "curved", "closed", "xloc", "line_color", "fill_color", "line_style", "line_width", "force_overlay"]),
+    (
+        "polyline.new",
+        F::PolylineNew,
+        &[
+            "points",
+            "curved",
+            "closed",
+            "xloc",
+            "line_color",
+            "fill_color",
+            "line_style",
+            "line_width",
+            "force_overlay",
+        ],
+    ),
     ("polyline.delete", F::PolylineDelete, ARR),
     ("linefill.new", F::LinefillNew, &["line1", "line2", "color"]),
     ("linefill.delete", F::LinefillDelete, ARR),
     ("linefill.set_color", F::LinefillSetColor, &["id", "color"]),
     ("linefill.get_line1", F::LinefillGetLine1, ARR),
     ("linefill.get_line2", F::LinefillGetLine2, ARR),
-    ("table.new", F::TableNew, &["position", "columns", "rows", "bgcolor", "frame_color", "frame_width", "border_color", "border_width", "force_overlay"]),
+    (
+        "table.new",
+        F::TableNew,
+        &[
+            "position",
+            "columns",
+            "rows",
+            "bgcolor",
+            "frame_color",
+            "frame_width",
+            "border_color",
+            "border_width",
+            "force_overlay",
+        ],
+    ),
     ("table.delete", F::TableDelete, &["table_id"]),
-    ("table.cell", F::TableCell, &["table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor", "tooltip", "text_font_family", "text_formatting"]),
-    ("table.clear", F::TableClear, &["table_id", "start_column", "start_row", "end_column", "end_row"]),
-    ("table.merge_cells", F::TableMergeCells, &["table_id", "start_column", "start_row", "end_column", "end_row"]),
-    ("table.set_position", F::TableSetPosition, &["table_id", "position"]),
-    ("table.set_bgcolor", F::TableSetBgColor, &["table_id", "bgcolor"]),
-    ("table.set_frame_color", F::TableSetFrameColor, &["table_id", "frame_color"]),
-    ("table.set_frame_width", F::TableSetFrameWidth, &["table_id", "frame_width"]),
-    ("table.set_border_color", F::TableSetBorderColor, &["table_id", "border_color"]),
-    ("table.set_border_width", F::TableSetBorderWidth, &["table_id", "border_width"]),
-    ("table.cell_set_text", F::TableCellSetText, &["table_id", "column", "row", "text"]),
-    ("table.cell_set_text_color", F::TableCellSetTextColor, &["table_id", "column", "row", "text_color"]),
-    ("table.cell_set_bgcolor", F::TableCellSetBgColor, &["table_id", "column", "row", "bgcolor"]),
-    ("table.cell_set_text_size", F::TableCellSetTextSize, &["table_id", "column", "row", "text_size"]),
-    ("table.cell_set_text_halign", F::TableCellSetTextHalign, &["table_id", "column", "row", "text_halign"]),
-    ("table.cell_set_text_valign", F::TableCellSetTextValign, &["table_id", "column", "row", "text_valign"]),
-    ("table.cell_set_width", F::TableCellSetWidth, &["table_id", "column", "row", "width"]),
-    ("table.cell_set_height", F::TableCellSetHeight, &["table_id", "column", "row", "height"]),
-    ("table.cell_set_text_font_family", F::TableCellSetTextFont, &["table_id", "column", "row", "text_font_family"]),
-    ("table.cell_set_tooltip", F::TableCellSetTooltip, &["table_id", "column", "row", "tooltip"]),
+    (
+        "table.cell",
+        F::TableCell,
+        &[
+            "table_id",
+            "column",
+            "row",
+            "text",
+            "width",
+            "height",
+            "text_color",
+            "text_halign",
+            "text_valign",
+            "text_size",
+            "bgcolor",
+            "tooltip",
+            "text_font_family",
+            "text_formatting",
+        ],
+    ),
+    (
+        "table.clear",
+        F::TableClear,
+        &[
+            "table_id",
+            "start_column",
+            "start_row",
+            "end_column",
+            "end_row",
+        ],
+    ),
+    (
+        "table.merge_cells",
+        F::TableMergeCells,
+        &[
+            "table_id",
+            "start_column",
+            "start_row",
+            "end_column",
+            "end_row",
+        ],
+    ),
+    (
+        "table.set_position",
+        F::TableSetPosition,
+        &["table_id", "position"],
+    ),
+    (
+        "table.set_bgcolor",
+        F::TableSetBgColor,
+        &["table_id", "bgcolor"],
+    ),
+    (
+        "table.set_frame_color",
+        F::TableSetFrameColor,
+        &["table_id", "frame_color"],
+    ),
+    (
+        "table.set_frame_width",
+        F::TableSetFrameWidth,
+        &["table_id", "frame_width"],
+    ),
+    (
+        "table.set_border_color",
+        F::TableSetBorderColor,
+        &["table_id", "border_color"],
+    ),
+    (
+        "table.set_border_width",
+        F::TableSetBorderWidth,
+        &["table_id", "border_width"],
+    ),
+    (
+        "table.cell_set_text",
+        F::TableCellSetText,
+        &["table_id", "column", "row", "text"],
+    ),
+    (
+        "table.cell_set_text_color",
+        F::TableCellSetTextColor,
+        &["table_id", "column", "row", "text_color"],
+    ),
+    (
+        "table.cell_set_bgcolor",
+        F::TableCellSetBgColor,
+        &["table_id", "column", "row", "bgcolor"],
+    ),
+    (
+        "table.cell_set_text_size",
+        F::TableCellSetTextSize,
+        &["table_id", "column", "row", "text_size"],
+    ),
+    (
+        "table.cell_set_text_halign",
+        F::TableCellSetTextHalign,
+        &["table_id", "column", "row", "text_halign"],
+    ),
+    (
+        "table.cell_set_text_valign",
+        F::TableCellSetTextValign,
+        &["table_id", "column", "row", "text_valign"],
+    ),
+    (
+        "table.cell_set_width",
+        F::TableCellSetWidth,
+        &["table_id", "column", "row", "width"],
+    ),
+    (
+        "table.cell_set_height",
+        F::TableCellSetHeight,
+        &["table_id", "column", "row", "height"],
+    ),
+    (
+        "table.cell_set_text_font_family",
+        F::TableCellSetTextFont,
+        &["table_id", "column", "row", "text_font_family"],
+    ),
+    (
+        "table.cell_set_tooltip",
+        F::TableCellSetTooltip,
+        &["table_id", "column", "row", "tooltip"],
+    ),
 ];
 
 pub fn signature(name: &str) -> Option<(F, &'static [&'static str])> {
-    SIGNATURES.iter().find(|(n, _, _)| *n == name).map(|(_, f, p)| (*f, *p))
+    SIGNATURES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, f, p)| (*f, *p))
 }
 
 /// Overloads taking `chart.point` arguments use other parameter names.
 pub fn point_signature(f: F) -> Option<&'static [&'static str]> {
     Some(match f {
-        F::LineNew => &["first_point", "second_point", "xloc", "extend", "color", "style", "width", "force_overlay"],
-        F::LabelNew => &["point", "text", "xloc", "yloc", "color", "style", "textcolor", "size", "textalign", "tooltip", "text_font_family", "force_overlay", "text_formatting"],
-        F::BoxNew => &["top_left", "bottom_right", "border_color", "border_width", "border_style", "extend", "xloc", "bgcolor", "text", "text_size", "text_color", "text_halign", "text_valign", "text_wrap", "text_font_family", "force_overlay", "text_formatting"],
+        F::LineNew => &[
+            "first_point",
+            "second_point",
+            "xloc",
+            "extend",
+            "color",
+            "style",
+            "width",
+            "force_overlay",
+        ],
+        F::LabelNew => &[
+            "point",
+            "text",
+            "xloc",
+            "yloc",
+            "color",
+            "style",
+            "textcolor",
+            "size",
+            "textalign",
+            "tooltip",
+            "text_font_family",
+            "force_overlay",
+            "text_formatting",
+        ],
+        F::BoxNew => &[
+            "top_left",
+            "bottom_right",
+            "border_color",
+            "border_width",
+            "border_style",
+            "extend",
+            "xloc",
+            "bgcolor",
+            "text",
+            "text_size",
+            "text_color",
+            "text_halign",
+            "text_valign",
+            "text_wrap",
+            "text_font_family",
+            "force_overlay",
+            "text_formatting",
+        ],
         _ => return None,
     })
 }

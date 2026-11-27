@@ -1,7 +1,6 @@
 use super::{
     AdapterError, Event, Exchange, KlinePage, MarketKind, StreamConfig, StreamKind, StreamTicksize,
-    Venue,
-    dukascopy,
+    Venue, dukascopy,
     hub::{binance, bybit, hyperliquid, mexc, okex},
 };
 use crate::{
@@ -233,7 +232,10 @@ impl AdapterHandles {
         }
     }
 
-    pub(super) fn depth_stream_inner(&self, config: &StreamConfig<TickerInfo>) -> BoxStream<'static, Event> {
+    pub(super) fn depth_stream_inner(
+        &self,
+        config: &StreamConfig<TickerInfo>,
+    ) -> BoxStream<'static, Event> {
         let stream_scope = Self::depth_scope(config);
         let ticker_info = config.id;
         let push_freq = config.push_freq;
@@ -435,12 +437,20 @@ impl AdapterHandles {
     /// then the CFD feed (Binance XAUUSDT on the Swissquote price level) for yesterday and
     /// today. Dukascopy serves those two days only hour by hour, ~40 throttled downloads, which
     /// left the chart waiting with one odd bar; the CFD feed has them at once.
-    async fn spot_klines(&self, timeframe: Timeframe, from: u64, to: u64) -> Result<Vec<Kline>, AdapterError> {
+    async fn spot_klines(
+        &self,
+        timeframe: Timeframe,
+        from: u64,
+        to: u64,
+    ) -> Result<Vec<Kline>, AdapterError> {
         let split = spot_split(timeframe);
         let mut out = if from < split {
             dukascopy::fetch_klines(
                 timeframe,
-                Some((UnixMs::new(from), UnixMs::new(to.min(split).saturating_sub(1)))),
+                Some((
+                    UnixMs::new(from),
+                    UnixMs::new(to.min(split).saturating_sub(1)),
+                )),
             )
             .await?
         } else {
@@ -452,20 +462,28 @@ impl AdapterHandles {
             let recent = Box::pin(self.fetch_klines(
                 info,
                 timeframe,
-                Some((UnixMs::new(from.max(split)), UnixMs::new(to.saturating_sub(1)))),
+                Some((
+                    UnixMs::new(from.max(split)),
+                    UnixMs::new(to.saturating_sub(1)),
+                )),
             ))
             .await;
             match recent {
                 // prices only: Binance's volume would tower over Dukascopy's tick counts
-                Ok(bars) => out.extend(bars.into_iter().filter(|k| k.time.as_u64() >= split).map(|mut k| {
-                    k.volume = crate::Volume::TotalOnly(crate::unit::Qty::ZERO);
-                    k
-                })),
+                Ok(bars) => out.extend(bars.into_iter().filter(|k| k.time.as_u64() >= split).map(
+                    |mut k| {
+                        k.volume = crate::Volume::TotalOnly(crate::unit::Qty::ZERO);
+                        k
+                    },
+                )),
                 // without Binance, the two days come from Dukascopy after all
                 Err(_) => out.extend(
                     dukascopy::fetch_klines(
                         timeframe,
-                        Some((UnixMs::new(from.max(split)), UnixMs::new(to.saturating_sub(1)))),
+                        Some((
+                            UnixMs::new(from.max(split)),
+                            UnixMs::new(to.saturating_sub(1)),
+                        )),
                     )
                     .await?,
                 ),
@@ -588,7 +606,8 @@ impl AdapterHandles {
                 if to.as_u64() <= split {
                     dukascopy::fetch_klines_page(timeframe, from, to).await
                 } else {
-                    let data = Box::pin(self.spot_klines(timeframe, from.as_u64(), to.as_u64())).await?;
+                    let data =
+                        Box::pin(self.spot_klines(timeframe, from.as_u64(), to.as_u64())).await?;
                     Ok(KlinePage::new(data, from, to))
                 }
             }

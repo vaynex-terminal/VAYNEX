@@ -514,14 +514,15 @@ impl TradeTpoCache {
         if trades.len() < self.trade_count {
             return false;
         }
-        if let Some((first, last)) = trades.iter_from(self.trade_count).map(|trade| trade.time).fold(
-            None,
-            |range: Option<(UnixMs, UnixMs)>, time| {
+        if let Some((first, last)) = trades
+            .iter_from(self.trade_count)
+            .map(|trade| trade.time)
+            .fold(None, |range: Option<(UnixMs, UnixMs)>, time| {
                 Some(range.map_or((time, time), |(first, last)| {
                     (first.min(time), last.max(time))
                 }))
-            },
-        ) {
+            })
+        {
             self.extend_windows(first, last.saturating_add(1));
         }
         for trade in trades.iter_from(self.trade_count) {

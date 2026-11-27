@@ -28,12 +28,18 @@ impl Packed {
     }
 
     fn unpack(self) -> Trade {
-        let (units, is_sell) = if self.qty < 0 { (!self.qty, true) } else { (self.qty, false) };
+        let (units, is_sell) = if self.qty < 0 {
+            (!self.qty, true)
+        } else {
+            (self.qty, false)
+        };
         Trade {
             time: UnixMs::new(self.time),
             is_sell,
             price: Price { units: self.price },
-            qty: Qty { units: i128::from(units) },
+            qty: Qty {
+                units: i128::from(units),
+            },
         }
     }
 }
@@ -104,7 +110,9 @@ impl TradeStore {
             .iter()
             .skip(first)
             .enumerate()
-            .flat_map(move |(i, block)| block[if i == 0 { offset.min(block.len()) } else { 0 }..].iter())
+            .flat_map(move |(i, block)| {
+                block[if i == 0 { offset.min(block.len()) } else { 0 }..].iter()
+            })
             .map(|p| p.unpack())
     }
 
@@ -148,7 +156,12 @@ mod tests {
     use super::*;
 
     fn trade(time: u64, price: i64, qty: i128, is_sell: bool) -> Trade {
-        Trade { time: UnixMs::new(time), is_sell, price: Price { units: price }, qty: Qty { units: qty } }
+        Trade {
+            time: UnixMs::new(time),
+            is_sell,
+            price: Price { units: price },
+            qty: Qty { units: qty },
+        }
     }
 
     #[test]
@@ -170,15 +183,28 @@ mod tests {
         }
         assert_eq!(store.chunks(1).flatten().count(), 3);
         // across blocks: indices, ranges and searches stay exact
-        let many: Vec<Trade> = (0..200_000u64).map(|i| trade(i, i as i64, i as i128, i % 3 == 0)).collect();
+        let many: Vec<Trade> = (0..200_000u64)
+            .map(|i| trade(i, i as i64, i as i128, i % 3 == 0))
+            .collect();
         let mut big = TradeStore::default();
         big.extend_from_slice(&many[..70_000]);
         big.extend_from_slice(&many[70_000..]);
         assert_eq!(big.len(), 200_000);
         assert_eq!(big.get(131_071).map(|t| t.time), Some(UnixMs::new(131_071)));
-        assert_eq!(big.iter_from(65_530).next().map(|t| t.time), Some(UnixMs::new(65_530)));
-        assert_eq!(big.range_iter(65_534..65_538).map(|t| t.time.as_u64()).collect::<Vec<_>>(), vec![65_534, 65_535, 65_536, 65_537]);
-        assert_eq!(big.partition_point_time(0..200_000, |t| t.as_u64() < 150_000), 150_000);
+        assert_eq!(
+            big.iter_from(65_530).next().map(|t| t.time),
+            Some(UnixMs::new(65_530))
+        );
+        assert_eq!(
+            big.range_iter(65_534..65_538)
+                .map(|t| t.time.as_u64())
+                .collect::<Vec<_>>(),
+            vec![65_534, 65_535, 65_536, 65_537]
+        );
+        assert_eq!(
+            big.partition_point_time(0..200_000, |t| t.as_u64() < 150_000),
+            150_000
+        );
         assert_eq!(big.iter().count(), 200_000);
     }
 }

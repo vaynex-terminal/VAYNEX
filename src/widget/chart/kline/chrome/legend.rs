@@ -831,7 +831,11 @@ impl<'a> LegendView<'a> {
                     };
                     let value_color = match self.candlestick.colors.rgb_for(slot) {
                         Some([r, g, b]) => iced::Color::from_rgb8(r, g, b),
-                        None => crate::widget::resolve_theme_color(self.candlestick.colors.color_for(slot), palette, generated_accents),
+                        None => crate::widget::resolve_theme_color(
+                            self.candlestick.colors.color_for(slot),
+                            palette,
+                            generated_accents,
+                        ),
                     };
                     let label_color = palette.background.base.text.scale_alpha(0.82);
 
@@ -983,7 +987,11 @@ impl<'a> LegendView<'a> {
                         };
                         let value_color = match self.candlestick.colors.rgb_for(slot) {
                             Some([r, g, b]) => iced::Color::from_rgb8(r, g, b),
-                            None => crate::widget::resolve_theme_color(self.candlestick.colors.color_for(slot), palette, generated_accents),
+                            None => crate::widget::resolve_theme_color(
+                                self.candlestick.colors.color_for(slot),
+                                palette,
+                                generated_accents,
+                            ),
                         };
 
                         segments.push((label, label_color));
@@ -1551,15 +1559,30 @@ impl<'a> LegendView<'a> {
         else {
             return;
         };
-        let price = |v: f64| self.coordinates.format_panel_header_value(scene.primary.panel_index, v);
+        let price = |v: f64| {
+            self.coordinates
+                .format_panel_header_value(scene.primary.panel_index, v)
+        };
         let time = chrono::DateTime::from_timestamp_millis(bar.time.as_u64() as i64)
-            .map(|t| t.with_timezone(&chrono::Local).format("%a %d %b %Y  %H:%M").to_string())
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%a %d %b %Y  %H:%M")
+                    .to_string()
+            })
             .unwrap_or_default();
         let (open, close) = (bar.open.to_f64(), bar.close.to_f64());
-        let change = if open > 0.0 { (close / open - 1.0) * 100.0 } else { 0.0 };
+        let change = if open > 0.0 {
+            (close / open - 1.0) * 100.0
+        } else {
+            0.0
+        };
         let text_color = palette.background.base.text;
         let muted = text_color.scale_alpha(0.6);
-        let up = if close >= open { palette.success.base.color } else { palette.danger.base.color };
+        let up = if close >= open {
+            palette.success.base.color
+        } else {
+            palette.danger.base.color
+        };
         let mut rows: Vec<(String, String, iced::Color)> = vec![
             ("Time".to_owned(), time, text_color),
             ("Open".to_owned(), price(open), text_color),
@@ -1567,17 +1590,37 @@ impl<'a> LegendView<'a> {
             ("Low".to_owned(), price(bar.low.to_f64()), text_color),
             ("Close".to_owned(), price(close), up),
             ("Change".to_owned(), format!("{change:+.2}%"), up),
-            ("Volume".to_owned(), data::util::abbr_large_numbers(bar.volume.total().to_f64()), text_color),
+            (
+                "Volume".to_owned(),
+                data::util::abbr_large_numbers(bar.volume.total().to_f64()),
+                text_color,
+            ),
         ];
         if let exchange::Volume::BuySell(buy, sell) = bar.volume {
             let (buy, sell) = (buy.to_f64(), sell.to_f64());
-            rows.push(("Buy".to_owned(), data::util::abbr_large_numbers(buy), palette.success.base.color));
-            rows.push(("Sell".to_owned(), data::util::abbr_large_numbers(sell), palette.danger.base.color));
+            rows.push((
+                "Buy".to_owned(),
+                data::util::abbr_large_numbers(buy),
+                palette.success.base.color,
+            ));
+            rows.push((
+                "Sell".to_owned(),
+                data::util::abbr_large_numbers(sell),
+                palette.danger.base.color,
+            ));
             let delta = buy - sell;
             rows.push((
                 "Delta".to_owned(),
-                format!("{}{}", if delta >= 0.0 { "+" } else { "-" }, data::util::abbr_large_numbers(delta.abs())),
-                if delta >= 0.0 { palette.success.base.color } else { palette.danger.base.color },
+                format!(
+                    "{}{}",
+                    if delta >= 0.0 { "+" } else { "-" },
+                    data::util::abbr_large_numbers(delta.abs())
+                ),
+                if delta >= 0.0 {
+                    palette.success.base.color
+                } else {
+                    palette.danger.base.color
+                },
             ));
         }
         for readout in readouts {
@@ -1590,8 +1633,20 @@ impl<'a> LegendView<'a> {
             rows.push((title, values.join(" "), text_color));
         }
         let plot = *scene.primary_plot();
-        let label_w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0).min(22) as f32 * CHAR_W;
-        let value_w = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0).min(46) as f32 * CHAR_W;
+        let label_w = rows
+            .iter()
+            .map(|r| r.0.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(22) as f32
+            * CHAR_W;
+        let value_w = rows
+            .iter()
+            .map(|r| r.1.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(46) as f32
+            * CHAR_W;
         let width = (label_w + value_w + 34.0).min(plot.width * 0.75);
         let row_h = 16.0;
         let height = rows.len() as f32 * row_h + 26.0;
@@ -1600,8 +1655,16 @@ impl<'a> LegendView<'a> {
         if left < plot.x || height > plot.height {
             return;
         }
-        inputs.fill_rectangle(Point::new(left, top), iced::Size::new(width, height), palette.background.base.color.scale_alpha(0.92));
-        inputs.fill_rectangle(Point::new(left, top), iced::Size::new(width, 1.0), palette.primary.base.color.scale_alpha(0.6));
+        inputs.fill_rectangle(
+            Point::new(left, top),
+            iced::Size::new(width, height),
+            palette.background.base.color.scale_alpha(0.92),
+        );
+        inputs.fill_rectangle(
+            Point::new(left, top),
+            iced::Size::new(width, 1.0),
+            palette.primary.base.color.scale_alpha(0.6),
+        );
         inputs.fill_text(canvas::Text {
             content: "DATA WINDOW".to_owned(),
             position: Point::new(left + 10.0, top + 11.0),

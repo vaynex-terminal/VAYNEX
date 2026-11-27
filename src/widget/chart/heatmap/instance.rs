@@ -358,7 +358,14 @@ impl InstanceBuilder {
             TradeBubbles::Off => return (vec![], vec![]),
             TradeBubbles::Bookmap => {
                 return Self::build_bubbles(
-                    w, trades, base_price, step, y_anchor, ref_bucket, palette, config,
+                    w,
+                    trades,
+                    base_price,
+                    step,
+                    y_anchor,
+                    ref_bucket,
+                    palette,
+                    config,
                     market_type,
                 );
             }
@@ -377,8 +384,10 @@ impl InstanceBuilder {
                 .filter(|t| t.price >= w.lowest && t.price <= w.highest)
                 .map(|t| market_type.qty_in_quote_value(t.qty, t.price, size_in_quote_ccy) as f64)
                 .collect();
-            trade_size_filter = trade_size_filter
-                .max(data::chart::heatmap::auto_trade_threshold(&mut sizes, config.auto_trade_show_pct) as f32);
+            trade_size_filter = trade_size_filter.max(data::chart::heatmap::auto_trade_threshold(
+                &mut sizes,
+                config.auto_trade_show_pct,
+            ) as f32);
         }
         let fallback_radius_px = (0.5 * w.row_h * w.cam_scale).max(CircleInstance::R_MIN_PX);
 
@@ -426,7 +435,8 @@ impl InstanceBuilder {
                 fallback_radius_px,
             );
             let price = trade.price.to_f64();
-            let base = crate::widget::chart::kline::base_size(*market_type, trade.qty.to_f64(), price);
+            let base =
+                crate::widget::chart::kline::base_size(*market_type, trade.qty.to_f64(), price);
             let mut mark = BubbleMark::of(&circle, base, price);
             mark.buy = !trade.is_sell;
             marks.push(mark);
@@ -482,7 +492,11 @@ impl InstanceBuilder {
                         run.3 += price * qty;
                     }
                     _ => {
-                        let (buy, sell) = if trade.is_sell { (0.0, qty) } else { (qty, 0.0) };
+                        let (buy, sell) = if trade.is_sell {
+                            (0.0, qty)
+                        } else {
+                            (qty, 0.0)
+                        };
                         runs.push((start, buy, sell, price * qty));
                     }
                 }
@@ -505,7 +519,10 @@ impl InstanceBuilder {
         };
         let trade_size_filter = if config.trade_filter_auto {
             let mut sizes: Vec<f64> = runs.iter().map(run_size).collect();
-            trade_size_filter.max(data::chart::heatmap::auto_trade_threshold(&mut sizes, config.auto_trade_show_pct) as f32)
+            trade_size_filter.max(data::chart::heatmap::auto_trade_threshold(
+                &mut sizes,
+                config.auto_trade_show_pct,
+            ) as f32)
         } else {
             trade_size_filter
         };
@@ -517,11 +534,8 @@ impl InstanceBuilder {
                     return None;
                 }
                 let price = Price::from_f64(notional / total).round_to_step(step);
-                let size = market_type.qty_in_quote_value(
-                    Qty::from_f64(total),
-                    price,
-                    size_in_quote_ccy,
-                );
+                let size =
+                    market_type.qty_in_quote_value(Qty::from_f64(total), price, size_in_quote_ccy);
                 if size as f32 <= trade_size_filter {
                     return None;
                 }
@@ -540,7 +554,8 @@ impl InstanceBuilder {
                     max_qty,
                     config.trade_size_scale,
                 );
-                let base = crate::widget::chart::kline::base_size(*market_type, total, price.to_f64());
+                let base =
+                    crate::widget::chart::kline::base_size(*market_type, total, price.to_f64());
                 Some((circle, BubbleMark::of(&circle, base, price.to_f64())))
             })
             .unzip()

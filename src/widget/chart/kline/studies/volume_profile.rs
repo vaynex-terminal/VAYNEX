@@ -512,7 +512,13 @@ impl<'a> VolumeProfileObject<'a> {
                 if !segment_width.is_finite() || segment_width <= 0.0 {
                     continue;
                 }
-                let _ = (colors, width_ratio, opacity_ratio, opacity_scale, min_profile_width);
+                let _ = (
+                    colors,
+                    width_ratio,
+                    opacity_ratio,
+                    opacity_scale,
+                    min_profile_width,
+                );
                 let live = anchored_profile.end > latest_bar_time;
                 // a session that began left of the view is drawn from the plot's left edge, so
                 // the whole histogram shows (anchored off-screen only its longest rows poked in)
@@ -585,8 +591,16 @@ fn draw_goldflow_profile(
         .flatten();
     let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
     let step = distribution.price_step.to_f64_lossy().max(f64::EPSILON);
-    let lo = levels.iter().map(|l| l.price.to_f64()).fold(f64::INFINITY, f64::min) - step * 0.5;
-    let hi = levels.iter().map(|l| l.price.to_f64()).fold(f64::NEG_INFINITY, f64::max) + step * 0.5;
+    let lo = levels
+        .iter()
+        .map(|l| l.price.to_f64())
+        .fold(f64::INFINITY, f64::min)
+        - step * 0.5;
+    let hi = levels
+        .iter()
+        .map(|l| l.price.to_f64())
+        .fold(f64::NEG_INFINITY, f64::max)
+        + step * 0.5;
     if !(hi > lo) {
         return;
     }
@@ -659,7 +673,9 @@ fn draw_goldflow_profile(
     let x_now = latest_x + 3.0 * bar_px;
     let (poc_end, naked) = match distribution.poc.map(|poc| poc.status) {
         _ if live => (x_now, false),
-        Some(NPoc::Filled { at: PocFillAt::Time(at) }) => (
+        Some(NPoc::Filled {
+            at: PocFillAt::Time(at),
+        }) => (
             scene
                 .x
                 .axis
@@ -676,28 +692,31 @@ fn draw_goldflow_profile(
         let y = y_of(price);
         frame.stroke(
             &canvas::Path::line(Point::new(x0, y), Point::new(to, y)),
-            canvas::Stroke::default().with_color(color).with_width(width),
+            canvas::Stroke::default()
+                .with_color(color)
+                .with_width(width),
         );
     };
-    let label = |frame: &mut PaintInputs, x: f32, price: f64, content: String, color: iced::Color| {
-        let width = content.chars().count() as f32 * 12.0 * 0.6;
-        let center = crate::widget::chart::kline::painting::marks::reserve_label_slot(
-            x + 4.0,
-            x + 4.0 + width,
-            y_of(price),
-            14.0,
-        );
-        frame.fill_text(canvas::Text {
-            content,
-            position: Point::new(x + 4.0, center),
-            color,
-            size: 12.0.into(),
-            align_x: iced::Alignment::Start.into(),
-            align_y: iced::Alignment::Center.into(),
-            font: crate::style::MONO,
-            ..Default::default()
-        });
-    };
+    let label =
+        |frame: &mut PaintInputs, x: f32, price: f64, content: String, color: iced::Color| {
+            let width = content.chars().count() as f32 * 12.0 * 0.6;
+            let center = crate::widget::chart::kline::painting::marks::reserve_label_slot(
+                x + 4.0,
+                x + 4.0 + width,
+                y_of(price),
+                14.0,
+            );
+            frame.fill_text(canvas::Text {
+                content,
+                position: Point::new(x + 4.0, center),
+                color,
+                size: 12.0.into(),
+                align_x: iced::Alignment::Start.into(),
+                align_y: iced::Alignment::Center.into(),
+                font: crate::style::MONO,
+                ..Default::default()
+            });
+        };
     let line_color = rgb(style.line);
     let poc_color = rgb(style.poc);
     line(frame, poc_price, poc_end, poc_color, 3.0);
@@ -709,7 +728,11 @@ fn draw_goldflow_profile(
         frame,
         poc_end,
         poc_price,
-        format!("{} POC {poc_price:.2}{}", style.label, if naked { " naked" } else { "" }),
+        format!(
+            "{} POC {poc_price:.2}{}",
+            style.label,
+            if naked { " naked" } else { "" }
+        ),
         poc_color,
     );
 }

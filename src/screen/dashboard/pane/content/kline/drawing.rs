@@ -10,10 +10,11 @@ use crate::widget::chart::kline::drawing::{
 };
 use crate::widget::{color_swatch_button, tooltip};
 use data::chart::kline::DrawingSettings;
-use data::chart::kline::drawing::{
-    FIB_LEVEL_SLOTS, FibOptions, LineStyle, PointsKind, ProfileOptions, ProfileVolume, RowLayout, ToolGroup,
-};
 use data::chart::kline::composition::{ChartComposition, PanelId};
+use data::chart::kline::drawing::{
+    FIB_LEVEL_SLOTS, FibOptions, LineStyle, PointsKind, ProfileOptions, ProfileVolume, RowLayout,
+    ToolGroup,
+};
 use data::chart::value::YUnit;
 use data::config::theme::{ThemeAccent, ThemeColor, ThemeColorRole, ThemeColorShade};
 
@@ -330,9 +331,16 @@ impl DrawingState {
     }
 
     /// An alert line added / switched / removed, as one undoable edit.
-    pub(super) fn alert_edit(&mut self, change: impl FnOnce(&mut DrawingTools) -> bool) -> DrawingUpdate {
+    pub(super) fn alert_edit(
+        &mut self,
+        change: impl FnOnce(&mut DrawingTools) -> bool,
+    ) -> DrawingUpdate {
         let before = self.tools.edit_state();
-        let update = if change(&mut self.tools) { DrawingUpdate::AtomicEdit } else { DrawingUpdate::None };
+        let update = if change(&mut self.tools) {
+            DrawingUpdate::AtomicEdit
+        } else {
+            DrawingUpdate::None
+        };
         self.record_update(update, before)
     }
 
@@ -565,7 +573,10 @@ pub fn alertable(object: &DrawingObject) -> bool {
         DrawingObject::Trendline { .. }
             | DrawingObject::HorizontalLine { .. }
             | DrawingObject::Box { .. }
-            | DrawingObject::Points { kind: PointsKind::ParallelChannel, .. }
+            | DrawingObject::Points {
+                kind: PointsKind::ParallelChannel,
+                ..
+            }
     )
 }
 
@@ -588,13 +599,24 @@ fn extendable(object: &DrawingObject) -> bool {
 fn has_fib(object: &DrawingObject) -> bool {
     matches!(
         object,
-        DrawingObject::Levels { kind: data::chart::kline::drawing::LevelsKind::Fib, .. }
-            | DrawingObject::Points { kind: PointsKind::FibExtension, .. }
+        DrawingObject::Levels {
+            kind: data::chart::kline::drawing::LevelsKind::Fib,
+            ..
+        } | DrawingObject::Points {
+            kind: PointsKind::FibExtension,
+            ..
+        }
     )
 }
 
 fn is_volume_profile(object: &DrawingObject) -> bool {
-    matches!(object, DrawingObject::Points { kind: PointsKind::VolumeProfile, .. })
+    matches!(
+        object,
+        DrawingObject::Points {
+            kind: PointsKind::VolumeProfile,
+            ..
+        }
+    )
 }
 
 /// One volume profile input changed.
@@ -618,7 +640,11 @@ impl ProfileChange {
                 if p.layout != v {
                     p.layout = v;
                     // a sensible size for the new layout (TradingView: 24 rows / 100 ticks)
-                    p.row_size = if v == RowLayout::NumberOfRows { 24 } else { 100 };
+                    p.row_size = if v == RowLayout::NumberOfRows {
+                        24
+                    } else {
+                        100
+                    };
                 }
             }
             Self::RowSize(v) => p.row_size = v,
@@ -634,7 +660,13 @@ impl ProfileChange {
 }
 
 fn has_labels(object: &DrawingObject) -> bool {
-    if matches!(object, DrawingObject::Points { kind: PointsKind::VolumeProfile | PointsKind::Tpo, .. }) {
+    if matches!(
+        object,
+        DrawingObject::Points {
+            kind: PointsKind::VolumeProfile | PointsKind::Tpo,
+            ..
+        }
+    ) {
         return true;
     }
     matches!(object, DrawingObject::Points { kind, .. } if !kind.labels().is_empty() || *kind == PointsKind::Text)
@@ -1198,7 +1230,8 @@ impl DrawingTools {
             .collect::<Vec<_>>();
         let line_style = shared_value(editable.iter().map(|drawing| drawing.style.line_style));
         let extend_left = shared_value(extendables.iter().map(|drawing| drawing.style.extend_left));
-        let extend_right = shared_value(extendables.iter().map(|drawing| drawing.style.extend_right));
+        let extend_right =
+            shared_value(extendables.iter().map(|drawing| drawing.style.extend_right));
         let fib = editable
             .iter()
             .find(|drawing| has_fib(&drawing.object))
@@ -1209,7 +1242,11 @@ impl DrawingTools {
             .map(|drawing| drawing.style.profile);
         let text = match editable.as_slice() {
             [drawing] => match &drawing.object {
-                DrawingObject::Points { kind: PointsKind::Text, text, .. } => Some(text.as_str()),
+                DrawingObject::Points {
+                    kind: PointsKind::Text,
+                    text,
+                    ..
+                } => Some(text.as_str()),
                 _ => None,
             },
             _ => None,
@@ -1218,7 +1255,10 @@ impl DrawingTools {
         let opacity = shared_value(editable.iter().map(|drawing| drawing.style.opacity));
         let all_locked = selected.iter().all(|drawing| drawing.locked);
         let any_hidden = selected.iter().any(|drawing| !drawing.visible);
-        let alertables: Vec<_> = selected.iter().filter(|drawing| alertable(&drawing.object)).collect();
+        let alertables: Vec<_> = selected
+            .iter()
+            .filter(|drawing| alertable(&drawing.object))
+            .collect();
         let alertable = !alertables.is_empty();
         let all_alert = alertable && alertables.iter().all(|drawing| drawing.alert);
 
@@ -1253,13 +1293,14 @@ impl DrawingTools {
         settings: &mut DrawingSettings,
     ) -> DrawingUpdate {
         self.stay_in_drawing_mode = settings.stay_in_drawing_mode;
-        let style_edit = |tools: &mut Self, change: DrawingStyleChange, settings: &mut DrawingSettings| {
-            if tools.update_selected_style(change, settings) {
-                DrawingUpdate::AtomicEdit
-            } else {
-                DrawingUpdate::None
-            }
-        };
+        let style_edit =
+            |tools: &mut Self, change: DrawingStyleChange, settings: &mut DrawingSettings| {
+                if tools.update_selected_style(change, settings) {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
+            };
         match message {
             DrawingMessage::SelectTool(tool) => {
                 let group = ToolGroup::of(tool);
@@ -1274,7 +1315,11 @@ impl DrawingTools {
                 let slot = ToolGroup::ALL.iter().position(|g| *g == group).unwrap_or(0);
                 let tool = self.group_choice[slot];
                 if group.tools().len() > 1 {
-                    self.open_group = if self.open_group == Some(group) { None } else { Some(group) };
+                    self.open_group = if self.open_group == Some(group) {
+                        None
+                    } else {
+                        Some(group)
+                    };
                 } else {
                     self.open_group = None;
                 }
@@ -1293,7 +1338,11 @@ impl DrawingTools {
                     changed |= drawing.locked != lock;
                     drawing.locked = lock;
                 }
-                if changed { DrawingUpdate::AtomicEdit } else { DrawingUpdate::None }
+                if changed {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
             }
             DrawingMessage::ToggleAllIndicators => DrawingUpdate::None,
             DrawingMessage::ToggleHideAll => {
@@ -1306,7 +1355,11 @@ impl DrawingTools {
                 if !show {
                     self.selected_drawings.clear();
                 }
-                if changed { DrawingUpdate::AtomicEdit } else { DrawingUpdate::None }
+                if changed {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
             }
             DrawingMessage::ToggleSelectedLock => {
                 let ids = self.selected_drawings.clone();
@@ -1321,7 +1374,11 @@ impl DrawingTools {
                         self.drawings[index].locked = lock;
                     }
                 }
-                if changed { DrawingUpdate::AtomicEdit } else { DrawingUpdate::None }
+                if changed {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
             }
             DrawingMessage::ToggleSelectedAlert => {
                 let ids: Vec<usize> = self
@@ -1336,7 +1393,11 @@ impl DrawingTools {
                     changed |= self.drawings[index].alert != on;
                     self.drawings[index].alert = on;
                 }
-                if changed { DrawingUpdate::AtomicEdit } else { DrawingUpdate::None }
+                if changed {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
             }
             DrawingMessage::ToggleSelectedVisible => {
                 let ids = self.selected_drawings.clone();
@@ -1351,7 +1412,11 @@ impl DrawingTools {
                         self.drawings[index].visible = show;
                     }
                 }
-                if changed { DrawingUpdate::AtomicEdit } else { DrawingUpdate::None }
+                if changed {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
             }
             DrawingMessage::ToggleDrawingLock(id) => match self.drawing_index(id) {
                 Some(index) => {
@@ -1383,10 +1448,18 @@ impl DrawingTools {
             DrawingMessage::SetLineStyle(line_style) => {
                 style_edit(self, DrawingStyleChange::LineStyle(line_style), settings)
             }
-            DrawingMessage::SetExtendLeft(v) => style_edit(self, DrawingStyleChange::ExtendLeft(v), settings),
-            DrawingMessage::SetExtendRight(v) => style_edit(self, DrawingStyleChange::ExtendRight(v), settings),
-            DrawingMessage::SetFib(change) => style_edit(self, DrawingStyleChange::Fib(change), settings),
-            DrawingMessage::SetProfile(change) => style_edit(self, DrawingStyleChange::Profile(change), settings),
+            DrawingMessage::SetExtendLeft(v) => {
+                style_edit(self, DrawingStyleChange::ExtendLeft(v), settings)
+            }
+            DrawingMessage::SetExtendRight(v) => {
+                style_edit(self, DrawingStyleChange::ExtendRight(v), settings)
+            }
+            DrawingMessage::SetFib(change) => {
+                style_edit(self, DrawingStyleChange::Fib(change), settings)
+            }
+            DrawingMessage::SetProfile(change) => {
+                style_edit(self, DrawingStyleChange::Profile(change), settings)
+            }
             DrawingMessage::ResetFibLevels => {
                 self.fib_input = None;
                 style_edit(self, DrawingStyleChange::FibReset, settings)
@@ -1396,14 +1469,22 @@ impl DrawingTools {
                 self.fib_input = Some((slot, input));
                 match parsed {
                     Some(value) if value.is_finite() && value.abs() < 100.0 => {
-                        style_edit(self, DrawingStyleChange::Fib(FibChange::LevelValue(slot, value)), settings);
+                        style_edit(
+                            self,
+                            DrawingStyleChange::Fib(FibChange::LevelValue(slot, value)),
+                            settings,
+                        );
                         DrawingUpdate::AtomicEdit
                     }
                     _ => DrawingUpdate::StateOnly,
                 }
             }
-            DrawingMessage::SetTextSize(size) => style_edit(self, DrawingStyleChange::TextSize(size), settings),
-            DrawingMessage::SetOpacity(percent) => style_edit(self, DrawingStyleChange::Opacity(percent), settings),
+            DrawingMessage::SetTextSize(size) => {
+                style_edit(self, DrawingStyleChange::TextSize(size), settings)
+            }
+            DrawingMessage::SetOpacity(percent) => {
+                style_edit(self, DrawingStyleChange::Opacity(percent), settings)
+            }
             DrawingMessage::SetText(text) => {
                 if self.update_selected_object(DrawingObjectChange::Text(text), settings) {
                     DrawingUpdate::AtomicEdit
@@ -1550,7 +1631,8 @@ impl DrawingTools {
                 DrawingUpdate::None
             }
             DrawingMessage::Paste(panel) => {
-                let Some((from, copied)) = drawing_clipboard().lock().ok().and_then(|c| c.clone()) else {
+                let Some((from, copied)) = drawing_clipboard().lock().ok().and_then(|c| c.clone())
+                else {
                     return DrawingUpdate::None;
                 };
                 self.insert_copies(copied, Some((from, panel)))
@@ -1569,7 +1651,11 @@ impl DrawingTools {
 
     /// New drawings from copies (fresh ids, unlocked, visible), selected; anchors moved from
     /// one price panel to another when pasting into a different chart.
-    fn insert_copies(&mut self, copies: Vec<DrawingEntity>, panels: Option<(PanelId, PanelId)>) -> DrawingUpdate {
+    fn insert_copies(
+        &mut self,
+        copies: Vec<DrawingEntity>,
+        panels: Option<(PanelId, PanelId)>,
+    ) -> DrawingUpdate {
         if copies.is_empty() {
             return DrawingUpdate::None;
         }
@@ -1655,9 +1741,17 @@ impl DrawingTools {
                 DrawingMessage::ToggleSettings,
             ))
             .push(toggle(
-                if selection.all_locked { style::Icon::Locked } else { style::Icon::Unlocked },
+                if selection.all_locked {
+                    style::Icon::Locked
+                } else {
+                    style::Icon::Unlocked
+                },
                 selection.all_locked,
-                if selection.all_locked { "Unlock" } else { "Lock: no moving, editing or deleting" },
+                if selection.all_locked {
+                    "Unlock"
+                } else {
+                    "Lock: no moving, editing or deleting"
+                },
                 DrawingMessage::ToggleSelectedLock,
             ))
             .push(toggle(
@@ -1771,9 +1865,11 @@ impl DrawingTools {
         }
 
         if selection.capabilities.has_editable() {
-            let mut line_style = pick_list(LineStyle::ALL, selection.line_style.uniform(), move |line_style| {
-                on_sidebar_message(DrawingMessage::SetLineStyle(line_style))
-            })
+            let mut line_style = pick_list(
+                LineStyle::ALL,
+                selection.line_style.uniform(),
+                move |line_style| on_sidebar_message(DrawingMessage::SetLineStyle(line_style)),
+            )
             .padding(4)
             .width(78);
             if selection.line_style.is_mixed() {
@@ -1819,14 +1915,17 @@ impl DrawingTools {
         }
         let selection = self.selection_summary()?;
         let mut panel = iced::widget::Column::new().spacing(8).padding([8, 10]);
-        let check = |label: &'static str, value: SharedValue<bool>, on: fn(bool) -> DrawingMessage| {
-            drawing_extend_checkbox(value, label, on, on_sidebar_message)
+        let check =
+            |label: &'static str, value: SharedValue<bool>, on: fn(bool) -> DrawingMessage| {
+                drawing_extend_checkbox(value, label, on, on_sidebar_message)
+            };
+        let heading = |label: &'static str| {
+            text(label)
+                .size(11)
+                .style(|theme: &iced::Theme| iced::widget::text::Style {
+                    color: Some(theme.extended_palette().background.weak.text),
+                })
         };
-        let heading = |label: &'static str| text(label).size(11).style(|theme: &iced::Theme| {
-            iced::widget::text::Style {
-                color: Some(theme.extended_palette().background.weak.text),
-            }
-        });
 
         if !selection.capabilities.has_editable() {
             panel = panel.push(text("Locked: unlock it to change its settings").size(12));
@@ -1844,9 +1943,11 @@ impl DrawingTools {
                 on_sidebar_message,
             )
         };
-        let mut line_style = pick_list(LineStyle::ALL, selection.line_style.uniform(), move |line_style| {
-            on_sidebar_message(DrawingMessage::SetLineStyle(line_style))
-        })
+        let mut line_style = pick_list(
+            LineStyle::ALL,
+            selection.line_style.uniform(),
+            move |line_style| on_sidebar_message(DrawingMessage::SetLineStyle(line_style)),
+        )
         .padding(4)
         .text_size(12)
         .width(90);
@@ -1856,7 +1957,11 @@ impl DrawingTools {
         panel = panel.push(heading("Style"));
         if selection.capabilities.has_boxes() {
             panel = panel
-                .push(row![text("Border").size(12).width(48), stroke()].spacing(8).align_y(iced::Alignment::Center))
+                .push(
+                    row![text("Border").size(12).width(48), stroke()]
+                        .spacing(8)
+                        .align_y(iced::Alignment::Center),
+                )
                 .push(
                     row![
                         text("Fill").size(12).width(48),
@@ -1881,7 +1986,9 @@ impl DrawingTools {
         } else {
             panel = panel.push(stroke());
         }
-        let mut style_row = row![text("Line").size(12), line_style].spacing(10).align_y(iced::Alignment::Center);
+        let mut style_row = row![text("Line").size(12), line_style]
+            .spacing(10)
+            .align_y(iced::Alignment::Center);
         if selection.capabilities.has_horizontal_lines() {
             style_row = style_row.push(drawing_extend_checkbox(
                 selection.horizontal_line_ray,
@@ -1912,26 +2019,52 @@ impl DrawingTools {
         if !matches!(selection.extend_left, SharedValue::Unavailable) {
             panel = panel.push(heading("Lines")).push(
                 row![
-                    check("Extend left", selection.extend_left, DrawingMessage::SetExtendLeft),
-                    check("Extend right", selection.extend_right, DrawingMessage::SetExtendRight),
+                    check(
+                        "Extend left",
+                        selection.extend_left,
+                        DrawingMessage::SetExtendLeft
+                    ),
+                    check(
+                        "Extend right",
+                        selection.extend_right,
+                        DrawingMessage::SetExtendRight
+                    ),
                 ]
                 .spacing(16),
             );
         }
 
         if let Some(p) = selection.profile {
-            let send = move |change: ProfileChange| on_sidebar_message(DrawingMessage::SetProfile(change));
+            let send =
+                move |change: ProfileChange| on_sidebar_message(DrawingMessage::SetProfile(change));
             let check = |label: &'static str, value: bool, make: fn(bool) -> ProfileChange| {
-                checkbox(value).label(label).spacing(6).text_size(12).on_toggle(move |v| send(make(v)))
+                checkbox(value)
+                    .label(label)
+                    .spacing(6)
+                    .text_size(12)
+                    .on_toggle(move |v| send(make(v)))
             };
-            let layout_label = |l: RowLayout| if l == RowLayout::NumberOfRows { "Number of rows" } else { "Ticks per row" };
+            let layout_label = |l: RowLayout| {
+                if l == RowLayout::NumberOfRows {
+                    "Number of rows"
+                } else {
+                    "Ticks per row"
+                }
+            };
             let volume_label = |v: ProfileVolume| match v {
                 ProfileVolume::UpDown => "Up / Down",
                 ProfileVolume::Total => "Total",
                 ProfileVolume::Delta => "Delta",
             };
             let (size_max, size_label) = if p.layout == RowLayout::NumberOfRows {
-                (500.0, if p.row_size == 0 { "Rows: auto".to_owned() } else { format!("Rows: {}", p.row_size) })
+                (
+                    500.0,
+                    if p.row_size == 0 {
+                        "Rows: auto".to_owned()
+                    } else {
+                        format!("Rows: {}", p.row_size)
+                    },
+                )
             } else {
                 (1000.0, format!("Ticks per row: {}", p.row_size.max(1)))
             };
@@ -1943,7 +2076,11 @@ impl DrawingTools {
                         pick_list(
                             ["Number of rows", "Ticks per row"],
                             Some(layout_label(p.layout)),
-                            move |l| send(ProfileChange::Layout(if l == "Number of rows" { RowLayout::NumberOfRows } else { RowLayout::TicksPerRow })),
+                            move |l| send(ProfileChange::Layout(if l == "Number of rows" {
+                                RowLayout::NumberOfRows
+                            } else {
+                                RowLayout::TicksPerRow
+                            })),
                         )
                         .text_size(12),
                     ]
@@ -1952,20 +2089,26 @@ impl DrawingTools {
                 )
                 .push(text(size_label).size(12))
                 .push(
-                    iced::widget::slider(0.0..=size_max, p.row_size as f32, move |v| send(ProfileChange::RowSize(v.round() as u32)))
-                        .step(1.0)
-                        .width(220),
+                    iced::widget::slider(0.0..=size_max, p.row_size as f32, move |v| {
+                        send(ProfileChange::RowSize(v.round() as u32))
+                    })
+                    .step(1.0)
+                    .width(220),
                 )
                 .push(
                     row![
                         text("Volume").size(12).width(90),
-                        pick_list(["Up / Down", "Total", "Delta"], Some(volume_label(p.volume)), move |v| {
-                            send(ProfileChange::Volume(match v {
-                                "Total" => ProfileVolume::Total,
-                                "Delta" => ProfileVolume::Delta,
-                                _ => ProfileVolume::UpDown,
-                            }))
-                        })
+                        pick_list(
+                            ["Up / Down", "Total", "Delta"],
+                            Some(volume_label(p.volume)),
+                            move |v| {
+                                send(ProfileChange::Volume(match v {
+                                    "Total" => ProfileVolume::Total,
+                                    "Delta" => ProfileVolume::Delta,
+                                    _ => ProfileVolume::UpDown,
+                                }))
+                            }
+                        )
                         .text_size(12),
                     ]
                     .spacing(8)
@@ -1973,29 +2116,49 @@ impl DrawingTools {
                 )
                 .push(text(format!("Value area: {}%", p.value_area)).size(12))
                 .push(
-                    iced::widget::slider(30.0..=95.0, f32::from(p.value_area), move |v| send(ProfileChange::ValueArea(v.round() as u8)))
-                        .step(1.0)
-                        .width(220),
+                    iced::widget::slider(30.0..=95.0, f32::from(p.value_area), move |v| {
+                        send(ProfileChange::ValueArea(v.round() as u8))
+                    })
+                    .step(1.0)
+                    .width(220),
                 )
                 .push(text(format!("Width: {}% of the range", p.width)).size(12))
                 .push(
-                    iced::widget::slider(5.0..=100.0, f32::from(p.width), move |v| send(ProfileChange::Width(v.round() as u8)))
-                        .step(5.0)
-                        .width(220),
+                    iced::widget::slider(5.0..=100.0, f32::from(p.width), move |v| {
+                        send(ProfileChange::Width(v.round() as u8))
+                    })
+                    .step(5.0)
+                    .width(220),
                 )
                 .push(
                     row![
                         text("Placement").size(12).width(90),
-                        pick_list(["Left", "Right"], Some(if p.right_side { "Right" } else { "Left" }), move |s| {
-                            send(ProfileChange::RightSide(s == "Right"))
-                        })
+                        pick_list(
+                            ["Left", "Right"],
+                            Some(if p.right_side { "Right" } else { "Left" }),
+                            move |s| { send(ProfileChange::RightSide(s == "Right")) }
+                        )
                         .text_size(12),
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
                 )
-                .push(row![check("POC", p.show_poc, ProfileChange::ShowPoc), check("Value area", p.show_value_area, ProfileChange::ShowValueArea)].spacing(16))
-                .push(check("Extend POC / VA lines right", p.extend_lines, ProfileChange::ExtendLines));
+                .push(
+                    row![
+                        check("POC", p.show_poc, ProfileChange::ShowPoc),
+                        check(
+                            "Value area",
+                            p.show_value_area,
+                            ProfileChange::ShowValueArea
+                        )
+                    ]
+                    .spacing(16),
+                )
+                .push(check(
+                    "Extend POC / VA lines right",
+                    p.extend_lines,
+                    ProfileChange::ExtendLines,
+                ));
         }
 
         if let Some(fib) = selection.fib {
@@ -2014,7 +2177,9 @@ impl DrawingTools {
                         pick_list(
                             ["Left", "Right"],
                             Some(if fib.labels_right { "Right" } else { "Left" }),
-                            move |side| on_sidebar_message(DrawingMessage::SetFib(FibChange::LabelsRight(side == "Right"))),
+                            move |side| on_sidebar_message(DrawingMessage::SetFib(
+                                FibChange::LabelsRight(side == "Right")
+                            )),
                         )
                         .padding(3)
                         .text_size(12),
@@ -2051,10 +2216,13 @@ impl DrawingTools {
                     };
                     col = col.push(
                         row![
-                            checkbox(level.on)
-                                .on_toggle(move |on| on_sidebar_message(DrawingMessage::SetFib(FibChange::LevelOn(slot, on)))),
+                            checkbox(level.on).on_toggle(move |on| on_sidebar_message(
+                                DrawingMessage::SetFib(FibChange::LevelOn(slot, on))
+                            )),
                             iced::widget::text_input("0.618", &value)
-                                .on_input(move |input| on_sidebar_message(DrawingMessage::FibLevelInput(slot, input)))
+                                .on_input(move |input| on_sidebar_message(
+                                    DrawingMessage::FibLevelInput(slot, input)
+                                ))
                                 .size(12)
                                 .padding(3)
                                 .width(62),
@@ -2092,9 +2260,13 @@ impl DrawingTools {
             panel = panel.push(heading("Look")).push(
                 row![
                     text(label).size(12).width(110),
-                    iced::widget::slider(0.0..=100.0, f32::from(opacity.min(100)), move |percent| {
-                        on_sidebar_message(DrawingMessage::SetOpacity(percent.round() as u8))
-                    })
+                    iced::widget::slider(
+                        0.0..=100.0,
+                        f32::from(opacity.min(100)),
+                        move |percent| {
+                            on_sidebar_message(DrawingMessage::SetOpacity(percent.round() as u8))
+                        }
+                    )
                     .step(5.0)
                     .width(140),
                 ]
@@ -2162,16 +2334,27 @@ impl DrawingTools {
             )))
         };
         let lock_button = iced::widget::button(style::icon_text(
-            if drawing.locked { style::Icon::Locked } else { style::Icon::Unlocked },
+            if drawing.locked {
+                style::Icon::Locked
+            } else {
+                style::Icon::Unlocked
+            },
             12,
         ))
         .style(move |theme, status| style::button::transparent(theme, status, false))
         .padding([2, 4])
-        .on_press(on_sidebar_message(DrawingMessage::ToggleDrawingLock(drawing.id)));
-        let eye_button = iced::widget::button(style::icon_text(style::Icon::visibility(drawing.visible), 12))
-            .style(move |theme, status| style::button::transparent(theme, status, false))
-            .padding([2, 4])
-            .on_press(on_sidebar_message(DrawingMessage::ToggleDrawingVisible(drawing.id)));
+        .on_press(on_sidebar_message(DrawingMessage::ToggleDrawingLock(
+            drawing.id,
+        )));
+        let eye_button = iced::widget::button(style::icon_text(
+            style::Icon::visibility(drawing.visible),
+            12,
+        ))
+        .style(move |theme, status| style::button::transparent(theme, status, false))
+        .padding([2, 4])
+        .on_press(on_sidebar_message(DrawingMessage::ToggleDrawingVisible(
+            drawing.id,
+        )));
 
         let bell: Element<'a, Message> = if drawing.alert {
             crate::widget::tool_icon::view(crate::widget::tool_icon::ToolIcon::Bell, true, 14.0)
@@ -2330,10 +2513,16 @@ impl DrawingTools {
                 .center_x(iced::Length::Fill),
         )
         .padding([4, 0])
-        .style(move |theme, status| style::button::magnet(theme, status, magnet_enabled, magnet_active))
+        .style(move |theme, status| {
+            style::button::magnet(theme, status, magnet_enabled, magnet_active)
+        })
         .width(iced::Length::Fill)
         .on_press(on_sidebar_message(DrawingMessage::ToggleMagnet));
-        bottom = bottom.push(tooltip(magnet_button, Some("Magnet: snap to open / high / low / close"), TooltipPosition::Right));
+        bottom = bottom.push(tooltip(
+            magnet_button,
+            Some("Magnet: snap to open / high / low / close"),
+            TooltipPosition::Right,
+        ));
 
         let stay = self.stay_in_drawing_mode;
         bottom = bottom.push(tooltip(
@@ -2342,7 +2531,11 @@ impl DrawingTools {
                 stay,
                 Some(on_sidebar_message(DrawingMessage::ToggleStayInDrawingMode)),
             ),
-            Some(if stay { "Stay in drawing mode: on" } else { "Stay in drawing mode: off" }),
+            Some(if stay {
+                "Stay in drawing mode: on"
+            } else {
+                "Stay in drawing mode: off"
+            }),
             TooltipPosition::Right,
         ));
 
@@ -2350,11 +2543,23 @@ impl DrawingTools {
         let all_locked = has && self.drawings.iter().all(|drawing| drawing.locked);
         bottom = bottom.push(tooltip(
             icon_button(
-                style::icon_text(if all_locked { style::Icon::Locked } else { style::Icon::Unlocked }, 15).into(),
+                style::icon_text(
+                    if all_locked {
+                        style::Icon::Locked
+                    } else {
+                        style::Icon::Unlocked
+                    },
+                    15,
+                )
+                .into(),
                 all_locked,
                 has.then(|| on_sidebar_message(DrawingMessage::ToggleLockAll)),
             ),
-            Some(if all_locked { "Unlock all drawings" } else { "Lock all drawings" }),
+            Some(if all_locked {
+                "Unlock all drawings"
+            } else {
+                "Lock all drawings"
+            }),
             TooltipPosition::Right,
         ));
         let all_hidden = has && self.drawings.iter().all(|drawing| !drawing.visible);
@@ -2364,11 +2569,18 @@ impl DrawingTools {
                 all_hidden,
                 has.then(|| on_sidebar_message(DrawingMessage::ToggleHideAll)),
             ),
-            Some(if all_hidden { "Show all drawings" } else { "Hide all drawings" }),
+            Some(if all_hidden {
+                "Show all drawings"
+            } else {
+                "Hide all drawings"
+            }),
             TooltipPosition::Right,
         ));
         let indicators = composition.selected_indicators();
-        let indicators_hidden = !indicators.is_empty() && indicators.iter().all(|id| !composition.indicator_shown(*id));
+        let indicators_hidden = !indicators.is_empty()
+            && indicators
+                .iter()
+                .all(|id| !composition.indicator_shown(*id));
         bottom = bottom.push(tooltip(
             icon_button(
                 iced::widget::text(if indicators_hidden { "ƒx̶" } else { "ƒx" })
@@ -2378,9 +2590,14 @@ impl DrawingTools {
                     .align_x(iced::Alignment::Center)
                     .into(),
                 indicators_hidden,
-                (!indicators.is_empty()).then(|| on_sidebar_message(DrawingMessage::ToggleAllIndicators)),
+                (!indicators.is_empty())
+                    .then(|| on_sidebar_message(DrawingMessage::ToggleAllIndicators)),
             ),
-            Some(if indicators_hidden { "Show all indicators" } else { "Hide all indicators" }),
+            Some(if indicators_hidden {
+                "Show all indicators"
+            } else {
+                "Hide all indicators"
+            }),
             TooltipPosition::Right,
         ));
         bottom = bottom.push(tooltip(
@@ -2405,7 +2622,9 @@ impl DrawingTools {
         let column = iced::widget::column![
             iced::widget::scrollable(tools)
                 .direction(iced::widget::scrollable::Direction::Vertical(
-                    iced::widget::scrollable::Scrollbar::new().width(0).scroller_width(0),
+                    iced::widget::scrollable::Scrollbar::new()
+                        .width(0)
+                        .scroller_width(0),
                 ))
                 .height(iced::Length::Fill),
             bottom,
@@ -2599,7 +2818,10 @@ impl DrawingTools {
             return DrawingUpdate::Visual;
         }
 
-        if self.drawing_draft().is_some_and(DrawingDraft::can_finish_early) {
+        if self
+            .drawing_draft()
+            .is_some_and(DrawingDraft::can_finish_early)
+        {
             if let Some((object, style)) = self.take_draft().and_then(DrawingDraft::finish_points) {
                 self.push_drawing(object, style);
                 self.active_tool = DrawingTool::Cursor;
@@ -2733,8 +2955,11 @@ impl DrawingTools {
         for index in self.selected_editable_indices() {
             let current_changed = match change.clone() {
                 DrawingObjectChange::Text(new_text) => {
-                    if let DrawingObject::Points { kind: PointsKind::Text, text, .. } =
-                        &mut self.drawings[index].object
+                    if let DrawingObject::Points {
+                        kind: PointsKind::Text,
+                        text,
+                        ..
+                    } = &mut self.drawings[index].object
                     {
                         has_compatible_drawing = true;
                         let changed = *text != new_text;
@@ -2895,7 +3120,9 @@ impl DrawingTools {
                 }
                 true
             }
-            DrawingTool::FibRetracement | DrawingTool::LongPosition | DrawingTool::ShortPosition => {
+            DrawingTool::FibRetracement
+            | DrawingTool::LongPosition
+            | DrawingTool::ShortPosition => {
                 let Some(kind) = self.active_tool.levels_kind() else {
                     return false;
                 };
@@ -2950,7 +3177,9 @@ impl DrawingTools {
                 };
                 self.push_drawing(
                     object,
-                    settings.style_defaults.style_for(DrawingTool::HorizontalLine),
+                    settings
+                        .style_defaults
+                        .style_for(DrawingTool::HorizontalLine),
                 );
                 true
             }
@@ -2981,7 +3210,10 @@ impl DrawingTools {
     }
 
     fn finish_draft_early(&mut self, settings: &DrawingSettings) -> bool {
-        if !self.drawing_draft().is_some_and(DrawingDraft::can_finish_early) {
+        if !self
+            .drawing_draft()
+            .is_some_and(DrawingDraft::can_finish_early)
+        {
             return false;
         }
         let Some((object, style)) = self.take_draft().and_then(DrawingDraft::finish_points) else {
@@ -3375,7 +3607,9 @@ impl DrawingTools {
 
     /// The visible drawings whose bell is on.
     pub fn alert_drawings(&self) -> impl Iterator<Item = &DrawingEntity> {
-        self.drawings.iter().filter(|drawing| drawing.alert && drawing.visible && alertable(&drawing.object))
+        self.drawings
+            .iter()
+            .filter(|drawing| drawing.alert && drawing.visible && alertable(&drawing.object))
     }
 
     fn push_drawing(&mut self, object: DrawingObject, style: DrawingStyle) -> DrawingId {
@@ -3400,7 +3634,15 @@ impl DrawingTools {
     pub fn add_alert_line(&mut self, panel_id: PanelId, y_unit: YUnit, x: DrawingX) -> DrawingId {
         let mut style = DrawingTool::HorizontalLine.default_style();
         style.line_style = LineStyle::Dashed;
-        let id = self.push_drawing(DrawingObject::HorizontalLine { panel_id, y_unit, x, ray: false }, style);
+        let id = self.push_drawing(
+            DrawingObject::HorizontalLine {
+                panel_id,
+                y_unit,
+                x,
+                ray: false,
+            },
+            style,
+        );
         if let Some(drawing) = self.drawings.last_mut() {
             drawing.alert = true;
             drawing.alert_line = true;
@@ -3410,9 +3652,22 @@ impl DrawingTools {
     }
 
     /// A plain horizontal line (right click > Horizontal line at …).
-    pub fn add_horizontal_line(&mut self, panel_id: PanelId, y_unit: YUnit, x: DrawingX) -> DrawingId {
+    pub fn add_horizontal_line(
+        &mut self,
+        panel_id: PanelId,
+        y_unit: YUnit,
+        x: DrawingX,
+    ) -> DrawingId {
         let style = DrawingTool::HorizontalLine.default_style();
-        let id = self.push_drawing(DrawingObject::HorizontalLine { panel_id, y_unit, x, ray: false }, style);
+        let id = self.push_drawing(
+            DrawingObject::HorizontalLine {
+                panel_id,
+                y_unit,
+                x,
+                ray: false,
+            },
+            style,
+        );
         self.selected_drawings.clear();
         id
     }
@@ -3436,12 +3691,14 @@ impl DrawingTools {
     /// Remove an alert line (its menu, Alert settings), locked or not; false when it was not there.
     pub fn remove_alert_line(&mut self, id: DrawingId) -> bool {
         let before = self.drawings.len();
-        self.drawings.retain(|drawing| !(drawing.id == id && drawing.alert_line));
+        self.drawings
+            .retain(|drawing| !(drawing.id == id && drawing.alert_line));
         if self.drawings.len() == before {
             return false;
         }
         self.selected_drawings.retain(|selected| *selected != id);
-        if matches!(self.interaction, DrawingInteraction::Dragging(ref drag) if drag.dragged.iter().any(|d| d.id == id)) {
+        if matches!(self.interaction, DrawingInteraction::Dragging(ref drag) if drag.dragged.iter().any(|d| d.id == id))
+        {
             self.interaction = DrawingInteraction::Idle;
         }
         true

@@ -40,7 +40,13 @@ fn heatmap_setup(ticker_info: TickerInfo) -> PaneSetup {
         .exchange()
         .supports_heatmap_timeframe(exchange::Timeframe::MS1000)
         .then_some(Basis::Time(exchange::Timeframe::MS1000));
-    PaneSetup::new(ContentKind::ShaderHeatmap, ticker_info, None, bookmap_basis, None)
+    PaneSetup::new(
+        ContentKind::ShaderHeatmap,
+        ticker_info,
+        None,
+        bookmap_basis,
+        None,
+    )
 }
 
 /// The full-book depth stream of a symbol, exactly the one the heatmap and this recorder use,
@@ -102,7 +108,12 @@ impl DepthRecorder {
         true
     }
 
-    pub fn insert_trades(&mut self, stream: &StreamKind, trades: &[Trade], update_t: UnixMs) -> bool {
+    pub fn insert_trades(
+        &mut self,
+        stream: &StreamKind,
+        trades: &[Trade],
+        update_t: UnixMs,
+    ) -> bool {
         if *stream != self.trades_stream {
             return false;
         }
@@ -118,7 +129,8 @@ impl DepthRecorder {
             return;
         };
         let keep_ms = KEEP_BUCKETS.saturating_mul(self.depth.aggr_time_ms());
-        let cutoff = UnixMs::new(latest.as_u64().saturating_sub(keep_ms)).floor_to(self.depth.aggr_time);
+        let cutoff =
+            UnixMs::new(latest.as_u64().saturating_sub(keep_ms)).floor_to(self.depth.aggr_time);
         self.trades.datapoints = self.trades.datapoints.split_off(&cutoff);
         self.depth.cleanup_old_price_levels(cutoff);
     }
@@ -126,11 +138,13 @@ impl DepthRecorder {
     /// Seconds of book history held.
     pub fn recorded_secs(&self) -> u64 {
         match (self.first_update, self.depth.latest_time()) {
-            (Some(earliest), Some(latest)) => latest
-                .as_u64()
-                .saturating_sub(earliest.as_u64())
-                .min(KEEP_BUCKETS.saturating_mul(self.depth.aggr_time_ms()))
-                / 1000,
+            (Some(earliest), Some(latest)) => {
+                latest
+                    .as_u64()
+                    .saturating_sub(earliest.as_u64())
+                    .min(KEEP_BUCKETS.saturating_mul(self.depth.aggr_time_ms()))
+                    / 1000
+            }
             _ => 0,
         }
     }

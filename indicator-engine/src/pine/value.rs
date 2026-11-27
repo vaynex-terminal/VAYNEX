@@ -21,7 +21,11 @@ pub enum V {
 
 impl V {
     pub fn float(value: f64) -> V {
-        if value.is_finite() { V::Float(value) } else { V::Na }
+        if value.is_finite() {
+            V::Float(value)
+        } else {
+            V::Na
+        }
     }
 
     pub fn is_na(&self) -> bool {

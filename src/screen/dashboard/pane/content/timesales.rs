@@ -127,12 +127,24 @@ impl TimeAndSales {
                 )
                 .width(Length::FillPortion(portion))
                 .padding([1, 6])
-                .align_x(if is_sell { Alignment::End } else { Alignment::Start })
+                .align_x(if is_sell {
+                    Alignment::End
+                } else {
+                    Alignment::Start
+                })
                 .style(move |theme: &Theme| {
                     let palette = theme.extended_palette();
-                    let pair = if is_sell { palette.danger.weak } else { palette.success.weak };
+                    let pair = if is_sell {
+                        palette.danger.weak
+                    } else {
+                        palette.success.weak
+                    };
                     container::Style {
-                        background: Some(pair.color.scale_alpha(if filled { 0.85 } else { 0.45 }).into()),
+                        background: Some(
+                            pair.color
+                                .scale_alpha(if filled { 0.85 } else { 0.45 })
+                                .into(),
+                        ),
                         text_color: Some(pair.text),
                         ..Default::default()
                     }
@@ -140,27 +152,31 @@ impl TimeAndSales {
             };
             rows = rows.push(
                 iced::widget::stack![
-                    row![side(buy, false, buy_portion), side(sell, true, 100 - buy_portion)],
-                    center(
-                        text(label)
-                            .size(TEXT_SIZE)
-                            .font(style::MONO)
-                            .style(move |theme: &Theme| iced::widget::text::Style {
+                    row![
+                        side(buy, false, buy_portion),
+                        side(sell, true, 100 - buy_portion)
+                    ],
+                    center(text(label).size(TEXT_SIZE).font(style::MONO).style(
+                        move |theme: &Theme| {
+                            iced::widget::text::Style {
                                 color: Some(
                                     theme
                                         .extended_palette()
                                         .background
                                         .base
                                         .text
-                                        .scale_alpha(if filled { 1.0 } else { 0.55 })
+                                        .scale_alpha(if filled { 1.0 } else { 0.55 }),
                                 ),
-                            })
-                    ),
+                            }
+                        }
+                    )),
                 ]
                 .width(Length::Fill),
             );
         }
-        container(rows).padding(padding::left(1).right(1).bottom(2)).into()
+        container(rows)
+            .padding(padding::left(1).right(1).bottom(2))
+            .into()
     }
 }
 
@@ -204,7 +220,8 @@ impl TimeAndSales {
             .iter()
             .map(|trade| TapeTrade::new(ticker_info, *trade, volume_size_unit()))
             .collect();
-        self.flow_since.get_or_insert_with(|| UnixMs::now().as_u64());
+        self.flow_since
+            .get_or_insert_with(|| UnixMs::now().as_u64());
         for entry in &incoming {
             let minute = entry.time.as_u64() / MINUTE_MS;
             let quantity = entry.quantity(self.multiple_tickers).to_f64();

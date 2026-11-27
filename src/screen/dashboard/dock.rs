@@ -41,7 +41,11 @@ pub fn insert_beside<T>(
 }
 
 #[cfg(test)]
-fn insert_beside_root<T>(state: pane_grid::State<T>, edge: Edge, other: Configuration<T>) -> pane_grid::State<T> {
+fn insert_beside_root<T>(
+    state: pane_grid::State<T>,
+    edge: Edge,
+    other: Configuration<T>,
+) -> pane_grid::State<T> {
     insert_beside(state, None, edge, other)
 }
 
@@ -68,7 +72,9 @@ fn build<T>(
     insert: &mut Option<(Pane, Edge, Configuration<T>)>,
 ) -> Option<Configuration<T>> {
     match node {
-        Node::Split { axis, ratio, a, b, .. } => {
+        Node::Split {
+            axis, ratio, a, b, ..
+        } => {
             let a = build(a, panes, insert);
             let b = build(b, panes, insert);
             match (a, b) {
@@ -142,13 +148,19 @@ pub fn edge_at(region: Rectangle, point: Point) -> Edge {
 
 pub fn half(region: Rectangle, edge: Edge) -> Rectangle {
     match edge {
-        Edge::Left => Rectangle { width: region.width / 2.0, ..region },
+        Edge::Left => Rectangle {
+            width: region.width / 2.0,
+            ..region
+        },
         Edge::Right => Rectangle {
             x: region.x + region.width / 2.0,
             width: region.width / 2.0,
             ..region
         },
-        Edge::Top => Rectangle { height: region.height / 2.0, ..region },
+        Edge::Top => Rectangle {
+            height: region.height / 2.0,
+            ..region
+        },
         Edge::Bottom => Rectangle {
             y: region.y + region.height / 2.0,
             height: region.height / 2.0,

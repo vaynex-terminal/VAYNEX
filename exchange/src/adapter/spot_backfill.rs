@@ -18,15 +18,19 @@ pub fn coin_of(ticker: &Ticker) -> Option<(String, String)> {
     }
     let symbol = ticker.as_str();
     let base = symbol.strip_suffix("USDT")?;
-    if base.is_empty() || base.starts_with(|c: char| c.is_ascii_digit()) || !base.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if base.is_empty()
+        || base.starts_with(|c: char| c.is_ascii_digit())
+        || !base.chars().all(|c| c.is_ascii_alphanumeric())
+    {
         return None;
     }
     Some((symbol.to_owned(), format!("{base}-USD")))
 }
 
 const CURRENCIES: &[&str] = &[
-    "EUR", "GBP", "AUD", "NZD", "CAD", "CHF", "JPY", "BRL", "TRY", "MXN", "ZAR", "CNH", "CNY", "HKD", "SGD",
-    "KRW", "INR", "SEK", "NOK", "DKK", "PLN", "THB", "IDR", "HUF", "CZK", "ILS", "PHP", "TWD", "RUB",
+    "EUR", "GBP", "AUD", "NZD", "CAD", "CHF", "JPY", "BRL", "TRY", "MXN", "ZAR", "CNH", "CNY",
+    "HKD", "SGD", "KRW", "INR", "SEK", "NOK", "DKK", "PLN", "THB", "IDR", "HUF", "CZK", "ILS",
+    "PHP", "TWD", "RUB",
 ];
 
 /// The Yahoo pair of a currency perpetual listed only recently: MEXC "AUD_USDT" (dollars per
@@ -41,7 +45,10 @@ pub fn forex_of(ticker: &Ticker) -> Option<String> {
         super::Exchange::BybitLinear | super::Exchange::BinanceLinear => {
             let pair = symbol.strip_suffix("USDT")?;
             let (a, b) = (pair.get(..3)?, pair.get(3..)?);
-            (pair.len() == 6 && (CURRENCIES.contains(&a) || a == "USD") && (CURRENCIES.contains(&b) || b == "USD") && a != b)
+            (pair.len() == 6
+                && (CURRENCIES.contains(&a) || a == "USD")
+                && (CURRENCIES.contains(&b) || b == "USD")
+                && a != b)
                 .then(|| format!("{pair}=X"))
         }
         _ => None,
@@ -81,7 +88,13 @@ fn client() -> &'static reqwest::Client {
 }
 
 /// Binance spot bars of `symbol` keyed in `[from, to)`, a thousand per request.
-pub async fn spot_klines(symbol: &str, tf: Timeframe, from: u64, to: u64, tick: f32) -> Result<Vec<Kline>, AdapterError> {
+pub async fn spot_klines(
+    symbol: &str,
+    tf: Timeframe,
+    from: u64,
+    to: u64,
+    tick: f32,
+) -> Result<Vec<Kline>, AdapterError> {
     let Some(interval) = interval(tf) else {
         return Ok(Vec::new());
     };
@@ -95,7 +108,11 @@ pub async fn spot_klines(symbol: &str, tf: Timeframe, from: u64, to: u64, tick: 
             "https://api.binance.com/api/v3/klines?symbol={symbol}&interval={interval}&startTime={start}&endTime={}&limit=1000",
             to - 1
         );
-        let reply = client().get(&url).send().await.map_err(|e| AdapterError::InvalidRequest(e.to_string()))?;
+        let reply = client()
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| AdapterError::InvalidRequest(e.to_string()))?;
         if reply.status() == reqwest::StatusCode::BAD_REQUEST {
             // no such spot market
             if let Ok(mut s) = NO_SPOT.lock() {
@@ -104,22 +121,44 @@ pub async fn spot_klines(symbol: &str, tf: Timeframe, from: u64, to: u64, tick: 
             return Ok(out);
         }
         if !reply.status().is_success() {
-            return Err(AdapterError::InvalidRequest(format!("Binance spot {symbol}: HTTP {}", reply.status())));
+            return Err(AdapterError::InvalidRequest(format!(
+                "Binance spot {symbol}: HTTP {}",
+                reply.status()
+            )));
         }
-        let rows: Vec<serde_json::Value> =
-            reply.json().await.map_err(|e| AdapterError::InvalidRequest(e.to_string()))?;
+        let rows: Vec<serde_json::Value> = reply
+            .json()
+            .await
+            .map_err(|e| AdapterError::InvalidRequest(e.to_string()))?;
         let Some(last) = rows.last().and_then(|r| r.get(0)?.as_u64()) else {
             break;
         };
         for r in &rows {
-            let num = |i: usize| r.get(i).and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok());
-            let (Some(t), Some(o), Some(h), Some(l), Some(c), Some(v)) =
-                (r.get(0).and_then(|v| v.as_u64()), num(1), num(2), num(3), num(4), num(5))
-            else {
+            let num = |i: usize| {
+                r.get(i)
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<f64>().ok())
+            };
+            let (Some(t), Some(o), Some(h), Some(l), Some(c), Some(v)) = (
+                r.get(0).and_then(|v| v.as_u64()),
+                num(1),
+                num(2),
+                num(3),
+                num(4),
+                num(5),
+            ) else {
                 continue;
             };
             if t >= from && t < to {
-                out.push(Kline::new(t, o, h, l, c, Volume::TotalOnly(Qty::from_f64(v)), crate::unit::MinTicksize::from(tick)));
+                out.push(Kline::new(
+                    t,
+                    o,
+                    h,
+                    l,
+                    c,
+                    Volume::TotalOnly(Qty::from_f64(v)),
+                    crate::unit::MinTicksize::from(tick),
+                ));
             }
         }
         if rows.len() < 1000 {

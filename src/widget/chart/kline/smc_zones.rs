@@ -49,20 +49,42 @@ pub fn liquidity_pools(bars: &[Bar], len: usize, tolerance: f64) -> Vec<Pool> {
             // the pool must still be standing when this pivot formed
             let open = pools.iter_mut().rev().find(|p| {
                 (p.price - price).abs() <= tolerance
-                    && !bars[p.last + 1..i].iter().any(|b| if buy_side { b.1 > p.price } else { b.2 < p.price })
+                    && !bars[p.last + 1..i].iter().any(|b| {
+                        if buy_side {
+                            b.1 > p.price
+                        } else {
+                            b.2 < p.price
+                        }
+                    })
             });
             match open {
                 Some(pool) => {
-                    pool.price = if buy_side { pool.price.max(price) } else { pool.price.min(price) };
+                    pool.price = if buy_side {
+                        pool.price.max(price)
+                    } else {
+                        pool.price.min(price)
+                    };
                     pool.last = i;
                     pool.touches += 1;
                 }
-                None => pools.push(Pool { price, first: i, last: i, touches: 1, buy_side, swept_at: None }),
+                None => pools.push(Pool {
+                    price,
+                    first: i,
+                    last: i,
+                    touches: 1,
+                    buy_side,
+                    swept_at: None,
+                }),
             }
         }
         for mut pool in pools.into_iter().filter(|p| p.touches >= 2) {
-            pool.swept_at = (pool.last + 1..bars.len())
-                .find(|&j| if buy_side { bars[j].1 > pool.price } else { bars[j].2 < pool.price });
+            pool.swept_at = (pool.last + 1..bars.len()).find(|&j| {
+                if buy_side {
+                    bars[j].1 > pool.price
+                } else {
+                    bars[j].2 < pool.price
+                }
+            });
             out.push(pool);
         }
     }
@@ -128,10 +150,29 @@ pub fn breakers(bars: &[Bar], len: usize) -> Vec<Breaker> {
     for (ob, bullish) in blocks {
         let (top, bottom) = (bars[ob].1, bars[ob].2);
         // a bullish block closed under is resistance now; a bearish one closed over, support
-        let broken = (ob + 1..bars.len()).find(|&j| if bullish { bars[j].3 < bottom } else { bars[j].3 > top });
+        let broken = (ob + 1..bars.len()).find(|&j| {
+            if bullish {
+                bars[j].3 < bottom
+            } else {
+                bars[j].3 > top
+            }
+        });
         if let Some(b) = broken {
-            let ended = (b + 1..bars.len()).find(|&j| if bullish { bars[j].3 > top } else { bars[j].3 < bottom });
-            out.push(Breaker { top, bottom, from: ob, broken_at: b, support: !bullish, ended_at: ended });
+            let ended = (b + 1..bars.len()).find(|&j| {
+                if bullish {
+                    bars[j].3 > top
+                } else {
+                    bars[j].3 < bottom
+                }
+            });
+            out.push(Breaker {
+                top,
+                bottom,
+                from: ob,
+                broken_at: b,
+                support: !bullish,
+                ended_at: ended,
+            });
         }
     }
     out.sort_by_key(|b| b.broken_at);

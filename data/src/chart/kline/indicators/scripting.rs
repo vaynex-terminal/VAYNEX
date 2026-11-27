@@ -317,7 +317,9 @@ impl IndicatorOutputStore {
     }
 
     fn drawing_set(&self) -> Option<Arc<indicator_engine::DrawingSet>> {
-        self.preview_drawings.clone().or_else(|| self.drawings.clone())
+        self.preview_drawings
+            .clone()
+            .or_else(|| self.drawings.clone())
     }
 
     fn apply_output(&mut self, output: FrameOutput, preview: bool) -> Result<(), RuntimeError> {
@@ -2162,8 +2164,7 @@ mod style_by_marks {
             include_str!("../../../../indicators/sources/vaynex-weis-wave.ind"),
         ] {
             let compiled = indicator_engine::compile(source, "style-by.ind").expect("compiles");
-            let registration =
-                registration(compiled, PackageOrigin::Bundled).expect("registers");
+            let registration = registration(compiled, PackageOrigin::Bundled).expect("registers");
             let marks = &registration.definition.mark_specs;
             assert!(!marks.is_empty());
             for mark in marks {

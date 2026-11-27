@@ -353,8 +353,18 @@ pub struct UaRule {
 impl FootprintReadsConfig {
     pub fn ua_rule(&self) -> UaRule {
         match self.ua_mode {
-            UaMode::Standard => UaRule { balance: 0.0, row: 0.0, min_volume: 0.0, lines: None },
-            UaMode::Important => UaRule { balance: 0.2, row: 0.2, min_volume: 0.0, lines: Some(3) },
+            UaMode::Standard => UaRule {
+                balance: 0.0,
+                row: 0.0,
+                min_volume: 0.0,
+                lines: None,
+            },
+            UaMode::Important => UaRule {
+                balance: 0.2,
+                row: 0.2,
+                min_volume: 0.0,
+                lines: Some(3),
+            },
             UaMode::Custom => UaRule {
                 balance: f64::from(self.ua_balance_pct.min(100)) / 100.0,
                 row: f64::from(self.ua_row_pct) / 100.0,
@@ -506,8 +516,12 @@ pub enum FootprintMode {
 }
 
 impl FootprintMode {
-    pub const ALL: [FootprintMode; 4] =
-        [FootprintMode::Clean, FootprintMode::Pro, FootprintMode::Institutional, FootprintMode::Custom];
+    pub const ALL: [FootprintMode; 4] = [
+        FootprintMode::Clean,
+        FootprintMode::Pro,
+        FootprintMode::Institutional,
+        FootprintMode::Custom,
+    ];
 
     /// `config` with this built-in mode's switches (thresholds and colours stay the user's).
     pub fn apply(self, config: FootprintConfig) -> FootprintConfig {
@@ -518,7 +532,11 @@ impl FootprintMode {
             FootprintMode::Institutional => (true, true),
             FootprintMode::Custom => return config,
         };
-        c.cluster_kind = if pro { ClusterKind::BidAskDelta } else { ClusterKind::BidAsk };
+        c.cluster_kind = if pro {
+            ClusterKind::BidAskDelta
+        } else {
+            ClusterKind::BidAsk
+        };
         c.imbalance.show = true;
         c.poc.show_poc = true;
         c.poc.show_npoc = inst;
@@ -597,7 +615,11 @@ pub enum FootprintCandleBody {
 }
 
 impl FootprintCandleBody {
-    pub const ALL: [FootprintCandleBody; 3] = [FootprintCandleBody::Auto, FootprintCandleBody::Solid, FootprintCandleBody::Outline];
+    pub const ALL: [FootprintCandleBody; 3] = [
+        FootprintCandleBody::Auto,
+        FootprintCandleBody::Solid,
+        FootprintCandleBody::Outline,
+    ];
 }
 
 impl std::fmt::Display for FootprintCandleBody {
@@ -740,7 +762,12 @@ impl FootprintConfig {
     /// After a switch changed by hand: a built-in mode that no longer matches becomes Custom.
     pub fn settle_mode(self) -> Self {
         if self.mode != FootprintMode::Custom && !self.mode.matches(&self) {
-            Self { mode: FootprintMode::Custom, custom: self.layers(), custom_saved: true, ..self }
+            Self {
+                mode: FootprintMode::Custom,
+                custom: self.layers(),
+                custom_saved: true,
+                ..self
+            }
         } else {
             self
         }
@@ -847,8 +874,14 @@ impl CandlestickColorConfig {
 
     pub const fn with_rgb(self, slot: CandlestickColorSlot, rgb: Option<[u8; 3]>) -> Self {
         match slot {
-            CandlestickColorSlot::Bullish => Self { bullish_rgb: rgb, ..self },
-            CandlestickColorSlot::Bearish => Self { bearish_rgb: rgb, ..self },
+            CandlestickColorSlot::Bullish => Self {
+                bullish_rgb: rgb,
+                ..self
+            },
+            CandlestickColorSlot::Bearish => Self {
+                bearish_rgb: rgb,
+                ..self
+            },
         }
     }
 
@@ -2188,8 +2221,18 @@ mod style_override_migration_tests {
 
     fn slots() -> Vec<indicators::IndicatorColorSpec> {
         vec![
-            indicators::IndicatorColorSpec::new("up", "Up", ThemeColorRole::Success, ThemeColorShade::Base),
-            indicators::IndicatorColorSpec::new("down", "Down", ThemeColorRole::Danger, ThemeColorShade::Base),
+            indicators::IndicatorColorSpec::new(
+                "up",
+                "Up",
+                ThemeColorRole::Success,
+                ThemeColorShade::Base,
+            ),
+            indicators::IndicatorColorSpec::new(
+                "down",
+                "Down",
+                ThemeColorRole::Danger,
+                ThemeColorShade::Base,
+            ),
         ]
     }
 
@@ -2229,10 +2272,22 @@ mod style_override_migration_tests {
         assert_eq!(migrated.version, STYLE_OVERRIDES_VERSION);
         // after the migration a user's own pick on "up" stays
         let mut picked = migrated.clone();
-        picked.set_color("up", ThemeColor::with_accent(ThemeColorRole::Success, Some(ThemeAccent::Four), ThemeColorShade::Base));
+        picked.set_color(
+            "up",
+            ThemeColor::with_accent(
+                ThemeColorRole::Success,
+                Some(ThemeAccent::Four),
+                ThemeColorShade::Base,
+            ),
+        );
         let reloaded: IndicatorStyleOverrides =
             serde_json::from_str(&serde_json::to_string(&picked).unwrap()).unwrap();
-        assert!(reloaded.normalized_for_slots(&slots()).color("up").is_some());
+        assert!(
+            reloaded
+                .normalized_for_slots(&slots())
+                .color("up")
+                .is_some()
+        );
     }
 }
 

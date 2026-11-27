@@ -46,14 +46,78 @@ pub enum Op {
 
 pub fn signature(name: &str) -> Option<(Op, &'static [&'static str])> {
     Some(match name {
-        "strategy.entry" => (Op::Entry, &["id", "direction", "qty", "limit", "stop", "oca_name", "oca_type", "comment", "alert_message", "disable_alert"]),
-        "strategy.order" => (Op::Order, &["id", "direction", "qty", "limit", "stop", "oca_name", "oca_type", "comment", "alert_message", "disable_alert"]),
+        "strategy.entry" => (
+            Op::Entry,
+            &[
+                "id",
+                "direction",
+                "qty",
+                "limit",
+                "stop",
+                "oca_name",
+                "oca_type",
+                "comment",
+                "alert_message",
+                "disable_alert",
+            ],
+        ),
+        "strategy.order" => (
+            Op::Order,
+            &[
+                "id",
+                "direction",
+                "qty",
+                "limit",
+                "stop",
+                "oca_name",
+                "oca_type",
+                "comment",
+                "alert_message",
+                "disable_alert",
+            ],
+        ),
         "strategy.exit" => (
             Op::Exit,
-            &["id", "from_entry", "qty", "qty_percent", "profit", "limit", "loss", "stop", "trail_price", "trail_points", "trail_offset", "oca_name", "comment", "comment_profit", "comment_loss", "comment_trailing", "alert_message", "alert_profit", "alert_loss", "alert_trailing", "disable_alert"],
+            &[
+                "id",
+                "from_entry",
+                "qty",
+                "qty_percent",
+                "profit",
+                "limit",
+                "loss",
+                "stop",
+                "trail_price",
+                "trail_points",
+                "trail_offset",
+                "oca_name",
+                "comment",
+                "comment_profit",
+                "comment_loss",
+                "comment_trailing",
+                "alert_message",
+                "alert_profit",
+                "alert_loss",
+                "alert_trailing",
+                "disable_alert",
+            ],
         ),
-        "strategy.close" => (Op::Close, &["id", "comment", "qty", "qty_percent", "alert_message", "immediately", "disable_alert"]),
-        "strategy.close_all" => (Op::CloseAll, &["comment", "alert_message", "immediately", "disable_alert"]),
+        "strategy.close" => (
+            Op::Close,
+            &[
+                "id",
+                "comment",
+                "qty",
+                "qty_percent",
+                "alert_message",
+                "immediately",
+                "disable_alert",
+            ],
+        ),
+        "strategy.close_all" => (
+            Op::CloseAll,
+            &["comment", "alert_message", "immediately", "disable_alert"],
+        ),
         "strategy.cancel" => (Op::Cancel, &["id"]),
         "strategy.cancel_all" => (Op::CancelAll, &[]),
         _ => return None,
@@ -118,9 +182,17 @@ enum OrderKind {
     Order,
     /// Exit of the entries named `from` ("" = all), with absolute limit / stop prices or
     /// profit / loss distances in ticks from each entry.
-    Exit { from: String, profit: Option<f64>, loss: Option<f64>, qty_percent: f64 },
+    Exit {
+        from: String,
+        profit: Option<f64>,
+        loss: Option<f64>,
+        qty_percent: f64,
+    },
     /// Market close of entries named `from` ("" = all).
-    Close { from: String, qty_percent: f64 },
+    Close {
+        from: String,
+        qty_percent: f64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -186,7 +258,10 @@ impl StrategyState {
         if !self.last_close.is_finite() {
             return 0.0;
         }
-        self.lots.iter().map(|l| l.side * l.qty * (self.last_close - l.price)).sum()
+        self.lots
+            .iter()
+            .map(|l| l.side * l.qty * (self.last_close - l.price))
+            .sum()
     }
 
     fn equity(&self) -> f64 {
@@ -204,7 +279,9 @@ impl StrategyState {
             Var::OpenTrades => V::Int(self.lots.len() as i64),
             Var::WinTrades => V::Int(self.trades.iter().filter(|t| t.profit > 0.0).count() as i64),
             Var::LossTrades => V::Int(self.trades.iter().filter(|t| t.profit < 0.0).count() as i64),
-            Var::EvenTrades => V::Int(self.trades.iter().filter(|t| t.profit == 0.0).count() as i64),
+            Var::EvenTrades => {
+                V::Int(self.trades.iter().filter(|t| t.profit == 0.0).count() as i64)
+            }
             Var::InitialCapital => V::float(self.spec.initial_capital),
             Var::GrossProfit => V::float(self.gross_profit),
             Var::GrossLoss => V::float(self.gross_loss),
@@ -233,14 +310,26 @@ impl StrategyState {
     pub fn call(&mut self, op: Op, args: &[V]) {
         let text = |i: usize| args.get(i).and_then(V::as_str).unwrap_or("").to_owned();
         let num = |i: usize| args.get(i).map(V::f).filter(|v| v.is_finite());
-        let side = |i: usize| if args.get(i).and_then(V::as_str) == Some("strategy.short") { -1.0 } else { 1.0 };
+        let side = |i: usize| {
+            if args.get(i).and_then(V::as_str) == Some("strategy.short") {
+                -1.0
+            } else {
+                1.0
+            }
+        };
         match op {
             Op::Entry | Op::Order => {
                 let id = text(0);
-                self.orders.retain(|o| !(o.id == id && matches!(o.kind, OrderKind::Entry | OrderKind::Order)));
+                self.orders.retain(|o| {
+                    !(o.id == id && matches!(o.kind, OrderKind::Entry | OrderKind::Order))
+                });
                 self.orders.push(Order {
                     id,
-                    kind: if op == Op::Entry { OrderKind::Entry } else { OrderKind::Order },
+                    kind: if op == Op::Entry {
+                        OrderKind::Entry
+                    } else {
+                        OrderKind::Order
+                    },
                     side: side(1),
                     qty: num(2),
                     limit: num(3),
@@ -250,10 +339,16 @@ impl StrategyState {
             }
             Op::Exit => {
                 let id = text(0);
-                self.orders.retain(|o| !(o.id == id && matches!(o.kind, OrderKind::Exit { .. })));
+                self.orders
+                    .retain(|o| !(o.id == id && matches!(o.kind, OrderKind::Exit { .. })));
                 self.orders.push(Order {
                     id,
-                    kind: OrderKind::Exit { from: text(1), profit: num(4), loss: num(6), qty_percent: num(3).unwrap_or(100.0) },
+                    kind: OrderKind::Exit {
+                        from: text(1),
+                        profit: num(4),
+                        loss: num(6),
+                        qty_percent: num(3).unwrap_or(100.0),
+                    },
                     side: 0.0,
                     qty: num(2),
                     limit: num(5),
@@ -263,7 +358,10 @@ impl StrategyState {
             }
             Op::Close => self.orders.push(Order {
                 id: text(0),
-                kind: OrderKind::Close { from: text(0), qty_percent: num(3).unwrap_or(100.0) },
+                kind: OrderKind::Close {
+                    from: text(0),
+                    qty_percent: num(3).unwrap_or(100.0),
+                },
                 side: 0.0,
                 qty: num(2),
                 limit: None,
@@ -272,7 +370,10 @@ impl StrategyState {
             }),
             Op::CloseAll => self.orders.push(Order {
                 id: "Close all".to_owned(),
-                kind: OrderKind::Close { from: String::new(), qty_percent: 100.0 },
+                kind: OrderKind::Close {
+                    from: String::new(),
+                    qty_percent: 100.0,
+                },
                 side: 0.0,
                 qty: None,
                 limit: None,
@@ -287,7 +388,15 @@ impl StrategyState {
         }
     }
 
-    fn close_lots(&mut self, from: &str, fraction: f64, price: f64, bar: i64, time_index: usize, comment: &str) -> bool {
+    fn close_lots(
+        &mut self,
+        from: &str,
+        fraction: f64,
+        price: f64,
+        bar: i64,
+        time_index: usize,
+        comment: &str,
+    ) -> bool {
         let mut closed_any = false;
         let mut kept = Vec::new();
         for mut lot in std::mem::take(&mut self.lots) {
@@ -320,7 +429,11 @@ impl StrategyState {
                 id: "strategy".to_owned(),
                 value: Some(price),
                 color: Some(Color(0xffb0_b0b0)),
-                text: Some(if comment.is_empty() { "Close".to_owned() } else { comment.to_owned() }),
+                text: Some(if comment.is_empty() {
+                    "Close".to_owned()
+                } else {
+                    comment.to_owned()
+                }),
             });
         }
         let _ = (bar, time_index);
@@ -329,7 +442,10 @@ impl StrategyState {
 
     fn open(&mut self, order: &Order, price: f64, bar: i64) {
         let position = self.position();
-        if position != 0.0 && position.signum() != order.side && matches!(order.kind, OrderKind::Entry) {
+        if position != 0.0
+            && position.signum() != order.side
+            && matches!(order.kind, OrderKind::Entry)
+        {
             // an entry against the position reverses it
             self.close_lots("", 1.0, price, bar, 0, "Reverse");
         }
@@ -344,17 +460,40 @@ impl StrategyState {
         }
         let commission = self.commission(qty, price);
         self.net -= commission;
-        self.lots.push(Lot { id: order.id.clone(), side: order.side, qty, price, bar });
+        self.lots.push(Lot {
+            id: order.id.clone(),
+            side: order.side,
+            qty,
+            price,
+            bar,
+        });
         self.fills.push(MarkerOutput {
             id: "strategy".to_owned(),
             value: Some(price),
-            color: Some(Color(if order.side > 0.0 { 0xff26_a69a } else { 0xffef_5350 })),
-            text: Some(if order.comment.is_empty() { order.id.clone() } else { order.comment.clone() }),
+            color: Some(Color(if order.side > 0.0 {
+                0xff26_a69a
+            } else {
+                0xffef_5350
+            })),
+            text: Some(if order.comment.is_empty() {
+                order.id.clone()
+            } else {
+                order.comment.clone()
+            }),
         });
     }
 
     /// Fill what can fill on this bar. `only_market` = at the close (process_orders_on_close).
-    pub fn fill(&mut self, open: f64, high: f64, low: f64, close: f64, bar: i64, tick: f64, at_close: bool) {
+    pub fn fill(
+        &mut self,
+        open: f64,
+        high: f64,
+        low: f64,
+        close: f64,
+        bar: i64,
+        tick: f64,
+        at_close: bool,
+    ) {
         if !open.is_finite() || !close.is_finite() {
             return;
         }
@@ -378,8 +517,18 @@ impl StrategyState {
                     }
                     true
                 }
-                OrderKind::Exit { from, profit, loss, qty_percent } => {
-                    let lots: Vec<Lot> = self.lots.iter().filter(|l| from.is_empty() || &l.id == from).cloned().collect();
+                OrderKind::Exit {
+                    from,
+                    profit,
+                    loss,
+                    qty_percent,
+                } => {
+                    let lots: Vec<Lot> = self
+                        .lots
+                        .iter()
+                        .filter(|l| from.is_empty() || &l.id == from)
+                        .cloned()
+                        .collect();
                     if lots.is_empty() {
                         // waits for its entry (Pine keeps exit orders until they can apply)
                         false
@@ -389,7 +538,10 @@ impl StrategyState {
                         let target = order.limit.or(profit.map(|p| entry + side * p * tick));
                         let protect = order.stop.or(loss.map(|l| entry - side * l * tick));
                         let mut hit = None;
-                        for pair in path.windows(2).chain(std::iter::once(&[path[0], path[0]][..])) {
+                        for pair in path
+                            .windows(2)
+                            .chain(std::iter::once(&[path[0], path[0]][..]))
+                        {
                             let (a, b) = (pair[0], pair[1]);
                             let (lo, hi) = (a.min(b), a.max(b));
                             for level in [target, protect].into_iter().flatten() {
@@ -405,13 +557,22 @@ impl StrategyState {
                         // gaps through the level fill at the open
                         if hit.is_none() {
                             let o = path[0];
-                            if target.is_some_and(|t| if side > 0.0 { o >= t } else { o <= t }) || protect.is_some_and(|s| if side > 0.0 { o <= s } else { o >= s }) {
+                            if target.is_some_and(|t| if side > 0.0 { o >= t } else { o <= t })
+                                || protect.is_some_and(|s| if side > 0.0 { o <= s } else { o >= s })
+                            {
                                 hit = Some(o);
                             }
                         }
                         match hit {
                             Some(price) => {
-                                self.close_lots(from, qty_percent / 100.0, price - side * slip, bar, 0, &order.comment);
+                                self.close_lots(
+                                    from,
+                                    qty_percent / 100.0,
+                                    price - side * slip,
+                                    bar,
+                                    0,
+                                    &order.comment,
+                                );
                                 true
                             }
                             None => false,
@@ -480,15 +641,40 @@ impl StrategyState {
         let wins = self.trades.iter().filter(|t| t.profit > 0.0).count();
         let total = self.trades.len();
         let rows = [
-            ("Net profit", format!("{:+.2} ({:+.2}%)", self.net, self.net / self.spec.initial_capital * 100.0)),
+            (
+                "Net profit",
+                format!(
+                    "{:+.2} ({:+.2}%)",
+                    self.net,
+                    self.net / self.spec.initial_capital * 100.0
+                ),
+            ),
             ("Closed trades", total.to_string()),
-            ("Percent profitable", if total > 0 { format!("{:.1}%", wins as f64 / total as f64 * 100.0) } else { "—".to_owned() }),
-            ("Profit factor", if self.gross_loss > 0.0 { format!("{:.3}", self.gross_profit / self.gross_loss) } else { "—".to_owned() }),
+            (
+                "Percent profitable",
+                if total > 0 {
+                    format!("{:.1}%", wins as f64 / total as f64 * 100.0)
+                } else {
+                    "—".to_owned()
+                },
+            ),
+            (
+                "Profit factor",
+                if self.gross_loss > 0.0 {
+                    format!("{:.3}", self.gross_profit / self.gross_loss)
+                } else {
+                    "—".to_owned()
+                },
+            ),
             ("Max drawdown", format!("{:.2}", self.max_drawdown)),
             ("Open P&L", format!("{:+.2}", self.open_profit() + 0.0)),
             ("Position", {
                 let position = self.position();
-                if position == 0.0 { "0".to_owned() } else { format!("{position:+}") }
+                if position == 0.0 {
+                    "0".to_owned()
+                } else {
+                    format!("{position:+}")
+                }
             }),
         ];
         let cell = |column: usize, row: usize, text: String, color: u32| DrawCell {
@@ -500,7 +686,11 @@ impl StrategyState {
             text_color: Some(Color(color)),
             bg: None,
             size: 11.0,
-            halign: if column == 0 { DrawAlign::Left } else { DrawAlign::Right },
+            halign: if column == 0 {
+                DrawAlign::Left
+            } else {
+                DrawAlign::Right
+            },
             valign: DrawAlign::Center,
             mono: true,
             width: 0.0,
@@ -509,7 +699,15 @@ impl StrategyState {
         let mut cells = Vec::new();
         for (row, (name, value)) in rows.iter().enumerate() {
             cells.push(cell(0, row, (*name).to_owned(), 0xffb2_b5be));
-            let color = if row == 0 { if self.net >= 0.0 { 0xff26_a69a } else { 0xffef_5350 } } else { 0xffe0_e3eb };
+            let color = if row == 0 {
+                if self.net >= 0.0 {
+                    0xff26_a69a
+                } else {
+                    0xffef_5350
+                }
+            } else {
+                0xffe0_e3eb
+            };
             cells.push(cell(1, row, value.clone(), color));
         }
         DrawTable {

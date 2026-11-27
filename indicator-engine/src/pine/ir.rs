@@ -275,8 +275,16 @@ pub struct MethodTarget {
 
 #[derive(Debug, Clone)]
 pub enum MethodCall {
-    User { func: u32, site: u32, map: Vec<Option<usize>> },
-    Obj { f: F, map: Vec<Option<usize>>, point_map: Option<Vec<Option<usize>>> },
+    User {
+        func: u32,
+        site: u32,
+        map: Vec<Option<usize>>,
+    },
+    Obj {
+        f: F,
+        map: Vec<Option<usize>>,
+        point_map: Option<Vec<Option<usize>>>,
+    },
 }
 
 #[derive(Debug, Clone)]

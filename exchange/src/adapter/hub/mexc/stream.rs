@@ -181,7 +181,8 @@ fn feed_de(
             }
             Some(StreamName::Trade) => {
                 // compress = false pushes one deal as an object; the merged stream, a list
-                let deals_data: Vec<SonicTrade> = match sonic_rs::from_str::<Vec<SonicTrade>>(&data) {
+                let deals_data: Vec<SonicTrade> = match sonic_rs::from_str::<Vec<SonicTrade>>(&data)
+                {
                     Ok(deals) => deals,
                     Err(_) => vec![
                         sonic_rs::from_str::<SonicTrade>(&data)

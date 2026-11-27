@@ -233,7 +233,11 @@ pub(super) async fn fetch_ticker_metadata(
                 use crate::asset_class::AssetClass;
                 let tags: Vec<String> = item["conceptPlate"]
                     .as_array()
-                    .map(|tags| tags.iter().filter_map(|t| t.as_str().map(str::to_ascii_lowercase)).collect())
+                    .map(|tags| {
+                        tags.iter()
+                            .filter_map(|t| t.as_str().map(str::to_ascii_lowercase))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let has = |tag: &str| tags.iter().any(|t| t.ends_with(tag));
                 let stock_like = symbol.contains("STOCK");
@@ -244,7 +248,11 @@ pub(super) async fn fetch_ticker_metadata(
                 } else if has("-commodities") {
                     Some(AssetClass::Commodity)
                 } else if has("-stockindex") {
-                    Some(if stock_like { AssetClass::Fund } else { AssetClass::Index })
+                    Some(if stock_like {
+                        AssetClass::Fund
+                    } else {
+                        AssetClass::Index
+                    })
                 } else if has("-stock") {
                     Some(AssetClass::Stock)
                 } else {

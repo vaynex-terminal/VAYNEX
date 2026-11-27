@@ -191,10 +191,7 @@ impl StudyState {
                     let latest = now.floor_to(source_timeframe);
                     for (start, end) in windows {
                         let start = start.max(retained_start).floor_to(source_timeframe);
-                        let end = end
-                            .min(retained_end)
-                            .ceil_to(source_timeframe)
-                            .min(latest);
+                        let end = end.min(retained_end).ceil_to(source_timeframe).min(latest);
                         if start < end {
                             let missing = data.base_series().map_or_else(
                                 || vec![(start, end)],

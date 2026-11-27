@@ -217,7 +217,9 @@ pub(super) fn series_display_name(series: &KlineSeries) -> String {
     // MT5 tickers carry the broker inside the symbol ("XAUUSD.iux@IUX"); show "MT5 IUX:XAUUSD.iux".
     if let Some(broker) = exchange::adapter::mt5_broker_label(ticker) {
         let internal = ticker.to_string();
-        let raw = internal.rsplit_once('@').map_or(internal.as_str(), |(raw, _)| raw);
+        let raw = internal
+            .rsplit_once('@')
+            .map_or(internal.as_str(), |(raw, _)| raw);
         return format!("MT5 {broker}:{raw}");
     }
     ticker.symbol_and_exchange_string()

@@ -135,7 +135,8 @@ impl DynamicBucket {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         let period = self.refill_rate.as_secs().max(1);
-        Duration::from_secs(period - now.as_secs() % period).saturating_add(Duration::from_millis(300))
+        Duration::from_secs(period - now.as_secs() % period)
+            .saturating_add(Duration::from_millis(300))
     }
 
     fn prepare_with_header_data(
