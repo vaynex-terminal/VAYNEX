@@ -1,0 +1,54 @@
+language(1)
+indicator("VAYNEX RSI + MACD Divergence", id = "core.vaynex-divergence-confluence", max_bars_back = 80, description = "Divergence confluence on the price chart (as TradingView's 'Divergence for Many Indicators'): at each confirmed price swing (pivots 5 bars each side, 5-60 bars after the previous one) price is compared with RSI 14 and MACD 12/26/9. Regular bullish: price makes a lower low while the oscillator makes a higher low; bearish: a higher high against a lower oscillator high. A thick line + 'RSI+MACD div' when both diverge at the same swing; thin lines for one of them (optional). The swing is confirmed 5 bars after it: a measurement of momentum against price, not a signal.")
+display(view = "primary_overlay", layer_name = "Divergence")
+rsi_len = input.int(14, "RSI length", min = 2, max = 200)
+fast = input.int(12, "MACD fast", min = 1, max = 500)
+slow = input.int(26, "MACD slow", min = 1, max = 500)
+pivot_left = input.int(5, "Pivot lookback left", min = 1, max = 50)
+pivot_right = input.int(5, "Pivot lookback right", min = 1, max = 50)
+range_lower = input.int(5, "Minimum pivot range", min = 1, max = 200)
+range_upper = input.int(60, "Maximum pivot range", min = 1, max = 500)
+show_single = input.bool(false, "Also show RSI-only / MACD-only divergences")
+rsi = ta.rsi(chart.close, rsi_len)
+macd = ta.ema(chart.close, fast) - ta.ema(chart.close, slow)
+pivot_window = pivot_left + pivot_right + 1
+pivot_low = coalesce(chart.low[pivot_right] == ta.lowest(chart.low, pivot_window), false)
+pivot_high = coalesce(chart.high[pivot_right] == ta.highest(chart.high, pivot_window), false)
+pivot_bar = bar_index - pivot_right
+low_price = chart.low[pivot_right]
+high_price = chart.high[pivot_right]
+low_rsi = rsi[pivot_right]
+high_rsi = rsi[pivot_right]
+low_macd = macd[pivot_right]
+high_macd = macd[pivot_right]
+prev_low_price = ta.previous_when(pivot_low, low_price)
+prev_low_rsi = ta.previous_when(pivot_low, low_rsi)
+prev_low_macd = ta.previous_when(pivot_low, low_macd)
+prev_low_bar = ta.previous_when(pivot_low, pivot_bar)
+prev_high_price = ta.previous_when(pivot_high, high_price)
+prev_high_rsi = ta.previous_when(pivot_high, high_rsi)
+prev_high_macd = ta.previous_when(pivot_high, high_macd)
+prev_high_bar = ta.previous_when(pivot_high, pivot_bar)
+low_in_range = pivot_low && !na(prev_low_bar) && pivot_bar - prev_low_bar >= range_lower && pivot_bar - prev_low_bar <= range_upper
+high_in_range = pivot_high && !na(prev_high_bar) && pivot_bar - prev_high_bar >= range_lower && pivot_bar - prev_high_bar <= range_upper
+price_ll = low_in_range && low_price < prev_low_price
+price_hh = high_in_range && high_price > prev_high_price
+rsi_bull = price_ll && low_rsi > prev_low_rsi
+macd_bull = price_ll && low_macd > prev_low_macd
+rsi_bear = price_hh && high_rsi < prev_high_rsi
+macd_bear = price_hh && high_macd < prev_high_macd
+both_bull = rsi_bull && macd_bull
+both_bear = rsi_bear && macd_bear
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+plot(both_bull, id = "both_bull", title = "RSI + MACD bullish divergence", display = "none", overlay = false, layer = false)
+plot(both_bear, id = "both_bear", title = "RSI + MACD bearish divergence", display = "none", overlay = false, layer = false)
+segment(start_value = prev_low_price, end_value = low_price, start_index = prev_low_bar, end_index = pivot_bar, id = "both_bull_line", title = "RSI + MACD bullish", color_slot = "bull", width = 2.5, visible = both_bull, text = "RSI+MACD div")
+segment(start_value = prev_high_price, end_value = high_price, start_index = prev_high_bar, end_index = pivot_bar, id = "both_bear_line", title = "RSI + MACD bearish", color_slot = "bear", width = 2.5, visible = both_bear, text = "RSI+MACD div")
+segment(start_value = prev_low_price, end_value = low_price, start_index = prev_low_bar, end_index = pivot_bar, id = "rsi_bull_line", title = "RSI bullish", color_slot = "bull_single", width = 1, visible = show_single && rsi_bull && !macd_bull, text = "RSI div")
+segment(start_value = prev_low_price, end_value = low_price, start_index = prev_low_bar, end_index = pivot_bar, id = "macd_bull_line", title = "MACD bullish", color_slot = "bull_single", width = 1, visible = show_single && macd_bull && !rsi_bull, text = "MACD div")
+segment(start_value = prev_high_price, end_value = high_price, start_index = prev_high_bar, end_index = pivot_bar, id = "rsi_bear_line", title = "RSI bearish", color_slot = "bear_single", width = 1, visible = show_single && rsi_bear && !macd_bear, text = "RSI div")
+segment(start_value = prev_high_price, end_value = high_price, start_index = prev_high_bar, end_index = pivot_bar, id = "macd_bear_line", title = "MACD bearish", color_slot = "bear_single", width = 1, visible = show_single && macd_bear && !rsi_bear, text = "MACD div")
+style("bull", title = "Bullish (both)", role = "success", shade = "strong")
+style("bear", title = "Bearish (both)", role = "danger", shade = "strong")
+style("bull_single", title = "Bullish (one)", role = "success", shade = "soft", line = "dashed")
+style("bear_single", title = "Bearish (one)", role = "danger", shade = "soft", line = "dashed")

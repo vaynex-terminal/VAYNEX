@@ -1,0 +1,51 @@
+language(1)
+indicator("VAYNEX VWAP Bands", id = "core.vaynex-vwap-bands", sourceable = true, max_bars_back = 2, description = "Day and week VWAP with standard-deviation bands. Session VWAP with standard-deviation bands (DrawVwap): UTC day and UTC week (Monday) anchors, typical price x volume, sd = sqrt(E[p^2] - vwap^2). Exact on 1m charts; higher timeframes use their own bars.")
+display(view = "plot", attachment = "overlay", layer_name = "VWAP")
+format(precision = "base_ticker_min_tick")
+show_day = input.bool(true, "Day VWAP")
+show_week = input.bool(false, "Week VWAP bands")
+mult1 = input.float(1.0, "Band 1 (sd)", min = 0.0, max = 5.0, step = 0.25)
+mult2 = input.float(2.0, "Band 2 (sd)", min = 0.0, max = 5.0, step = 0.25)
+show_band3 = input.bool(false, "Show band 3")
+mult3 = input.float(3.0, "Band 3 (sd)", min = 0.0, max = 5.0, step = 0.25)
+day = time.day(chart.time)
+week = time.week(chart.time)
+new_day = day != day[1]
+new_week = week != week[1]
+tp = chart.hlc3
+v = select(chart.volume > 0, chart.volume, 1)
+state sv = 0.0
+state spv = 0.0
+state sp2 = 0.0
+state wv = 0.0
+state wpv = 0.0
+state wp2 = 0.0
+sv := select(new_day, 0.0, sv) + v
+spv := select(new_day, 0.0, spv) + tp * v
+sp2 := select(new_day, 0.0, sp2) + tp * tp * v
+wv := select(new_week, 0.0, wv) + v
+wpv := select(new_week, 0.0, wpv) + tp * v
+wp2 := select(new_week, 0.0, wp2) + tp * tp * v
+vw_d = spv / sv
+sd_d = math.sqrt(math.max(sp2 / sv - vw_d * vw_d, 0))
+vw_w = wpv / wv
+sd_w = math.sqrt(math.max(wp2 / wv - vw_w * vw_w, 0))
+d_on = show_day && !new_day
+w_on = show_week && !new_week
+plot(select(d_on, vw_d, na), id = "value", title = "VWAP day", precision = "instrument", color_slot = "day", width = 1.6, pane = "main")
+plot(select(d_on, vw_d + mult1 * sd_d, na), id = "d_up1", title = "Day +1", precision = "instrument", color_slot = "band1", pane = "main")
+plot(select(d_on, vw_d - mult1 * sd_d, na), id = "d_dn1", title = "Day -1", precision = "instrument", color_slot = "band1", pane = "main")
+plot(select(d_on, vw_d + mult2 * sd_d, na), id = "d_up2", title = "Day +2", precision = "instrument", color_slot = "band2", pane = "main")
+plot(select(d_on, vw_d - mult2 * sd_d, na), id = "d_dn2", title = "Day -2", precision = "instrument", color_slot = "band2", pane = "main")
+plot(select(d_on && show_band3, vw_d + mult3 * sd_d, na), id = "d_up3", title = "Day +3", precision = "instrument", color_slot = "band3", pane = "main")
+plot(select(d_on && show_band3, vw_d - mult3 * sd_d, na), id = "d_dn3", title = "Day -3", precision = "instrument", color_slot = "band3", pane = "main")
+plot(select(w_on, vw_w, na), id = "w_vwap", title = "VWAP week", precision = "instrument", color_slot = "week", pane = "main")
+plot(select(w_on, vw_w + mult3 * sd_w, na), id = "w_up3", title = "Week +3", precision = "instrument", color_slot = "week", pane = "main")
+plot(select(w_on, vw_w - mult3 * sd_w, na), id = "w_dn3", title = "Week -3", precision = "instrument", color_slot = "week", pane = "main")
+style("day", title = "VWAP day", role = "secondary", shade = "strong")
+style("band1", title = "Band 1", role = "secondary", shade = "soft")
+style("band2", title = "Band 2", role = "secondary", shade = "soft")
+style("band3", title = "Band 3", role = "secondary", shade = "base")
+style("week", title = "Week", role = "primary", shade = "soft")
+style("fill", title = "Band 1 fill", role = "secondary", shade = "faint")
+fill(upper = "d_up1", lower = "d_dn1", geometry = "series_band", color_slot = "fill", opacity = 0.05)

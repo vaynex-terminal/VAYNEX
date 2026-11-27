@@ -1,0 +1,22 @@
+language(1)
+indicator("Heikin Ashi", id = "core.heikin-ashi", max_bars_back = 2, description = "Heikin Ashi candles drawn over the chart. Hide the regular candles from the legend to see HA alone. Optional smoothing before and after (Smoothed Heikin Ashi).")
+display(view = "plot", attachment = "overlay", layer_name = "Heikin Ashi")
+format(precision = "base_ticker_min_tick")
+pre_len = input.int(1, "Smoothing before (EMA length, 1 = off)", min = 1, max = 100, group = "Smoothing")
+post_len = input.int(1, "Smoothing after (EMA length, 1 = off)", min = 1, max = 100, group = "Smoothing")
+o = ta.ema(chart.open, pre_len)
+h = ta.ema(chart.high, pre_len)
+l = ta.ema(chart.low, pre_len)
+c = ta.ema(chart.close, pre_len)
+ha_close = (o + h + l + c) / 4
+state ha_open = (chart.open + chart.close) / 2
+prev_open = ha_open
+prev_close = ha_close[1]
+ha_open := select(bar_index == 0, (o + c) / 2, (prev_open + prev_close) / 2)
+ha_high = math.max(h, ha_open, ha_close)
+ha_low = math.min(l, ha_open, ha_close)
+s_open = ta.ema(ha_open, post_len)
+s_close = ta.ema(ha_close, post_len)
+s_high = math.max(ta.ema(ha_high, post_len), s_open, s_close)
+s_low = math.min(ta.ema(ha_low, post_len), s_open, s_close)
+plotcandle(s_open, s_high, s_low, s_close, id = "value", title = "Heikin Ashi", pane = "main")

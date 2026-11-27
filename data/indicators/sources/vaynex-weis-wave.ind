@@ -1,0 +1,38 @@
+language(1)
+indicator("VAYNEX Weis Wave Volume", id = "core.vaynex-weis-wave", sourceable = true, max_bars_back = 2, description = "David Weis' wave volume (Wyckoff effort vs result): the volume of every bar is added to the current up or down wave, and a new wave starts when the close reverses from the wave's extreme by the reversal size (x ATR 14). Tall waves with little price progress show effort without result; a shrinking wave against the trend shows the other side tiring. Green = up waves, red = down waves.")
+display(attachment = "panel", layer_name = "Weis Wave")
+format(precision = "base_ticker_min_qty", axis_labels = "abbreviated", header_labels = "abbreviated", scale = "fit_visible_include_zero")
+reversal = input.float(0.5, "Reversal (x ATR)", min = 0.05, max = 10)
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), 14)
+state dir = 1
+state extreme = chart.close
+state wave = 0.0
+rev = reversal * atr
+if dir == 1 {
+    if chart.close > extreme {
+        extreme := chart.close
+    }
+    if chart.close < extreme - rev {
+        dir := -1
+        extreme := chart.close
+        wave := 0.0
+    }
+} else {
+    if chart.close < extreme {
+        extreme := chart.close
+    }
+    if chart.close > extreme + rev {
+        dir := 1
+        extreme := chart.close
+        wave := 0.0
+    }
+}
+wave := wave + chart.volume
+is_up = dir == 1
+// up waves above zero, down waves below (David Weis' wave chart), coloured by direction
+signed = select(is_up, wave, 0 - wave)
+plot(signed, id = "wave", title = "Wave volume", precision = "instrument", style = "histogram", style_by = "wave_up", true_color_slot = "up", false_color_slot = "down")
+rising = signed >= 0
+plot(rising, id = "wave_up", title = "Up wave", display = "none", overlay = false, layer = false)
+style("up", title = "Up wave", role = "success")
+style("down", title = "Down wave", role = "danger")

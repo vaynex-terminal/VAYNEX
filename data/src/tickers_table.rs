@@ -1,0 +1,321 @@
+use exchange::{
+    Ticker, TickerStats,
+    adapter::{Exchange, MarketKind, Venue},
+    unit::{MinTicksize, price::Price},
+};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    pub favorited_tickers: Vec<Ticker>,
+    /// Kept so older saved settings still load; "XAUUSD CFD" is now always on the watchlist.
+    #[serde(default, rename = "convert_offered_v2")]
+    pub convert_offered: bool,
+    pub show_favorites: bool,
+    pub selected_sort_option: SortOptions,
+    pub selected_exchanges: Vec<Venue>,
+    pub selected_markets: Vec<MarketKind>,
+}
+
+/// Indices, silver, oil and EUR/USD on the watchlist: the busiest venue of each.
+pub fn traditional_defaults() -> Vec<Ticker> {
+    let hl = |name: &str| Ticker::new_with_display(name, Exchange::HyperliquidLinear, Some(&format!("{name}USDC")));
+    vec![
+        hl("xyz:XYZ100"),
+        hl("xyz:SP500"),
+        Ticker::new("US30_USDT", Exchange::MexcLinear),
+        Ticker::new("XAGUSDT", Exchange::BinanceLinear),
+        Ticker::new("CLUSDT", Exchange::BinanceLinear),
+        Ticker::new("EURUSDUSDT", Exchange::BybitLinear),
+    ]
+}
+
+/// The default watchlist, TradingView style: the popular market of each kind, in the order
+/// shown inside each group. Venues with trade history first (Binance), so the footprint has
+/// history; indices come from Hyperliquid / MEXC (Binance lists none).
+pub fn watchlist_defaults() -> Vec<Ticker> {
+    let binance = |s: &str| Ticker::new(s, Exchange::BinanceLinear);
+    let bybit = |s: &str| Ticker::new(s, Exchange::BybitLinear);
+    let hl = |name: &str| Ticker::new_with_display(name, Exchange::HyperliquidLinear, Some(&format!("{name}USDC")));
+    vec![
+        // gold & metals
+        exchange::adapter::convert::ticker(),
+        binance("XAUUSDT"),
+        binance("PAXGUSDT"),
+        binance("XAUTUSDT"),
+        binance("XAGUSDT"),
+        // indices
+        hl("xyz:XYZ100"),
+        hl("xyz:SP500"),
+        Ticker::new("US30_USDT", Exchange::MexcLinear),
+        hl("xyz:JP225"),
+        // stocks
+        binance("NVDAUSDT"),
+        binance("TSLAUSDT"),
+        binance("AAPLUSDT"),
+        binance("MSFTUSDT"),
+        binance("AMZNUSDT"),
+        binance("METAUSDT"),
+        binance("GOOGLUSDT"),
+        // energy
+        binance("CLUSDT"),
+        bybit("BZUSDT"),
+        binance("NATGASUSDT"),
+        // forex
+        bybit("EURUSDUSDT"),
+        bybit("GBPUSDUSDT"),
+        bybit("USDJPYUSDT"),
+        // crypto
+        binance("BTCUSDT"),
+        binance("ETHUSDT"),
+        binance("SOLUSDT"),
+        binance("XRPUSDT"),
+    ]
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            // VAYNEX starts with gold and BTC pinned at the top of the watchlist, then the main
+            // indices, silver, oil and EUR/USD.
+            favorited_tickers: watchlist_defaults(),
+            convert_offered: true,
+            show_favorites: true,
+            selected_sort_option: SortOptions::VolumeDesc,
+            // OKX is unreachable from some regions (DNS-blocked in Thailand); it stays one
+            // click away in the exchange filter.
+            selected_exchanges: Venue::ALL
+                .into_iter()
+                .filter(|venue| *venue != Venue::Okex)
+                .collect(),
+            selected_markets: MarketKind::ALL.into_iter().collect(),
+        }
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub enum SortOptions {
+    #[default]
+    VolumeAsc,
+    VolumeDesc,
+    ChangeAsc,
+    ChangeDesc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriceChange {
+    Increased,
+    Decreased,
+}
+
+#[derive(Clone, Copy)]
+pub struct TickerRowData {
+    pub exchange: Exchange,
+    pub ticker: Ticker,
+    pub stats: TickerStats,
+    pub previous_stats: Option<TickerStats>,
+    pub is_favorited: bool,
+}
+
+#[derive(Clone)]
+pub struct TickerDisplayData {
+    pub display_ticker: String,
+    pub daily_change_pct: String,
+    pub volume_display: String,
+    pub mark_price_display: Option<String>,
+    pub price_unchanged_part: Option<String>,
+    pub price_changed_part: Option<String>,
+    pub price_change: Option<PriceChange>,
+    pub card_color_alpha: f32,
+}
+
+pub fn compare_ticker_rows_by_sort(
+    a: &TickerRowData,
+    b: &TickerRowData,
+    selected_sort_option: SortOptions,
+) -> Ordering {
+    match selected_sort_option {
+        SortOptions::VolumeDesc => b.stats.daily_volume.cmp(&a.stats.daily_volume),
+        SortOptions::VolumeAsc => a.stats.daily_volume.cmp(&b.stats.daily_volume),
+        SortOptions::ChangeDesc => b.stats.daily_price_chg.total_cmp(&a.stats.daily_price_chg),
+        SortOptions::ChangeAsc => a.stats.daily_price_chg.total_cmp(&b.stats.daily_price_chg),
+    }
+}
+
+/// Rank for search matching (lower = better).
+///
+/// Bucket match kind first, then apply selected sort as the primary tiebreaker:
+/// exact > prefix > suffix > substring > (no match)
+///
+/// Length is only used as a last-resort tiebreak (after sort), to avoid
+/// "shortest label wins" outcomes for queries like "USDTP".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchRank {
+    pub bucket: u8,
+    pub pos: u16,
+    pub len: u16,
+}
+
+/// Calculates a search rank for matching (lower = better match).
+pub fn calc_search_rank(ticker: &Ticker, query: &str) -> Option<SearchRank> {
+    if query.is_empty() {
+        return Some(SearchRank {
+            bucket: 0,
+            pos: 0,
+            len: 0,
+        });
+    }
+
+    let (mut display_str, _) = ticker.display_symbol_and_type();
+    let (mut raw_str, _) = ticker.to_full_symbol_and_type();
+
+    display_str = display_str.to_uppercase();
+    raw_str = raw_str.to_uppercase();
+
+    let suffix = ticker_suffix(ticker);
+    let is_perp = !suffix.is_empty();
+
+    let display_suffixed = format!("{display_str}{suffix}");
+    let raw_suffixed = format!("{raw_str}{suffix}");
+
+    // For perps: do NOT allow "exact match" on the unsuffixed candidates, since the UI
+    // label is effectively suffixed (e.g., "...P") and unsuffixed exact hits are misleading.
+    let score_candidate = |cand: &str, allow_exact: bool| -> Option<SearchRank> {
+        let (bucket, pos) = if allow_exact && cand == query {
+            (0_u8, 0_usize) // exact
+        } else if cand.starts_with(query) {
+            (1_u8, 0_usize) // prefix
+        } else if cand.ends_with(query) {
+            (2_u8, 0_usize) // suffix
+        } else if let Some(p) = cand.find(query) {
+            (3_u8, p) // substring
+        } else {
+            return None;
+        };
+
+        Some(SearchRank {
+            bucket,
+            pos: (pos.min(u16::MAX as usize)) as u16,
+            len: (cand.len().min(u16::MAX as usize)) as u16,
+        })
+    };
+
+    let mut best: Option<SearchRank> = None;
+
+    // consider both "display" and "raw" representations, but with
+    // explicit match-kind bucketing + a perp exact-match rule.
+    for (cand, allow_exact) in [
+        (display_str.as_str(), !is_perp),
+        (display_suffixed.as_str(), true),
+        (raw_str.as_str(), !is_perp),
+        (raw_suffixed.as_str(), true),
+    ] {
+        let Some(rank) = score_candidate(cand, allow_exact) else {
+            continue;
+        };
+
+        best = Some(match best {
+            None => rank,
+            Some(cur) => {
+                // Lower bucket wins; then earlier position; then shorter candidate.
+                if (rank.bucket, rank.pos, rank.len) < (cur.bucket, cur.pos, cur.len) {
+                    rank
+                } else {
+                    cur
+                }
+            }
+        });
+    }
+
+    best
+}
+
+/// ".P" for perpetuals; none for the converted CFD, which only borrows a perpetual's feed.
+pub fn ticker_suffix(ticker: &Ticker) -> &'static str {
+    if exchange::adapter::convert::is_convert(ticker) {
+        ""
+    } else {
+        market_suffix(ticker.market_type())
+    }
+}
+
+pub fn market_suffix(market: MarketKind) -> &'static str {
+    match market {
+        MarketKind::Spot => "",
+        MarketKind::LinearPerps | MarketKind::InversePerps => ".P",
+    }
+}
+
+pub fn compute_display_data(
+    ticker: &Ticker,
+    stats: &TickerStats,
+    previous_price: Option<Price>,
+    precision: Option<MinTicksize>,
+) -> TickerDisplayData {
+    let (display_ticker, _market) = ticker.display_symbol_and_type();
+
+    let current_price = stats.mark_price;
+    let current_price_display = price_to_display_string(current_price, precision);
+    let price_parts = previous_price
+        .and_then(|prev_price| split_price_changes(prev_price, current_price, precision))
+        .or_else(|| {
+            current_price_display
+                .clone()
+                .map(|price| (price, String::new(), None))
+        });
+
+    let (price_unchanged_part, price_changed_part, price_change) = price_parts
+        .map(|(unchanged, changed, change)| (Some(unchanged), Some(changed), change))
+        .unwrap_or((None, None, None));
+
+    TickerDisplayData {
+        display_ticker,
+        daily_change_pct: super::util::pct_change(stats.daily_price_chg),
+        volume_display: super::util::currency_abbr(stats.daily_volume.to_f32_lossy()),
+        mark_price_display: current_price_display,
+        price_unchanged_part,
+        price_changed_part,
+        price_change,
+        card_color_alpha: { (stats.daily_price_chg / 8.0).clamp(-1.0, 1.0) },
+    }
+}
+
+fn split_price_changes(
+    previous_price: Price,
+    current_price: Price,
+    precision: Option<MinTicksize>,
+) -> Option<(String, String, Option<PriceChange>)> {
+    let curr_str = price_to_display_string(current_price, precision)?;
+
+    if previous_price == current_price {
+        return Some((curr_str, String::new(), None));
+    }
+
+    let prev_str = price_to_display_string(previous_price, precision)?;
+
+    if prev_str == curr_str {
+        return Some((curr_str, String::new(), None));
+    }
+
+    let direction = Some(if current_price > previous_price {
+        PriceChange::Increased
+    } else {
+        PriceChange::Decreased
+    });
+
+    let split_index = prev_str
+        .bytes()
+        .zip(curr_str.bytes())
+        .position(|(prev, curr)| prev != curr)
+        .unwrap_or_else(|| prev_str.len().min(curr_str.len()));
+
+    let unchanged_part = curr_str[..split_index].to_string();
+    let changed_part = curr_str[split_index..].to_string();
+
+    Some((unchanged_part, changed_part, direction))
+}
+
+fn price_to_display_string(price: Price, precision: Option<MinTicksize>) -> Option<String> {
+    precision.map(|precision| price.to_string(precision))
+}

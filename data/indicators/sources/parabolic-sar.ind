@@ -1,0 +1,58 @@
+language(1)
+indicator("Parabolic SAR", id = "core.parabolic-sar", sourceable = true, max_bars_back = 3, description = "Wilder's stop-and-reverse dots: they trail price and flip side when price crosses them.")
+display(view = "plot", attachment = "overlay", layer_name = "SAR")
+format(precision = "base_ticker_min_tick")
+start = input.float(0.02, "Start", min = 0.001, max = 0.5, step = 0.001)
+increment = input.float(0.02, "Increment", min = 0.001, max = 0.5, step = 0.001)
+maximum = input.float(0.2, "Maximum", min = 0.01, max = 1.0, step = 0.01)
+prev_high = chart.high[1]
+prev_low = chart.low[1]
+prev_high2 = chart.high[2]
+prev_low2 = chart.low[2]
+state up = true
+state sar = chart.low
+state ep = chart.high
+state af = 0.02
+if bar_index < 2 {
+    up := chart.close >= chart.open
+    sar := select(up, chart.low, chart.high)
+    ep := select(up, chart.high, chart.low)
+    af := start
+} else {
+    next_sar = sar + af * (ep - sar)
+    if up {
+        next_sar := math.min(next_sar, prev_low, prev_low2)
+        if chart.low < next_sar {
+            up := false
+            next_sar := ep
+            ep := chart.low
+            af := start
+        } else {
+            if chart.high > ep {
+                ep := chart.high
+                af := math.min(af + increment, maximum)
+            }
+        }
+    } else {
+        next_sar := math.max(next_sar, prev_high, prev_high2)
+        if chart.high > next_sar {
+            up := true
+            next_sar := ep
+            ep := chart.high
+            af := start
+        } else {
+            if chart.low < ep {
+                ep := chart.low
+                af := math.min(af + increment, maximum)
+            }
+        }
+    }
+    sar := next_sar
+}
+is_up = up
+plot(sar, id = "value", title = "SAR", precision = "instrument", mark = "point", width = 1.0, style_by = "is_up", true_color_slot = "up", false_color_slot = "down", pane = "main")
+plot(is_up, id = "is_up", title = "Long", display = "none", overlay = false, layer = false)
+style("up", title = "Below price", role = "success")
+style("down", title = "Above price", role = "danger")
+mark(title = "Dots", source = "value", kind = "point", color_slot = "up")
+mark(title = "Line", source = "value", kind = "line", color_slot = "up")

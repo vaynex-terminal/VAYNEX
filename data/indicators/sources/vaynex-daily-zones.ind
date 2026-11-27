@@ -1,0 +1,341 @@
+language(1)
+indicator("VAYNEX Daily Zones", id = "core.vaynex-daily-zones", max_bars_back = 8000, description = "Key daily, weekly and monthly levels. Gold and BTC each get the set measured for them. BTC (BTCFlow): weekly / monthly hierarchy ranked by measured with-trend pullback EV - PW-MID (strongest), PW-LOW, PW-HIGH, W-OPEN, PM-HIGH / LOW / MID, M-OPEN, $5k levels, D-MA200 / 50, buy-dip band. Gold (GoldFlow DrawDailyZones): previous day high / low / close, previous week high / low, 20-day and 50-day swing high / low; plus the previous month high / low and the nearest UNTOUCHED older weekly / monthly highs and lows (not traded back to since, up to 26 weeks / 24 months back, from the exchange daily and weekly bars), counted on the broker day (offset from UTC). Each level is a line over the last 80 bars with its label: '◆ PD-HIGH wait-brk 3877.35  x2 tested'. A high the price closes above by 0.2% turns green 'FLIP↑SUP', a low closed below turns red 'FLIP↓RES⚠'. 'xN tested' = touches over the last 150 bars. Built from this chart's bars, so use an intraday chart.")
+display(view = "primary_overlay", layer_name = "Daily zones")
+format(precision = "base_ticker_min_tick")
+offset = input.int(0, "Broker day offset (hours from UTC)", min = -12, max = 12, tooltip = "IUX: 0 winter / 1 summer. IC Markets, Pepperstone: 2 winter / 3 summer. Crypto: 0.")
+show_pd = input.bool(true, "Previous day H / L / C")
+show_pw = input.bool(true, "Previous week H / L")
+show_swing = input.bool(true, "Swing 20d")
+show_swing50 = input.bool(true, "Swing 50d")
+show_pm = input.bool(true, "Previous month H / L")
+show_naked = input.bool(true, "Untouched older weekly / monthly H / L (not traded back to since)")
+back = input.int(80, "Line length (bars back)", min = 10, max = 500)
+btc_pd = input.bool(false, "BTC: prior day H / L / C (context only on BTC)")
+btc_dip = input.bool(true, "BTC: shallow buy-dip band (0.5-1.5 ATR under the 20-bar high)")
+t = time.shift(chart.time, offset)
+day = time.day(t)
+week = time.week(t)
+new_day = day != day[1]
+new_week = week != week[1]
+state cur_h = chart.high
+state cur_l = chart.low
+state cur_c = chart.close
+state pdh = na
+state pdl = na
+state pdc = na
+state highs = array.new()
+state lows = array.new()
+if new_day && bar_index > 0 {
+    pdh := cur_h
+    pdl := cur_l
+    pdc := cur_c
+    highs := array.push(highs, cur_h)
+    lows := array.push(lows, cur_l)
+    if array.size(highs) > 60 {
+        trimmed_h = array.new()
+        trimmed_l = array.new()
+        for i = 1 to array.size(highs) - 1 {
+            trimmed_h := array.push(trimmed_h, array.get(highs, i))
+            trimmed_l := array.push(trimmed_l, array.get(lows, i))
+        }
+        highs := trimmed_h
+        lows := trimmed_l
+    }
+    cur_h := chart.high
+    cur_l := chart.low
+} else {
+    cur_h := math.max(cur_h, chart.high)
+    cur_l := math.min(cur_l, chart.low)
+}
+cur_c := chart.close
+state wk_h = chart.high
+state wk_l = chart.low
+state pwh = na
+state pwl = na
+if new_week && bar_index > 0 {
+    pwh := wk_h
+    pwl := wk_l
+    wk_h := chart.high
+    wk_l := chart.low
+} else {
+    wk_h := math.max(wk_h, chart.high)
+    wk_l := math.min(wk_l, chart.low)
+}
+n = array.size(highs)
+s20h = na
+s20l = na
+s50h = na
+s50l = na
+adr0 = na
+if n > 0 {
+    s20h := array.get(highs, n - 1)
+    s20l := array.get(lows, n - 1)
+    s50h := s20h
+    s50l := s20l
+    for i = select(n > 50, n - 50, 0) to n - 1 {
+        h = array.get(highs, i)
+        l = array.get(lows, i)
+        s50h := math.max(s50h, h)
+        s50l := math.min(s50l, l)
+        if i >= n - 20 {
+            s20h := math.max(s20h, h)
+            s20l := math.min(s20l, l)
+        }
+    }
+}
+// ATRproxy(D1, 0): today's range + 13 completed days, / 14 (tolerance of the touch count)
+if n >= 13 {
+    sum0 = cur_h - cur_l
+    for i = n - 13 to n - 1 {
+        sum0 := sum0 + array.get(highs, i) - array.get(lows, i)
+    }
+    adr0 := sum0 / 14
+}
+// MT5 DrawDailyZones reads D1 / W1 series: on the live bar take them from the exchange's daily and
+// weekly bars (htf) when the day is the UTC day, so a 1-minute chart gets real 20 / 50-day swings.
+if barstate.islast && offset == 0 && !na(htf.value("D", "high", 1)) {
+    pdh := htf.value("D", "high", 1)
+    pdl := htf.value("D", "low", 1)
+    pdc := htf.value("D", "close", 1)
+    if !na(htf.value("W", "high", 1)) {
+        pwh := htf.value("W", "high", 1)
+        pwl := htf.value("W", "low", 1)
+    }
+    // 20 / 50 completed days (MT5 iHigh(PERIOD_D1, 1..N)); fewer when the exchange has less
+    s20h := htf.highest("D", "high", 1, 20)
+    s20l := htf.lowest("D", "low", 1, 20)
+    s50h := htf.highest("D", "high", 1, 50)
+    s50l := htf.lowest("D", "low", 1, 50)
+    if na(s50h) {
+        s50h := s20h
+        s50l := s20l
+    }
+    if !na(htf.value("D", "high", 13)) {
+        adr0 := htf.mean("D", "range", 0, 13)
+    }
+}
+is_btc = instrument.asset() == "btc"
+last = barstate.islast
+gold_set = last && !is_btc
+start = select(bar_index > back, bar_index - back, 0)
+// ZoneTests: touch events over the last 150 bars (entering the level's band counts once)
+fn tests(level) {
+    tol = math.max(0.0012 * level, 0.15 * nz(adr0, 0))
+    cnt = 0
+    inz = false
+    if last && !na(level) {
+        nb = select(bar_index > 150, 150, bar_index)
+        for k = 0 to nb - 1 {
+            b = nb - k
+            touch = chart.low[b] <= level + tol && chart.high[b] >= level - tol
+            if touch && !inz {
+                cnt := cnt + 1
+                inz := true
+            } else {
+                if !touch {
+                    inz := false
+                }
+            }
+        }
+    }
+    return cnt
+}
+buf = 0.002 * chart.close
+// -- the previous month high / low (exchange daily bars). The untouched older weekly / monthly
+// highs and lows ("show_naked") are drawn by the chart itself from the same bars.
+pmh = na
+pml = na
+if gold_set {
+    pmh := htf.value("M", "high", 1)
+    pml := htf.value("M", "low", 1)
+}
+// dzf(): 1 = a high closed above (flips to support), -1 = a low closed below (flips to resistance)
+fn flip(level, dir) {
+    return select(dir > 0 && chart.close > level + buf, 1, select(dir < 0 && chart.close < level - buf, -1, 0))
+}
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+c_s50 = color.rgb(255, 165, 55)
+c_pw = color.rgb(215, 130, 255)
+c_s20 = color.rgb(235, 160, 65)
+c_pd = color.rgb(110, 170, 225)
+c_pdc = color.rgb(130, 140, 155)
+st_s50h = flip(s50h, 1)
+nt_s50h = 0
+if gold_set {
+    nt_s50h := tests(s50h)
+}
+st_s50l = flip(s50l, -1)
+nt_s50l = 0
+if gold_set {
+    nt_s50l := tests(s50l)
+}
+st_pwh = flip(pwh, 1)
+nt_pwh = 0
+if gold_set {
+    nt_pwh := tests(pwh)
+}
+st_pwl = flip(pwl, -1)
+nt_pwl = 0
+if gold_set {
+    nt_pwl := tests(pwl)
+}
+st_s20h = flip(s20h, 1)
+nt_s20h = 0
+if gold_set {
+    nt_s20h := tests(s20h)
+}
+st_s20l = flip(s20l, -1)
+nt_s20l = 0
+if gold_set {
+    nt_s20l := tests(s20l)
+}
+st_pdh = flip(pdh, 1)
+nt_pdh = 0
+if gold_set {
+    nt_pdh := tests(pdh)
+}
+st_pdl = flip(pdl, -1)
+nt_pdl = 0
+if gold_set {
+    nt_pdl := tests(pdl)
+}
+st_pdc = flip(pdc, 0)
+nt_pdc = 0
+if gold_set {
+    nt_pdc := tests(pdc)
+}
+segment(start_value = s50h, end_value = s50h, start_index = start, end_index = bar_index, id = "s50h", title = "Swing 50d high", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50h), color = select(st_s50h > 0, color.rgb(80, 215, 150), select(st_s50h < 0, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50h > 0, "FLIP↑SUP ", select(st_s50h < 0, "FLIP↓RES⚠ ", "")) + "SWING-H 50d" + select(st_s50h == 0, " wait-brk", "") + " " + str.fixed(s50h, 2) + select(nt_s50h >= 2, "  x" + str.tostring(nt_s50h) + " tested", ""))
+segment(start_value = s50l, end_value = s50l, start_index = start, end_index = bar_index, id = "s50l", title = "Swing 50d low", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50l), color = select(st_s50l > 0, color.rgb(80, 215, 150), select(st_s50l < 0, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50l > 0, "FLIP↑SUP ", select(st_s50l < 0, "FLIP↓RES⚠ ", "")) + "SWING-L 50d" + select(st_s50l == 0, " wait-brk", "") + " " + str.fixed(s50l, 2) + select(nt_s50l >= 2, "  x" + str.tostring(nt_s50l) + " tested", ""))
+segment(start_value = pwh, end_value = pwh, start_index = start, end_index = bar_index, id = "pwh", title = "PW high", color_slot = "pw", width = 3, visible = gold_set && show_pw && !na(pwh), color = select(st_pwh > 0, color.rgb(80, 215, 150), select(st_pwh < 0, color.rgb(240, 95, 95), c_pw)), text = "◆ " + select(st_pwh > 0, "FLIP↑SUP ", select(st_pwh < 0, "FLIP↓RES⚠ ", "")) + "PW-HIGH" + select(st_pwh == 0, " wait-brk", "") + " " + str.fixed(pwh, 2) + select(nt_pwh >= 2, "  x" + str.tostring(nt_pwh) + " tested", ""))
+segment(start_value = pwl, end_value = pwl, start_index = start, end_index = bar_index, id = "pwl", title = "PW low", color_slot = "pw", width = 3, visible = gold_set && show_pw && !na(pwl), color = select(st_pwl > 0, color.rgb(80, 215, 150), select(st_pwl < 0, color.rgb(240, 95, 95), c_pw)), text = "◆ " + select(st_pwl > 0, "FLIP↑SUP ", select(st_pwl < 0, "FLIP↓RES⚠ ", "")) + "PW-LOW" + select(st_pwl == 0, " wait-brk", "") + " " + str.fixed(pwl, 2) + select(nt_pwl >= 2, "  x" + str.tostring(nt_pwl) + " tested", ""))
+segment(start_value = s20h, end_value = s20h, start_index = start, end_index = bar_index, id = "s20h", title = "Swing 20d high", color_slot = "s20", width = 2, visible = gold_set && show_swing && !na(s20h), color = select(st_s20h > 0, color.rgb(80, 215, 150), select(st_s20h < 0, color.rgb(240, 95, 95), c_s20)), text = "◆ " + select(st_s20h > 0, "FLIP↑SUP ", select(st_s20h < 0, "FLIP↓RES⚠ ", "")) + "SWING-H 20d" + select(st_s20h == 0, " wait-brk", "") + " " + str.fixed(s20h, 2) + select(nt_s20h >= 2, "  x" + str.tostring(nt_s20h) + " tested", ""))
+segment(start_value = s20l, end_value = s20l, start_index = start, end_index = bar_index, id = "s20l", title = "Swing 20d low", color_slot = "s20", width = 2, visible = gold_set && show_swing && !na(s20l), color = select(st_s20l > 0, color.rgb(80, 215, 150), select(st_s20l < 0, color.rgb(240, 95, 95), c_s20)), text = "◆ " + select(st_s20l > 0, "FLIP↑SUP ", select(st_s20l < 0, "FLIP↓RES⚠ ", "")) + "SWING-L 20d" + select(st_s20l == 0, " wait-brk", "") + " " + str.fixed(s20l, 2) + select(nt_s20l >= 2, "  x" + str.tostring(nt_s20l) + " tested", ""))
+segment(start_value = pdh, end_value = pdh, start_index = start, end_index = bar_index, id = "pdh", title = "PD high", color_slot = "pd", width = 2, visible = gold_set && show_pd && !na(pdh), color = select(st_pdh > 0, color.rgb(80, 215, 150), select(st_pdh < 0, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdh > 0, "FLIP↑SUP ", select(st_pdh < 0, "FLIP↓RES⚠ ", "")) + "PD-HIGH" + select(st_pdh == 0, " wait-brk", "") + " " + str.fixed(pdh, 2) + select(nt_pdh >= 2, "  x" + str.tostring(nt_pdh) + " tested", ""))
+segment(start_value = pdl, end_value = pdl, start_index = start, end_index = bar_index, id = "pdl", title = "PD low", color_slot = "pdl", width = 1, visible = gold_set && show_pd && !na(pdl), color = select(st_pdl > 0, color.rgb(80, 215, 150), select(st_pdl < 0, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdl > 0, "FLIP↑SUP ", select(st_pdl < 0, "FLIP↓RES⚠ ", "")) + "PD-LOW" + select(st_pdl == 0, " wait-brk", "") + " " + str.fixed(pdl, 2) + select(nt_pdl >= 2, "  x" + str.tostring(nt_pdl) + " tested", ""))
+segment(start_value = pdc, end_value = pdc, start_index = start, end_index = bar_index, id = "pdc", title = "PD close", color_slot = "pdc", width = 1, visible = gold_set && show_pd && !na(pdc), color = c_pdc, text = "◆ PD-CLOSE " + str.fixed(pdc, 2) + select(nt_pdc >= 2, "  x" + str.tostring(nt_pdc) + " tested", ""))
+st_pmh = flip(pmh, 1)
+nt_pmh = 0
+st_pml = flip(pml, -1)
+nt_pml = 0
+c_pm = color.rgb(190, 110, 255)
+segment(start_value = pmh, end_value = pmh, start_index = start, end_index = bar_index, id = "pmh", title = "PM high", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pmh), color = select(st_pmh > 0, color.rgb(80, 215, 150), select(st_pmh < 0, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pmh > 0, "FLIP↑SUP ", select(st_pmh < 0, "FLIP↓RES⚠ ", "")) + "PM-HIGH" + select(st_pmh == 0, " wait-brk", "") + " " + str.fixed(pmh, 2) + select(nt_pmh >= 2, "  x" + str.tostring(nt_pmh) + " tested", ""))
+segment(start_value = pml, end_value = pml, start_index = start, end_index = bar_index, id = "pml", title = "PM low", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pml), color = select(st_pml > 0, color.rgb(80, 215, 150), select(st_pml < 0, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pml > 0, "FLIP↑SUP ", select(st_pml < 0, "FLIP↓RES⚠ ", "")) + "PM-LOW" + select(st_pml == 0, " wait-brk", "") + " " + str.fixed(pml, 2) + select(nt_pml >= 2, "  x" + str.tostring(nt_pml) + " tested", ""))
+// -- BTC (BTCFlow DrawDailyZones): weekly / monthly hierarchy ranked by measured with-trend
+// pullback EV (vs +0.22R for a random level); the gold daily set is noise on BTC.
+b_pwh = na
+b_pwl = na
+b_wopen = na
+b_pmh = na
+b_pml = na
+b_mopen = na
+b_ma200 = na
+b_ma50 = na
+if last && is_btc {
+    b_pwh := htf.value("W", "high", 1)
+    b_pwl := htf.value("W", "low", 1)
+    b_wopen := htf.value("W", "open", 0)
+    // previous / current calendar month from the exchange's daily bars
+    b_pmh := htf.value("M", "high", 1)
+    b_pml := htf.value("M", "low", 1)
+    b_mopen := htf.value("M", "open", 0)
+    b_ma200 := htf.mean("D", "close", 0, 199)
+    b_ma50 := htf.mean("D", "close", 0, 49)
+}
+b_pwmid = (b_pwh + b_pwl) / 2
+b_pmmid = (b_pmh + b_pml) / 2
+lv_up = math.ceil(chart.close / 5000) * 5000
+lv_dn = math.floor(chart.close / 5000) * 5000
+hh20_now = ta.highest(chart.high, 20)
+hh20 = hh20_now[1]
+rng14d = ta.sma(chart.high - chart.low, 14)
+dip05 = hh20 - 0.5 * rng14d
+dip15 = hh20 - 1.5 * rng14d
+btc_set = last && is_btc
+c_w = color.rgb(255, 205, 70)
+c_m = color.rgb(205, 120, 255)
+c_r = color.rgb(90, 200, 255)
+c_a = color.rgb(150, 190, 150)
+c_d = color.rgb(120, 128, 140)
+c_dip = color.rgb(80, 200, 140)
+bt_b_pwmid = 0
+if btc_set {
+    bt_b_pwmid := tests(b_pwmid)
+}
+bt_b_pwl = 0
+if btc_set {
+    bt_b_pwl := tests(b_pwl)
+}
+bt_b_pwh = 0
+if btc_set {
+    bt_b_pwh := tests(b_pwh)
+}
+bt_b_wopen = 0
+if btc_set {
+    bt_b_wopen := tests(b_wopen)
+}
+bt_b_pmh = 0
+if btc_set {
+    bt_b_pmh := tests(b_pmh)
+}
+bt_b_pml = 0
+if btc_set {
+    bt_b_pml := tests(b_pml)
+}
+bt_b_pmmid = 0
+if btc_set {
+    bt_b_pmmid := tests(b_pmmid)
+}
+bt_b_mopen = 0
+if btc_set {
+    bt_b_mopen := tests(b_mopen)
+}
+bt_lv_up = 0
+if btc_set {
+    bt_lv_up := tests(lv_up)
+}
+bt_lv_dn = 0
+if btc_set {
+    bt_lv_dn := tests(lv_dn)
+}
+bt_b_ma200 = 0
+if btc_set {
+    bt_b_ma200 := tests(b_ma200)
+}
+bt_b_ma50 = 0
+if btc_set {
+    bt_b_ma50 := tests(b_ma50)
+}
+segment(start_value = b_pwmid, end_value = b_pwmid, start_index = start, end_index = bar_index, id = "b_pwmid", title = "BTC PW-MID  +0.70R STRONGEST", color_slot = "btc_w", width = 3, visible = btc_set && !na(b_pwmid), color = c_w, text = "◆ " + "PW-MID  +0.70R STRONGEST" + " " + str.fixed(b_pwmid, 2) + select(bt_b_pwmid >= 2, "  x" + str.tostring(bt_b_pwmid) + " held", ""))
+segment(start_value = b_pwl, end_value = b_pwl, start_index = start, end_index = bar_index, id = "b_pwl", title = "BTC PW-LOW  +0.48R", color_slot = "btc_w", width = 2, visible = btc_set && !na(b_pwl), color = c_w, text = "◆ " + "PW-LOW  +0.48R" + " " + str.fixed(b_pwl, 2) + select(bt_b_pwl >= 2, "  x" + str.tostring(bt_b_pwl) + " held", ""))
+segment(start_value = b_pwh, end_value = b_pwh, start_index = start, end_index = bar_index, id = "b_pwh", title = "BTC PW-HIGH +0.32R", color_slot = "btc_w", width = 1, visible = btc_set && !na(b_pwh), color = c_w, text = "◆ " + "PW-HIGH +0.32R" + " " + str.fixed(b_pwh, 2) + select(bt_b_pwh >= 2, "  x" + str.tostring(bt_b_pwh) + " held", ""))
+segment(start_value = b_wopen, end_value = b_wopen, start_index = start, end_index = bar_index, id = "b_wopen", title = "BTC W-OPEN  +0.45R", color_slot = "btc_w_open", width = 2, visible = btc_set && !na(b_wopen), color = c_w, text = "◆ " + "W-OPEN  +0.45R" + " " + str.fixed(b_wopen, 2) + select(bt_b_wopen >= 2, "  x" + str.tostring(bt_b_wopen) + " held", ""))
+segment(start_value = b_pmh, end_value = b_pmh, start_index = start, end_index = bar_index, id = "b_pmh", title = "BTC PM-HIGH +0.58R", color_slot = "btc_m", width = 2, visible = btc_set && !na(b_pmh), color = c_m, text = "◆ " + "PM-HIGH +0.58R" + " " + str.fixed(b_pmh, 2) + select(bt_b_pmh >= 2, "  x" + str.tostring(bt_b_pmh) + " held", ""))
+segment(start_value = b_pml, end_value = b_pml, start_index = start, end_index = bar_index, id = "b_pml", title = "BTC PM-LOW", color_slot = "btc_m", width = 1, visible = btc_set && !na(b_pml), color = c_m, text = "◆ " + "PM-LOW" + " " + str.fixed(b_pml, 2) + select(bt_b_pml >= 2, "  x" + str.tostring(bt_b_pml) + " held", ""))
+segment(start_value = b_pmmid, end_value = b_pmmid, start_index = start, end_index = bar_index, id = "b_pmmid", title = "BTC PM-MID  +0.67R", color_slot = "btc_m_mid", width = 2, visible = btc_set && !na(b_pmmid), color = c_m, text = "◆ " + "PM-MID  +0.67R" + " " + str.fixed(b_pmmid, 2) + select(bt_b_pmmid >= 2, "  x" + str.tostring(bt_b_pmmid) + " held", ""))
+segment(start_value = b_mopen, end_value = b_mopen, start_index = start, end_index = bar_index, id = "b_mopen", title = "BTC M-OPEN  +0.57R", color_slot = "btc_m_open", width = 2, visible = btc_set && !na(b_mopen), color = c_m, text = "◆ " + "M-OPEN  +0.57R" + " " + str.fixed(b_mopen, 2) + select(bt_b_mopen >= 2, "  x" + str.tostring(bt_b_mopen) + " held", ""))
+segment(start_value = lv_up, end_value = lv_up, start_index = start, end_index = bar_index, id = "lv_up", title = "BTC $5k level", color_slot = "btc_round", width = 1, visible = btc_set && !na(lv_up), color = c_r, text = "◆ " + "$" + str.tostring(math.round(lv_up / 1000)) + "k  +0.41R" + " " + str.fixed(lv_up, 2) + select(bt_lv_up >= 2, "  x" + str.tostring(bt_lv_up) + " held", ""))
+segment(start_value = lv_dn, end_value = lv_dn, start_index = start, end_index = bar_index, id = "lv_dn", title = "BTC $5k level", color_slot = "btc_round", width = 1, visible = btc_set && !na(lv_dn) && lv_dn != lv_up, color = c_r, text = "◆ " + "$" + str.tostring(math.round(lv_dn / 1000)) + "k  +0.41R" + " " + str.fixed(lv_dn, 2) + select(bt_lv_dn >= 2, "  x" + str.tostring(bt_lv_dn) + " held", ""))
+segment(start_value = b_ma200, end_value = b_ma200, start_index = start, end_index = bar_index, id = "b_ma200", title = "BTC D-MA200 +0.64R", color_slot = "btc_ma", width = 2, visible = btc_set && !na(b_ma200), color = c_a, text = "◆ " + "D-MA200 +0.64R" + " " + str.fixed(b_ma200, 2) + select(bt_b_ma200 >= 2, "  x" + str.tostring(bt_b_ma200) + " held", ""))
+segment(start_value = b_ma50, end_value = b_ma50, start_index = start, end_index = bar_index, id = "b_ma50", title = "BTC D-MA50  +0.39R", color_slot = "btc_ma", width = 1, visible = btc_set && !na(b_ma50), color = c_a, text = "◆ " + "D-MA50  +0.39R" + " " + str.fixed(b_ma50, 2) + select(bt_b_ma50 >= 2, "  x" + str.tostring(bt_b_ma50) + " held", ""))
+segment(start_value = pdh, end_value = pdh, start_index = start, end_index = bar_index, id = "btc_pdh", title = "BTC pd-H (context)", color_slot = "btc_pd", width = 1, visible = btc_set && btc_pd && !na(pdh), color = c_d, text = "◆ pd-H (context) " + str.fixed(pdh, 2))
+segment(start_value = pdl, end_value = pdl, start_index = start, end_index = bar_index, id = "btc_pdl", title = "BTC pd-L (context)", color_slot = "btc_pd", width = 1, visible = btc_set && btc_pd && !na(pdl), color = c_d, text = "◆ pd-L (context) " + str.fixed(pdl, 2))
+segment(start_value = pdc, end_value = pdc, start_index = start, end_index = bar_index, id = "btc_pdc", title = "BTC pd-C (context)", color_slot = "btc_pd", width = 1, visible = btc_set && btc_pd && !na(pdc), color = c_d, text = "◆ pd-C (context) " + str.fixed(pdc, 2))
+segment(start_value = dip05, end_value = dip05, start_index = start, end_index = bar_index, id = "dip05", title = "BTC buy-dip band 0.5xATR", color_slot = "btc_dip", width = 1, visible = btc_set && btc_dip && !na(dip05), color = c_dip, text = "◆ buy-dip band 0.5xATR " + str.fixed(dip05, 2))
+segment(start_value = dip15, end_value = dip15, start_index = start, end_index = bar_index, id = "dip15", title = "BTC buy-dip band 1.5xATR (shallow wins)", color_slot = "btc_dip", width = 1, visible = btc_set && btc_dip && !na(dip15), color = c_dip, text = "◆ buy-dip band 1.5xATR (shallow wins) " + str.fixed(dip15, 2))
+style("btc_w", title = "BTC weekly (PW)", role = "warning")
+style("btc_w_open", title = "BTC W-open", role = "warning", line = "dashed")
+style("btc_m", title = "BTC monthly (PM)", role = "secondary")
+style("btc_m_mid", title = "BTC PM-mid", role = "secondary", line = "dotted")
+style("btc_m_open", title = "BTC M-open", role = "secondary", line = "dashed")
+style("btc_round", title = "BTC $5k levels", role = "primary", line = "dotted")
+style("btc_ma", title = "BTC D-MA200 / 50", role = "success", line = "dashed")
+style("btc_pd", title = "BTC prior day (context)", role = "neutral", line = "dotted")
+style("btc_dip", title = "BTC buy-dip band", role = "success", line = "dotted")
+style("s50", title = "Swing 50d", role = "warning")
+style("pw", title = "Previous week H/L", role = "secondary")
+style("s20", title = "Swing 20d", role = "warning", shade = "soft")
+style("pd", title = "Previous day high", role = "primary")
+style("pdl", title = "Previous day low", role = "primary", line = "dotted")
+style("pdc", title = "Previous day close", role = "neutral", line = "dotted")
+style("pm", title = "Previous month H/L", role = "secondary", shade = "strong")
+

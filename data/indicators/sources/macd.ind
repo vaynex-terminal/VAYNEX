@@ -1,0 +1,60 @@
+language(1)
+indicator("MACD", id = "core.macd", sourceable = true, max_bars_back = 80, description = "Moving Average Convergence Divergence: fast EMA minus slow EMA, its signal line and the histogram between them, with divergences of the MACD line against price: price makes a lower low while MACD makes a higher low (bullish) or a higher high against a lower MACD high (bearish), pivots 5 bars each side, 5-60 bars apart; hidden divergences optional.")
+display(attachment = "panel", layer_name = "MACD")
+format(precision = "base_ticker_min_tick", scale = "fit_visible_include_zero")
+fast = input.int(12, "Fast length", min = 1, max = 500)
+slow = input.int(26, "Slow length", min = 1, max = 500)
+signal_len = input.int(9, "Signal length", min = 1, max = 200)
+source = input.source(chart.close, "Source")
+fast_ma = ta.ema(source, fast)
+slow_ma = ta.ema(source, slow)
+macd = fast_ma - slow_ma
+signal = ta.ema(macd, signal_len)
+hist = macd - signal
+// Divergence: MACD line pivots against price pivots (as TradingView's MACD divergence scripts)
+show_divergence = input.bool(true, "Show divergence", group = "divergence")
+pivot_left = input.int(5, "Pivot lookback left", min = 1, max = 50, group = "divergence", visible_when = "show_divergence")
+pivot_right = input.int(5, "Pivot lookback right", min = 1, max = 50, group = "divergence", visible_when = "show_divergence")
+range_lower = input.int(5, "Minimum pivot range", min = 1, max = 200, group = "divergence", visible_when = "show_divergence")
+range_upper = input.int(60, "Maximum pivot range", min = 1, max = 500, group = "divergence", visible_when = "show_divergence")
+show_regular_bullish = input.bool(true, "Regular bullish", group = "divergence", visible_when = "show_divergence")
+show_hidden_bullish = input.bool(false, "Hidden bullish", group = "divergence", visible_when = "show_divergence")
+show_regular_bearish = input.bool(true, "Regular bearish", group = "divergence", visible_when = "show_divergence")
+show_hidden_bearish = input.bool(false, "Hidden bearish", group = "divergence", visible_when = "show_divergence")
+pivot_window = pivot_left + pivot_right + 1
+pivot_low = show_divergence && coalesce(macd[pivot_right] == ta.lowest(macd, pivot_window), false)
+pivot_high = show_divergence && coalesce(macd[pivot_right] == ta.highest(macd, pivot_window), false)
+pivot_bar = select(show_divergence, bar_index - pivot_right, na)
+pivot_low_osc = select(show_divergence, macd[pivot_right], na)
+pivot_high_osc = select(show_divergence, macd[pivot_right], na)
+pivot_low_price = select(show_divergence, chart.low[pivot_right], na)
+pivot_high_price = select(show_divergence, chart.high[pivot_right], na)
+previous_low_osc = select(show_divergence, ta.previous_when(pivot_low, pivot_low_osc), na)
+previous_low_price = select(show_divergence, ta.previous_when(pivot_low, pivot_low_price), na)
+previous_low_bar = select(show_divergence, ta.previous_when(pivot_low, pivot_bar), na)
+previous_high_osc = select(show_divergence, ta.previous_when(pivot_high, pivot_high_osc), na)
+previous_high_price = select(show_divergence, ta.previous_when(pivot_high, pivot_high_price), na)
+previous_high_bar = select(show_divergence, ta.previous_when(pivot_high, pivot_bar), na)
+low_range = pivot_bar - previous_low_bar
+high_range = pivot_bar - previous_high_bar
+low_in_range = show_divergence && !na(previous_low_bar) && low_range >= range_lower && low_range <= range_upper
+high_in_range = show_divergence && !na(previous_high_bar) && high_range >= range_lower && high_range <= range_upper
+regular_bullish = show_divergence && pivot_low && low_in_range && pivot_low_price < previous_low_price && pivot_low_osc > previous_low_osc
+hidden_bullish = show_divergence && pivot_low && low_in_range && pivot_low_price > previous_low_price && pivot_low_osc < previous_low_osc
+regular_bearish = show_divergence && pivot_high && high_in_range && pivot_high_price > previous_high_price && pivot_high_osc < previous_high_osc
+hidden_bearish = show_divergence && pivot_high && high_in_range && pivot_high_price < previous_high_price && pivot_high_osc > previous_high_osc
+rising = hist >= 0
+plot(hist, id = "histogram", title = "Histogram", precision = "instrument", style = "histogram", style_by = "hist_up", true_color_slot = "up", false_color_slot = "down")
+plot(rising, id = "hist_up", title = "Histogram rising", display = "none", overlay = false, layer = false)
+plot(macd, id = "value", title = "MACD", precision = "instrument", color_slot = "macd", width = 1.2)
+plot(signal, id = "signal", title = "Signal", precision = "instrument", color_slot = "signal")
+segment(start_value = previous_low_osc, end_value = pivot_low_osc, start_index = previous_low_bar, end_index = pivot_bar, id = "regular_bullish", title = "Regular bullish", color_slot = "bullish", width = 1.4, visible = show_divergence && show_regular_bullish && regular_bullish, text = "Bull")
+segment(start_value = previous_low_osc, end_value = pivot_low_osc, start_index = previous_low_bar, end_index = pivot_bar, id = "hidden_bullish", title = "Hidden bullish", color_slot = "bullish", width = 1.4, visible = show_divergence && show_hidden_bullish && hidden_bullish, text = "H Bull")
+segment(start_value = previous_high_osc, end_value = pivot_high_osc, start_index = previous_high_bar, end_index = pivot_bar, id = "regular_bearish", title = "Regular bearish", color_slot = "bearish", width = 1.4, visible = show_divergence && show_regular_bearish && regular_bearish, text = "Bear")
+segment(start_value = previous_high_osc, end_value = pivot_high_osc, start_index = previous_high_bar, end_index = pivot_bar, id = "hidden_bearish", title = "Hidden bearish", color_slot = "bearish", width = 1.4, visible = show_divergence && show_hidden_bearish && hidden_bearish, text = "H Bear")
+style("macd", title = "MACD", role = "primary")
+style("bullish", title = "Bullish divergence", role = "success", shade = "strong")
+style("bearish", title = "Bearish divergence", role = "danger", shade = "strong")
+style("signal", title = "Signal", role = "warning")
+style("up", title = "Histogram above zero", role = "success", shade = "soft")
+style("down", title = "Histogram below zero", role = "danger", shade = "soft")

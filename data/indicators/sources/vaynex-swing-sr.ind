@@ -1,0 +1,79 @@
+language(1)
+indicator("VAYNEX Swing S/R", id = "core.vaynex-swing-sr", max_bars_back = 600, description = "Support and resistance from recent swing highs and lows (GoldFlow DrawIntradaySR): swing pivots (a high / low not exceeded 5 bars either side) within 4% of the price, newest first, levels closer than max(0.12% of price, 0.3 x 14-bar range) merged, at most 6. Below the price = support (green), above = resistance (red). Dotted lines over the last 80 bars, labelled 'S/R sup 3851.24' as in MT5 / Pine.")
+display(view = "primary_overlay", layer_name = "S/R")
+format(precision = "base_ticker_min_tick")
+k_side = input.int(5, "Pivot bars each side", min = 2, max = 20)
+max_pct = input.float(4.0, "Max distance from price (%)", min = 0.5, max = 20.0, step = 0.5)
+max_levels = input.int(6, "Levels", min = 1, max = 6)
+look = input.int(400, "Look-back bars", min = 50, max = 550)
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+// rng14: mean high-low range of the last 14 bars (Pine a0 = rng14)
+rng14 = ta.sma(chart.high - chart.low, 14)
+last = barstate.islast
+l1 = na
+l2 = na
+l3 = na
+l4 = na
+l5 = na
+l6 = na
+if last {
+    // gold: 4% of price; BTC: 3 daily ATR (measured separately, BTC_vs_GOLD_DISPLAY.md)
+    daily_atr = htf.mean("D", "range", 1, 14)
+    maxd = select(instrument.asset() == "btc" && !na(daily_atr), 3 * daily_atr, max_pct / 100 * chart.close)
+    dtol = math.max(0.0012 * chart.close, 0.3 * nz(rng14, 0))
+    bars = select(bar_index - k_side - 2 < look, bar_index - k_side - 2, look)
+    drawn = 0
+    if bars > k_side + 2 {
+        for i = k_side + 2 to bars - 1 {
+            if drawn < max_levels {
+                hi = chart.high[i]
+                lo = chart.low[i]
+                is_hi = true
+                is_lo = true
+                for j = i - k_side to i + k_side {
+                    if chart.high[j] > hi {
+                        is_hi := false
+                    }
+                    if chart.low[j] < lo {
+                        is_lo := false
+                    }
+                }
+                lvl = select(is_hi, hi, select(is_lo, lo, na))
+                if !na(lvl) && math.abs(lvl - chart.close) <= maxd {
+                    dup = (!na(l1) && math.abs(l1 - lvl) <= dtol) || (!na(l2) && math.abs(l2 - lvl) <= dtol) || (!na(l3) && math.abs(l3 - lvl) <= dtol) || (!na(l4) && math.abs(l4 - lvl) <= dtol) || (!na(l5) && math.abs(l5 - lvl) <= dtol)
+                    if !dup {
+                        drawn := drawn + 1
+                        if drawn == 1 {
+                            l1 := lvl
+                        }
+                        if drawn == 2 {
+                            l2 := lvl
+                        }
+                        if drawn == 3 {
+                            l3 := lvl
+                        }
+                        if drawn == 4 {
+                            l4 := lvl
+                        }
+                        if drawn == 5 {
+                            l5 := lvl
+                        }
+                        if drawn == 6 {
+                            l6 := lvl
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+start = select(bar_index > 80, bar_index - 80, 0)
+c_sup = color.rgb(120, 200, 120)
+c_res = color.rgb(220, 140, 120)
+segment(start_value = l1, end_value = l1, start_index = start, end_index = bar_index, id = "sr1", title = "S/R 1", color_slot = "sr", width = 1, visible = last && !na(l1), color = select(l1 < chart.close, c_sup, c_res), text = "S/R " + select(l1 < chart.close, "sup ", "res ") + str.fixed(l1, 2))
+segment(start_value = l2, end_value = l2, start_index = start, end_index = bar_index, id = "sr2", title = "S/R 2", color_slot = "sr", width = 1, visible = last && !na(l2), color = select(l2 < chart.close, c_sup, c_res), text = "S/R " + select(l2 < chart.close, "sup ", "res ") + str.fixed(l2, 2))
+segment(start_value = l3, end_value = l3, start_index = start, end_index = bar_index, id = "sr3", title = "S/R 3", color_slot = "sr", width = 1, visible = last && !na(l3), color = select(l3 < chart.close, c_sup, c_res), text = "S/R " + select(l3 < chart.close, "sup ", "res ") + str.fixed(l3, 2))
+segment(start_value = l4, end_value = l4, start_index = start, end_index = bar_index, id = "sr4", title = "S/R 4", color_slot = "sr", width = 1, visible = last && !na(l4), color = select(l4 < chart.close, c_sup, c_res), text = "S/R " + select(l4 < chart.close, "sup ", "res ") + str.fixed(l4, 2))
+segment(start_value = l5, end_value = l5, start_index = start, end_index = bar_index, id = "sr5", title = "S/R 5", color_slot = "sr", width = 1, visible = last && !na(l5), color = select(l5 < chart.close, c_sup, c_res), text = "S/R " + select(l5 < chart.close, "sup ", "res ") + str.fixed(l5, 2))
+segment(start_value = l6, end_value = l6, start_index = start, end_index = bar_index, id = "sr6", title = "S/R 6", color_slot = "sr", width = 1, visible = last && !na(l6), color = select(l6 < chart.close, c_sup, c_res), text = "S/R " + select(l6 < chart.close, "sup ", "res ") + str.fixed(l6, 2))
+style("sr", title = "S/R levels", role = "neutral", line = "dotted")

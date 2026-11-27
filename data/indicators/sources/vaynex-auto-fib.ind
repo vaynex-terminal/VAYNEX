@@ -1,0 +1,96 @@
+language(1)
+indicator("VAYNEX Auto Fib", id = "core.vaynex-auto-fib", max_bars_back = 60, description = "Auto Fibonacci of the current swing. Live leg (default): from the last confirmed pivot to the furthest price reached since, updated on every tick of the live bar, so the fib follows a new low / high at once. Confirmed leg: the last confirmed pivot high and low only (they confirm 'Pivot bars right' bars late). 1 = swing start, 0 = swing end. Retracements 0.236 - 0.786 with the 0.618 - 0.786 golden zone; extensions beyond the swing start (1.272 - 2.618); and the targets if the swing end breaks (-0.272, -0.618, -1.0: the move's projection beyond its extreme). Two extra levels of your own.")
+display(view = "primary_overlay", layer_name = "Auto Fib")
+leg = input.string("Live", "Leg", options = ["Live", "Confirmed"])
+left = input.int(10, "Pivot bars left", min = 2, max = 50)
+right = input.int(10, "Pivot bars right", min = 1, max = 50)
+show_inner = input.bool(true, "Retracements 0.236 / 0.382 / 0.5", group = "levels")
+show_golden = input.bool(true, "Golden zone 0.618 / 0.786", group = "levels")
+show_ext = input.bool(true, "Extensions 1.272 / 1.414 / 1.618 / 2.0 / 2.618", group = "levels")
+show_break = input.bool(true, "If the swing end breaks: -0.272 / -0.618 / -1.0", group = "levels")
+extra1 = input.float(0.0, "Extra level 1 (0 = off)", min = -3.0, max = 5.0, step = 0.001, group = "levels")
+extra2 = input.float(0.0, "Extra level 2 (0 = off)", min = -3.0, max = 5.0, step = 0.001, group = "levels")
+
+ph = ta.pivothigh(chart.high, left, right)
+pl = ta.pivotlow(chart.low, left, right)
+low_since = ta.lowest(chart.low, right)
+high_since = ta.highest(chart.high, right)
+state hi = na
+state hi_bar = 0
+state lo = na
+state lo_bar = 0
+// the furthest price since the last pivot of each kind (the live leg's end)
+state run_lo = na
+state run_hi = na
+if !na(ph) {
+    hi := ph
+    hi_bar := bar_index - right
+    run_lo := low_since
+}
+if !na(pl) {
+    lo := pl
+    lo_bar := bar_index - right
+    run_hi := high_since
+}
+if !na(run_lo) {
+    run_lo := math.min(run_lo, chart.low)
+}
+if !na(run_hi) {
+    run_hi := math.max(run_hi, chart.high)
+}
+ready = !na(hi) && !na(lo)
+live = leg == "Live"
+last_is_high = hi_bar > lo_bar
+// swing start (1) and end (0)
+start_price = select(live, select(last_is_high, hi, lo), select(lo_bar < hi_bar, lo, hi))
+end_price = select(live, select(last_is_high, run_lo, run_hi), select(lo_bar < hi_bar, hi, lo))
+start_bar = select(live, select(last_is_high, hi_bar, lo_bar), select(lo_bar < hi_bar, lo_bar, hi_bar))
+// Segments are kept per bar, so draw the levels only on the live bar: one fib, always current.
+show_now = ready && !na(end_price) && barstate.islast
+span = start_price - end_price
+f0 = end_price
+f1 = start_price
+f236 = end_price + 0.236 * span
+f382 = end_price + 0.382 * span
+f500 = end_price + 0.5 * span
+f618 = end_price + 0.618 * span
+f786 = end_price + 0.786 * span
+f1272 = end_price + 1.272 * span
+f1414 = end_price + 1.414 * span
+f1618 = end_price + 1.618 * span
+f2000 = end_price + 2.0 * span
+f2618 = end_price + 2.618 * span
+b272 = end_price - 0.272 * span
+b618 = end_price - 0.618 * span
+b1000 = end_price - 1.0 * span
+x1 = end_price + extra1 * span
+x2 = end_price + extra2 * span
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+segment(start_value = f1, end_value = f1, start_index = start_bar, end_index = bar_index, id = "f1", title = "1 (swing start)", color_slot = "edge", visible = show_now, text = "1 Swing")
+segment(start_value = f0, end_value = f0, start_index = start_bar, end_index = bar_index, id = "f0", title = "0 (swing end)", color_slot = "edge", visible = show_now, text = "0 Swing")
+segment(start_value = f236, end_value = f236, start_index = start_bar, end_index = bar_index, id = "f236", title = "0.236", color_slot = "level", visible = show_now && show_inner, text = "0.236")
+segment(start_value = f382, end_value = f382, start_index = start_bar, end_index = bar_index, id = "f382", title = "0.382", color_slot = "level", visible = show_now && show_inner, text = "0.382")
+segment(start_value = f500, end_value = f500, start_index = start_bar, end_index = bar_index, id = "f500", title = "0.5", color_slot = "mid", visible = show_now && show_inner, text = "0.5")
+segment(start_value = f618, end_value = f618, start_index = start_bar, end_index = bar_index, id = "f618", title = "0.618", color_slot = "gold", visible = show_now && show_golden, text = "0.618")
+segment(start_value = f786, end_value = f786, start_index = start_bar, end_index = bar_index, id = "f786", title = "0.786", color_slot = "gold", visible = show_now && show_golden, text = "0.786")
+segment(start_value = f1272, end_value = f1272, start_index = start_bar, end_index = bar_index, id = "f1272", title = "1.272", color_slot = "ext", visible = show_now && show_ext, text = "1.272")
+segment(start_value = f1414, end_value = f1414, start_index = start_bar, end_index = bar_index, id = "f1414", title = "1.414", color_slot = "ext", visible = show_now && show_ext, text = "1.414")
+segment(start_value = f1618, end_value = f1618, start_index = start_bar, end_index = bar_index, id = "f1618", title = "1.618", color_slot = "ext", visible = show_now && show_ext, text = "1.618")
+segment(start_value = f2000, end_value = f2000, start_index = start_bar, end_index = bar_index, id = "f2000", title = "2.0", color_slot = "ext", visible = show_now && show_ext, text = "2.0")
+segment(start_value = f2618, end_value = f2618, start_index = start_bar, end_index = bar_index, id = "f2618", title = "2.618", color_slot = "ext", visible = show_now && show_ext, text = "2.618")
+segment(start_value = b272, end_value = b272, start_index = start_bar, end_index = bar_index, id = "b272", title = "-0.272 (break target)", color_slot = "break", visible = show_now && show_break, text = "-0.272 break")
+segment(start_value = b618, end_value = b618, start_index = start_bar, end_index = bar_index, id = "b618", title = "-0.618 (break target)", color_slot = "break", visible = show_now && show_break, text = "-0.618 break")
+segment(start_value = b1000, end_value = b1000, start_index = start_bar, end_index = bar_index, id = "b1000", title = "-1.0 (break target)", color_slot = "break", visible = show_now && show_break, text = "-1.0 break")
+segment(start_value = x1, end_value = x1, start_index = start_bar, end_index = bar_index, id = "x1", title = "Extra level 1", color_slot = "extra", visible = show_now && extra1 != 0.0, text = "extra 1")
+segment(start_value = x2, end_value = x2, start_index = start_bar, end_index = bar_index, id = "x2", title = "Extra level 2", color_slot = "extra", visible = show_now && extra2 != 0.0, text = "extra 2")
+if show_now && show_golden {
+    region(key = 0, upper = math.max(f618, f786), lower = math.min(f618, f786), left_index = start_bar, right_index = bar_index, id = "golden", extend_right = true, border_color_slot = "gold", fill_color_slot = "zone")
+}
+style("edge", title = "Swing ends", role = "neutral")
+style("level", title = "Retracements", role = "neutral", shade = "soft")
+style("mid", title = "0.5", role = "primary", shade = "soft")
+style("gold", title = "0.618 / 0.786", role = "warning")
+style("zone", title = "Golden zone", role = "warning", shade = "faint")
+style("ext", title = "Extensions", role = "success", shade = "soft")
+style("break", title = "Break targets", role = "danger", shade = "soft")
+style("extra", title = "Extra levels", role = "secondary")

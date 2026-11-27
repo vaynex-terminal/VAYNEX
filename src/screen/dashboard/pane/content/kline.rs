@@ -1,0 +1,4230 @@
+mod drawing;
+mod fetch;
+mod history;
+pub mod indicator_browser;
+mod layout;
+mod presentation;
+mod profile;
+mod rebuild;
+mod replay;
+mod settings;
+mod studies;
+mod toolbar;
+mod updates;
+mod viewport;
+
+use crate::connector::fetcher::FetchSpec;
+use crate::layout::ChartResourcesMessage;
+use crate::screen::dashboard::pane::ChartAction;
+use crate::style;
+use crate::theme::{ThemeAccents, ThemeState};
+use crate::widget::chart::kline::studies::StudyObjectEvent;
+use crate::widget::chart::kline::{
+    ContextTarget, IndicatorPresentationContext, KlineWidget, KlineWidgetEvent,
+    MIN_FULL_CACHE_REFRESH_INTERVAL, PanelInteraction,
+};
+use crate::widget::inspector::{InspectorBody, InspectorContent, InspectorFooter};
+use crate::widget::series_editor;
+use crate::window::PixelRatio;
+
+use drawing::{DrawingMessage, DrawingState, DrawingTools, DrawingUpdate};
+use fetch::FetchCoordinator;
+use layout::{IndicatorRebuildReason, IndicatorState};
+use settings::{InspectorEffect, InspectorState, SettingsContext};
+use studies::{StudyChange, StudyCommand, StudySnapshot, StudyState};
+use updates::DataUpdateEffect;
+use viewport::ViewportState;
+
+pub use fetch::FetchUpdate;
+pub use layout::{IndicatorCommand, IndicatorInputCommand, IndicatorStyleCommand};
+pub use settings::Message as SettingsMessage;
+pub use updates::DataUpdate;
+
+use data::chart::Basis;
+use data::chart::kline::composition::{
+    ChartComposition, DEFAULT_MIN_PANEL_RATIO, MarkKind, PanelId, PanelScaleMode,
+};
+use data::chart::kline::footprint::{ClusterKind, ClusterScaling};
+use data::chart::kline::indicators::manifest;
+use data::chart::kline::series::KlineSeries;
+use data::chart::kline::viewport::XAxis;
+use data::chart::kline::{
+    self as persisted, CandlestickConfig, ChartOptions, ChartSettings,
+    DEFAULT_HORIZONTAL_SPACING_PX, FetchBatch, FetchPlanInput, FootprintImbalanceConfig,
+    FootprintPocConfig, FootprintReadsConfig, HorizontalWorld, IndicatorId, IndicatorInputSource, IndicatorInstanceId,
+    IndicatorInstanceStore, IndicatorOutputRef, KlineData, KlineStudy, LegendVisibility,
+    LineStrokeStyle, SeriesColor, SettingsSnapshot, visible_window,
+};
+
+use exchange::adapter::StreamKind;
+use exchange::{TickMultiplier, TickerInfo, UnixMs};
+
+use std::time::Instant;
+
+/// Empty bars right of the live bar on open / reset (TradingView-style right margin), where
+/// level lines end and their labels sit.
+const DEFAULT_HORIZONTAL_OFFSET_UNITS: f32 = 36.0;
+const FOOTPRINT_SPACING_PX: f32 = 96.0;
+/// The compact (ATAS) footprint shows no per-price numbers: bars only need room for the
+/// volume / delta box.
+const COMPACT_SPACING_PX: f32 = 30.0;
+const DEFAULT_TICK_MULTIPLIER: TickMultiplier = TickMultiplier(25);
+const FLOATING_TOOLBAR_MARGIN: f32 = 8.0;
+const FLOATING_TOOLBAR_HANDLE_WIDTH: f32 = 28.0;
+const FLOATING_TOOLBAR_HEIGHT: f32 = 36.0;
+const SETTINGS_SIDEBAR_WIDTH: f32 = 240.0;
+
+pub enum Action {
+    RemoveSeries(TickerInfo),
+    RequestFetch(Vec<FetchSpec>),
+    OpenUrl(String),
+    OpenNetworkSettings,
+    /// Right click on an alert line → Settings: the Alert settings dialog.
+    OpenAlertSettings,
+    FocusWidget(iced::widget::Id),
+    SharedChartResources(Box<ChartResourcesMessage>),
+    /// Put this text on the clipboard (Copy price).
+    CopyText(String),
+    /// Open the pane's settings (right click > Chart settings…).
+    OpenPaneSettings,
+    /// Close the pane's settings (another chart settings tab shows instead).
+    ClosePaneSettings,
+    /// Open the indicators panel (the Pine Editor shows in it).
+    OpenIndicatorsPanel,
+    /// Save this part of the window (the chart) as a PNG named after the chart.
+    SaveImage(iced::Rectangle, String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// Bar Replay's controls and practice account.
+    Replay(replay::Message),
+    /// Clean / Pro / Institutional / Custom footprint (the top bar's picker).
+    FootprintMode(data::chart::kline::FootprintMode),
+    /// The Pine Editor (the right sidebar's Pine button).
+    OpenPineEditor,
+    Chart(KlineWidgetEvent),
+    Drawing(drawing::Event),
+    ToggleDrawingSidebar,
+    CloseContextualSettings,
+    SeriesEditor(series_editor::Message),
+    IndicatorBrowser(indicator_browser::Message),
+    IndicatorRebuildCompleted { job_id: u64 },
+    Settings(SettingsMessage),
+    OpenNetworkSettings,
+    /// Open the candle colours and style.
+    OpenCandleSettings,
+    /// Open the footprint's settings.
+    OpenFootprintSettings,
+    /// The chart settings' tabs: Chart / Candles / Footprint.
+    SettingsTab(SettingsTab),
+    /// How strongly every chart draws its indicators against the candles (percent).
+    IndicatorOpacity(u8),
+    /// Background grid lines on every chart.
+    GridVisible(bool),
+    /// Economic calendar marks on every chart.
+    EventsVisible(bool),
+    /// Short (initials) labels on the candles.
+    ShortLabels(bool),
+    ContextMenu(ContextAction),
+    CloseContextMenu,
+    /// Test hook (VAYNEX_DEBUG_INDICATORS="draw:N"): a set of sample drawings on the chart.
+    DebugDrawDemo(u8),
+}
+
+pub struct KlineChart {
+    pub selected_preset: Option<uuid::Uuid>,
+    basis: Basis,
+    viewport: ViewportState,
+    options: ChartOptions,
+    data: KlineData,
+    indicators: IndicatorState,
+    fetch: FetchCoordinator,
+    drawings: DrawingState,
+    studies: StudyState,
+    inspector: InspectorState,
+    indicator_browser: indicator_browser::State,
+    drawing_sidebar_visible: bool,
+    settings_reconfigure_pending: bool,
+    /// when this chart was made (its loading state, perf lines)
+    opened_at: Instant,
+    /// painted from the disk cache: fetch the bars from this one on (once)
+    cache_topup: Option<UnixMs>,
+    /// Trades missed while the stream was down: the last trade before the drop and how many
+    /// raw trades the chart held then (the first live trade after it ends the hole).
+    trade_hole: Option<(UnixMs, usize)>,
+    /// Bar Replay: the chart cut at a past bar, moving forward bar by bar.
+    replay: Option<replay::Replay>,
+    /// The replay itself is feeding the chart (other data waits while it runs).
+    replay_feeding: bool,
+    cache_saved_at: Option<Instant>,
+    /// Set while the disk cache this chart painted from lacks recent bars: the chart shows
+    /// "Loading chart..." until the top-up is in (briefly), never old candles that then jump.
+    cache_gap_since: Option<Instant>,
+    first_bars_logged: bool,
+    render_invalidation: RenderInvalidation,
+    last_maintenance_at: Instant,
+    /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
+    /// price-chart point under the click (for "Add alert at …").
+    context_menu: Option<(iced::Point, ContextTarget, Option<data::chart::kline::drawing::DrawingAnchor>)>,
+    /// VAYNEX perf log: when the last time frame switch started, until candles show.
+    basis_switch_started: Option<(Basis, Instant)>,
+    prefetch: KlinePrefetch,
+    /// The live order book while "VAYNEX DOM (order book)" is on the chart.
+    dom_book: Option<Box<crate::widget::chart::kline::dom_histogram::DomBook>>,
+}
+
+/// Background prefetch of the top-bar time frames the chart is not showing, so the first
+/// switch to any of them draws at once (TradingView-like) instead of "Waiting for data".
+/// One request at a time; each cache is refreshed when its forming candle closes.
+#[derive(Default)]
+struct KlinePrefetch {
+    in_flight: Option<(uuid::Uuid, Instant)>,
+    /// Keeps the running request alive (dropping it aborts the fetch).
+    handle: Option<iced::task::Handle>,
+    last_request: rustc_hash::FxHashMap<exchange::Timeframe, Instant>,
+    /// `data::htf` version of this symbol the indicators were last built with.
+    htf_version: u64,
+}
+
+/// Test switch: VAYNEX_NO_PREFETCH=1 turns the prefetch off (before/after timings).
+fn prefetch_disabled() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var_os("VAYNEX_NO_PREFETCH").is_some())
+}
+
+/// A time frame is not asked for again sooner than this (failed or empty answers).
+const PREFETCH_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// A request that never finished stops blocking the queue after this.
+const PREFETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Entries of the chart's right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextAction {
+    ResetView,
+    ToggleOiZones,
+    ToggleFootprint,
+    ToggleStudies,
+    RemoveStudies,
+    RemoveDrawings,
+    /// Candle colours and style.
+    CandleSettings,
+    /// Hide every indicator, or show them all again.
+    ToggleIndicators,
+    // an indicator's menu (right click on its legend row)
+    IndicatorSettings(IndicatorInstanceId),
+    IndicatorToggleVisible(IndicatorInstanceId),
+    IndicatorRemove(IndicatorInstanceId),
+    /// Inputs and style back to the indicator's defaults.
+    IndicatorReset(IndicatorInstanceId),
+    // a drawing's menu (right click on a drawing, which selects it)
+    DrawingSettings,
+    DrawingClone,
+    DrawingCopy,
+    DrawingToggleLock,
+    DrawingHide,
+    DrawingDelete,
+    /// An alert line at the price under the right click.
+    AddAlert,
+    /// Bar Replay from the bar under the right click.
+    ReplayHere,
+    /// Bar Replay from the bar in the middle of the screen (the top bar's Replay); stops a
+    /// running replay.
+    ReplayToggle,
+    /// The price under the right click to the clipboard.
+    CopyPrice,
+    /// A horizontal line at the price under the right click.
+    HorizontalLine,
+    /// The price scale fits the visible bars again.
+    AutoFit,
+    /// Regular <-> logarithmic price scale.
+    LogScale,
+    /// Upside-down price scale.
+    InvertScale,
+    /// Background grid on / off (every chart).
+    ToggleGrid,
+    /// The next left drag draws a box the chart zooms into.
+    ZoomBox,
+    /// The chart's settings (TradingView's Settings… / Properties).
+    ChartSettings,
+    /// The chart as a PNG in Pictures\VAYNEX.
+    SaveImage,
+    // an alert line's menu
+    AlertRemove,
+    AlertToggle,
+    AlertSettings,
+}
+
+struct PreparedSettings {
+    primary_scale_inverted: bool,
+    primary_series_style: Option<persisted::PrimarySeriesStyle>,
+    options: ChartOptions,
+    studies: StudySnapshot,
+    composition: ChartComposition,
+    instances: IndicatorInstanceStore,
+}
+
+impl PreparedSettings {
+    fn from_snapshot(snapshot: &SettingsSnapshot, basis: Basis) -> Result<Self, String> {
+        let instances = snapshot.indicator_instance_store();
+        let composition = if snapshot.panels.is_empty() {
+            let mut composition = ChartComposition::prototype_kline();
+            let volume = IndicatorId::parse("core.volume").expect("static ID is valid");
+            if let Some(instance) = instances
+                .instances()
+                .iter()
+                .find(|instance| instance.kind == volume)
+            {
+                let _ = composition.add_indicator(instance.id, volume);
+            }
+            composition
+        } else {
+            ChartComposition::from_parts(
+                snapshot
+                    .panels
+                    .iter()
+                    .map(persisted::panel_spec_from_config)
+                    .collect(),
+                snapshot.splits.clone(),
+            )
+            .ok_or("A chart must have exactly one price panel.")?
+        };
+
+        Ok(Self {
+            primary_scale_inverted: snapshot.primary_scale_inverted,
+            primary_series_style: snapshot.primary_series_style,
+            options: snapshot.options,
+            studies: StudySnapshot::from_settings(snapshot).normalized_for_basis(basis),
+            composition,
+            instances,
+        })
+    }
+
+    fn settings_snapshot(&self) -> SettingsSnapshot {
+        SettingsSnapshot {
+            primary_scale_inverted: self.primary_scale_inverted,
+            primary_series_style: self.primary_series_style,
+            options: self.options,
+            panels: self
+                .composition
+                .panels
+                .iter()
+                .map(persisted::panel_config_from_spec)
+                .collect(),
+            splits: self.composition.splits.clone(),
+            active_studies: self.studies.active.clone(),
+            study_configs: self.studies.configs.clone(),
+            tpo_profile_edits: self.studies.edits.clone(),
+            indicator_instances: self.instances.instances().to_vec(),
+        }
+    }
+}
+
+/// A chart closed or replaced (another symbol) leaves its bars on disk as they are now, so
+/// opening it again paints the latest bars.
+impl Drop for KlineChart {
+    fn drop(&mut self) {
+        self.save_disk_cache_now();
+    }
+}
+
+impl KlineChart {
+    pub fn new(basis: Basis, tickers: &[TickerInfo]) -> Self {
+        let base_ticker = tickers
+            .first()
+            .copied()
+            .expect("Kline chart requires a base ticker");
+        let tick_multiplier = DEFAULT_TICK_MULTIPLIER;
+        let indicators = IndicatorState::new();
+
+        let mut chart = Self {
+            selected_preset: None,
+            basis,
+            viewport: ViewportState::default(),
+            options: ChartOptions::default(),
+            data: KlineData::new(base_ticker, tick_multiplier),
+            indicators,
+            fetch: FetchCoordinator::new(&[]),
+            drawings: DrawingState::default(),
+            studies: StudyState::default(),
+            inspector: InspectorState::default(),
+            indicator_browser: indicator_browser::State::default(),
+            drawing_sidebar_visible: true,
+            last_maintenance_at: Instant::now(),
+            basis_switch_started: None,
+            prefetch: KlinePrefetch::default(),
+            render_invalidation: RenderInvalidation::new(),
+            context_menu: None,
+            settings_reconfigure_pending: false,
+            opened_at: Instant::now(),
+            cache_topup: None,
+            trade_hole: None,
+            replay: None,
+            replay_feeding: false,
+            dom_book: None,
+            cache_saved_at: None,
+            cache_gap_since: None,
+            first_bars_logged: false,
+        };
+
+        let _ = chart.data.add_ticker(base_ticker, chart.basis);
+        for ticker in tickers.iter().copied() {
+            if ticker != base_ticker {
+                let _ = chart.data.add_ticker(ticker, chart.basis);
+            }
+        }
+
+        let selected_tickers = chart.data.selected_tickers();
+        chart.fetch.rebuild_handlers(&selected_tickers);
+        chart.data.configure_series_for_basis(chart.basis);
+        chart.drawings.tools.set_basis(basis);
+        chart.sync_tick_drawing_sequence();
+        chart
+            .indicators
+            .composition
+            .sync_comparison_sources(chart.data.base_ticker(), &selected_tickers);
+        chart.refresh_indicator_presentation();
+        chart.paint_from_disk_cache();
+        chart
+    }
+
+    /// An empty time chart paints from its candles on disk at once; the bars since then are
+    /// fetched next (`cache_topup`).
+    fn paint_from_disk_cache(&mut self) {
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        let base = self.data.base_ticker();
+        if self.data.base_series().is_some_and(|s| !s.is_empty()) {
+            return;
+        }
+        let started = Instant::now();
+        let Some(klines) = crate::kline_cache::load(&base, timeframe) else {
+            return;
+        };
+        let last = klines.last().map(|k| k.time);
+        let last_closed_needed = UnixMs::now().floor_to(timeframe).offset_by_timeframe(timeframe, -1);
+        self.cache_gap_since = last
+            .is_some_and(|time| time < last_closed_needed)
+            .then(Instant::now);
+        self.apply_data(DataUpdate::HistoricalKlines {
+            req_id: None,
+            timeframe,
+            ticker_info: base,
+            klines: &klines,
+            is_batches_done: true,
+            has_data: true,
+        });
+        // the cache only paints at once: its last 1000 bars are fetched again (one request), so a
+        // bar saved wrong or incomplete by an earlier run is put right, not kept for ever
+        self.cache_topup = klines
+            .get(klines.len().saturating_sub(1000))
+            .map(|k| k.time)
+            .or(last);
+        log::info!(
+            "perf: chart {} {timeframe}: {} bars from the disk cache in {} ms",
+            base.ticker,
+            klines.len(),
+            started.elapsed().as_millis()
+        );
+    }
+
+    /// Keeps the shown time frame's candles on disk (at most every few seconds).
+    fn save_disk_cache(&mut self) {
+        if self.cache_saved_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
+        self.save_disk_cache_now();
+    }
+
+    fn save_disk_cache_now(&mut self) {
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        // a chart still waiting for its top-up would put its stale bars back
+        if self.cache_gap_since.is_some() {
+            return;
+        }
+        let Some(series) = self.data.base_series() else {
+            return;
+        };
+        let klines = series.klines_in_range(UnixMs::new(0), UnixMs::new(u64::MAX));
+        if klines.len() < 2 {
+            return;
+        }
+        crate::kline_cache::save(&self.data.base_ticker(), timeframe, &klines);
+        self.cache_saved_at = Some(Instant::now());
+    }
+
+    /// While a chart's history is on its way it shows a loading state, not the lone live bar
+    /// its stream may already have built.
+    fn awaiting_history(&self) -> bool {
+        let kline_pending = || {
+            self.fetch
+                .pending_activity()
+                .iter()
+                .any(|a| matches!(a, fetch::FetchActivity::Kline))
+        };
+        if let Some(since) = self.cache_gap_since {
+            let waited = since.elapsed();
+            if waited < std::time::Duration::from_secs(2)
+                && (waited < std::time::Duration::from_millis(300) || kline_pending())
+            {
+                return true;
+            }
+        }
+        let bars = self.data.base_series().map_or(0, KlineSeries::point_count);
+        bars <= 1
+            && (self.opened_at.elapsed() < std::time::Duration::from_secs(3)
+                || self
+                    .fetch
+                    .pending_activity()
+                    .iter()
+                    .any(|a| matches!(a, fetch::FetchActivity::Kline)))
+    }
+
+    fn log_first_bars(&mut self, source: &str) {
+        if self.first_bars_logged {
+            return;
+        }
+        let bars = self.data.base_series().map_or(0, KlineSeries::point_count);
+        if bars > 1 {
+            self.first_bars_logged = true;
+            log::info!(
+                "perf: chart {} {:?}: {bars} bars shown {} ms after it opened ({source})",
+                self.data.base_ticker().ticker,
+                self.basis,
+                self.opened_at.elapsed().as_millis()
+            );
+        }
+    }
+
+    pub fn new_with_config(
+        basis: Basis,
+        tickers: &[TickerInfo],
+        config: &persisted::Config,
+    ) -> Self {
+        let mut chart = Self::new(basis, tickers);
+        chart.apply_persisted_config(config);
+        chart.viewport.reset_autoscale();
+        chart
+    }
+
+    pub fn update(
+        &mut self,
+        message: Message,
+        chart_settings: &mut ChartSettings,
+    ) -> Option<Action> {
+        match message {
+            Message::IndicatorRebuildCompleted { job_id } => {
+                self.complete_indicator_rebuild(job_id);
+            }
+            Message::CloseContextMenu => {
+                self.context_menu = None;
+            }
+            Message::ContextMenu(action) => {
+                let clicked = self.context_menu.take().and_then(|(_, _, anchor)| anchor);
+                match action {
+                    ContextAction::ReplayHere => {
+                        let at = clicked.and_then(|anchor| match anchor.x {
+                            data::chart::kline::drawing::DrawingX::Time(t) => Some(t),
+                            _ => None,
+                        });
+                        self.replay_start(at);
+                    }
+                    ContextAction::ReplayToggle => {
+                        if self.replay.is_some() {
+                            self.replay_exit();
+                        } else {
+                            let at = match self.basis {
+                                Basis::Time(timeframe) => visible_window(
+                                    self.data.series(),
+                                    self.viewport.horizontal_world.offset(),
+                                    timeframe,
+                                    self.visible_points(),
+                                )
+                                .map(|(a, b)| UnixMs::new(a.as_u64() + (b.as_u64().saturating_sub(a.as_u64())) / 2)),
+                                Basis::Tick(_) => None,
+                            };
+                            self.replay_start(at);
+                        }
+                    }
+                    ContextAction::CopyPrice => {
+                        if let Some(price) = clicked.and_then(|anchor| self.format_anchor_price(anchor)) {
+                            let plain: String = price.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+                            return Some(Action::CopyText(plain));
+                        }
+                    }
+                    ContextAction::HorizontalLine => {
+                        if let Some(anchor) = clicked {
+                            let update = self.drawings.alert_edit(|tools| {
+                                tools.add_horizontal_line(anchor.panel_id, anchor.y_unit, anchor.x);
+                                true
+                            });
+                            self.apply_drawing_update(update);
+                        }
+                    }
+                    ContextAction::AutoFit => {
+                        self.viewport.reset_autoscale();
+                        self.render_invalidation.invalidate();
+                    }
+                    ContextAction::LogScale => {
+                        let primary = self.indicators.composition.primary_panel_id()?;
+                        let panel = self.indicators.composition.panel(primary)?;
+                        if panel.uses_multi_source() {
+                            return None;
+                        }
+                        let next = if panel.preferred_scale == PanelScaleMode::Logarithmic {
+                            PanelScaleMode::Absolute
+                        } else {
+                            PanelScaleMode::Logarithmic
+                        };
+                        if self.indicators.composition.set_panel_preferred_scale(primary, next) {
+                            self.viewport.primary.reset();
+                            self.refresh_indicator_presentation();
+                            self.render_invalidation.invalidate();
+                        }
+                    }
+                    ContextAction::InvertScale => {
+                        return self.update(
+                            Message::Chart(KlineWidgetEvent::PrimaryScaleInversionRequested),
+                            chart_settings,
+                        );
+                    }
+                    ContextAction::SaveImage => {
+                        if let Some(bounds) = crate::widget::chart::kline::sync::menu_chart_bounds() {
+                            let name = format!("{} {}", self.data.base_ticker().ticker, self.basis);
+                            return Some(Action::SaveImage(bounds, name));
+                        }
+                    }
+                    ContextAction::ChartSettings => {
+                        self.close_contextual_settings();
+                        return Some(Action::OpenPaneSettings);
+                    }
+                    ContextAction::ZoomBox => {
+                        crate::widget::chart::kline::sync::set_zoom_box_armed(true);
+                    }
+                    ContextAction::ToggleGrid => {
+                        let on = !crate::widget::chart::kline::sync::grid_visible();
+                        crate::widget::chart::kline::sync::set_grid_visible(on);
+                        self.render_invalidation.invalidate();
+                    }
+                    ContextAction::AddAlert => {
+                        if let Some(anchor) = clicked {
+                            let update = self.drawings.alert_edit(|tools| {
+                                tools.add_alert_line(anchor.panel_id, anchor.y_unit, anchor.x);
+                                true
+                            });
+                            self.apply_drawing_update(update);
+                        }
+                    }
+                    ContextAction::AlertRemove | ContextAction::AlertToggle => {
+                        let selected = self.drawings.tools.snapshot().selected_drawings.to_vec();
+                        let on = self.drawings.tools.selected_alert_lines() == Some(false);
+                        let remove = action == ContextAction::AlertRemove;
+                        let update = self.drawings.alert_edit(|tools| {
+                            let mut changed = false;
+                            for id in selected {
+                                changed |= if remove { tools.remove_alert_line(id) } else { tools.set_alert(id, on) };
+                            }
+                            changed
+                        });
+                        self.apply_drawing_update(update);
+                    }
+                    ContextAction::AlertSettings => return Some(Action::OpenAlertSettings),
+                    ContextAction::ResetView => {
+                        self.viewport.horizontal_world = self.default_world();
+                        self.viewport.reset_autoscale();
+                        self.render_invalidation.invalidate();
+                    }
+                    ContextAction::ToggleOiZones => {
+                        crate::oi_zones::toggle();
+                        self.render_invalidation.invalidate();
+                    }
+                    ContextAction::ToggleFootprint => {
+                        let _ = self.apply_command(ChartCommand::SetFootprintVisible {
+                            visible: !self.options.footprint.visible,
+                        });
+                    }
+                    ContextAction::ToggleStudies => {
+                        let _ = self
+                            .apply_command(ChartCommand::Study(StudyCommand::ToggleAllVisibility));
+                    }
+                    ContextAction::RemoveStudies => {
+                        let _ = self.apply_command(ChartCommand::Study(StudyCommand::RemoveAll));
+                    }
+                    ContextAction::CandleSettings => {
+                        self.change_settings_target(|inspector| inspector.open_candlestick());
+                    }
+                    ContextAction::ToggleIndicators => {
+                        return self.update(
+                            Message::Drawing(drawing::Event::Tools(DrawingMessage::ToggleAllIndicators)),
+                            chart_settings,
+                        );
+                    }
+                    ContextAction::RemoveDrawings => {
+                        let update = self.drawings.update(
+                            drawing::Event::Tools(DrawingMessage::DeleteAllDrawings),
+                            &mut chart_settings.drawing,
+                        );
+                        self.apply_drawing_update(update);
+                    }
+                    ContextAction::IndicatorSettings(id) => {
+                        if let Some(indicator) = self.indicator_kind(id) {
+                            self.change_settings_target(|inspector| {
+                                inspector.open_indicator(id, indicator);
+                            });
+                        }
+                    }
+                    ContextAction::IndicatorToggleVisible(id) => {
+                        let _ = self.apply_command(ChartCommand::indicator_style(
+                            IndicatorStyleCommand::ToggleVisibility(id),
+                        ));
+                    }
+                    ContextAction::IndicatorRemove(id) => {
+                        let _ = self.apply_command(ChartCommand::RemoveIndicator(id));
+                    }
+                    ContextAction::IndicatorReset(id) => {
+                        let _ = self.apply_command(ChartCommand::indicator_input(
+                            IndicatorInputCommand::Reset(id),
+                        ));
+                        let _ = self.apply_command(ChartCommand::indicator_style(
+                            IndicatorStyleCommand::Reset(id),
+                        ));
+                        // an open settings panel of it shows the defaults, not its typed drafts
+                        if self.inspector.indicator_target() == Some(id)
+                            && let Some(indicator) = self.indicator_kind(id)
+                        {
+                            self.change_settings_target(|inspector| {
+                                inspector.open_indicator(id, indicator);
+                            });
+                        }
+                    }
+                    ContextAction::DrawingSettings
+                    | ContextAction::DrawingClone
+                    | ContextAction::DrawingCopy
+                    | ContextAction::DrawingToggleLock
+                    | ContextAction::DrawingHide
+                    | ContextAction::DrawingDelete => {
+                        let panel = self.indicators.composition.panels.first().map(|p| p.id);
+                        let message = match action {
+                            ContextAction::DrawingSettings => Some(DrawingMessage::OpenSettings),
+                            ContextAction::DrawingClone => Some(DrawingMessage::DuplicateSelected),
+                            ContextAction::DrawingCopy => panel.map(DrawingMessage::CopySelected),
+                            ContextAction::DrawingToggleLock => Some(DrawingMessage::ToggleSelectedLock),
+                            ContextAction::DrawingHide => Some(DrawingMessage::ToggleSelectedVisible),
+                            _ => Some(DrawingMessage::DeleteSelectedDrawing),
+                        };
+                        if let Some(message) = message {
+                            let update = self
+                                .drawings
+                                .update(drawing::Event::Tools(message), &mut chart_settings.drawing);
+                            self.apply_drawing_update(update);
+                        }
+                    }
+                }
+            }
+            Message::ToggleDrawingSidebar => {
+                if !self.close_contextual_settings() {
+                    self.drawing_sidebar_visible = !self.drawing_sidebar_visible;
+                    self.render_invalidation.invalidate();
+                }
+            }
+            Message::CloseContextualSettings => {
+                self.close_contextual_settings();
+            }
+            Message::IndicatorBrowser(message) => match message {
+                indicator_browser::Message::OpenCatalog => {
+                    self.indicator_browser.open_catalog();
+                    return Some(Action::SharedChartResources(Box::new(
+                        ChartResourcesMessage::IndicatorCatalog(manifest::Message::Open),
+                    )));
+                }
+                indicator_browser::Message::Back => {
+                    self.indicator_browser.go_back();
+                    return Some(Action::FocusWidget(self.indicator_browser.search_box_id()));
+                }
+                indicator_browser::Message::CatalogSearchChanged(query) => {
+                    self.indicator_browser.set_catalog_query(query);
+                }
+                indicator_browser::Message::ToggleCatalogEntry(id) => {
+                    self.indicator_browser.toggle_catalog_entry(id);
+                }
+                indicator_browser::Message::Catalog(message) => {
+                    return Some(Action::SharedChartResources(Box::new(
+                        ChartResourcesMessage::IndicatorCatalog(message),
+                    )));
+                }
+                indicator_browser::Message::SearchChanged(query) => {
+                    self.indicator_browser.set_search_query(query);
+                }
+                indicator_browser::Message::ToggleCategory(category) => {
+                    self.indicator_browser.toggle_category(category);
+                }
+                indicator_browser::Message::ToggleFavorite(indicator) => {
+                    self.indicator_browser.toggle_favorite(&indicator);
+                }
+                indicator_browser::Message::ToggleIndicator(indicator) => {
+                    return self.apply_browser_action(ChartCommand::AddIndicator(indicator));
+                }
+                indicator_browser::Message::OpenPineImport => {
+                    self.indicator_browser.open_pine_import();
+                }
+                indicator_browser::Message::PineEdit(action) => {
+                    self.indicator_browser.edit_pine(action);
+                }
+                indicator_browser::Message::ImportPine => {
+                    if let Some((indicator, existed)) = self.indicator_browser.import_pine() {
+                        let on_chart = self.reload_pine_instances(&indicator, existed);
+                        if !on_chart {
+                            return self.apply_browser_action(ChartCommand::AddIndicator(indicator));
+                        }
+                    }
+                }
+                indicator_browser::Message::PineNew => self.indicator_browser.pine_new(),
+                indicator_browser::Message::PineOpen(script) => self.indicator_browser.pine_open(&script),
+                indicator_browser::Message::PineSave => {
+                    if let Some((indicator, existed)) = self.indicator_browser.pine_save() {
+                        let _ = self.reload_pine_instances(&indicator, existed);
+                    }
+                }
+                indicator_browser::Message::ToggleStudy(study) => {
+                    // the template's recurring profile (15m) means "AUTO period" (GoldFlow)
+                    let study = match study.volume_profile_schedule() {
+                        Some(data::chart::kline::VolumeProfileSchedule::Recurring { interval })
+                            if interval == data::chart::kline::studies::volume_profile::DEFAULT_RECURRING_VOLUME_PROFILE_INTERVAL =>
+                        {
+                            study.with_auto_recurring_interval(self.basis())
+                        }
+                        _ => study,
+                    };
+                    // studies built from individual trades switch the chart's trade data on
+                    // first, instead of sitting greyed out
+                    let adding = !self.studies().any(|active| active.is_same_type(study));
+                    if adding && study.requires_trade_data() && !self.trade_data_enabled() {
+                        let _ = self.apply_browser_action(ChartCommand::SetTradeDataEnabled(true));
+                    }
+                    return self
+                        .apply_browser_action(ChartCommand::Study(StudyCommand::Toggle(study)));
+                }
+            },
+            Message::OpenNetworkSettings => return Some(Action::OpenNetworkSettings),
+            Message::IndicatorOpacity(percent) => {
+                crate::widget::chart::kline::sync::set_indicator_opacity(percent);
+                self.render_invalidation.invalidate();
+            }
+            Message::OpenPineEditor => {
+                self.indicator_browser.open_pine_import();
+                return Some(Action::OpenIndicatorsPanel);
+            }
+            Message::FootprintMode(mode) => {
+                let config = self.options.footprint.with_mode(mode);
+                let _ = self.apply_command(ChartCommand::SetFootprintConfig { config });
+                self.render_invalidation.invalidate();
+            }
+            Message::Replay(message) => {
+                match message {
+                replay::Message::Step => self.replay_step(1),
+                replay::Message::StepTen => self.replay_step(10),
+                replay::Message::Back => self.replay_step(-1),
+                replay::Message::Random => self.replay_start(None),
+                replay::Message::GoTo => {
+                    let typed = self.replay.as_ref().map(|r| r.date_text.clone()).unwrap_or_default();
+                    match replay::parse_date(&typed) {
+                        Some(ms) => {
+                            self.replay_start(Some(UnixMs::new(ms)));
+                            if let Some(r) = self.replay.as_mut() {
+                                r.date_text = typed;
+                                if r.full.first().is_some_and(|k| k.time.as_u64() > ms) {
+                                    r.set_note("That date is before the loaded bars: started at the earliest. Scroll the chart back to load more, then Go again.");
+                                }
+                            }
+                        }
+                        None => {
+                            if let Some(r) = self.replay.as_mut() {
+                                r.set_note("Type the date as 2025-03-14 or 2025-03-14 09:30 (UTC).");
+                            }
+                        }
+                    }
+                }
+                replay::Message::Exit => self.replay_exit(),
+                replay::Message::ToStart => self.replay_seek(20),
+                replay::Message::PositionTool(long) => {
+                    let tool = if long {
+                        data::chart::kline::DrawingTool::LongPosition
+                    } else {
+                        data::chart::kline::DrawingTool::ShortPosition
+                    };
+                    let update = self.drawings.update(
+                        drawing::Event::Tools(DrawingMessage::SelectTool(tool)),
+                        &mut chart_settings.drawing,
+                    );
+                    self.apply_drawing_update(update);
+                    if let Some(r) = self.replay.as_mut() {
+                        r.set_note("Click the entry once: the box is placed for you. Drag its handles to adjust TP / SL / width, then press Place order beside it.");
+                    }
+                }
+                replay::Message::ScrubDone => {
+                    if let Some(target) = self.replay.as_mut().and_then(|r| r.scrub.take()) {
+                        self.replay_seek(target);
+                    }
+                }
+                replay::Message::LoadSession(name) => {
+                    if let Some(r) = self.replay.as_mut() {
+                        r.update(&replay::Message::LoadSession(name));
+                    }
+                    let at = self.replay.as_mut().and_then(|r| r.resume_at.take());
+                    if let Some(at) = at
+                        && let Some(target) = self.replay.as_ref().and_then(|r| r.full.iter().position(|k| k.time.as_u64() >= at))
+                    {
+                        self.replay_seek(target);
+                    }
+                }
+                other => {
+                    if let Some(replay) = self.replay.as_mut() {
+                        replay.update(&other);
+                    }
+                }
+                }
+                self.sync_replay_marks();
+            }
+            Message::GridVisible(on) => {
+                crate::widget::chart::kline::sync::set_grid_visible(on);
+                self.render_invalidation.invalidate();
+            }
+            Message::EventsVisible(on) => {
+                crate::widget::chart::kline::sync::set_events_visible(on);
+                self.render_invalidation.invalidate();
+            }
+            Message::ShortLabels(on) => {
+                crate::widget::chart::kline::sync::set_short_labels(on);
+                self.render_invalidation.invalidate();
+            }
+            Message::OpenCandleSettings => {
+                self.change_settings_target(|inspector| inspector.open_candlestick());
+            }
+            Message::OpenFootprintSettings => {
+                self.change_settings_target(|inspector| inspector.open_footprint());
+            }
+            Message::SettingsTab(tab) => {
+                return match tab {
+                    SettingsTab::Chart => {
+                        self.close_contextual_settings();
+                        Some(Action::OpenPaneSettings)
+                    }
+                    SettingsTab::Candles => {
+                        self.change_settings_target(|inspector| inspector.open_candlestick());
+                        Some(Action::ClosePaneSettings)
+                    }
+                    SettingsTab::Footprint => {
+                        self.change_settings_target(|inspector| inspector.open_footprint());
+                        Some(Action::ClosePaneSettings)
+                    }
+                };
+            }
+            Message::Settings(message) => {
+                let effect = self
+                    .with_settings_context(|inspector, context| inspector.update(message, context));
+                let action = self.apply_inspector_effect(effect);
+                self.reconcile_settings_target();
+                return action;
+            }
+            Message::SeriesEditor(message) => {
+                let effect = self.with_settings_context(|inspector, context| {
+                    inspector.update(SettingsMessage::SeriesEditor(message), context)
+                });
+                let action = self.apply_inspector_effect(effect);
+                self.reconcile_settings_target();
+                return action;
+            }
+            Message::Drawing(drawing::Event::Tools(drawing::DrawingMessage::ToggleAllIndicators)) => {
+                // any shown: hide those; all hidden: show them all
+                let composition = &self.indicators.composition;
+                let ids = composition.selected_indicators();
+                let shown: Vec<_> = ids.iter().copied().filter(|id| composition.indicator_shown(*id)).collect();
+                let flip = if shown.is_empty() { ids } else { shown };
+                for id in flip {
+                    let _ = self.apply_command(ChartCommand::indicator_style(IndicatorStyleCommand::ToggleVisibility(id)));
+                }
+            }
+            Message::Drawing(message) => {
+                let update = self.drawings.update(message, &mut chart_settings.drawing);
+                self.apply_drawing_update(update);
+            }
+            Message::DebugDrawDemo(set) => {
+                self.debug_draw_demo(set, &chart_settings.drawing);
+            }
+            Message::Chart(event) => {
+                match event {
+                    KlineWidgetEvent::Drawing(event) => {
+                        let update = self
+                            .drawings
+                            .handle_widget_drawing_event(event, &chart_settings.drawing);
+                        self.apply_drawing_update(update);
+                    }
+                    KlineWidgetEvent::Study(event) => {
+                        let _ = self.apply_command(ChartCommand::StudyInteraction(event));
+                    }
+                    KlineWidgetEvent::StudySettings(id) => {
+                        if self.studies.study(id).is_some() {
+                            self.change_settings_target(|inspector| inspector.open_study(id));
+                        }
+                    }
+                    KlineWidgetEvent::StudyVisibilityToggled(id) => {
+                        let _ = self
+                            .apply_command(ChartCommand::Study(StudyCommand::ToggleVisibility(id)));
+                    }
+                    KlineWidgetEvent::StudyRemove(id) => {
+                        let _ = self.apply_command(ChartCommand::Study(StudyCommand::Remove(id)));
+                    }
+                    KlineWidgetEvent::StudiesVisibilityToggled => {
+                        let _ = self
+                            .apply_command(ChartCommand::Study(StudyCommand::ToggleAllVisibility));
+                    }
+                    KlineWidgetEvent::StudiesExpansionToggled => {
+                        let _ =
+                            self.apply_command(ChartCommand::Study(StudyCommand::ToggleExpansion));
+                    }
+                    KlineWidgetEvent::StudiesRemove => {
+                        let _ = self.apply_command(ChartCommand::Study(StudyCommand::RemoveAll));
+                    }
+                    KlineWidgetEvent::UndoRequested => return self.undo_edit(),
+                    KlineWidgetEvent::RedoRequested => return self.redo_edit(),
+                    KlineWidgetEvent::EscapePressed => {
+                        let _ = self.handle_escape();
+                    }
+                    KlineWidgetEvent::PrimaryScaleInversionRequested => {
+                        self.drawings.finish_pending_edit();
+                        self.viewport.primary_scale_inverted =
+                            !self.viewport.primary_scale_inverted;
+                        self.render_invalidation.invalidate();
+                    }
+                    KlineWidgetEvent::PanelInteraction(interaction) => match interaction {
+                        PanelInteraction::YViewportChanged { panel_id, range } => {
+                            let composition = &self.indicators.composition;
+                            if self.viewport.set_panel_range(composition, panel_id, range) {
+                                self.render_invalidation.invalidate();
+                            }
+                        }
+                        PanelInteraction::YViewportReset { panel_id } => {
+                            let composition = &self.indicators.composition;
+                            if self.viewport.reset_panel_range(composition, panel_id) {
+                                self.render_invalidation.invalidate();
+                            }
+                        }
+                        PanelInteraction::SplitChanged { index, split } => {
+                            self.drawings.finish_pending_edit();
+                            if self.indicators.composition.set_split(
+                                index,
+                                split,
+                                DEFAULT_MIN_PANEL_RATIO,
+                            ) {
+                                self.drawings.clear_history();
+                                self.render_invalidation.invalidate();
+                            }
+                        }
+                        PanelInteraction::MoveUp { index } => {
+                            self.drawings.finish_pending_edit();
+                            if index > 0 && self.indicators.composition.move_panel(index, index - 1)
+                            {
+                                self.refresh_indicator_presentation();
+                                self.render_invalidation.invalidate();
+                            }
+                        }
+                        PanelInteraction::MoveDown { index } => {
+                            self.drawings.finish_pending_edit();
+                            let target = index.saturating_add(1);
+                            if target < self.indicators.composition.panels.len()
+                                && self.indicators.composition.move_panel(index, target)
+                            {
+                                self.refresh_indicator_presentation();
+                                self.render_invalidation.invalidate();
+                            }
+                        }
+                        PanelInteraction::Close { index } => {
+                            self.close_panel_at_index(index);
+                        }
+                    },
+                    KlineWidgetEvent::HorizontalWorldChanged(world) => {
+                        self.viewport.horizontal_world = world;
+                        self.render_invalidation.invalidate();
+                    }
+                    KlineWidgetEvent::HorizontalOffsetChanged(offset) => {
+                        self.viewport.horizontal_world =
+                            self.viewport.horizontal_world.with_offset(offset);
+                        self.render_invalidation.invalidate();
+                    }
+                    KlineWidgetEvent::PlotWidthChanged(plot_width) => {
+                        if self.viewport.plot_width == Some(plot_width) {
+                            return None;
+                        }
+
+                        self.viewport.plot_width = Some(plot_width);
+                        // the empty space right of the live bar may not hide the bars of a
+                        // narrow pane (it is 180 px by default)
+                        let world = self.viewport.horizontal_world;
+                        let max_offset = Self::max_right_gap_px(plot_width) / world.spacing();
+                        if world.offset() > max_offset {
+                            self.viewport.horizontal_world = world.with_offset(max_offset);
+                        }
+                        self.render_invalidation.invalidate();
+                    }
+                    KlineWidgetEvent::PrimaryAutoscaleDisabled => {
+                        if self.viewport.primary.disable() {
+                            self.render_invalidation.invalidate();
+                        }
+                    }
+                    KlineWidgetEvent::PrimaryAutoscaleToggled => {
+                        self.indicators.composition.primary_panel_id()?;
+                        if self
+                            .viewport
+                            .toggle_primary_autoscale(&self.indicators.composition)
+                        {
+                            self.render_invalidation.invalidate();
+                        }
+                    }
+                    KlineWidgetEvent::PrimaryScaleModeCycleRequested => {
+                        self.drawings.finish_pending_edit();
+                        let primary_panel_id = self.indicators.composition.primary_panel_id()?;
+                        let panel = self.indicators.composition.panel(primary_panel_id)?;
+
+                        if panel.uses_multi_source() {
+                            // Multi-source primary scale is forced to percent.
+                            return None;
+                        }
+
+                        let next_scale = match panel.preferred_scale {
+                            PanelScaleMode::Absolute => PanelScaleMode::Logarithmic,
+                            PanelScaleMode::Logarithmic => PanelScaleMode::PercentFromBase,
+                            PanelScaleMode::PercentFromBase => PanelScaleMode::Absolute,
+                            PanelScaleMode::FitVisible | PanelScaleMode::FitVisibleIncludeZero => {
+                                PanelScaleMode::Absolute
+                            }
+                        };
+
+                        if self
+                            .indicators
+                            .composition
+                            .set_panel_preferred_scale(primary_panel_id, next_scale)
+                        {
+                            self.viewport.primary.reset();
+
+                            self.refresh_indicator_presentation();
+                            self.render_invalidation.invalidate();
+                        }
+                    }
+                    KlineWidgetEvent::TickerSettings(ticker) => {
+                        let is_base_ticker = ticker == self.data.base_ticker();
+                        self.change_settings_target(|inspector| {
+                            if is_base_ticker {
+                                inspector.open_candlestick();
+                            } else {
+                                inspector.open_series(ticker);
+                            }
+                        });
+                    }
+                    KlineWidgetEvent::FootprintSettings => {
+                        self.change_settings_target(InspectorState::open_footprint);
+                    }
+                    KlineWidgetEvent::TickerVisibilityToggled(ticker_info) => {
+                        let command = if ticker_info == self.data.base_ticker() {
+                            ChartCommand::SetCandlestickVisible {
+                                visible: !self.options.candlestick.visible,
+                            }
+                        } else {
+                            ChartCommand::ToggleComparisonVisibility { ticker_info }
+                        };
+                        let _ = self.apply_command(command);
+                    }
+                    KlineWidgetEvent::FootprintsVisibilityToggled => {
+                        let _ = self.apply_command(ChartCommand::SetFootprintVisible {
+                            visible: !self.options.footprint.visible,
+                        });
+                    }
+                    KlineWidgetEvent::IndicatorSettings(id) => {
+                        if let Some(indicator) = self.indicator_kind(id) {
+                            self.change_settings_target(|inspector| {
+                                inspector.open_indicator(id, indicator);
+                            });
+                        }
+                    }
+                    KlineWidgetEvent::IndicatorVisibilityToggled(id) => {
+                        let _ = self.apply_command(ChartCommand::indicator_style(
+                            IndicatorStyleCommand::ToggleVisibility(id),
+                        ));
+                    }
+                    KlineWidgetEvent::IndicatorRemove(id) => {
+                        let _ = self.apply_command(ChartCommand::RemoveIndicator(id));
+                    }
+                    KlineWidgetEvent::TickerRemove(ticker) if ticker != self.data.base_ticker() => {
+                        return Some(Action::RemoveSeries(ticker));
+                    }
+                    KlineWidgetEvent::TickerRemove(_ticker) => {}
+                    KlineWidgetEvent::ContextMenuRequested(position, target, anchor) => {
+                        self.context_menu = Some((position, target, anchor));
+                    }
+                    KlineWidgetEvent::ReplayPlaceOrder(long, entry, stop, target) => {
+                        if let Some(replay) = self.replay.as_mut() {
+                            replay.place_bracket(long, entry, stop, target);
+                        }
+                        // the box became the order: it is drawn by the replay from now on
+                        if let Some((_, scale, _)) = self.price_scale() {
+                            use data::chart::kline::drawing::{DrawingObject, LevelsKind};
+                            let ids: Vec<_> = self
+                                .drawings
+                                .tools
+                                .snapshot()
+                                .entities
+                                .iter()
+                                .filter(|d| match d.object {
+                                    DrawingObject::Levels { start, kind: LevelsKind::Long | LevelsKind::Short, .. } => {
+                                        (scale.unit_to_value(start.y_unit) - entry).abs() < 1e-6
+                                    }
+                                    _ => false,
+                                })
+                                .map(|d| d.id)
+                                .collect();
+                            if !ids.is_empty() {
+                                let update = self.drawings.alert_edit(|tools| {
+                                    let mut changed = false;
+                                    for id in ids {
+                                        changed |= tools.remove_drawing(id);
+                                    }
+                                    changed
+                                });
+                                self.apply_drawing_update(update);
+                            }
+                        }
+                        self.sync_replay_marks();
+                    }
+                    KlineWidgetEvent::XAxisDoubleClick => {
+                        let world = self.default_world();
+                        self.viewport.horizontal_world = world;
+                        self.render_invalidation.invalidate();
+                    }
+                    KlineWidgetEvent::ToolShortcut(tool) => {
+                        let update = self.drawings.update(
+                            drawing::Event::Tools(DrawingMessage::SelectTool(tool)),
+                            &mut chart_settings.drawing,
+                        );
+                        self.apply_drawing_update(update);
+                    }
+                    KlineWidgetEvent::DrawingClipboard(key) => {
+                        use crate::widget::chart::kline::DrawingClipboardKey as Key;
+                        let panel = self.indicators.composition.panels.first().map(|p| p.id);
+                        let message = match (key, panel) {
+                            (Key::Copy, Some(panel)) => Some(DrawingMessage::CopySelected(panel)),
+                            (Key::Paste, Some(panel)) => Some(DrawingMessage::Paste(panel)),
+                            (Key::Duplicate, _) => Some(DrawingMessage::DuplicateSelected),
+                            _ => None,
+                        };
+                        if let Some(message) = message {
+                            let update = self.drawings.update(drawing::Event::Tools(message), &mut chart_settings.drawing);
+                            self.apply_drawing_update(update);
+                        }
+                    }
+                    KlineWidgetEvent::DeletePressed => {
+                        let update = self.drawings.update(
+                            drawing::Event::Tools(DrawingMessage::DeleteSelectedDrawing),
+                            &mut chart_settings.drawing,
+                        );
+                        self.apply_drawing_update(update);
+                    }
+                }
+                self.reconcile_settings_target();
+            }
+        }
+        self.prepare_visible_trade_profile();
+        None
+    }
+
+    pub fn view<'a>(
+        &'a self,
+        timezone: data::UserTimezone,
+        pixel_ratio: PixelRatio,
+        theme: &'a ThemeState,
+        inspector_open: bool,
+    ) -> iced::Element<'a, Message> {
+        let theme_accents = theme.accents();
+        let chart: iced::Element<'_, Message> =
+            if self.data.series().iter().all(KlineSeries::is_empty) || self.awaiting_history() {
+                iced::widget::center(iced::widget::text("Loading chart...").size(16)).into()
+            } else {
+                let indicator_presentation = self
+                    .indicator_presentation_context()
+                    .with_rebuild_in_flight_ids(self.indicators.rebuild_in_flight_ids())
+                    .with_pending_input_ids(
+                        self.indicators.pending_input_ids(&self.data, &self.fetch),
+                    );
+                let trade_data_enabled = self.trade_data_enabled();
+                let drawing_snapshot = self.drawings.tools.snapshot();
+                let chart = KlineWidget::new(
+                    self.data.series(),
+                    self.data.indicator_host(),
+                    self.basis,
+                    &self.indicators.composition,
+                    &self.indicators.instances,
+                    indicator_presentation,
+                    theme,
+                )
+                .with_drawing_snapshot(drawing_snapshot)
+                .with_candlestick_config(self.options.candlestick)
+                .with_footprint_config(self.options.footprint)
+                .with_trade_data_enabled(trade_data_enabled)
+                .with_oi_walls(self.oi_walls())
+                .with_dom_book(self.dom_book.as_deref())
+                .with_alert_levels(crate::alerts_levels(&self.data.base_ticker().ticker));
+                let chart = self
+                    .studies
+                    .configure_widget(
+                        chart,
+                        self.basis,
+                        &self.data,
+                        trade_data_enabled,
+                        self.render_invalidation.revision(),
+                    )
+                    .with_legend_visibility(self.options.legend_visibility);
+
+                let chart: iced::Element<'_, Message> = chart
+                    .with_coordinate_state(self.viewport.horizontal_world, pixel_ratio)
+                    .with_primary_viewport(self.viewport.primary)
+                    .with_primary_scale_inverted(self.viewport.primary_scale_inverted)
+                    .with_known_plot_width(self.viewport.plot_width)
+                    .with_autoscale_plot_width_offset(self.autoscale_plot_width_offset())
+                    .with_indicator_ranges(self.viewport.indicator_y_ranges.as_slice())
+                    .with_timezone(timezone)
+                    .with_version(
+                        self.render_invalidation
+                            .revision()
+                            .wrapping_add(self.studies.runtime_revision()),
+                    )
+                    .with_should_capture_escape(inspector_open || self.can_handle_escape())
+                    .into();
+
+                iced::widget::container(chart)
+                    .width(iced::Length::Fill)
+                    .height(iced::Length::Fill)
+                    .padding(1)
+                    .into()
+            };
+
+        let chart = {
+            let chart_stack = iced::widget::Stack::new()
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill)
+                .push(chart)
+                .push(self.drawings.view(theme_accents).map(Message::Drawing));
+
+            let fetch_activity = self.fetch.pending_activity();
+            let fetch_activity: Option<iced::Element<'_, Message>> = if fetch_activity.is_empty() {
+                None
+            } else {
+                let mut lines = iced::widget::column![].spacing(2);
+                for activity in fetch_activity {
+                    let line = match activity {
+                        fetch::FetchActivity::Kline => "Fetching Klines...".to_string(),
+                        fetch::FetchActivity::Trades { fetched } => {
+                            format!("Fetching Trades... {fetched} fetched")
+                        }
+                        fetch::FetchActivity::OpenInterest => {
+                            "Fetching Open Interest...".to_string()
+                        }
+                    };
+                    lines = lines.push(iced::widget::text(line).size(12));
+                }
+
+                Some(
+                    iced::widget::row![
+                        iced::widget::space::horizontal(),
+                        iced::widget::opaque(
+                            iced::widget::container(lines)
+                                .style(style::chart_info_tooltip)
+                                .padding([4, 8])
+                        ),
+                    ]
+                    .padding(8)
+                    .into(),
+                )
+            };
+
+            let chart_stack = if let Some(fetch_activity) = fetch_activity {
+                chart_stack.push(fetch_activity)
+            } else {
+                chart_stack
+            };
+
+            let chart_stack = match self.context_menu {
+                Some((at, target, anchor)) => {
+                    let alert_at = anchor.and_then(|anchor| self.format_anchor_price(anchor));
+                    let snapshot = self.drawings.tools.snapshot();
+                    let selected: Vec<_> = snapshot
+                        .entities
+                        .iter()
+                        .filter(|drawing| snapshot.selected_drawings.contains(&drawing.id))
+                        .collect();
+                    let menu = match target {
+                        ContextTarget::Chart => ContextMenu::Chart {
+                            footprint_visible: self.options.footprint.visible,
+                            oi_zones: crate::oi_zones::enabled(),
+                            alert_at,
+                            log: self.primary_log_scale(),
+                            inverted: self.viewport.primary_scale_inverted,
+                        },
+                        ContextTarget::Drawing
+                            if let Some(on) = self.drawings.tools.selected_alert_lines() =>
+                        {
+                            ContextMenu::AlertLine { on }
+                        }
+                        ContextTarget::Indicator(id) => ContextMenu::Indicator {
+                            id,
+                            name: self
+                                .indicator_kind(id)
+                                .map_or_else(|| "Indicator".to_owned(), |kind| {
+                                    data::chart::kline::indicators::display_name(&kind).to_owned()
+                                }),
+                            visible: self.indicators.composition.indicator_shown(id),
+                        },
+                        ContextTarget::Drawing if !selected.is_empty() => ContextMenu::Drawing {
+                            locked: selected.iter().all(|drawing| drawing.locked),
+                        },
+                        ContextTarget::Drawing => ContextMenu::Chart {
+                            footprint_visible: self.options.footprint.visible,
+                            oi_zones: crate::oi_zones::enabled(),
+                            alert_at,
+                            log: self.primary_log_scale(),
+                            inverted: self.viewport.primary_scale_inverted,
+                        },
+                    };
+                    chart_stack.push(context_menu_overlay(at, menu))
+                }
+                None => chart_stack,
+            };
+
+            chart_stack.clip(true).into()
+        };
+
+        let sidebar = if self.has_settings_target() {
+            self.contextual_settings_sidebar(theme_accents)
+        } else if self.drawing_sidebar_visible {
+            Some(
+                self.drawings
+                    .sidebar_view(&self.indicators.composition)
+                    .map(Message::Drawing),
+            )
+        } else {
+            None
+        };
+        // Bar Replay's controls over the chart
+        let chart: iced::Element<'_, Message> = match &self.replay {
+            Some(replay) => {
+                let middle: iced::Element<'_, Message> = match replay.side_view() {
+                    Some(side) => iced::widget::row![chart, side.map(Message::Replay)]
+                        .width(iced::Length::Fill)
+                        .height(iced::Length::Fill)
+                        .into(),
+                    None => chart,
+                };
+                iced::widget::column![middle, replay.bottom_view().map(Message::Replay)]
+                    .width(iced::Length::Fill)
+                    .height(iced::Length::Fill)
+                    .into()
+            }
+            None => chart,
+        };
+        let Some(sidebar) = sidebar else {
+            return chart;
+        };
+
+        // the chart settings pages sit on the right, where the chart settings panel is; the
+        // drawing tools' sidebar stays on the left
+        if self.inspector.settings_tab().is_some() {
+            return iced::widget::row![
+                chart,
+                iced::widget::rule::vertical(1.0).style(style::split_ruler),
+                sidebar,
+            ]
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .into();
+        }
+        iced::widget::row![
+            sidebar,
+            iced::widget::rule::vertical(1.0).style(style::split_ruler),
+            chart,
+        ]
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill)
+        .into()
+    }
+
+    pub fn invalidate(&mut self, now: Option<Instant>) -> Option<ChartAction> {
+        if let Some(ts) = now {
+            self.last_maintenance_at = ts;
+            if self.replay.as_mut().is_some_and(|r| r.due(ts)) {
+                self.replay_step(1);
+                self.sync_replay_marks();
+            }
+
+            if self.flush_settings_update() {
+                self.render_invalidation.invalidate();
+            }
+
+            if self.studies.rebuild(self.basis, &self.data, UnixMs::now()) {
+                self.render_invalidation.invalidate();
+            }
+
+            let action = self
+                .request_fetch_action(true)
+                .or_else(|| self.prefetch_request(ts))
+                .map(ChartAction::RequestFetch);
+            self.recalculate_indicators();
+            self.preview_clean_indicators();
+            self.redraw_data_if_due(ts);
+            self.prepare_visible_trade_profile();
+            return action;
+        }
+
+        self.render_invalidation.invalidate();
+        self.prepare_visible_trade_profile();
+        None
+    }
+
+    pub fn rebuild_indicators(&mut self) -> Option<iced::Task<Message>> {
+        // new higher-time-frame bars (htf.value, order blocks): rebuild with them
+        let htf_version = data::htf::version(data::htf_key(&self.data.base_ticker()));
+        if htf_version != self.prefetch.htf_version {
+            self.prefetch.htf_version = htf_version;
+            self.indicators.mark_rebuild_pending(IndicatorRebuildReason::HistoricalDataChanged(
+                data::chart::kline::IndicatorUpdateScope::Full,
+            ));
+            self.render_invalidation.invalidate();
+        }
+        if let Some(job_id) = self.indicators.pending_rebuild_job() {
+            self.complete_indicator_rebuild(job_id);
+        }
+        if self.settings_reconfigure_pending {
+            return None;
+        }
+
+        let trade_data_enabled = self.trade_data_enabled();
+        let worker =
+            self.indicators
+                .begin_full_rebuild(&self.data, &self.fetch, trade_data_enabled)?;
+        self.refresh_indicator_presentation();
+        self.render_invalidation.invalidate();
+        Some(iced::Task::perform(worker, |job_id| {
+            Message::IndicatorRebuildCompleted { job_id }
+        }))
+    }
+
+    fn complete_indicator_rebuild(&mut self, job_id: u64) {
+        let trade_data_enabled = self.trade_data_enabled();
+        if self
+            .indicators
+            .complete_full_rebuild(&mut self.data, job_id, trade_data_enabled)
+        {
+            self.render_invalidation.invalidate();
+        }
+        self.refresh_indicator_presentation();
+    }
+
+    fn request_settings_update(&mut self, policy: UpdatePolicy) {
+        match policy {
+            UpdatePolicy::Redraw => self.render_invalidation.invalidate(),
+            UpdatePolicy::DeferredReconfigure => self.settings_reconfigure_pending = true,
+            UpdatePolicy::ImmediateReconfigure => {
+                self.settings_reconfigure_pending = true;
+                self.flush_settings_update();
+                self.render_invalidation.invalidate();
+            }
+        }
+    }
+
+    fn flush_settings_update(&mut self) -> bool {
+        if !std::mem::take(&mut self.settings_reconfigure_pending) {
+            return false;
+        }
+
+        self.data.configure_series_for_basis(self.basis);
+        self.reconcile_indicator_layout(false);
+        self.sync_tick_drawing_sequence();
+        self.prune_stale_indicator_y_ranges();
+        self.refresh_indicator_presentation();
+        true
+    }
+
+    pub fn pane_settings_view(&self) -> InspectorContent<'static, Message> {
+        super::settings::kline_cfg_view(
+            self.trade_data_enabled(),
+            self.options.legend_visibility,
+            self.trade_data_setting_lock_reason(),
+        )
+    }
+
+    pub fn indicator_browser_view<'a>(
+        &'a self,
+        catalog: &'a manifest::State,
+    ) -> iced::Element<'a, Message> {
+        self.indicator_browser
+            .view(self, catalog)
+            .map(Message::IndicatorBrowser)
+    }
+
+    pub fn indicator_browser_go_back(&mut self) -> bool {
+        self.indicator_browser.go_back()
+    }
+
+    pub fn indicator_browser_title(&self) -> &'static str {
+        self.indicator_browser.title()
+    }
+
+    pub fn indicator_browser_focus_id(&self) -> iced::widget::Id {
+        self.indicator_browser.search_box_id()
+    }
+
+    pub fn indicator_kind(&self, id: IndicatorInstanceId) -> Option<IndicatorId> {
+        self.indicators.indicator_kind(id)
+    }
+
+    pub(super) fn preserve_indicator_browser_state_from(&mut self, source: &Self) {
+        self.indicator_browser = source.indicator_browser.clone();
+    }
+
+    fn autoscale_plot_width_offset(&self) -> f32 {
+        let width = if self.has_settings_target() {
+            SETTINGS_SIDEBAR_WIDTH
+        } else if self.drawing_sidebar_visible {
+            self.drawings.tools.sidebar_width()
+        } else {
+            return 0.0;
+        };
+        (width - DrawingTools::compact_sidebar_width()).max(0.0)
+    }
+
+    fn has_settings_target(&self) -> bool {
+        self.inspector.has_contextual_target()
+    }
+
+    pub fn base_ticker_info(&self) -> TickerInfo {
+        self.data.base_ticker()
+    }
+
+    pub fn series(&self) -> &[KlineSeries] {
+        self.data.series()
+    }
+
+    pub fn studies(&self) -> impl Iterator<Item = KlineStudy> + Clone + '_ {
+        self.studies.active()
+    }
+
+    pub fn last_price(&self) -> Option<f64> {
+        self.data
+            .base_series()?
+            .latest_point()
+            .map(|point| point.kline.close.to_f64())
+    }
+
+    fn price_scale(&self) -> Option<(data::chart::kline::composition::PanelId, data::chart::value::PanelValueScale, TickerInfo)> {
+        let series = self.data.series().first()?;
+        let panel = self.indicators.composition.panels.first()?;
+        let scale = data::chart::value::PanelValueScale::new(panel.value_precision, Some(series.ticker_info));
+        Some((panel.id, scale, series.ticker_info))
+    }
+
+    /// A price on the chart's tick grid, as the price axis writes it.
+    fn format_price(&self, price: f64) -> String {
+        let decimals = self.price_scale().map_or(2, |(_, _, info)| (-info.min_ticksize.power).max(0) as usize);
+        format!("{price:.decimals$}")
+    }
+
+    fn primary_log_scale(&self) -> bool {
+        let composition = &self.indicators.composition;
+        composition
+            .primary_panel_id()
+            .and_then(|id| composition.panel(id))
+            .is_some_and(|panel| panel.preferred_scale == PanelScaleMode::Logarithmic)
+    }
+
+    fn format_anchor_price(&self, anchor: data::chart::kline::drawing::DrawingAnchor) -> Option<String> {
+        let (panel_id, scale, _) = self.price_scale()?;
+        (anchor.panel_id == panel_id).then(|| self.format_price(scale.unit_to_value(anchor.y_unit)))
+    }
+
+    /// This chart's alert lines: (drawing id, price, on).
+    pub fn alert_lines(&self) -> Vec<(u64, f64, bool)> {
+        use data::chart::kline::drawing::DrawingObject;
+        let Some((_, scale, _)) = self.price_scale() else {
+            return Vec::new();
+        };
+        self.drawings
+            .tools
+            .alert_lines()
+            .filter_map(|drawing| match drawing.object {
+                DrawingObject::HorizontalLine { y_unit, .. } => Some((drawing.id.0, scale.unit_to_value(y_unit), drawing.alert)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Alert settings: switch an alert line on / off, or remove it.
+    pub fn alert_line_command(&mut self, id: u64, command: AlertLineCommand) {
+        let id = data::chart::kline::drawing::DrawingId(id);
+        let update = self.drawings.alert_edit(|tools| match command {
+            AlertLineCommand::Enable(on) => tools.set_alert(id, on),
+            AlertLineCommand::Remove => tools.remove_alert_line(id),
+        });
+        self.apply_drawing_update(update);
+    }
+
+    /// The drawings with their bell on, where they are at the current time (price chart only).
+    pub fn drawing_alert_targets(&self) -> Vec<crate::alerts::DrawingTarget> {
+        use crate::alerts::{DrawingTarget, Shape};
+        use data::chart::kline::drawing::{DrawingAnchor, DrawingObject, DrawingX, PointsKind};
+        let Some(series) = self.data.series().first() else {
+            return Vec::new();
+        };
+        let Some(panel) = self.indicators.composition.panels.first() else {
+            return Vec::new();
+        };
+        let Some(now) = self.last_bar_time() else {
+            return Vec::new();
+        };
+        let panel_id = panel.id;
+        let scale = data::chart::value::PanelValueScale::new(panel.value_precision, Some(series.ticker_info));
+        let price = |a: &DrawingAnchor| scale.unit_to_value(a.y_unit);
+        let time = |x: DrawingX| match x {
+            DrawingX::Time(t) => Some(t.as_u64() as f64),
+            DrawingX::Tick(_) => None,
+        };
+        // a line through two anchors, at `now`; None before it starts / after it ends
+        let line_at = |a: &DrawingAnchor, b: &DrawingAnchor, left: bool, right: bool| -> Option<f64> {
+            let (ta, tb) = (time(a.x)?, time(b.x)?);
+            let (pa, pb) = (price(a), price(b));
+            let ((t0, p0), (t1, p1)) = if ta <= tb { ((ta, pa), (tb, pb)) } else { ((tb, pb), (ta, pa)) };
+            let (left, right) = if ta <= tb { (left, right) } else { (right, left) };
+            if (now > t1 && !right) || (now < t0 && !left) {
+                return None;
+            }
+            if (t1 - t0).abs() < 1.0 {
+                return Some(p1);
+            }
+            Some(p0 + (p1 - p0) * (now - t0) / (t1 - t0))
+        };
+        let mut targets = Vec::new();
+        for drawing in self.drawings.tools.alert_drawings() {
+            let id = drawing.id.0;
+            let shape = match &drawing.object {
+                DrawingObject::Trendline { start, end } if start.panel_id == panel_id => {
+                    line_at(start, end, drawing.style.extend_left, drawing.style.extend_right).map(|p| (Shape::Line(p), "trend line"))
+                }
+                DrawingObject::HorizontalLine { panel_id: on, y_unit, x, ray } if *on == panel_id => {
+                    let started = !*ray || time(*x).is_none_or(|t| now >= t);
+                    started.then(|| (Shape::Line(scale.unit_to_value(*y_unit)), if *ray { "horizontal ray" } else { "horizontal line" }))
+                }
+                DrawingObject::Box { start, end, extend_right } if start.panel_id == panel_id => {
+                    let (a, b) = (price(start), price(end));
+                    let ends = time(start.x).zip(time(end.x)).map(|(x0, x1)| x0.max(x1));
+                    let live = *extend_right || ends.is_none_or(|t| now <= t);
+                    live.then(|| (Shape::Zone { low: a.min(b), high: a.max(b) }, "rectangle"))
+                }
+                DrawingObject::Points { kind: PointsKind::ParallelChannel, points, .. }
+                    if points.len() >= 3 && points[0].panel_id == panel_id =>
+                {
+                    let base = line_at(&points[0], &points[1], drawing.style.extend_left, drawing.style.extend_right);
+                    let at_third = line_at(&points[0], &points[1], true, true).and_then(|_| {
+                        // the base line's price at the third point's time
+                        let saved = time(points[2].x)?;
+                        let (t0, t1) = (time(points[0].x)?, time(points[1].x)?);
+                        let (p0, p1) = (price(&points[0]), price(&points[1]));
+                        Some(if (t1 - t0).abs() < 1.0 { p1 } else { p0 + (p1 - p0) * (saved - t0) / (t1 - t0) })
+                    });
+                    base.zip(at_third).map(|(base, base_at_third)| {
+                        let other = base + (price(&points[2]) - base_at_third);
+                        (Shape::Channel { low: base.min(other), high: base.max(other) }, "channel")
+                    })
+                }
+                _ => None,
+            };
+            if let Some((shape, name)) = shape {
+                let name = if drawing.alert_line { "alert" } else { name };
+                // the drawing moved (dragged, edited): its alert re-arms instead of firing
+                let revision = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::hash::DefaultHasher::new();
+                    format!("{:?}{}{}", drawing.object, drawing.style.extend_left, drawing.style.extend_right)
+                        .hash(&mut hasher);
+                    hasher.finish()
+                };
+                targets.push(DrawingTarget { id, name, shape, revision });
+            }
+        }
+        targets
+    }
+
+    fn last_bar_time(&self) -> Option<f64> {
+        let point = self.data.base_series()?.latest_point()?;
+        // lines are measured now (never before the live bar opened)
+        let open = point.kline.time.as_u64() as f64;
+        let now = chrono::Utc::now().timestamp_millis() as f64;
+        Some(now.max(open))
+    }
+
+    pub fn base_ticker(&self) -> exchange::Ticker {
+        self.data.base_ticker().ticker
+    }
+
+    pub fn oi_zones_enabled(&self) -> bool {
+        crate::oi_zones::enabled()
+    }
+
+    fn oi_walls(&self) -> Option<std::sync::Arc<crate::oi_zones::Walls>> {
+        // the options indicators (Expected Move, GEX Profile) read the same data
+        let options_indicator = self.indicators.instances.instances().iter().any(|instance| {
+            crate::widget::chart::kline::options_em::IDS.contains(&instance.kind.as_str())
+        });
+        if !crate::oi_zones::enabled() && !options_indicator {
+            return None;
+        }
+        let ticker = self.data.base_ticker().ticker;
+        let (symbol, _) = ticker.display_symbol_and_type();
+        let walls = crate::oi_zones::for_symbol(&symbol).or_else(|| Some(crate::oi_zones::unavailable(&symbol)))?;
+        // gold zones are on the XAUUSD CFD price: another gold market sees them moved by its
+        // premium over it (XAUUSDT, PAXG, XAUT trade a few dollars away)
+        let premium = if exchange::adapter::convert::is_convert(&ticker) {
+            0.0
+        } else {
+            crate::oi_zones::premium(&ticker.to_string())
+        };
+        let mut moved = (*walls).clone();
+        // the OI Zones settings travel with the walls, so a change redraws the chart
+        moved.view = crate::oi_zones::view();
+        moved.zones_on = crate::oi_zones::enabled();
+        if moved.asset != crate::oi_zones::Asset::Gold || premium == 0.0 {
+            return Some(std::sync::Arc::new(moved));
+        }
+        for zone in &mut moved.zones {
+            zone.price += premium;
+            zone.lo += premium;
+            zone.hi += premium;
+        }
+        for strike in &mut moved.strikes {
+            strike.0 += premium;
+        }
+        for strike in &mut moved.gex_strikes {
+            strike.0 += premium;
+        }
+        moved.reference = moved.reference.map(|r| r + premium);
+        moved.gamma_flip = moved.gamma_flip.map(|g| g + premium);
+        moved.max_pain = moved.max_pain.map(|g| g + premium);
+        moved.call_wall = moved.call_wall.map(|(p, oi)| (p + premium, oi));
+        moved.put_wall = moved.put_wall.map(|(p, oi)| (p + premium, oi));
+        Some(std::sync::Arc::new(moved))
+    }
+
+    /// The footprint's mode while the footprint shows (the top bar's picker).
+    pub fn footprint_mode(&self) -> Option<data::chart::kline::FootprintMode> {
+        self.options.footprint.visible.then_some(self.options.footprint.mode)
+    }
+
+    pub fn footprint_visible(&self) -> bool {
+        self.options.footprint.visible
+    }
+
+    pub fn basis(&self) -> Basis {
+        self.basis
+    }
+
+    /// Whether an indicator of this kind is on the chart.
+    pub fn has_indicator_kind(&self, id: &str) -> bool {
+        self.indicators
+            .instances
+            .instances()
+            .iter()
+            .any(|instance| instance.kind.as_str() == id)
+    }
+
+    pub fn selected_indicators(&self) -> Vec<IndicatorInstanceId> {
+        self.indicators.selected_indicators()
+    }
+
+    pub fn last_maintenance_at(&self) -> Instant {
+        self.last_maintenance_at
+    }
+
+    pub fn tick_multiplier(&self) -> TickMultiplier {
+        self.data.tick_multiplier()
+    }
+
+    fn contextual_settings_sidebar(
+        &self,
+        theme_accents: ThemeAccents,
+    ) -> Option<iced::Element<'_, Message>> {
+        let title = self
+            .inspector
+            .contextual_title(self.settings_view_context())?;
+
+        let back = iced::widget::button(style::icon_text(style::Icon::Return, 14))
+            .on_press(Message::CloseContextualSettings)
+            .style(|theme, status| style::button::transparent(theme, status, false));
+
+        let header = iced::widget::row![
+            crate::widget::text::section(title)
+                .wrapping(iced::widget::text::Wrapping::Word)
+                .width(iced::Length::Fill),
+            back,
+        ]
+        .align_y(iced::Alignment::Center)
+        .spacing(8);
+
+        let active = self.inspector.settings_tab();
+        let tabs: iced::Element<'_, Message> = match active {
+            Some(active) => settings_tabs(active),
+            None => iced::widget::Space::new().into(),
+        };
+        Some(
+            iced::widget::container(iced::widget::column![
+                header,
+                tabs,
+                iced::widget::rule::horizontal(1.0).style(style::split_ruler),
+                iced::widget::responsive(move |size| {
+                    let Some((tab, body)) = self
+                        .inspector
+                        .contextual_content(self.settings_view_context(), theme_accents)
+                    else {
+                        return iced::widget::column![].into();
+                    };
+                    let footer = self
+                        .inspector
+                        .footer_view(self.settings_view_context(), tab);
+                    let footer_height = footer.as_ref().map_or(0.0, |(height, _)| *height);
+                    let mut content = iced::widget::column![InspectorBody::view(
+                        body,
+                        (size.height - footer_height).max(0.0),
+                    )];
+                    if let Some((height, footer)) = footer {
+                        content = content.push(InspectorFooter::view(footer, height));
+                    }
+                    content.into()
+                }),
+            ])
+            .width(SETTINGS_SIDEBAR_WIDTH)
+            .height(iced::Length::Fill)
+            .padding([4, 8])
+            .style(style::chart_sidebar_container)
+            .into(),
+        )
+    }
+
+    fn can_handle_escape(&self) -> bool {
+        self.has_settings_target()
+            || self.inspector.is_confirming_reset()
+            || self.drawings.tools.can_handle_escape()
+    }
+
+    fn change_settings_target(&mut self, change: impl FnOnce(&mut InspectorState)) {
+        self.flush_settings_update();
+        change(&mut self.inspector);
+        self.render_invalidation.invalidate();
+    }
+
+    fn close_contextual_settings(&mut self) -> bool {
+        if !self.has_settings_target() {
+            return false;
+        }
+        self.change_settings_target(InspectorState::close_contextual_settings);
+        true
+    }
+
+    pub fn go_back(&mut self) -> bool {
+        self.inspector.dismiss_reset_confirmation() || self.close_contextual_settings()
+    }
+
+    pub fn left_sidebar_visible(&self) -> bool {
+        self.has_settings_target() || self.drawing_sidebar_visible
+    }
+
+    fn remove_ticker(&mut self, ticker_info: TickerInfo) -> bool {
+        if ticker_info == self.data.base_ticker() || !self.data.remove_ticker(ticker_info) {
+            return false;
+        }
+
+        let was_multi_source = self.indicators.composition.primary_uses_multi_source();
+        self.fetch.remove_ticker(ticker_info);
+        let selected_tickers = self.data.selected_tickers();
+        self.indicators
+            .composition
+            .sync_comparison_sources(self.data.base_ticker(), &selected_tickers);
+        if was_multi_source
+            && !self.indicators.composition.primary_uses_multi_source()
+            && self
+                .indicators
+                .composition
+                .restore_primary_scale_after_comparisons()
+        {
+            self.viewport.primary.reset();
+        }
+
+        self.indicators.mark_for_candle_ticker(
+            &self.data,
+            ticker_info,
+            IndicatorRebuildReason::IndicatorStructureChanged,
+        );
+        true
+    }
+
+    fn indicator_presentation_context(&self) -> IndicatorPresentationContext {
+        self.indicators.presentation_context()
+    }
+
+    fn indicator_history_requirement(
+        &self,
+        active_indicators: &[IndicatorInstanceId],
+        visible_points: u64,
+    ) -> persisted::IndicatorHistoryRequirement {
+        let reference_time = match self.basis {
+            Basis::Time(timeframe) => visible_window(
+                self.data.series(),
+                self.viewport.horizontal_world.offset(),
+                timeframe,
+                visible_points,
+            )
+            .map(|(start, _)| start)
+            .unwrap_or_else(UnixMs::now),
+            Basis::Tick(_) => UnixMs::now(),
+        };
+        self.indicators
+            .history_requirement(active_indicators, self.basis, reference_time)
+    }
+
+    fn recalculate_indicators(&mut self) -> bool {
+        let trade_data_enabled = self.trade_data_enabled();
+        let changed = self
+            .indicators
+            .recalculate(&mut self.data, &self.fetch, trade_data_enabled);
+        if changed {
+            self.refresh_indicator_presentation();
+            self.render_invalidation.invalidate();
+        }
+        changed
+    }
+
+    fn preview_clean_indicators(&mut self) -> bool {
+        let trade_data_enabled = self.trade_data_enabled();
+        let changed = self
+            .indicators
+            .preview_clean(&mut self.data, trade_data_enabled);
+        if changed {
+            self.refresh_indicator_presentation();
+            self.render_invalidation.invalidate();
+        }
+        changed
+    }
+
+    fn reconcile_indicator_layout(&mut self, rebuild_all: bool) {
+        let selected_tickers = self.data.selected_tickers();
+        self.indicators
+            .composition
+            .sync_comparison_sources(self.data.base_ticker(), &selected_tickers);
+        let _ = self.indicators.reconcile_attached_indicator_placements();
+        let active_indicators = self.indicators.selected_indicators();
+        self.configure_indicator_runtimes(&active_indicators, rebuild_all);
+        self.studies
+            .configure_caches(self.basis, &mut self.data, &mut self.fetch);
+    }
+
+    fn configure_indicator_runtimes(
+        &mut self,
+        active_indicators: &[IndicatorInstanceId],
+        rebuild_all: bool,
+    ) {
+        let changed_indicator_ids = self
+            .data
+            .configure_indicators(&self.indicators.instances, active_indicators);
+        self.indicators.retain_dirty_for(active_indicators);
+        if rebuild_all {
+            self.indicators
+                .mark_rebuild_pending(IndicatorRebuildReason::IndicatorStructureChanged);
+        }
+        for id in changed_indicator_ids {
+            let reason = self
+                .indicators
+                .rebuild_reason(id)
+                .unwrap_or(IndicatorRebuildReason::IndicatorStructureChanged);
+            self.indicators
+                .mark_with_dependents(&self.data, &[id], reason);
+        }
+    }
+
+    fn refresh_indicator_presentation(&mut self) {
+        let trade_data_enabled = self.trade_data_enabled();
+        self.indicators
+            .refresh_presentation(&self.data, self.basis, trade_data_enabled);
+    }
+
+    fn reconcile_settings_target(&mut self) {
+        let was_open = self.has_settings_target();
+        self.with_settings_context(|inspector, context| {
+            inspector.reconcile_missing_target(context)
+        });
+        if was_open && !self.has_settings_target() {
+            self.flush_settings_update();
+            self.render_invalidation.invalidate();
+        }
+    }
+
+    fn settings_view_context(&self) -> SettingsContext<'_> {
+        SettingsContext {
+            basis: self.basis,
+            options: &self.options,
+            data: &self.data,
+            indicators: &self.indicators,
+            studies: &self.studies,
+            trade_data_enabled: self.trade_data_enabled(),
+        }
+    }
+
+    fn with_settings_context<R>(
+        &mut self,
+        update: impl for<'a> FnOnce(&mut InspectorState, &SettingsContext<'a>) -> R,
+    ) -> R {
+        let trade_data_enabled = self.trade_data_enabled();
+        let context = SettingsContext::new(
+            self.basis,
+            &self.options,
+            &self.data,
+            &self.indicators,
+            &self.studies,
+            trade_data_enabled,
+        );
+        update(&mut self.inspector, &context)
+    }
+
+    pub fn handle_escape(&mut self) -> bool {
+        if self.go_back() {
+            return true;
+        }
+
+        let update = self.drawings.handle_escape();
+        if matches!(update, DrawingUpdate::None) {
+            return false;
+        }
+
+        self.apply_drawing_update(update);
+        true
+    }
+
+    fn reconcile_data_requirements(&mut self, previous: DataRequirements) {
+        let current = self.data_requirements();
+        if previous.trades != current.trades {
+            self.indicators.mark_for_inputs(
+                &self.data,
+                &[
+                    IndicatorInputSource::Trades,
+                    IndicatorInputSource::DirectionalVolume,
+                ],
+                IndicatorRebuildReason::TradeDataModeChanged,
+            );
+        }
+        if previous.trades && !current.trades {
+            self.fetch.clear_pending_trade_requests();
+        }
+        if !current.open_interest {
+            self.fetch.clear_open_interest_requests();
+        }
+    }
+
+    fn sync_tick_drawing_sequence(&mut self) {
+        let sequence_id = if self.basis.is_time() {
+            None
+        } else {
+            self.data
+                .base_series()
+                .map(|series| series.trade_sequence_id())
+        };
+        if self.drawings.tools.sync_tick_sequence(sequence_id) {
+            self.drawings.clear_history();
+        }
+    }
+
+    pub(super) fn redraw_data_if_due(&mut self, now: Instant) {
+        let revision = self.render_invalidation.revision();
+        self.render_invalidation.flush_data_redraw_if_due(now);
+        if self.render_invalidation.revision() != revision {
+            self.prepare_visible_trade_profile();
+        }
+    }
+
+    fn prepare_visible_trade_profile(&mut self) {
+        if !self.studies.active().any(|study| {
+            study.visible()
+                && study.source() == data::chart::kline::StudyDataSource::Trades
+                && study.volume_profile_schedule()
+                    == Some(data::chart::kline::VolumeProfileSchedule::VisibleRange)
+        }) {
+            return;
+        }
+        let (Basis::Time(_), Some(width)) = (self.basis, self.viewport.plot_width) else {
+            return;
+        };
+        let Some(axis) = XAxis::for_series(self.basis, self.data.series()) else {
+            return;
+        };
+        let Some(data_bounds) = axis.data_bounds(self.data.series()) else {
+            return;
+        };
+        let (left, right, _) = axis.visible_window(
+            data_bounds,
+            self.indicators.instances.max_positive_output_offset(),
+            self.viewport.horizontal_world,
+            width,
+        );
+        if let (Some(earliest), Some(latest)) =
+            (axis.time_from_unit(left), axis.time_from_unit(right))
+        {
+            self.data.prepare_trade_price_distribution(earliest, latest);
+        }
+    }
+
+    /// The stream came back after a drop: the last bars are fetched again, so the ones built
+    /// from a broken stream (or missed while it was down) are put right.
+    pub fn on_reconnected(&mut self) {
+        if self.replay.is_some() {
+            return;
+        }
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        if let Some(latest) = self.data.base_series().and_then(|s| s.latest_point()).map(|p| p.kline.time) {
+            self.cache_topup = Some(latest.offset_by_timeframe(timeframe, -3));
+        }
+        // the footprint's missing trades: from the last one before the drop
+        if self.trade_hole.is_none()
+            && let Some(series) = self.data.base_series()
+            && let Some((_, last)) = series.trade_time_range()
+        {
+            self.trade_hole = Some((last, series.raw_trades().len()));
+        }
+    }
+
+    /// The trades missed while the stream was down, once the first live trade after it came:
+    /// (after the last trade before the drop, before the first one after it).
+    fn trade_hole_range(&self) -> Option<(UnixMs, UnixMs)> {
+        let (last, len) = self.trade_hole?;
+        let store = self.data.base_series()?.raw_trades();
+        let first = (len..store.len()).map(|i| store.time(i)).find(|t| *t > last)?;
+        Some((last.saturating_add(1), first.saturating_sub(1)))
+    }
+
+    /// Test hook: the last bars' footprint volume against the bar volume (log).
+    pub fn debug_footprint_check(&self) {
+        let Some(series) = self.data.base_series() else {
+            return;
+        };
+        let data::chart::kline::series::KlineSeriesPoints::Time(points) = series.points() else {
+            return;
+        };
+        let points: Vec<_> = points.collect();
+        for (_, point) in points.iter().rev().take(8).rev() {
+            let footprint: f64 = point
+                .footprint
+                .trades
+                .values()
+                .map(|g| g.buy_qty.to_f64() + g.sell_qty.to_f64())
+                .sum();
+            let volume = point.kline.volume.total().to_f64();
+            log::info!(
+                "debug drop check {} bar {}: footprint {footprint:.3} / bar volume {volume:.3} ({:.1}%)",
+                self.data.base_ticker().ticker,
+                point.kline.time.as_u64(),
+                if volume > 0.0 { footprint / volume * 100.0 } else { 0.0 }
+            );
+        }
+    }
+
+    /// The Candles / Footprint settings pages, closed (the app settings opened).
+    pub fn close_settings_pages(&mut self) {
+        self.close_contextual_settings();
+    }
+
+    /// A Pine script saved again: its instances on this chart are put back so they run the new
+    /// version. Returns whether it is on the chart.
+    fn reload_pine_instances(&mut self, indicator: &data::chart::kline::IndicatorId, saved_again: bool) -> bool {
+        let instances: Vec<_> = self
+            .indicators
+            .composition
+            .selected_indicators()
+            .into_iter()
+            .filter(|id| self.indicator_kind(*id).as_ref() == Some(indicator))
+            .collect();
+        if instances.is_empty() {
+            return false;
+        }
+        if saved_again {
+            for id in instances {
+                let _ = self.apply_command(ChartCommand::RemoveIndicator(id));
+            }
+            let _ = self.apply_command(ChartCommand::AddIndicator(indicator.clone()));
+        }
+        true
+    }
+
+    /// Every loaded bar of the base series, oldest first.
+    fn loaded_klines(&self) -> Vec<exchange::Kline> {
+        match self.data.base_series().map(|s| s.points()) {
+            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => points.map(|(_, p)| p.kline).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The chart shows `bars` only (indicators rebuilt on them).
+    fn replay_show(&mut self, bars: &[exchange::Kline]) {
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        let ticker_info = self.data.base_ticker();
+        self.data.reset_for_basis(self.basis, false);
+        self.indicators.mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+        self.replay_feeding = true;
+        self.apply_data(DataUpdate::HistoricalKlines {
+            req_id: None,
+            timeframe,
+            ticker_info,
+            klines: bars,
+            is_batches_done: true,
+            has_data: !bars.is_empty(),
+        });
+        self.replay_feeding = false;
+        // the footprint of the bars shown, from the first trade again
+        if let Some(replay) = self.replay.as_mut() {
+            replay.trade_next = 0;
+        }
+        if let Some(last) = bars.last() {
+            self.replay_feed_trades(last.time.as_u64() + timeframe.to_milliseconds());
+        }
+        self.render_invalidation.invalidate();
+    }
+
+    /// The replay's trades up to `until` (ms, exclusive) into the chart's footprint.
+    fn replay_feed_trades(&mut self, until: u64) {
+        let Some(replay) = self.replay.as_mut() else {
+            return;
+        };
+        let start = replay.trade_next;
+        let end = start + replay.trades[start..].partition_point(|t| t.time.as_u64() < until);
+        if end == start {
+            return;
+        }
+        replay.trade_next = end;
+        let chunk: Vec<exchange::Trade> = replay.trades[start..end].to_vec();
+        let ticker_info = self.data.base_ticker();
+        self.replay_feeding = true;
+        self.apply_data(DataUpdate::HistoricalTrades {
+            ticker_info,
+            trades: &chunk,
+            is_batches_done: true,
+            req_id: None,
+        });
+        self.replay_feeding = false;
+    }
+
+    /// Starts Bar Replay at the bar at `at` (else a random bar in the loaded history).
+    fn replay_start(&mut self, at: Option<UnixMs>) {
+        if !self.basis.is_time() {
+            return;
+        }
+        let (full, trades) = match self.replay.take() {
+            Some(previous) => (previous.full, previous.trades),
+            None => {
+                // the footprint's trades, by time (backfills arrive out of order)
+                const MAX_TRADES: usize = 30_000_000;
+                let mut trades: Vec<exchange::Trade> = match self.data.base_series() {
+                    Some(series) if series.raw_trades().len() <= MAX_TRADES => series.raw_trades().iter().collect(),
+                    _ => Vec::new(),
+                };
+                trades.sort_by_key(|t| t.time);
+                (self.loaded_klines(), trades)
+            }
+        };
+        if full.len() < 30 {
+            return;
+        }
+        let pos = match at {
+            Some(t) => full.iter().position(|k| k.time >= t).unwrap_or(full.len() - 1),
+            None => {
+                let (lo, hi) = (full.len() / 5, full.len().saturating_sub(20).max(full.len() / 5 + 1));
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(7, |d| d.subsec_nanos() as usize);
+                lo + seed % (hi - lo)
+            }
+        }
+        .max(20)
+        .min(full.len() - 1);
+        let shown = full[..=pos].to_vec();
+        let contract = replay::lot_units(&self.data.base_ticker().ticker.to_string());
+        let mut replay = replay::Replay::new(full, pos, contract);
+        replay.label = format!("{} {}", self.data.base_ticker().ticker, self.basis);
+        replay.trades = trades;
+        self.replay = Some(replay);
+        self.replay_show(&shown);
+    }
+
+    /// Moves the replay `n` bars forward (negative: back).
+    fn replay_step(&mut self, n: i64) {
+        let Some(replay) = self.replay.as_mut() else {
+            return;
+        };
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        if n < 0 {
+            let pos = replay.pos.saturating_sub(n.unsigned_abs() as usize).max(20);
+            replay.pos = pos;
+            let shown = replay.full[..=pos].to_vec();
+            self.replay_show(&shown);
+            return;
+        }
+        let ticker_info = self.data.base_ticker();
+        for _ in 0..n {
+            let Some(replay) = self.replay.as_mut() else {
+                return;
+            };
+            if replay.at_end() {
+                break;
+            }
+            replay.pos += 1;
+            let bar = [replay.full[replay.pos]];
+            replay.on_bar();
+            self.replay_feeding = true;
+            self.apply_data(DataUpdate::HistoricalKlines {
+                req_id: None,
+                timeframe,
+                ticker_info,
+                klines: &bar,
+                is_batches_done: true,
+                has_data: true,
+            });
+            self.replay_feeding = false;
+            self.replay_feed_trades(bar[0].time.as_u64() + timeframe.to_milliseconds());
+        }
+        self.render_invalidation.invalidate();
+    }
+
+    /// Moves the replay to bar `target` (forward: bar by bar, so orders fill and close on the
+    /// way; back: the chart cut there again).
+    fn replay_seek(&mut self, target: usize) {
+        let Some(replay) = self.replay.as_ref() else {
+            return;
+        };
+        let target = target.clamp(20.min(replay.full.len().saturating_sub(1)), replay.full.len().saturating_sub(1));
+        let pos = replay.pos;
+        if target > pos {
+            self.replay_step((target - pos) as i64);
+        } else if target < pos {
+            self.replay_step(-((pos - target) as i64));
+        }
+        self.sync_replay_marks();
+    }
+
+    /// The replay's trades for the chart to draw (none once the replay ends).
+    fn sync_replay_marks(&mut self) {
+        let symbol = self.data.base_ticker().ticker.to_string();
+        crate::widget::chart::kline::sync::set_replay_marks(self.replay.as_ref().map(|r| r.marks(&symbol)));
+        crate::widget::chart::kline::sync::set_replay_account(self.replay.as_ref().map(replay::Replay::account));
+        // one click on the long / short tool: a stop of 1.5 average bars, 20 bars wide
+        if let (Some(r), Some((_, scale, _)), Basis::Time(timeframe)) = (self.replay.as_ref(), self.price_scale(), self.basis)
+            && let Some(k) = r.current()
+        {
+            let close = k.close.to_f64();
+            let risk = r.default_stop();
+            let units = (scale.value_to_unit(close).0 - scale.value_to_unit(close - risk).0).abs();
+            data::chart::kline::drawing::set_position_defaults(units, timeframe.to_milliseconds() * 20);
+        }
+        self.render_invalidation.invalidate();
+    }
+
+    /// Back to the live chart.
+    fn replay_exit(&mut self) {
+        crate::widget::chart::kline::sync::set_replay_marks(None);
+        crate::widget::chart::kline::sync::set_replay_account(None);
+        data::chart::kline::drawing::set_position_defaults(0, 0);
+        if self.replay.take().is_some() {
+            self.data.reset_for_basis(self.basis, false);
+            self.indicators.mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+            self.fetch.reset_for_basis_change();
+            self.paint_from_disk_cache();
+            self.render_invalidation.invalidate();
+        }
+    }
+
+    fn request_fetch_action(&mut self, allow_trade: bool) -> Option<Vec<FetchSpec>> {
+        if self.replay.is_some() {
+            return None;
+        }
+        let horizontal_offset = self.viewport.horizontal_world.offset();
+        let visible_points = self.visible_points();
+        let active_indicators = self.selected_indicators();
+        let data_requirements = self.data_requirements();
+
+        let history_requirement =
+            self.indicator_history_requirement(&active_indicators, visible_points);
+        let base_ticker = self.data.base_ticker();
+
+        let input = FetchPlanInput {
+            basis: self.basis,
+            horizontal_offset,
+            base_ticker,
+            series: self.data.series(),
+            open_interest_required: data_requirements.open_interest,
+            trade_data_required: data_requirements.trades,
+            trade_fetch_enabled: crate::connector::fetcher::is_trade_fetch_enabled(),
+            visible_points,
+            history_requirement,
+            now: UnixMs::now(),
+        };
+
+        let mut batches = input.desired_fetch_batches();
+        // painted from the disk cache: the bars since it was saved, once
+        if let Some(from) = self.cache_topup.take() {
+            log::info!("perf: chart {} tops up its cached bars from {}", base_ticker.ticker, from.as_u64());
+            batches.push(FetchBatch {
+                range: data::chart::kline::FetchRange::Kline(from, UnixMs::now()),
+                tickers: vec![base_ticker],
+            });
+        }
+
+        // the footprint's hole from a dropped stream (only what was missed: no trade twice)
+        let mut hole_queued = None;
+        if let Some((from, to)) = self.trade_hole_range() {
+            const MAX_HOLE_MS: u64 = 6 * 60 * 60 * 1000;
+            let span = to.saturating_diff(from);
+            if !data_requirements.trades || !input.trade_fetch_enabled || span < 2_000 || span > MAX_HOLE_MS {
+                self.trade_hole = None;
+            } else if allow_trade {
+                log::info!("chart {} refills the trades missed while offline ({} s)", base_ticker.ticker, span / 1000);
+                hole_queued = Some(data::chart::kline::FetchRange::Trades(from, to));
+            }
+        }
+        if let Some(range) = hole_queued {
+            batches.push(FetchBatch { range, tickers: vec![base_ticker] });
+        } else if allow_trade && let Some(range) = input.desired_trade_fetch_range(base_ticker) {
+            batches.push(FetchBatch {
+                range,
+                tickers: vec![base_ticker],
+            });
+        }
+
+        let window = match self.basis {
+            Basis::Time(timeframe) => visible_window(
+                self.data.series(),
+                horizontal_offset,
+                timeframe,
+                visible_points,
+            ),
+            Basis::Tick(_) => None,
+        };
+        let study_ranges = self.studies.fetch_ranges(
+            self.basis,
+            &self.data,
+            window,
+            UnixMs::now(),
+            &mut self.fetch,
+            &mut batches,
+        );
+
+        let mut requests = self.fetch.collect_requests(
+            batches
+                .into_iter()
+                .map(|batch| (batch.range, batch.tickers)),
+            self.basis,
+        );
+
+        // a fetch up to now (first load, cache top-up) brings the forming candle too, so the
+        // last price is right at once, not the previous close until the live stream connects
+        if let Basis::Time(timeframe) = self.basis {
+            let forming_open = UnixMs::now().floor_to(timeframe);
+            for request in &mut requests {
+                if matches!(request.fetch, data::chart::kline::FetchRange::Kline(_, to) if to >= forming_open) {
+                    request.include_forming = true;
+                }
+            }
+        }
+        requests.extend(self.fetch.collect_requests(study_ranges, self.basis));
+        // the hole is done once its fetch is out (a fetch already running: retried next time)
+        if let Some(range) = hole_queued
+            && requests.iter().any(|r| r.fetch == range)
+        {
+            self.trade_hole = None;
+        }
+
+        if requests.is_empty() {
+            return None;
+        }
+        Some(requests)
+    }
+
+    fn visible_points(&self) -> u64 {
+        let Some(plot_width) = self.viewport.plot_width else {
+            return 2;
+        };
+
+        let spacing = self.viewport.horizontal_world.spacing();
+        let autoscale_plot_width = plot_width + self.autoscale_plot_width_offset();
+        let visible_units = (autoscale_plot_width / spacing).max(1.0).ceil() as u64;
+        visible_units.saturating_add(1).max(2)
+    }
+
+    fn prune_stale_indicator_y_ranges(&mut self) {
+        let composition = &self.indicators.composition;
+        self.viewport
+            .indicator_y_ranges
+            .retain(|panel_id| composition.panel(panel_id).is_some());
+    }
+
+    fn set_basis(&mut self, basis: Basis) {
+        self.drawings.finish_pending_edit();
+        let previous_basis = self.basis;
+        let basis_changed = previous_basis != basis;
+        if basis_changed {
+            self.drawings.clear_history();
+        }
+        self.drawings.tools.set_basis(basis);
+        if matches!(basis, Basis::Tick(_)) {
+            let base_ticker = self.data.base_ticker();
+            let secondary_tickers = self
+                .data
+                .selected_tickers()
+                .into_iter()
+                .filter(|ticker| *ticker != base_ticker)
+                .collect::<Vec<_>>();
+            for ticker in secondary_tickers {
+                self.remove_ticker(ticker);
+            }
+        }
+        let preserve_raw_trades = matches!(
+            (previous_basis, basis),
+            (Basis::Time(_), Basis::Time(_)) | (Basis::Tick(_), Basis::Tick(_))
+        );
+        self.basis = basis;
+        self.studies.set_basis(basis);
+
+        let switch_started = Instant::now();
+        self.data.reset_for_basis(self.basis, preserve_raw_trades);
+        if basis_changed {
+            self.basis_switch_started = Some((basis, switch_started));
+            self.log_basis_switch_progress();
+        }
+        self.sync_tick_drawing_sequence();
+        self.indicators
+            .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+        if basis_changed {
+            self.fetch.reset_for_basis_change();
+            // volume / indicator panels rescale to the new time frame's values
+            self.viewport.indicator_y_ranges = Default::default();
+            self.cache_topup = None;
+            self.trade_hole = None;
+            self.cache_gap_since = None;
+            self.paint_from_disk_cache();
+        } else {
+            let selected_tickers = self.data.selected_tickers();
+            self.fetch.rebuild_handlers(&selected_tickers);
+        }
+    }
+
+    /// Next background prefetch, only while the chart itself has nothing loading.
+    fn prefetch_request(&mut self, now: Instant) -> Option<Vec<FetchSpec>> {
+        if self.replay.is_some() {
+            return None;
+        }
+        if let Some((_, started)) = self.prefetch.in_flight {
+            if now.duration_since(started) < PREFETCH_TIMEOUT {
+                return None;
+            }
+            self.prefetch.in_flight = None;
+            self.prefetch.handle = None;
+        }
+        if !self.basis.is_time()
+            || !self.fetch.pending_activity().is_empty()
+            || prefetch_disabled()
+        {
+            return None;
+        }
+        let series = self.data.base_series()?;
+        if series.is_empty() {
+            return None;
+        }
+        let ticker_info = series.ticker_info;
+        let now_ms = UnixMs::now();
+        let (timeframe, from) = crate::screen::topbar::QUICK_TIMEFRAMES
+            .into_iter()
+            .filter(|tf| ticker_info.exchange().supports_kline_timeframe(*tf))
+            .filter(|tf| {
+                self.prefetch
+                    .last_request
+                    .get(tf)
+                    .is_none_or(|at| now.duration_since(*at) >= PREFETCH_RETRY)
+            })
+            .find_map(|tf| Some((tf, series.basis_cache_prefetch_from(tf, now_ms)?)))?;
+        let req_id = uuid::Uuid::new_v4();
+        self.prefetch.in_flight = Some((req_id, now));
+        self.prefetch.last_request.insert(timeframe, now);
+        log::debug!("prefetch {timeframe} candles for {}", ticker_info.ticker);
+        Some(vec![FetchSpec::prefetch_klines(
+            req_id,
+            ticker_info,
+            timeframe,
+            from,
+        )])
+    }
+
+    /// Takes prefetched candles (or the end / failure of a prefetch); `true` when consumed.
+    fn apply_prefetch(&mut self, update: &DataUpdate<'_>) -> bool {
+        let DataUpdate::HistoricalKlines {
+            req_id: Some(req_id),
+            timeframe,
+            ticker_info,
+            klines,
+            is_batches_done,
+            ..
+        } = update
+        else {
+            return false;
+        };
+        if self.prefetch.in_flight.map(|(id, _)| id) != Some(*req_id) {
+            return false;
+        }
+        self.data
+            .insert_basis_cache_klines(*ticker_info, *timeframe, klines);
+        if *is_batches_done {
+            self.prefetch.in_flight = None;
+            self.prefetch.handle = None;
+        }
+        true
+    }
+
+    /// Logs how long a time frame switch left the chart without candles ("perf:" lines).
+    fn log_basis_switch_progress(&mut self) {
+        let Some((basis, started)) = self.basis_switch_started else {
+            return;
+        };
+        if basis != self.basis {
+            self.basis_switch_started = None;
+            return;
+        }
+        if self.data.series().iter().all(KlineSeries::is_empty) {
+            return;
+        }
+        let bars = self.data.base_series().map_or(0, KlineSeries::point_count);
+        log::info!(
+            "perf: switch to {basis} showed {bars} candles after {} ms",
+            started.elapsed().as_millis()
+        );
+        self.basis_switch_started = None;
+    }
+
+    fn undo_edit(&mut self) -> Option<Action> {
+        if self.drawings.undo() {
+            self.render_invalidation.invalidate();
+        }
+        None
+    }
+
+    fn redo_edit(&mut self) -> Option<Action> {
+        if self.drawings.redo() {
+            self.render_invalidation.invalidate();
+        }
+        None
+    }
+
+    fn close_panel_at_index(&mut self, index: usize) -> bool {
+        self.drawings.finish_pending_edit();
+        let previous_requirements = self.data_requirements();
+
+        let Some(panel) = self.indicators.composition.panels.get(index) else {
+            return false;
+        };
+        if panel.id.is_main() {
+            return false;
+        }
+
+        let panel_id = panel.id;
+        let indicator_ids = panel
+            .layers
+            .iter()
+            .filter_map(|layer| layer.source.indicator_output())
+            .map(|output| output.instance_id)
+            .fold(Vec::new(), |mut ids, id| {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                ids
+            });
+        let before_drawings = self.drawings.tools.edit_state();
+
+        let _ = self.drawings.tools.prune_panel_drawings(panel_id);
+
+        let mut indicator_removed = false;
+        for id in indicator_ids {
+            indicator_removed |= self.indicators.remove_indicator_instance(id);
+        }
+        let panel_removed = self.indicators.composition.panel(panel_id).is_some()
+            && self.indicators.composition.remove_panel(panel_id);
+        let changed = indicator_removed || panel_removed;
+
+        if !changed {
+            self.drawings.tools.restore_edit_state(before_drawings);
+            return false;
+        }
+
+        self.reconcile_data_requirements(previous_requirements);
+        let _ = self.viewport.indicator_y_ranges.reset(panel_id);
+        self.drawings.clear_history();
+        self.request_settings_update(UpdatePolicy::ImmediateReconfigure);
+        true
+    }
+
+    fn apply_browser_action(&mut self, command: ChartCommand) -> Option<Action> {
+        match self.apply_command(command) {
+            Some(ChartAction::RequestFetch(fetch)) => Some(Action::RequestFetch(fetch)),
+            _ => None,
+        }
+    }
+
+    fn apply_inspector_effect(&mut self, effect: InspectorEffect) -> Option<Action> {
+        match effect {
+            InspectorEffect::None => None,
+            InspectorEffect::Command(command) => match self.apply_command_inner(command) {
+                Some(ChartAction::RequestFetch(fetch)) => Some(Action::RequestFetch(fetch)),
+                _ => None,
+            },
+            InspectorEffect::StudyConfigurator(message) => {
+                let command = self.studies.update_configurator(message)?;
+                let _ = self.apply_command_inner(ChartCommand::Study(command));
+                None
+            }
+            InspectorEffect::OpenUrl(url) => Some(Action::OpenUrl(url)),
+        }
+    }
+
+    pub fn apply_fetch_update(&mut self, update: FetchUpdate) -> bool {
+        match update {
+            FetchUpdate::Failed(req_id)
+                if self.prefetch.in_flight.map(|(id, _)| id) == Some(req_id) =>
+            {
+                // background prefetch: retried later, no error toast
+                self.prefetch.in_flight = None;
+                self.prefetch.handle = None;
+                false
+            }
+            FetchUpdate::Failed(req_id) => self.fetch.mark_failed(req_id),
+            FetchUpdate::FetchHandle { req_id, handle }
+                if self.prefetch.in_flight.map(|(id, _)| id) == Some(req_id) =>
+            {
+                self.prefetch.handle = Some(handle);
+                true
+            }
+            FetchUpdate::TradeFetchNoData {
+                ticker_info,
+                req_id,
+            } => self.fetch.mark_no_data(ticker_info, req_id),
+            FetchUpdate::FetchHandle { req_id, handle } => self.fetch.set_handle(req_id, handle),
+        }
+    }
+
+    pub fn apply_data(&mut self, update: DataUpdate<'_>) {
+        if self.replay.is_some() && !self.replay_feeding {
+            return;
+        }
+        if self.apply_prefetch(&update) {
+            return;
+        }
+        if let Some(timeframe) = update.kline_timeframe()
+            && self.basis != Basis::Time(timeframe)
+        {
+            self.apply_study_kline_update(&update);
+            return;
+        }
+
+        let trade_data_enabled = self.trade_data_enabled();
+        let fetched_base_klines = matches!(
+            update,
+            DataUpdate::HistoricalKlines { req_id: Some(_), ticker_info, is_batches_done: true, .. }
+                if ticker_info == self.data.base_ticker()
+        );
+        let source = match update {
+            DataUpdate::HistoricalKlines { req_id: None, .. } => "disk cache",
+            DataUpdate::HistoricalKlines { .. } => "fetched",
+            _ => "live",
+        };
+        let effect = update.apply(
+            self.basis,
+            &mut self.data,
+            &mut self.fetch,
+            &mut self.indicators,
+            trade_data_enabled,
+        );
+        self.sync_tick_drawing_sequence();
+        self.log_basis_switch_progress();
+        if !matches!(effect, DataUpdateEffect::Unchanged) {
+            self.log_first_bars(source);
+        }
+        if fetched_base_klines {
+            if let Some(series) = self.data.base_series()
+                && let Some(latest) = series.latest_point()
+            {
+                log::info!(
+                    "perf: chart {} fetched bars in; {} bars, newest {}",
+                    self.data.base_ticker().ticker,
+                    series.point_count(),
+                    latest.kline.time.as_u64()
+                );
+            }
+            self.cache_gap_since = None;
+            self.save_disk_cache();
+        }
+        match effect {
+            DataUpdateEffect::Unchanged => {}
+            DataUpdateEffect::HistoricalChanged => {
+                self.render_invalidation.invalidate();
+            }
+            DataUpdateEffect::LiveChanged => {
+                self.render_invalidation.request_data_redraw();
+                self.redraw_data_if_due(Instant::now());
+            }
+        }
+        self.studies
+            .apply_data_update(&update, &effect, self.data.base_ticker());
+        if !matches!(effect, DataUpdateEffect::Unchanged) {
+            self.refresh_indicator_presentation();
+            if !self.render_invalidation.data_redraw_pending {
+                self.prepare_visible_trade_profile();
+            }
+        }
+    }
+
+    fn apply_study_kline_update(&mut self, update: &DataUpdate<'_>) {
+        let applied = match update {
+            DataUpdate::LiveKline {
+                timeframe,
+                ticker_info,
+                kline,
+            } => self.studies.apply_live_kline(
+                self.basis,
+                &self.data,
+                *timeframe,
+                **ticker_info,
+                kline,
+            ),
+            DataUpdate::HistoricalKlines {
+                req_id,
+                timeframe,
+                ticker_info,
+                klines,
+                is_batches_done,
+                has_data,
+            } => {
+                let is_study_request =
+                    req_id.is_some_and(|req_id| self.fetch.is_profile_request(req_id));
+                let applied = is_study_request
+                    && self.studies.insert_historical_klines(
+                        self.basis,
+                        &self.data,
+                        &mut self.fetch,
+                        *req_id,
+                        *timeframe,
+                        *ticker_info,
+                        klines,
+                        *is_batches_done,
+                        *has_data,
+                    );
+                if !applied {
+                    log::warn!(
+                        "Ignoring stale kline fetch for timeframe {:?}; chart basis = {:?}",
+                        timeframe,
+                        self.basis
+                    );
+                }
+                applied
+            }
+            _ => false,
+        };
+        if applied {
+            self.render_invalidation.request_data_redraw();
+        }
+    }
+
+    pub fn apply_command(&mut self, command: ChartCommand) -> Option<ChartAction> {
+        let action = self.apply_command_inner(command);
+        self.reconcile_settings_target();
+        self.prepare_visible_trade_profile();
+        action
+    }
+
+    fn apply_command_inner(&mut self, command: ChartCommand) -> Option<ChartAction> {
+        let mut request_fetch = false;
+        let previous_requirements = self.data_requirements();
+        let previous_panels = self
+            .indicators
+            .composition
+            .panels
+            .iter()
+            .map(|panel| panel.id)
+            .collect::<Vec<_>>();
+
+        let policy = match command {
+            ChartCommand::SetBasis(basis) => {
+                self.set_basis(basis);
+                Some(UpdatePolicy::ImmediateReconfigure)
+            }
+            ChartCommand::SetTradeDataEnabled(enabled) => self
+                .apply_trade_data_enabled(enabled)
+                .then_some(UpdatePolicy::ImmediateReconfigure),
+            ChartCommand::SetLegendVisibility(visibility) => self
+                .apply_legend_visibility(visibility)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetCandlestickConfig { config } => {
+                let changed = self.options.candlestick != config;
+                self.options.candlestick = config;
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::ResetCandlestickSettings => {
+                let default_style = self.options.candlestick.with_default_style();
+                let config_changed = self.options.candlestick != default_style;
+                let mark_changed = self.indicators.composition.reset_primary_mark();
+                let ticker_info = self.data.base_ticker();
+                let series_changed = self.data.reset_series_style(ticker_info);
+                self.options.candlestick = default_style;
+                (config_changed || mark_changed || series_changed).then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetCandlestickMark { mark } => self
+                .indicators
+                .composition
+                .set_primary_mark(mark)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetCandlestickVisible { visible } => {
+                let changed = self.options.candlestick.visible != visible;
+                self.options.candlestick = self.options.candlestick.with_visible(visible);
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetFootprintVisible { visible } => {
+                let changed = self.options.footprint.visible != visible;
+                self.options.footprint = self.options.footprint.with_visible(visible);
+                // Footprint cells need room for their numbers (ATAS and TradingView open footprints
+                // zoomed in); going back to candles restores the normal spacing.
+                if changed {
+                    let world = self.viewport.horizontal_world;
+                    let spacing = if visible {
+                        world.spacing().max(self.footprint_spacing())
+                    } else {
+                        DEFAULT_HORIZONTAL_SPACING_PX
+                    };
+                    // keep the same right-edge gap in pixels, not in bars
+                    let offset = world.offset() * world.spacing() / spacing;
+                    self.viewport.horizontal_world = HorizontalWorld::new(spacing, offset);
+                    self.render_invalidation.invalidate();
+                }
+                changed.then_some(UpdatePolicy::DeferredReconfigure)
+            }
+            ChartCommand::SetFootprintClusterKind { kind } => {
+                let changed = self.options.footprint.cluster_kind != kind;
+                self.options.footprint = self.options.footprint.with_cluster_kind(kind).settle_mode();
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetFootprintClusterScaling { scaling } => {
+                let changed = self.options.footprint.cluster_scaling != scaling;
+                self.options.footprint = self.options.footprint.with_cluster_scaling(scaling);
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetFootprintImbalanceConfig { config } => {
+                let changed = self.options.footprint.imbalance != config;
+                self.options.footprint = self.options.footprint.with_imbalance(config).settle_mode();
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetFootprintStatsConfig { config } => {
+                let changed = self.options.footprint.stats != config;
+                self.options.footprint = self.options.footprint.with_stats(config).settle_mode();
+                // the table's height changes the autoscale inset
+                changed.then_some(UpdatePolicy::ImmediateReconfigure)
+            }
+            ChartCommand::SetFootprintConfig { config } => {
+                let config = data::chart::kline::FootprintConfig {
+                    visible: self.options.footprint.visible,
+                    ..config
+                }
+                .settle_mode();
+                let changed = self.options.footprint != config;
+                self.options.footprint = config;
+                changed.then_some(UpdatePolicy::ImmediateReconfigure)
+            }
+            ChartCommand::SetFootprintReadsConfig { config } => {
+                let changed = self.options.footprint.reads != config;
+                self.options.footprint = self.options.footprint.with_reads(config).settle_mode();
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetFootprintPocConfig { config } => {
+                let changed = self.options.footprint.poc != config;
+                self.options.footprint = self.options.footprint.with_poc(config).settle_mode();
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::ResetFootprintSettings => {
+                let default_options = self.options.footprint.with_default_options();
+                let changed = self.options.footprint != default_options;
+                self.options.footprint = default_options;
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetTickMultiplier { multiplier } => self
+                .data
+                .set_tick_multiplier(multiplier)
+                .then_some(UpdatePolicy::ImmediateReconfigure),
+            ChartCommand::AddIndicator(kind) => {
+                let change = self.indicators.add_indicator(kind, self.basis, &self.data);
+                let (policy, fetch) = change.apply(&mut self.indicators, &self.data);
+                request_fetch = fetch;
+                policy
+            }
+            ChartCommand::AddIndicatorOnSource {
+                kind,
+                input_id,
+                source,
+            } => {
+                let change = self
+                    .indicators
+                    .add_indicator_on_source(kind, input_id, source, self.basis, &self.data);
+                let (policy, fetch) = change.apply(&mut self.indicators, &self.data);
+                request_fetch = fetch;
+                policy
+            }
+            ChartCommand::RemoveIndicator(id) => {
+                let change = self.indicators.remove_indicator(id);
+                let (policy, fetch) = change.apply(&mut self.indicators, &self.data);
+                request_fetch = fetch;
+                policy
+            }
+            ChartCommand::Indicator(command) => {
+                let change = self.indicators.apply(command);
+                let (policy, fetch) = change.apply(&mut self.indicators, &self.data);
+                request_fetch = fetch;
+                policy
+            }
+            ChartCommand::Study(command) => self.apply_study_command(command),
+            ChartCommand::StudyInteraction(event) => {
+                self.studies
+                    .apply_interaction(event, self.basis, &self.data);
+                Some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::ToggleComparisonVisibility { ticker_info } => self
+                .indicators
+                .composition
+                .toggle_comparison_visibility(ticker_info)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetSeriesColor { ticker_info, color } => self
+                .data
+                .set_series_color(ticker_info, color)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetSeriesLineWidth { ticker_info, width } => self
+                .data
+                .set_series_line_width(ticker_info, width)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetSeriesStrokeStyle {
+                ticker_info,
+                stroke_style,
+            } => self
+                .data
+                .set_series_stroke_style(ticker_info, stroke_style)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::ResetSeriesSettings { ticker_info } => self
+                .data
+                .reset_series_style(ticker_info)
+                .then_some(UpdatePolicy::Redraw),
+            ChartCommand::AddTicker { ticker_info } => {
+                let changed = ticker_info != self.data.base_ticker()
+                    && self.data.add_ticker(ticker_info, self.basis);
+                if changed {
+                    self.fetch.add_ticker(ticker_info);
+                    let selected_tickers = self.data.selected_tickers();
+                    self.indicators
+                        .composition
+                        .sync_comparison_sources(self.data.base_ticker(), &selected_tickers);
+                    self.indicators.mark_for_candle_ticker(
+                        &self.data,
+                        ticker_info,
+                        IndicatorRebuildReason::IndicatorStructureChanged,
+                    );
+                }
+                changed.then_some(UpdatePolicy::ImmediateReconfigure)
+            }
+            ChartCommand::RemoveTicker { ticker_info } => self
+                .remove_ticker(ticker_info)
+                .then_some(UpdatePolicy::ImmediateReconfigure),
+        };
+
+        self.reconcile_data_requirements(previous_requirements);
+        let removed_panels = previous_panels
+            .into_iter()
+            .filter(|panel_id| self.indicators.composition.panel(*panel_id).is_none())
+            .collect();
+        self.prune_drawings_for_removed_panels(removed_panels);
+
+        if let Some(policy) = policy {
+            self.request_settings_update(policy);
+            if policy != UpdatePolicy::ImmediateReconfigure {
+                self.refresh_indicator_presentation();
+            }
+            if request_fetch && policy == UpdatePolicy::ImmediateReconfigure {
+                return self
+                    .request_fetch_action(false)
+                    .map(ChartAction::RequestFetch);
+            }
+        }
+        None
+    }
+
+    fn apply_drawing_update(&mut self, update: DrawingUpdate) {
+        if update.should_bump() {
+            self.render_invalidation.invalidate();
+        }
+    }
+
+    fn apply_trade_data_enabled(&mut self, enabled: bool) -> bool {
+        if !enabled && self.trade_data_setting_lock_reason().is_some() {
+            return false;
+        }
+        self.options.set_trade_data_requested(enabled, self.basis)
+    }
+
+    fn apply_legend_visibility(&mut self, visibility: LegendVisibility) -> bool {
+        let changed = self.options.legend_visibility != visibility;
+        self.options.legend_visibility = visibility;
+        changed
+    }
+
+    fn apply_study_command(&mut self, command: StudyCommand) -> Option<UpdatePolicy> {
+        let previous_ids = self
+            .studies
+            .active()
+            .map(|study| study.id())
+            .collect::<Vec<_>>();
+        let change = self
+            .studies
+            .apply(command, self.basis, self.trade_data_enabled());
+        let policy = match change {
+            StudyChange::Unchanged => return None,
+            StudyChange::Visual => UpdatePolicy::Redraw,
+            StudyChange::Reconfigure => UpdatePolicy::DeferredReconfigure,
+        };
+        Some(
+            if previous_ids
+                .into_iter()
+                .eq(self.studies.active().map(|study| study.id()))
+            {
+                policy
+            } else {
+                UpdatePolicy::ImmediateReconfigure
+            },
+        )
+    }
+
+    /// The view a chart opens with / resets to: footprints zoomed in far enough for the cell
+    /// numbers, candles at the normal spacing; the same right-edge gap in pixels either way.
+    fn footprint_spacing(&self) -> f32 {
+        if self.options.footprint.cluster_kind == data::chart::kline::footprint::ClusterKind::Compact {
+            COMPACT_SPACING_PX
+        } else {
+            FOOTPRINT_SPACING_PX
+        }
+    }
+
+    fn default_world(&self) -> HorizontalWorld {
+        let spacing = if self.options.footprint.visible {
+            self.footprint_spacing()
+        } else {
+            DEFAULT_HORIZONTAL_SPACING_PX
+        };
+        let mut gap_px = DEFAULT_HORIZONTAL_OFFSET_UNITS * DEFAULT_HORIZONTAL_SPACING_PX;
+        if let Some(plot_width) = self.viewport.plot_width {
+            gap_px = gap_px.min(Self::max_right_gap_px(plot_width));
+        }
+        HorizontalWorld::new(spacing, gap_px / spacing)
+    }
+
+    /// The most empty space the default view leaves right of the live bar: a quarter of the plot.
+    fn max_right_gap_px(plot_width: f32) -> f32 {
+        plot_width * 0.25
+    }
+
+    fn apply_shared_settings(&mut self, settings: PreparedSettings) {
+        self.settings_reconfigure_pending = false;
+        let previous_requirements = self.data_requirements();
+        self.indicators.instances = settings.instances;
+        self.indicators.composition = settings.composition;
+
+        self.viewport.primary_scale_inverted = settings.primary_scale_inverted;
+        if let Some(style) = settings.primary_series_style {
+            let ticker = self.data.base_ticker();
+            let _ = self.data.set_series_color(ticker, style.color);
+            let _ = self.data.set_series_line_width(ticker, style.line_width);
+            let _ = self
+                .data
+                .set_series_stroke_style(ticker, style.stroke_style);
+        }
+
+        self.options = settings.options;
+        // a saved footprint chart opens with room for its numbers, not at candle spacing
+        if self.options.footprint.visible
+            && self.viewport.horizontal_world.spacing() < self.footprint_spacing() * 0.5
+        {
+            self.viewport.horizontal_world = self.default_world();
+        }
+        self.studies.restore_snapshot(settings.studies);
+
+        self.reconcile_indicator_layout(true);
+        self.sync_tick_drawing_sequence();
+        self.prune_stale_indicator_y_ranges();
+        self.reconcile_data_requirements(previous_requirements);
+    }
+
+    fn apply_persisted_config(&mut self, config: &persisted::Config) {
+        let Ok(settings) = PreparedSettings::from_snapshot(&config.settings, self.basis) else {
+            log::error!("Ignoring saved chart with an invalid panel composition");
+            return;
+        };
+
+        self.selected_preset = config.selected_preset;
+        self.drawings.clear_history();
+        self.apply_shared_settings(settings);
+
+        self.drawing_sidebar_visible = config.drawing_sidebar_visible;
+        self.drawings.floating_toolbar =
+            toolbar::FloatingToolbarState::from_position(config.floating_toolbar_position);
+        self.drawings.tools =
+            DrawingTools::from_parts(config.active_drawing_tool, config.drawings.clone());
+        self.drawings.tools.set_basis(self.basis);
+
+        for series_config in &config.series {
+            if config.settings.primary_series_style.is_some()
+                && series_config.ticker == self.data.base_ticker().ticker
+            {
+                continue;
+            }
+            let Some(index) = self
+                .data
+                .series()
+                .iter()
+                .position(|series| series.ticker_info.ticker == series_config.ticker)
+            else {
+                continue;
+            };
+
+            let series_color = series_config
+                .accent
+                .map(|accent| SeriesColor::theme(Some(accent), series_config.shade))
+                .or_else(|| series_config.color.map(SeriesColor::Custom))
+                .unwrap_or_else(|| SeriesColor::theme(None, series_config.shade));
+            let Some(ticker_info) = self
+                .data
+                .series()
+                .get(index)
+                .map(|series| series.ticker_info)
+            else {
+                continue;
+            };
+
+            let _ = self.data.set_series_color(ticker_info, series_color);
+            let _ = self
+                .data
+                .set_series_line_width(ticker_info, series_config.line_width);
+            let _ = self
+                .data
+                .set_series_stroke_style(ticker_info, series_config.stroke_style);
+        }
+
+        self.indicators.allow_partial_rebuilds();
+        self.refresh_indicator_presentation();
+        self.render_invalidation.invalidate();
+    }
+
+    pub fn apply_settings_snapshot(
+        &mut self,
+        snapshot: &SettingsSnapshot,
+    ) -> Option<Vec<FetchSpec>> {
+        let settings = PreparedSettings::from_snapshot(snapshot, self.basis).ok()?;
+        self.apply_prepared_settings(settings)
+    }
+
+    fn prune_drawings_for_removed_panels(&mut self, removed_panels: Vec<PanelId>) {
+        if removed_panels.is_empty() {
+            return;
+        }
+
+        for panel_id in removed_panels {
+            self.drawings.tools.prune_panel_drawings(panel_id);
+        }
+
+        self.drawings.clear_history();
+    }
+
+    fn apply_prepared_settings(&mut self, settings: PreparedSettings) -> Option<Vec<FetchSpec>> {
+        let previous_panels = self
+            .indicators
+            .composition
+            .panels
+            .iter()
+            .map(|panel| panel.id)
+            .collect::<Vec<_>>();
+        let removed_panels = previous_panels
+            .into_iter()
+            .filter(|panel_id| settings.composition.panel(*panel_id).is_none())
+            .collect();
+        self.prune_drawings_for_removed_panels(removed_panels);
+
+        self.apply_shared_settings(settings);
+        let selected_tickers = self.data.selected_tickers();
+        self.fetch.rebuild_handlers(&selected_tickers);
+        self.refresh_indicator_presentation();
+        self.reconcile_settings_target();
+        self.render_invalidation.invalidate();
+
+        self.request_fetch_action(false)
+    }
+
+    pub fn trade_data_enabled(&self) -> bool {
+        self.data_requirements().trades
+    }
+
+    fn trade_data_setting_lock_reason(&self) -> Option<&'static str> {
+        if matches!(self.basis, Basis::Tick(_)) {
+            return Some("Trade data is required for tick-based charts");
+        }
+
+        self.consumer_data_requirements()
+            .trades
+            .then_some("Trade data is required by an active indicator or study")
+    }
+
+    fn consumer_data_requirements(&self) -> DataRequirements {
+        let mut requirements = self
+            .indicators
+            .data_requirements(self.basis, self.data.base_ticker());
+        requirements.trades |=
+            matches!(self.basis, Basis::Tick(_)) || self.studies.requires_trade_data();
+        requirements
+    }
+
+    fn data_requirements(&self) -> DataRequirements {
+        let mut requirements = self.consumer_data_requirements();
+        requirements.trades |= self.options.trade_data_requested || self.options.footprint.visible;
+        // Volume Bubbles place their bubbles from the footprint (every trade, by price)
+        requirements.trades |= self
+            .indicators
+            .instances
+            .instances()
+            .iter()
+            .any(|instance| {
+                matches!(
+                    instance.kind.as_str(),
+                    "core.vaynex-volume-bubbles" | "core.vaynex-order-flow" | "core.vaynex-flow-marks"
+                )
+            });
+        requirements
+    }
+
+    pub fn preset_settings(&self) -> SettingsSnapshot {
+        self.settings_snapshot().preset_settings()
+    }
+
+    pub fn preset_modified(&self, settings: &SettingsSnapshot) -> bool {
+        let Ok(applied) = PreparedSettings::from_snapshot(settings, self.basis) else {
+            return true;
+        };
+        let mut applied = applied.settings_snapshot().preset_settings();
+        applied.primary_series_style = applied
+            .primary_series_style
+            .or_else(|| self.primary_series_style());
+        self.preset_settings() != applied
+    }
+
+    fn prepare_preset_settings(
+        &self,
+        settings: &SettingsSnapshot,
+    ) -> Result<PreparedSettings, String> {
+        let missing = settings
+            .indicator_instances
+            .iter()
+            .filter(|instance| !instance.kind.is_registered())
+            .map(|instance| instance.kind.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !missing.is_empty() {
+            return Err(format!(
+                "Install these indicators before applying: {}",
+                missing.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+
+        let prepared =
+            PreparedSettings::from_snapshot(&settings.clone().normalized_preset(), self.basis)
+                .map_err(|_| "This preset must have exactly one price panel.".to_string())?;
+        let active = prepared.composition.selected_indicators();
+        if prepared.instances.instances().len() != settings.indicator_instances.len() {
+            return Err(
+                "This preset contains invalid or duplicate indicator configurations.".into(),
+            );
+        }
+        for instance in prepared.instances.instances() {
+            for input in instance.source_bindings.keys() {
+                prepared
+                    .instances
+                    .validate_source_binding(&active, instance.id, input)
+                    .map_err(|error| format!("{}: {error}", instance.kind))?;
+            }
+        }
+
+        Ok(prepared)
+    }
+
+    /// A built-in template (Templates > Explore): the chart's own settings with its indicators
+    /// replaced by `indicators` at their defaults, each placed as when added by hand, and the
+    /// footprint on or off. No saved template is selected afterwards.
+    pub fn apply_builtin_template(
+        &mut self,
+        indicators: &[&str],
+        footprint: bool,
+    ) -> Result<Option<Action>, String> {
+        let mut settings = self.preset_settings();
+        settings.panels.clear();
+        settings.splits.clear();
+        settings.indicator_instances = indicators
+            .iter()
+            .filter_map(|id| IndicatorId::parse(id).ok())
+            .map(|kind| {
+                data::chart::kline::IndicatorInstance::new(IndicatorInstanceId::default_for(&kind), kind)
+            })
+            .collect();
+        settings.options.footprint.visible = footprint;
+        let mut prepared = self.prepare_preset_settings(&settings)?;
+        let added: Vec<(IndicatorInstanceId, IndicatorId)> = prepared
+            .instances
+            .instances()
+            .iter()
+            .map(|instance| (instance.id, instance.kind.clone()))
+            .collect();
+        for (id, kind) in added {
+            // volume is already in the prototype layout
+            let _ = prepared.composition.add_indicator(id, kind);
+        }
+        prepared
+            .composition
+            .copy_comparison_layers_from(&self.indicators.composition);
+        prepared.studies.edits = self.studies.snapshot().edits;
+        self.selected_preset = None;
+        Ok(self
+            .apply_prepared_settings(prepared)
+            .map(Action::RequestFetch))
+    }
+
+    pub fn apply_preset(
+        &mut self,
+        id: uuid::Uuid,
+        settings: &SettingsSnapshot,
+    ) -> Result<Option<Action>, String> {
+        let mut prepared = self.prepare_preset_settings(settings)?;
+        prepared
+            .composition
+            .copy_comparison_layers_from(&self.indicators.composition);
+        prepared.studies.edits = self.studies.snapshot().edits;
+        self.selected_preset = Some(id);
+        Ok(self
+            .apply_prepared_settings(prepared)
+            .map(Action::RequestFetch))
+    }
+
+    fn debug_draw_demo(&mut self, set: u8, settings: &data::chart::kline::DrawingSettings) {
+        // test hooks: 30 opens the footprint settings; 31-34 switch to Clean / Pro / Institutional /
+        // Custom; 35-37 show Bid x Ask + Delta / Imbalance / Heatmap
+        if (30..=37).contains(&set) {
+            use data::chart::kline::FootprintMode as M;
+            let fp = self.options.footprint;
+            let config = match set {
+                31 => Some(fp.with_mode(M::Clean)),
+                32 => Some(fp.with_mode(M::Pro)),
+                33 => Some(fp.with_mode(M::Institutional)),
+                34 => Some(fp.with_mode(M::Custom)),
+                35 => Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::BidAskDelta)),
+                36 => Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::Imbalance)),
+                37 => Some(fp.with_cluster_kind(data::chart::kline::footprint::ClusterKind::Heatmap)),
+                _ => None,
+            };
+            match config {
+                Some(config) => {
+                    let _ = self.apply_command(ChartCommand::SetFootprintConfig { config });
+                }
+                None => self.change_settings_target(|inspector| inspector.open_footprint()),
+            }
+            return;
+        }
+        use data::chart::kline::drawing::{DrawingAnchor, DrawingObject, DrawingX, LevelsKind, PointsKind};
+        let Some(series) = self.data.series().first() else {
+            return;
+        };
+        let bars: Vec<exchange::Kline> = match series.points() {
+            data::chart::kline::series::KlineSeriesPoints::Time(points) => {
+                points.map(|(_, point)| point.kline).collect()
+            }
+            _ => return,
+        };
+        let n = bars.len();
+        if n < 220 {
+            return;
+        }
+        let Some(panel) = self.indicators.composition.panels.first() else {
+            return;
+        };
+        let panel_id = panel.id;
+        let scale = data::chart::value::PanelValueScale::new(panel.value_precision, Some(series.ticker_info));
+        // (bars back, high?) -> the bar's high or low
+        let at = |back: usize, high: bool| {
+            let bar = bars[n - 1 - back];
+            DrawingAnchor {
+                panel_id,
+                x: DrawingX::Time(bar.time),
+                y_unit: scale.value_to_unit(if high { bar.high.to_f64() } else { bar.low.to_f64() }),
+            }
+        };
+        // the swing extreme in a window of bars back
+        let swing = |from: usize, to: usize, high: bool| {
+            let back = (to..=from)
+                .max_by(|a, b| {
+                    let (x, y) = (bars[n - 1 - *a], bars[n - 1 - *b]);
+                    if high {
+                        x.high.to_f64().total_cmp(&y.high.to_f64())
+                    } else {
+                        y.low.to_f64().total_cmp(&x.low.to_f64())
+                    }
+                })
+                .unwrap_or(to);
+            at(back, high)
+        };
+        let up = bars[n - 1].close.to_f64() > bars[n - 120].close.to_f64();
+        let mut objects: Vec<(DrawingObject, data::chart::kline::DrawingTool)> = Vec::new();
+        let points = |kind: PointsKind, pts: Vec<DrawingAnchor>| DrawingObject::Points { kind, points: pts, text: String::new() };
+        use data::chart::kline::DrawingTool as T;
+        match set {
+            1 => {
+                // fib (labels right), Elliott impulse, text, ray
+                let (lo, hi) = (swing(60, 35, false), swing(35, 12, true));
+                let (a, b) = if up { (lo, hi) } else { (swing(60, 35, true), swing(35, 12, false)) };
+                objects.push((DrawingObject::Levels { start: a, end: b, kind: LevelsKind::Fib, target: None }, T::FibRetracement));
+                let mut wave = Vec::new();
+                for (i, (from, to)) in [(115, 106), (106, 98), (98, 88), (88, 78), (78, 70), (70, 62)].iter().enumerate() {
+                    wave.push(swing(*from, *to, (i % 2 == 1) == up));
+                }
+                objects.push((points(PointsKind::ElliottImpulse, wave), T::ElliottImpulse));
+                objects.push((
+                    DrawingObject::Points { kind: PointsKind::Text, points: vec![at(70, true)], text: "VAYNEX note".to_owned() },
+                    T::Text,
+                ));
+                objects.push((DrawingObject::Trendline { start: swing(150, 135, false), end: swing(110, 90, false) }, T::Ray));
+            }
+            2 => {
+                // XABCD, parallel channel, pitchfork, fib extension
+                let mut x = Vec::new();
+                for (i, (from, to)) in [(110, 100), (100, 92), (92, 84), (84, 76), (76, 66)].iter().enumerate() {
+                    x.push(swing(*from, *to, i % 2 == 1));
+                }
+                objects.push((points(PointsKind::Xabcd, x), T::XabcdPattern));
+                objects.push((
+                    points(PointsKind::ParallelChannel, vec![swing(60, 52, false), swing(40, 30, false), swing(52, 42, true)]),
+                    T::ParallelChannel,
+                ));
+                objects.push((
+                    points(PointsKind::FibExtension, vec![swing(50, 40, false), swing(40, 30, true), swing(30, 20, false)]),
+                    T::FibExtension,
+                ));
+            }
+            5 => {
+                // fib channel, fib time zone, speed fan, trend-based fib time
+                objects.push((points(PointsKind::FibChannel, vec![swing(150, 140, false), swing(120, 110, false), swing(140, 125, true)]), T::FibChannel));
+                objects.push((points(PointsKind::FibTimeZone, vec![at(100, true), at(97, true)]), T::FibTimeZone));
+                objects.push((points(PointsKind::FibSpeedFan, vec![swing(70, 60, !up), swing(45, 30, up)]), T::FibSpeedFan));
+                objects.push((points(PointsKind::TrendFibTime, vec![swing(30, 24, false), swing(24, 18, true), swing(18, 12, false)]), T::TrendFibTime));
+            }
+            6 => {
+                // fib circles, speed arcs, pitchfan, gann box, gann fan
+                objects.push((points(PointsKind::FibCircles, vec![swing(150, 140, false), swing(135, 125, true)]), T::FibCircles));
+                objects.push((points(PointsKind::FibSpeedArcs, vec![swing(110, 100, false), swing(95, 85, true)]), T::FibSpeedArcs));
+                objects.push((points(PointsKind::Pitchfan, vec![swing(80, 72, false), swing(72, 64, true), swing(64, 56, false)]), T::Pitchfan));
+                objects.push((points(PointsKind::GannBox, vec![swing(50, 44, false), swing(36, 30, true)]), T::GannBox));
+                objects.push((points(PointsKind::GannFan, vec![swing(28, 22, false), swing(12, 6, true)]), T::GannFan));
+            }
+            7 => {
+                // lines and channels
+                objects.push((points(PointsKind::RegressionTrend, vec![at(100, true), at(70, true)]), T::RegressionTrend));
+                objects.push((points(PointsKind::FlatTopBottom, vec![swing(68, 62, false), swing(56, 50, false), swing(62, 52, true)]), T::FlatTopBottom));
+                objects.push((points(PointsKind::DisjointChannel, vec![swing(48, 44, true), swing(40, 36, true), swing(48, 44, false), swing(40, 36, false)]), T::DisjointChannel));
+                objects.push((points(PointsKind::SchiffPitchfork, vec![swing(34, 30, false), swing(30, 24, true), swing(24, 18, false)]), T::SchiffPitchfork));
+                objects.push((points(PointsKind::ModifiedSchiffPitchfork, vec![swing(20, 16, true), swing(16, 12, false), swing(12, 8, true)]), T::ModifiedSchiffPitchfork));
+                objects.push((
+                    DrawingObject::HorizontalLine { panel_id, y_unit: at(90, true).y_unit, x: at(90, true).x, ray: true },
+                    T::HorizontalLine,
+                ));
+            }
+            8 => {
+                // patterns and Elliott combinations
+                let leg = |start: usize, count: usize, width: usize, first_high: bool| {
+                    (0..count)
+                        .map(|i| {
+                            let from = start - i * width;
+                            swing(from, from - width + 1, (i % 2 == 1) != first_high)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                objects.push((points(PointsKind::Cypher, leg(160, 5, 8, false)), T::CypherPattern));
+                objects.push((points(PointsKind::TrianglePattern, leg(115, 4, 8, true)), T::TrianglePattern));
+                objects.push((points(PointsKind::ThreeDrives, leg(80, 7, 5, false)), T::ThreeDrives));
+                objects.push((points(PointsKind::ElliottDoubleCombo, leg(42, 4, 6, true)), T::ElliottDoubleCombo));
+                objects.push((points(PointsKind::ElliottTripleCombo, leg(150, 6, 4, true)), T::ElliottTripleCombo));
+            }
+            9 => {
+                // info line, trend angle, cross line, gann square (cycles: set 10)
+                objects.push((points(PointsKind::InfoLine, vec![swing(80, 70, true), swing(60, 50, false)]), T::InfoLine));
+                objects.push((points(PointsKind::TrendAngle, vec![swing(50, 44, true), swing(40, 30, false)]), T::TrendAngle));
+                objects.push((points(PointsKind::Crossline, vec![at(25, true)]), T::Crossline));
+                objects.push((points(PointsKind::GannSquare, vec![swing(35, 30, false), swing(20, 10, true)]), T::GannSquare));
+            }
+            11 => {
+                // drawings with their bell on: a horizontal line at the price (fires on the next cross), a
+                // rectangle, a trend ray
+                let last = bars[n - 1];
+                let above = DrawingAnchor { panel_id, x: DrawingX::Time(last.time), y_unit: scale.value_to_unit(last.close.to_f64()) };
+                objects.push((DrawingObject::HorizontalLine { panel_id, y_unit: above.y_unit, x: above.x, ray: false }, T::HorizontalLine));
+                objects.push((DrawingObject::Box { start: swing(60, 50, true), end: swing(40, 30, false), extend_right: true }, T::Box));
+                objects.push((DrawingObject::Trendline { start: swing(80, 60, true), end: swing(40, 20, true) }, T::Ray));
+            }
+            12 => {
+                objects.push((points(PointsKind::FibSpiral, vec![swing(60, 50, false), swing(50, 40, true)]), T::FibSpiral));
+                objects.push((points(PointsKind::FibWedge, vec![swing(110, 95, false), swing(80, 70, true), swing(70, 60, false)]), T::FibWedge));
+                objects.push((points(PointsKind::GannSquareFixed, vec![swing(40, 34, false), swing(26, 20, true)]), T::GannSquareFixed));
+                objects.push((points(PointsKind::InsidePitchfork, vec![swing(30, 25, true), swing(25, 18, false), swing(18, 10, true)]), T::InsidePitchfork));
+            }
+            10 => {
+                objects.push((points(PointsKind::CyclicLines, vec![at(80, true), at(68, true)]), T::CyclicLines));
+                objects.push((points(PointsKind::TimeCycles, vec![swing(80, 70, false), at(60, false)]), T::TimeCycles));
+                objects.push((points(PointsKind::SineLine, vec![swing(60, 50, true), swing(50, 40, false)]), T::SineLine));
+            }
+            4 => {
+                // fixed range volume profile and TPO
+                objects.push((points(PointsKind::VolumeProfile, vec![at(110, true), at(62, true)]), T::FixedRangeVolumeProfile));
+                objects.push((points(PointsKind::Tpo, vec![at(55, true), at(8, true)]), T::FixedRangeTpo));
+            }
+            _ => {
+                // Wyckoff accumulation labels, H&S, Elliott correction
+                let mut w = Vec::new();
+                let highs = [false, false, true, false, true, false, false, true, false];
+                for (i, high) in highs.iter().enumerate() {
+                    let from = 150 - i * 12;
+                    w.push(swing(from, from - 11, *high));
+                }
+                objects.push((points(PointsKind::WyckoffAccumulation, w), T::WyckoffAccumulation));
+                let mut hs = Vec::new();
+                for i in 0..7 {
+                    let from = 40 - i * 5;
+                    hs.push(swing(from + 4, from.saturating_sub(1).max(1), i % 2 == 1));
+                }
+                objects.push((points(PointsKind::HeadAndShoulders, hs), T::HeadAndShoulders));
+            }
+        }
+        // VAYNEX_DEBUG_OPACITY=N: the sample drawings and every indicator at N %
+        let opacity = std::env::var("VAYNEX_DEBUG_OPACITY")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok());
+        for (object, tool) in objects {
+            let mut style = settings.style_defaults.style_for(tool);
+            if let Some(opacity) = opacity {
+                style.opacity = opacity;
+            }
+            self.drawings.tools.debug_push(object, style);
+        }
+        if let Some(percent) = opacity {
+            let ids: Vec<_> = self
+                .indicators
+                .instances
+                .instances()
+                .iter()
+                .map(|instance| instance.id)
+                .collect();
+            for id in ids {
+                let _ = self.apply_command(ChartCommand::indicator_style(
+                    IndicatorStyleCommand::Opacity { id, percent },
+                ));
+            }
+        }
+        if set == 11 {
+            self.drawings.tools.debug_bells();
+        }
+        if set == 1 || set == 4 {
+            // the fib (the volume profile) selected with its settings open (screenshot of the
+            // toolbar and panel)
+            self.drawings.tools.debug_select_first_with_settings();
+        }
+        self.apply_drawing_update(DrawingUpdate::AtomicEdit);
+    }
+
+    fn primary_series_style(&self) -> Option<persisted::PrimarySeriesStyle> {
+        self.data
+            .base_series()
+            .map(|series| persisted::PrimarySeriesStyle {
+                color: series.color(),
+                line_width: series.line_width(),
+                stroke_style: series.stroke_style(),
+            })
+    }
+
+    pub fn settings_snapshot(&self) -> SettingsSnapshot {
+        let studies = self.studies.snapshot();
+        SettingsSnapshot {
+            primary_scale_inverted: self.viewport.primary_scale_inverted,
+            primary_series_style: self.primary_series_style(),
+            options: self.options,
+            panels: self
+                .indicators
+                .composition
+                .panels
+                .iter()
+                .map(persisted::panel_config_from_spec)
+                .collect(),
+            splits: self.indicators.composition.splits.clone(),
+            active_studies: studies.active,
+            study_configs: studies.configs,
+            tpo_profile_edits: studies.edits,
+            indicator_instances: self.indicators.instances.instances().to_vec(),
+        }
+    }
+
+    /// "VAYNEX DOM (order book)" is on the chart: it streams the full book.
+    fn dom_book_wanted(&self) -> bool {
+        self.indicators.instances.instances().iter().any(|instance| {
+            instance.kind.as_str() == crate::widget::chart::kline::dom_histogram::ID
+        })
+    }
+
+    /// A new book from the depth stream (VAYNEX DOM); redraws a few times a second at most.
+    pub fn insert_depth(&mut self, depth: &std::sync::Arc<exchange::depth::Depth>, update_t: UnixMs) {
+        if !self.dom_book_wanted() {
+            self.dom_book = None;
+            return;
+        }
+        if self.dom_book.get_or_insert_default().on_depth(depth, update_t) {
+            self.render_invalidation.request_data_redraw();
+            self.redraw_data_if_due(Instant::now());
+        }
+    }
+
+    /// The chart's live trades, for the book's iceberg / pulled-wall reads.
+    pub fn dom_book_trades(&mut self, ticker_info: TickerInfo, trades: &[exchange::Trade]) {
+        if ticker_info == self.data.base_ticker()
+            && let Some(book) = self.dom_book.as_mut()
+        {
+            book.on_trades(trades);
+        }
+    }
+
+    pub fn desired_streams(&self) -> Vec<StreamKind> {
+        let mut streams = self.desired_streams_inner();
+        if self.dom_book_wanted() {
+            streams.push(crate::screen::dashboard::book_stream(self.data.base_ticker()));
+        }
+        streams
+    }
+
+    fn desired_streams_inner(&self) -> Vec<StreamKind> {
+        match self.basis {
+            Basis::Time(timeframe) => {
+                let mut streams = Vec::new();
+
+                // Always stream trades: the forming candle moves on every tick (MT5 / TradingView
+                // behaviour) instead of waiting for the exchange's timed kline pushes.
+                streams.push(StreamKind::Trades {
+                    ticker_info: self.data.base_ticker(),
+                });
+                streams.extend(self.data.selected_tickers().into_iter().map(|ticker_info| {
+                    StreamKind::Kline {
+                        ticker_info,
+                        timeframe,
+                    }
+                }));
+
+                streams.extend(self.studies.additional_streams(self.basis, &self.data));
+                streams
+            }
+            Basis::Tick(_) => vec![StreamKind::Trades {
+                ticker_info: self.data.base_ticker(),
+            }],
+        }
+    }
+
+    pub fn serializable_config(&self) -> persisted::Config {
+        persisted::Config {
+            selected_preset: self.selected_preset,
+            settings: self.settings_snapshot(),
+            drawings: self.drawings.tools.time_drawings().to_vec(),
+            active_drawing_tool: self.drawings.tools.active_tool(),
+            floating_toolbar_position: self.drawings.floating_toolbar.position,
+            drawing_sidebar_visible: self.drawing_sidebar_visible,
+            series: self
+                .data
+                .series()
+                .iter()
+                .filter(|series| series.ticker_info != self.data.base_ticker())
+                .map(|series| {
+                    let color = series.color();
+                    persisted::SeriesConfig {
+                        ticker: series.ticker_info.ticker,
+                        color: match color {
+                            SeriesColor::Custom(color) => Some(color),
+                            SeriesColor::Theme(_) => None,
+                        },
+                        accent: color.accent_value(),
+                        shade: color
+                            .theme_color()
+                            .map_or(data::config::theme::ThemeColorShade::Base, |color| {
+                                color.shade
+                            }),
+                        line_width: series.line_width(),
+                        stroke_style: series.stroke_style(),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<KlineWidgetEvent> for Message {
+    fn from(event: KlineWidgetEvent) -> Self {
+        Self::Chart(event)
+    }
+}
+
+struct RenderInvalidation {
+    revision: u64,
+    last_invalidated_at: Instant,
+    data_redraw_pending: bool,
+}
+
+impl RenderInvalidation {
+    fn new() -> Self {
+        Self {
+            revision: 0,
+            last_invalidated_at: Instant::now(),
+            data_redraw_pending: false,
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.last_invalidated_at = Instant::now();
+        self.data_redraw_pending = false;
+    }
+
+    fn request_data_redraw(&mut self) {
+        self.data_redraw_pending = true;
+    }
+
+    fn flush_data_redraw_if_due(&mut self, now: Instant) {
+        if self.data_redraw_pending
+            && now.saturating_duration_since(self.last_invalidated_at)
+                >= MIN_FULL_CACHE_REFRESH_INTERVAL
+        {
+            self.invalidate();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct DataRequirements {
+    trades: bool,
+    open_interest: bool,
+}
+
+pub enum ChartCommand {
+    SetBasis(Basis),
+    SetTradeDataEnabled(bool),
+    SetLegendVisibility(LegendVisibility),
+
+    SetCandlestickConfig {
+        config: CandlestickConfig,
+    },
+    ResetCandlestickSettings,
+    SetCandlestickMark {
+        mark: MarkKind,
+    },
+    SetCandlestickVisible {
+        visible: bool,
+    },
+
+    SetFootprintVisible {
+        visible: bool,
+    },
+    SetFootprintClusterKind {
+        kind: ClusterKind,
+    },
+    SetFootprintClusterScaling {
+        scaling: ClusterScaling,
+    },
+    SetFootprintImbalanceConfig {
+        config: FootprintImbalanceConfig,
+    },
+    SetFootprintPocConfig {
+        config: FootprintPocConfig,
+    },
+    SetFootprintStatsConfig {
+        config: data::chart::kline::FootprintStatsConfig,
+    },
+    SetFootprintReadsConfig {
+        config: FootprintReadsConfig,
+    },
+    /// Mode, display and colours: the whole footprint configuration at once.
+    SetFootprintConfig {
+        config: data::chart::kline::FootprintConfig,
+    },
+    ResetFootprintSettings,
+    SetTickMultiplier {
+        multiplier: TickMultiplier,
+    },
+
+    AddIndicator(IndicatorId),
+    AddIndicatorOnSource {
+        kind: IndicatorId,
+        input_id: String,
+        source: IndicatorOutputRef,
+    },
+    RemoveIndicator(IndicatorInstanceId),
+    Indicator(IndicatorCommand),
+    Study(StudyCommand),
+    StudyInteraction(StudyObjectEvent),
+
+    ToggleComparisonVisibility {
+        ticker_info: TickerInfo,
+    },
+    SetSeriesColor {
+        ticker_info: TickerInfo,
+        color: SeriesColor,
+    },
+    SetSeriesLineWidth {
+        ticker_info: TickerInfo,
+        width: u8,
+    },
+    SetSeriesStrokeStyle {
+        ticker_info: TickerInfo,
+        stroke_style: LineStrokeStyle,
+    },
+    ResetSeriesSettings {
+        ticker_info: TickerInfo,
+    },
+    AddTicker {
+        ticker_info: TickerInfo,
+    },
+    RemoveTicker {
+        ticker_info: TickerInfo,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpdatePolicy {
+    Redraw,
+    DeferredReconfigure,
+    ImmediateReconfigure,
+}
+
+impl ChartCommand {
+    fn indicator_input(command: IndicatorInputCommand) -> Self {
+        Self::Indicator(IndicatorCommand::InputChanged(command))
+    }
+
+    fn indicator_style(command: IndicatorStyleCommand) -> Self {
+        Self::Indicator(IndicatorCommand::StyleChanged(command))
+    }
+}
+
+/// Alert settings acting on a chart's alert line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertLineCommand {
+    Enable(bool),
+    Remove,
+}
+
+/// Which right-click menu is open, with what its entries need to know.
+#[derive(Clone)]
+enum ContextMenu {
+    /// `alert_at`: the price under the click ("Add alert at …"), None off the price chart.
+    Chart { footprint_visible: bool, oi_zones: bool, alert_at: Option<String>, log: bool, inverted: bool },
+    Indicator { id: IndicatorInstanceId, name: String, visible: bool },
+    Drawing { locked: bool },
+    AlertLine { on: bool },
+}
+
+/// TradingView-style right-click menu. A transparent layer behind it closes the menu on any
+/// click outside, so it never traps the chart. Opened near the pane's right or bottom edge it
+/// opens to the left / upwards, so it stays whole inside the pane (its shortcuts were cut off).
+fn context_menu_overlay<'a>(at: iced::Point, menu: ContextMenu) -> iced::Element<'a, Message> {
+    // the menu's size: 230 wide plus padding; ~29 px a row, ~5 a separator
+    let (rows, separators) = match &menu {
+        ContextMenu::Chart { alert_at, .. } => (if alert_at.is_some() { 21.0 } else { 18.0 }, 6.0),
+        ContextMenu::Indicator { .. } => (5.0, 1.0),
+        ContextMenu::Drawing { .. } => (7.0, 3.0),
+        ContextMenu::AlertLine { .. } => (3.0, 1.0),
+    };
+    let (width, height) = (240.0_f32, rows * 29.0 + separators * 5.0 + 10.0);
+    iced::widget::responsive(move |size| {
+        let x = if at.x + width > size.width { (at.x - width).max(0.0) } else { at.x };
+        let y = if at.y + height > size.height { (size.height - height).max(0.0) } else { at.y };
+        context_menu_at(iced::Point::new(x, y), menu.clone())
+    })
+    .into()
+}
+
+fn context_menu_at<'a>(at: iced::Point, menu: ContextMenu) -> iced::Element<'a, Message> {
+    use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
+
+    let item = |label: &str, hint: &'static str, action: ContextAction| {
+        button(
+            row![
+                text(label.to_owned()).size(12.5),
+                space::horizontal(),
+                text(hint).size(11).style(style::text_color::muted),
+            ]
+            .spacing(24)
+            .align_y(iced::Alignment::Center),
+        )
+        .width(iced::Length::Fill)
+        .padding([6, 12])
+        .style(|theme, status| style::button::transparent(theme, status, false))
+        .on_press(Message::ContextMenu(action))
+    };
+    let separator = || {
+        container(space::horizontal())
+            .height(1)
+            .width(iced::Length::Fill)
+            .style(style::top_bar_divider)
+    };
+
+    let entries = match menu {
+        ContextMenu::Chart { footprint_visible, oi_zones, alert_at, log, inverted } => column![
+            item("Reset chart view", "", ContextAction::ResetView),
+            item("Zoom to area (drag a box)", "", ContextAction::ZoomBox),
+            separator(),
+            match &alert_at {
+                Some(price) => iced::Element::from(column![
+                    item(&format!("Copy price {price}"), "", ContextAction::CopyPrice),
+                    item(&format!("🔔 Add alert at {price}"), "", ContextAction::AddAlert),
+                    item(&format!("Horizontal line at {price}"), "", ContextAction::HorizontalLine),
+                    separator(),
+                ]),
+                None => space::vertical().height(0).into(),
+            },
+            item("Bar Replay from here", "", ContextAction::ReplayHere),
+            item("Save chart image", "", ContextAction::SaveImage),
+            item("Candle colours & style…", "", ContextAction::CandleSettings),
+            separator(),
+            item("Auto-fit price scale", "", ContextAction::AutoFit),
+            item(if log { "✓ Log scale" } else { "Log scale" }, "", ContextAction::LogScale),
+            item(if inverted { "✓ Invert scale" } else { "Invert scale" }, "", ContextAction::InvertScale),
+            item(
+                if crate::widget::chart::kline::sync::grid_visible() { "Hide grid" } else { "Show grid" },
+                "",
+                ContextAction::ToggleGrid,
+            ),
+            separator(),
+            item("Hide / show all indicators", "", ContextAction::ToggleIndicators),
+            item(
+                if footprint_visible { "Hide footprint" } else { "Show footprint" },
+                "",
+                ContextAction::ToggleFootprint,
+            ),
+            item(
+                if oi_zones { "Hide OI zones" } else { "Show OI zones" },
+                "",
+                ContextAction::ToggleOiZones,
+            ),
+            item("Hide / show studies", "", ContextAction::ToggleStudies),
+            separator(),
+            item("Remove all drawings", "", ContextAction::RemoveDrawings),
+            item("Remove all studies", "", ContextAction::RemoveStudies),
+            separator(),
+            item("\u{2699} Chart settings…", "", ContextAction::ChartSettings),
+        ],
+        ContextMenu::Indicator { id, name, visible } => column![
+            container(text(name).size(11).style(style::text_color::muted)).padding([4, 12]),
+            item("Settings…", "", ContextAction::IndicatorSettings(id)),
+            item(
+                if visible { "Hide" } else { "Show" },
+                "",
+                ContextAction::IndicatorToggleVisible(id),
+            ),
+            item("Reset to defaults", "", ContextAction::IndicatorReset(id)),
+            separator(),
+            item("Remove", "", ContextAction::IndicatorRemove(id)),
+        ],
+        ContextMenu::Drawing { locked } => column![
+            item("Settings…", "", ContextAction::DrawingSettings),
+            separator(),
+            item("Clone", "Ctrl+D", ContextAction::DrawingClone),
+            item("Copy", "Ctrl+C", ContextAction::DrawingCopy),
+            separator(),
+            item(if locked { "Unlock" } else { "Lock" }, "", ContextAction::DrawingToggleLock),
+            item("Hide", "", ContextAction::DrawingHide),
+            separator(),
+            item("Delete", "Del", ContextAction::DrawingDelete),
+        ],
+        ContextMenu::AlertLine { on } => column![
+            item("Remove alert", "Del", ContextAction::AlertRemove),
+            item(if on { "Disable" } else { "Enable" }, "", ContextAction::AlertToggle),
+            separator(),
+            item("Settings…", "", ContextAction::AlertSettings),
+        ],
+    };
+    let menu = container(entries.spacing(2).width(230))
+        .padding(4)
+        .style(style::context_menu);
+
+    let placed = container(opaque(menu)).padding(iced::Padding {
+        top: at.y,
+        left: at.x,
+        ..iced::Padding::ZERO
+    });
+
+    mouse_area(
+        container(placed)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill),
+    )
+    .on_press(Message::CloseContextMenu)
+    .on_right_press(Message::CloseContextMenu)
+    .into()
+}
+
+/// The chart settings' pages, one panel: Chart (grid, labels, opacity, data, templates),
+/// Candles (colours and style), Footprint (mode, cluster type, colours, reads).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Chart,
+    Candles,
+    Footprint,
+}
+
+/// The tab row on top of every chart settings page.
+pub fn settings_tabs<'a>(active: SettingsTab) -> iced::Element<'a, Message> {
+    let tab = |label: &'static str, tab: SettingsTab| {
+        let on = tab == active;
+        iced::widget::button(iced::widget::text(label).size(12).width(iced::Length::Fill).align_x(iced::Alignment::Center))
+            .width(iced::Length::Fill)
+            .padding([4, 4])
+            .style(move |theme, status| style::button::top_bar(theme, status, on))
+            .on_press(Message::SettingsTab(tab))
+    };
+    iced::widget::row![tab("Chart", SettingsTab::Chart), tab("Candles", SettingsTab::Candles), tab("Footprint", SettingsTab::Footprint)]
+        .spacing(4)
+        .into()
+}

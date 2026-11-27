@@ -1,0 +1,23 @@
+language(1)
+indicator("Ichimoku Cloud", id = "core.ichimoku", sourceable = true, max_bars_back = 60, description = "Tenkan, Kijun, the Kumo cloud projected forward and the lagging Chikou line.")
+display(view = "plot", attachment = "overlay", layer_name = "Ichimoku")
+format(precision = "base_ticker_min_tick")
+conv_len = input.int(9, "Tenkan length", min = 1, max = 200)
+base_len = input.int(26, "Kijun length", min = 1, max = 200)
+span_b_len = input.int(52, "Span B length", min = 1, max = 400)
+conv = (ta.highest(chart.high, conv_len) + ta.lowest(chart.low, conv_len)) / 2
+base = (ta.highest(chart.high, base_len) + ta.lowest(chart.low, base_len)) / 2
+span_a = (conv + base) / 2
+span_b = (ta.highest(chart.high, span_b_len) + ta.lowest(chart.low, span_b_len)) / 2
+plot(conv, id = "value", title = "Tenkan", precision = "instrument", color_slot = "conv", pane = "main")
+plot(base, id = "kijun", title = "Kijun", precision = "instrument", color_slot = "base", pane = "main")
+plot(span_a, id = "span_a", title = "Span A", precision = "instrument", color_slot = "a", offset = 25, pane = "main")
+plot(span_b, id = "span_b", title = "Span B", precision = "instrument", color_slot = "b", offset = 25, pane = "main")
+plot(chart.close, id = "chikou", title = "Chikou", precision = "instrument", color_slot = "lag", offset = -25, pane = "main")
+style("conv", title = "Tenkan", role = "primary")
+style("base", title = "Kijun", role = "danger")
+style("a", title = "Span A", role = "success", shade = "soft")
+style("b", title = "Span B", role = "danger", shade = "soft")
+style("lag", title = "Chikou", role = "secondary")
+style("cloud", title = "Cloud", role = "secondary", shade = "faint")
+fill(upper = "span_a", lower = "span_b", geometry = "series_band", color_slot = "cloud", opacity = 0.15, upper_offset = 25, lower_offset = 25)

@@ -1,0 +1,18 @@
+language(1)
+indicator("Moving Average Cross Signal", id = "core.ma-cross", max_bars_back = 250, description = "Two moving averages and an arrow where they cross (MT5 'Moving Average Cross Signal'): up arrow under the bar when the fast crosses above the slow, down arrow over the bar when it crosses below. A trend-change marker, best read with the higher time frame's direction.")
+display(view = "primary_overlay", layer_name = "MA cross")
+format(precision = "base_ticker_min_tick")
+fast_len = input.int(9, "Fast length", min = 1, max = 500)
+slow_len = input.int(21, "Slow length", min = 2, max = 500)
+kind = input.string("EMA", "Type", options = ["EMA", "SMA"])
+fast = select(kind == "EMA", ta.ema(chart.close, fast_len), ta.sma(chart.close, fast_len))
+slow = select(kind == "EMA", ta.ema(chart.close, slow_len), ta.sma(chart.close, slow_len))
+cross_up = fast > slow && fast[1] <= slow[1]
+cross_down = fast < slow && fast[1] >= slow[1]
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), 14)
+plot(fast, id = "value", title = "Fast MA", precision = "instrument", color_slot = "fast", width = 1.2, pane = "main")
+plot(slow, id = "slow", title = "Slow MA", precision = "instrument", color_slot = "slow", width = 1.4, pane = "main")
+marker(chart.low - 0.3 * atr, id = "cross_up", title = "Cross up", visible = cross_up, color = color.rgb(60, 200, 120), text = "MA x up")
+marker(chart.high + 0.3 * atr, id = "cross_down", title = "Cross down", visible = cross_down, color = color.rgb(235, 80, 80), text = "MA x down")
+style("fast", title = "Fast MA", role = "primary")
+style("slow", title = "Slow MA", role = "warning")

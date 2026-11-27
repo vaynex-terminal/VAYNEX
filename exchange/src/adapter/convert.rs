@@ -1,0 +1,1057 @@
+//! "XAUUSD CFD · VAYNEX Convert": Binance's gold perpetual (XAUUSDT) shifted onto a broker CFD's
+//! price level, so a CFD trader sees their broker's numbers without running MetaTrader.
+//!
+//! Over four weeks of minute bars, IUX XAUUSD and Binance XAUUSDT moved together (1-minute
+//! changes correlate 0.987, 15-minute 0.998); what differs is a level gap of a few dollars that
+//! drifts slowly (about 2-3 USD over weeks). The gap ("offset") is calibrated live against
+//! Swissquote's public gold quotes (see `start`), with a measured default until the first
+//! sample. Bars, trades, the order book and stats are Binance's, every price plus the offset.
+
+use super::{
+    AdapterError, Event, Exchange, KlinePage, MarketKind, StreamConfig, StreamKind, Venue,
+    client::AdapterHandles,
+};
+use crate::{Kline, OpenInterest, Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs};
+use futures::{StreamExt, stream, stream::BoxStream};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::Arc,
+    sync::OnceLock,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+pub const SYMBOL: &str = "XAUUSD_CFD";
+const SOURCE: &str = "XAUUSDT";
+const DISPLAY: &str = "XAUUSD CFD";
+/// CFD gold minus Binance XAUUSDT mid when no live calibration is available: the mean of six
+/// brokers on TradingView (Pepperstone, IC Markets, OANDA, Capital.com, FOREX.com, ICE) on
+/// 2026-11-17, between -6.2 and -6.8.
+const DEFAULT_OFFSET: f64 = -6.4;
+/// Swissquote's public quote feed: a bank's live XAU/USD bid / ask, no key.
+const REFERENCE_URL: &str =
+    "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD";
+const BINANCE_BOOK_URL: &str = "https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=XAUUSDT";
+/// One sample every 20 s, smoothed over about five minutes: the perpetual's premium to spot gold
+/// moves several dollars within minutes on fast markets (on 27 Nov 2026 it went from -7.3 to
+/// -11.8), and a half-hour average left the CFD a few dollars off the brokers meanwhile.
+const CALIBRATE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+const SMOOTHING: f64 = 1.0 / 15.0;
+
+/// Binance's XAUUSDT perpetual trades from December 2025; bars before this are Dukascopy's.
+const LISTED_BY_MS: u64 = 1_767_225_600_000; // 2026-01-01 00:00 UTC
+static OFFSET_BITS: AtomicU64 = AtomicU64::new(0);
+static CALIBRATED: AtomicBool = AtomicBool::new(false);
+
+/// The offset now applied to Binance prices: the live one, else the last one saved (a restart
+/// starts on the level the CFD had), else the built-in mean.
+pub fn offset() -> f64 {
+    if CALIBRATED.load(Ordering::Relaxed) {
+        f64::from_bits(OFFSET_BITS.load(Ordering::Relaxed))
+    } else {
+        saved_offset().unwrap_or(DEFAULT_OFFSET)
+    }
+}
+
+fn offset_file() -> Option<std::path::PathBuf> {
+    Some(super::data_dir()?.join("market_data").join("xauusd_cfd_offset.txt"))
+}
+
+fn saved_offset() -> Option<f64> {
+    static SAVED: OnceLock<Option<f64>> = OnceLock::new();
+    *SAVED.get_or_init(|| {
+        let text = std::fs::read_to_string(offset_file()?).ok()?;
+        let value = text.trim().parse::<f64>().ok()?;
+        ((value - DEFAULT_OFFSET).abs() < 15.0).then_some(value)
+    })
+}
+
+fn save_offset(value: f64) {
+    if let Some(file) = offset_file() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, format!("{value:.3}"));
+    }
+}
+
+fn set_offset(value: f64) {
+    OFFSET_BITS.store(value.to_bits(), Ordering::Relaxed);
+    CALIBRATED.store(true, Ordering::Relaxed);
+}
+
+/// While the CFD is closed: the offset of the last minutes before the close, from Dukascopy's
+/// spot bid against Binance minute by minute (the median of the last ten minutes, the very last
+/// one left out). A bank's closing snapshot is no good for this: Swissquote's final quote of
+/// 20 Nov 2026 sat $4-6 under every broker's close (ISF 3537.90, IUX 3539.70, Swissquote
+/// 3533.96 against Binance 3547.05), while the minutes before it agree within cents.
+/// Returns (offset, the close's time).
+/// While the CFD is closed and the offset not yet set from its close, set it now (the bars
+/// asked for next are shifted by it).
+async fn calibrate_if_closed() {
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    if CALIBRATED.load(Ordering::Relaxed) || !cfd_closed(now_ms) {
+        return;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) VAYNEX")
+        .build()
+        .unwrap_or_default();
+    if let Some((gap, _)) = closed_offset(&client, now_ms).await
+        && !CALIBRATED.load(Ordering::Relaxed)
+    {
+        log::info!("XAUUSD CFD: closed, offset {gap:+.2} from the minutes before the close");
+        set_offset(gap);
+        save_offset(gap);
+    }
+}
+
+async fn closed_offset(client: &reqwest::Client, now_ms: u64) -> Option<(f64, u64)> {
+    let mut open_minute = now_ms - now_ms % MINUTE_MS;
+    let mut steps = 0;
+    while cfd_closed(open_minute) && steps < 4 * 24 * 60 {
+        open_minute -= MINUTE_MS;
+        steps += 1;
+    }
+    let close = open_minute + MINUTE_MS;
+    let (from, to) = (close - 11 * MINUTE_MS, close - MINUTE_MS);
+    let spot = super::dukascopy::klines_in(Timeframe::M1, from, to, crate::TradingDay::Utc).await.ok()?;
+    let url = format!(
+        "https://fapi.binance.com/fapi/v1/klines?symbol={SOURCE}&interval=1m&startTime={from}&endTime={}&limit=20",
+        close - 1
+    );
+    let rows: Vec<Vec<serde_json::Value>> = client.get(url).send().await.ok()?.json().await.ok()?;
+    let last_binance = rows
+        .iter()
+        .find(|r| r.first().and_then(serde_json::Value::as_u64) == Some(close - MINUTE_MS))
+        .and_then(|r| r.get(4)?.as_str()?.parse::<f64>().ok());
+    let mut gaps: Vec<f64> = rows
+        .iter()
+        .filter_map(|r| {
+            let time = r.first()?.as_u64()?;
+            if time >= to {
+                return None;
+            }
+            let binance = r.get(4)?.as_str()?.parse::<f64>().ok()?;
+            let k = spot.iter().find(|k| k.time.as_u64() == time)?;
+            Some(k.close.to_f64() - binance)
+        })
+        .filter(|gap| (gap - DEFAULT_OFFSET).abs() < 25.0)
+        .collect();
+    if gaps.len() < 3 {
+        return None;
+    }
+    gaps.sort_by(f64::total_cmp);
+    let gap = gaps[gaps.len() / 2];
+    // the CFD's close: the last open minute's Binance close on that level (the chart's last bar)
+    if let (Some(last), Ok(mut stored)) = (last_binance, CLOSE_PRICE.lock()) {
+        *stored = Some((close, last + gap));
+    }
+    Some((gap, close))
+}
+
+/// Whether the offset comes from the live reference (else the built-in mean).
+/// Whether a display symbol is the VAYNEX Convert CFD ("XAUUSD CFD" / its ticker).
+pub fn is_convert_symbol(symbol: &str) -> bool {
+    symbol == SYMBOL || symbol.eq_ignore_ascii_case("XAUUSD CFD")
+}
+
+/// From this time on every bar of the CFD is Binance's (shifted by the offset); earlier ones
+/// may be Dukascopy's spot bid, which is not shifted.
+pub fn binance_bars_from() -> u64 {
+    LISTED_BY_MS
+}
+
+pub fn is_live() -> bool {
+    CALIBRATED.load(Ordering::Relaxed)
+}
+
+/// (reference bid, Binance mid) from the two replies.
+fn sample(reference: &serde_json::Value, book: &serde_json::Value, now_ms: u64) -> Option<(f64, f64)> {
+    let quote = reference.as_array()?.iter().find_map(|platform| {
+        let ts = platform.get("ts")?.as_u64()?;
+        // a stale quote (market closed) is no reference
+        if now_ms.saturating_sub(ts) > 5 * 60_000 {
+            return None;
+        }
+        platform
+            .get("spreadProfilePrices")?
+            .as_array()?
+            .iter()
+            .find(|p| p.get("spreadProfile").and_then(|v| v.as_str()) == Some("prime"))
+            .and_then(|p| p.get("bid")?.as_f64())
+    })?;
+    let num = |key: &str| book.get(key)?.as_str()?.parse::<f64>().ok();
+    let mid = (num("bidPrice")? + num("askPrice")?) * 0.5;
+    (quote > 0.0 && mid > 0.0).then_some((quote, mid))
+}
+
+/// Keeps the offset on the live CFD level: once a minute, Swissquote's gold bid against
+/// Binance's mid, smoothed. Brokers' XAUUSD bids sit within a few tenths of each other, the
+/// gap to Binance is what drifts (the perpetual's premium).
+pub fn start() {
+    start_reference();
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("vaynex-convert".into())
+            .spawn(|| {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                else {
+                    return;
+                };
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) VAYNEX")
+                    .build()
+                    .unwrap_or_default();
+                let mut closed_for: Option<u64> = None;
+                let mut last_saved = std::time::Instant::now();
+                // the first good live sample after the start or a close is taken as it is (kept
+                // until one arrives: a stale Monday quote must not hand the reopen to easing)
+                let mut take_direct = true;
+                loop {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as u64);
+                    // closed (weekend): the offset of the close, once per close
+                    if cfd_closed(now_ms) {
+                        let got = runtime.block_on(closed_offset(&client, now_ms));
+                        if let Some((gap, ts)) = got
+                            && closed_for != Some(ts)
+                        {
+                            log::info!("XAUUSD CFD: closed, offset {gap:+.2} from the close at {ts}");
+                            set_offset(gap);
+                            save_offset(gap);
+                            closed_for = Some(ts);
+                        }
+                        take_direct = true;
+                        std::thread::sleep(if closed_for.is_some() { CALIBRATE_EVERY * 10 } else { CALIBRATE_EVERY });
+                        continue;
+                    }
+                    closed_for = None;
+                    let got = runtime.block_on(async {
+                        let reference: serde_json::Value =
+                            client.get(REFERENCE_URL).send().await.ok()?.json().await.ok()?;
+                        let book: serde_json::Value =
+                            client.get(BINANCE_BOOK_URL).send().await.ok()?.json().await.ok()?;
+                        sample(&reference, &book, now_ms)
+                    });
+                    if let Some((bid, mid)) = got {
+                        let gap = bid - mid;
+                        // a gap far from every broker's is a bad print, not a recalibration
+                        if (gap - DEFAULT_OFFSET).abs() < 15.0 {
+                            // just reopened (Monday): the premium after a weekend is its own,
+                            // take it at once instead of easing over from Friday's
+                            let known = CALIBRATED.load(Ordering::Relaxed) || saved_offset().is_some();
+                            let next = next_offset(known.then(offset), gap, take_direct);
+                            if !CALIBRATED.load(Ordering::Relaxed) {
+                                log::info!("XAUUSD CFD: live offset {next:+.2} (Swissquote bid {bid}, Binance mid {mid})");
+                            }
+                            set_offset(next);
+                            take_direct = false;
+                            if last_saved.elapsed() >= std::time::Duration::from_secs(60) {
+                                save_offset(next);
+                                last_saved = std::time::Instant::now();
+                            }
+                        }
+                    }
+                    std::thread::sleep(CALIBRATE_EVERY);
+                }
+            });
+    });
+}
+
+/// The CFD offset after a live sample `gap`: taken as it is on the first sample after the
+/// start or a close (or with nothing known before), else eased in from `previous`.
+fn next_offset(previous: Option<f64>, gap: f64, take_direct: bool) -> f64 {
+    match previous {
+        Some(previous) if !take_direct => previous + (gap - previous) * SMOOTHING,
+        _ => gap,
+    }
+}
+
+/// Whether US daylight saving time is in effect at `utc_ms` (2nd Sunday of March 07:00 UTC to
+/// 1st Sunday of November 06:00 UTC).
+fn us_dst(utc_ms: u64) -> bool {
+    use chrono::{Datelike, TimeZone, Utc, Weekday};
+    let Some(t) = Utc.timestamp_millis_opt(utc_ms as i64).single() else {
+        return false;
+    };
+    let nth_sunday = |month: u32, nth: u32| {
+        let first = chrono::NaiveDate::from_ymd_opt(t.year(), month, 1)?;
+        let shift = (7 + Weekday::Sun.num_days_from_monday() - first.weekday().num_days_from_monday()) % 7;
+        first.checked_add_days(chrono::Days::new(u64::from(shift + 7 * (nth - 1))))
+    };
+    let (Some(start), Some(end)) = (nth_sunday(3, 2), nth_sunday(11, 1)) else {
+        return false;
+    };
+    let start = start.and_hms_opt(7, 0, 0).map(|d| d.and_utc().timestamp_millis());
+    let end = end.and_hms_opt(6, 0, 0).map(|d| d.and_utc().timestamp_millis());
+    matches!((start, end), (Some(s), Some(e)) if (s..e).contains(&(utc_ms as i64)))
+}
+
+/// CFD gold is closed from Friday 17:00 to Sunday 18:00 New York time; Binance is not. Bars and
+/// trades of that window are left out, as a broker's chart has none.
+/// A bar of `timeframe` opening at `utc_ms` falls in the CFD's closed hours. A week or a month
+/// covers trading days whatever it opens on (November 2026 opens on a Sunday): never closed.
+fn bar_closed(utc_ms: u64, timeframe: Timeframe) -> bool {
+    !matches!(timeframe, Timeframe::W1 | Timeframe::MN1) && cfd_closed(utc_ms)
+}
+
+pub fn cfd_closed(utc_ms: u64) -> bool {
+    const HOUR: u64 = 3_600_000;
+    const DAY: u64 = 24 * HOUR;
+    let ny = utc_ms.saturating_sub(if us_dst(utc_ms) { 4 } else { 5 } * HOUR);
+    // 1970-01-01 was a Thursday: day 0 -> Thursday, 1 -> Friday, 2 -> Saturday, 3 -> Sunday
+    let weekday = (ny / DAY) % 7;
+    let hour = (ny % DAY) / HOUR;
+    match weekday {
+        1 => hour >= 17,
+        2 => true,
+        3 => hour < 18,
+        _ => false,
+    }
+}
+
+pub fn ticker() -> Ticker {
+    Ticker::new_with_display(SYMBOL, Exchange::BinanceLinear, Some(DISPLAY))
+}
+
+fn source_ticker() -> Ticker {
+    Ticker::new(SOURCE, Exchange::BinanceLinear)
+}
+
+pub fn is_convert(ticker: &Ticker) -> bool {
+    *ticker == self::ticker()
+}
+
+fn is_source(ticker: &Ticker) -> bool {
+    *ticker == source_ticker()
+}
+
+fn to_source(info: TickerInfo) -> TickerInfo {
+    TickerInfo {
+        ticker: source_ticker(),
+        ..info
+    }
+}
+
+fn to_convert(info: TickerInfo) -> TickerInfo {
+    TickerInfo {
+        ticker: ticker(),
+        ..info
+    }
+}
+
+fn offset_units(info: &TickerInfo) -> i64 {
+    // whole ticks, so shifted prices stay on the tick grid
+    let tick = f64::from(info.min_ticksize.as_f32()).max(1e-9);
+    let ticks = (offset() / tick).round();
+    crate::Price::from_f64(ticks * tick).units
+}
+
+fn shift(price: crate::Price, by: i64) -> crate::Price {
+    crate::Price {
+        units: price.units + by,
+    }
+}
+
+fn shift_kline(mut k: Kline, by: i64, timeframe: Timeframe) -> Kline {
+    k.open = shift(k.open, by);
+    k.high = shift(k.high, by);
+    k.low = shift(k.low, by);
+    k.close = shift(k.close, by);
+    cap_wicks(k, timeframe)
+}
+
+// ---- the spot reference: Binance-only spikes off the CFD ------------------------------------
+
+/// How often Swissquote's gold bid is sampled for the minute ranges.
+const REFERENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long the minute ranges are kept (on disk, so a restart keeps the wicks capped).
+const REFERENCE_KEEP_MS: u64 = 14 * 86_400_000;
+const MINUTE_MS: u64 = 60_000;
+
+/// Each minute's lowest and highest Swissquote gold bid, sampled every 2 s: what the spot really
+/// traded. A Binance perpetual's liquidation wick (XAUUSDT at 3555.69 at 14:41 UTC on
+/// 20 Nov 2026, ten times the usual volume) never happens on the spot, so it must not reach the
+/// CFD's candles.
+fn reference() -> &'static std::sync::Mutex<std::collections::BTreeMap<u64, (f32, f32)>> {
+    static RANGES: OnceLock<std::sync::Mutex<std::collections::BTreeMap<u64, (f32, f32)>>> = OnceLock::new();
+    RANGES.get_or_init(|| std::sync::Mutex::new(load_reference()))
+}
+
+fn reference_file() -> Option<std::path::PathBuf> {
+    Some(super::data_dir()?.join("market_data").join("xauusd_cfd_reference.bin"))
+}
+
+fn load_reference() -> std::collections::BTreeMap<u64, (f32, f32)> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(bytes) = reference_file().and_then(|f| std::fs::read(f).ok()) else {
+        return out;
+    };
+    for chunk in bytes.chunks_exact(16) {
+        let minute = u64::from_le_bytes(chunk[0..8].try_into().unwrap_or_default());
+        let lo = f32::from_le_bytes(chunk[8..12].try_into().unwrap_or_default());
+        let hi = f32::from_le_bytes(chunk[12..16].try_into().unwrap_or_default());
+        if lo > 0.0 && hi >= lo {
+            out.insert(minute, (lo, hi));
+        }
+    }
+    out
+}
+
+fn save_reference() {
+    let Some(file) = reference_file() else {
+        return;
+    };
+    let bytes: Vec<u8> = match reference().lock() {
+        Ok(ranges) => ranges
+            .iter()
+            .flat_map(|(m, (lo, hi))| {
+                let mut b = m.to_le_bytes().to_vec();
+                b.extend_from_slice(&lo.to_le_bytes());
+                b.extend_from_slice(&hi.to_le_bytes());
+                b
+            })
+            .collect(),
+        Err(_) => return,
+    };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = file.with_extension("tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(tmp, file);
+    }
+}
+
+fn record_bid(now_ms: u64, bid: f64) {
+    let minute = now_ms - now_ms % MINUTE_MS;
+    if let Ok(mut ranges) = reference().lock() {
+        let bid = bid as f32;
+        let entry = ranges.entry(minute).or_insert((bid, bid));
+        entry.0 = entry.0.min(bid);
+        entry.1 = entry.1.max(bid);
+        let keep_from = minute.saturating_sub(REFERENCE_KEEP_MS);
+        while ranges.first_key_value().is_some_and(|(m, _)| *m < keep_from) {
+            ranges.pop_first();
+        }
+    }
+}
+
+/// (close time, the CFD's closing price), set by the closed-market calibration.
+static CLOSE_PRICE: std::sync::Mutex<Option<(u64, f64)>> = std::sync::Mutex::new(None);
+
+/// The CFD's price while it is closed (the weekend): its close, the same as the chart's last
+/// bar. None while it trades (the live price comes from the feed then).
+pub fn closed_price() -> Option<f64> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    if !cfd_closed(now) {
+        return None;
+    }
+    CLOSE_PRICE.lock().ok().and_then(|c| *c).filter(|(at, _)| *at <= now && now - at < 4 * 86_400_000).map(|(_, p)| p)
+}
+
+/// Swissquote's bid in a quote reply, when it is fresh.
+fn reference_bid(reply: &serde_json::Value, now_ms: u64) -> Option<f64> {
+    reply.as_array()?.iter().find_map(|platform| {
+        let ts = platform.get("ts")?.as_u64()?;
+        if now_ms.saturating_sub(ts) > 60_000 {
+            return None;
+        }
+        platform
+            .get("spreadProfilePrices")?
+            .as_array()?
+            .iter()
+            .find(|p| p.get("spreadProfile").and_then(|v| v.as_str()) == Some("prime"))
+            .and_then(|p| p.get("bid")?.as_f64())
+    })
+}
+
+/// The spot's range over `[from, to)`, only when every minute of it (up to now) was sampled: a
+/// minute without samples could hold a real move, so nothing is capped then.
+fn spot_range(from: u64, to: u64) -> Option<(f64, f64)> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let to = to.min(now - now % MINUTE_MS + MINUTE_MS);
+    if to <= from {
+        return None;
+    }
+    let ranges = reference().lock().ok()?;
+    let mut lo = f64::MAX;
+    let mut hi = f64::MIN;
+    let mut minute = from - from % MINUTE_MS;
+    while minute < to {
+        let (l, h) = ranges.get(&minute)?;
+        lo = lo.min(f64::from(*l));
+        hi = hi.max(f64::from(*h));
+        minute += MINUTE_MS;
+    }
+    Some((lo, hi))
+}
+
+/// Cuts a candle's wick back to where the spot traded (with room for the samples between the
+/// 2 s polls): the part beyond is a Binance-only spike. The body stays as it is.
+fn cap_wicks(mut k: Kline, timeframe: Timeframe) -> Kline {
+    let start = k.time.as_u64();
+    let end = timeframe.next_bucket_start(start).max(start + MINUTE_MS);
+    let Some((lo, hi)) = spot_range(start, end) else {
+        return k;
+    };
+    let room = 2.0 + 0.25 * (hi - lo);
+    let (open, close) = (k.open.to_f64(), k.close.to_f64());
+    let floor = (lo - room).min(open).min(close);
+    let cap = (hi + room).max(open).max(close);
+    if k.low.to_f64() < floor {
+        k.low = crate::Price::from_f64(floor);
+    }
+    if k.high.to_f64() > cap {
+        k.high = crate::Price::from_f64(cap);
+    }
+    k
+}
+
+/// Samples the spot every 2 s for the minute ranges, and saves them once a minute.
+pub fn start_reference() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("vaynex-cfd-reference".into())
+            .spawn(|| {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                else {
+                    return;
+                };
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(5))
+                    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) VAYNEX")
+                    .build()
+                    .unwrap_or_default();
+                let mut last_save = std::time::Instant::now();
+                loop {
+                    let reply: Option<serde_json::Value> = runtime.block_on(async {
+                        client.get(REFERENCE_URL).send().await.ok()?.json().await.ok()
+                    });
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as u64);
+                    if let Some(bid) = reply.as_ref().and_then(|r| reference_bid(r, now_ms)) {
+                        record_bid(now_ms, bid);
+                    }
+                    if last_save.elapsed() >= std::time::Duration::from_secs(60) {
+                        save_reference();
+                        last_save = std::time::Instant::now();
+                    }
+                    std::thread::sleep(REFERENCE_EVERY);
+                }
+            });
+    });
+}
+
+/// A chart's ticker info -> the market its trades come from (itself unless converted).
+pub fn source_of(info: TickerInfo) -> TickerInfo {
+    if is_convert(&info.ticker) { to_source(info) } else { info }
+}
+
+/// Source trades -> the converted symbol's (shifted by the offset now, none while closed).
+pub fn shift_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> Vec<Trade> {
+    let by = offset_units(info);
+    trades.filter(|t| !cfd_closed(t.time.as_u64())).map(|t| shift_trade(t, by)).collect()
+}
+
+fn shift_trade(mut t: Trade, by: i64) -> Trade {
+    t.price = shift(t.price, by);
+    t
+}
+
+fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth {
+    crate::depth::Depth {
+        bids: depth.bids.iter().map(|(p, q)| (shift(*p, by), *q)).collect(),
+        asks: depth.asks.iter().map(|(p, q)| (shift(*p, by), *q)).collect(),
+    }
+}
+
+fn with_info(kind: StreamKind, info: TickerInfo) -> StreamKind {
+    match kind {
+        StreamKind::Kline { timeframe, .. } => StreamKind::Kline {
+            ticker_info: info,
+            timeframe,
+        },
+        StreamKind::Depth {
+            depth_aggr,
+            push_freq,
+            ..
+        } => StreamKind::Depth {
+            ticker_info: info,
+            depth_aggr,
+            push_freq,
+        },
+        StreamKind::Trades { .. } => StreamKind::Trades { ticker_info: info },
+    }
+}
+
+/// Binance events for the source -> events for the converted symbol (and for the source too
+/// when it was asked for itself).
+fn map_events(
+    inner: BoxStream<'static, Event>,
+    want_source: bool,
+) -> BoxStream<'static, Event> {
+    let remap_scope = move |scope: &Arc<[StreamKind]>| -> Arc<[StreamKind]> {
+        let mut out = Vec::new();
+        for kind in scope.iter() {
+            let info = kind.ticker_info();
+            if is_source(&info.ticker) {
+                out.push(with_info(*kind, to_convert(info)));
+                if want_source {
+                    out.push(*kind);
+                }
+            } else {
+                out.push(*kind);
+            }
+        }
+        out.into()
+    };
+    inner
+        .flat_map(move |event| {
+            let mut out = Vec::new();
+            match event {
+                Event::Connected(scope) => out.push(Event::Connected(remap_scope(&scope))),
+                Event::Disconnected(scope, why) => {
+                    out.push(Event::Disconnected(remap_scope(&scope), why));
+                }
+                Event::KlineReceived(kind, k) if is_source(&kind.ticker_info().ticker) => {
+                    let info = kind.ticker_info();
+                    let closed = match kind {
+                        StreamKind::Kline { timeframe, .. } => bar_closed(k.time.as_u64(), timeframe),
+                        _ => cfd_closed(k.time.as_u64()),
+                    };
+                    if !closed {
+                        out.push(Event::KlineReceived(
+                            with_info(kind, to_convert(info)),
+                            shift_kline(
+                                k,
+                                offset_units(&info),
+                                match kind {
+                                    StreamKind::Kline { timeframe, .. } => timeframe,
+                                    _ => Timeframe::M1,
+                                },
+                            ),
+                        ));
+                    }
+                    if want_source {
+                        out.push(Event::KlineReceived(kind, k));
+                    }
+                }
+                Event::TradesReceived(kind, time, trades)
+                    if is_source(&kind.ticker_info().ticker) =>
+                {
+                    let info = kind.ticker_info();
+                    let by = offset_units(&info);
+                    let shifted = trades
+                        .iter()
+                        .filter(|t| !cfd_closed(t.time.as_u64()))
+                        .map(|t| shift_trade(*t, by))
+                        .collect();
+                    out.push(Event::TradesReceived(with_info(kind, to_convert(info)), time, shifted));
+                    if want_source {
+                        out.push(Event::TradesReceived(kind, time, trades));
+                    }
+                }
+                Event::DepthReceived(kind, time, depth) if is_source(&kind.ticker_info().ticker) => {
+                    let info = kind.ticker_info();
+                    let shifted = Arc::new(shift_depth(&depth, offset_units(&info)));
+                    out.push(Event::DepthReceived(with_info(kind, to_convert(info)), time, shifted));
+                    if want_source {
+                        out.push(Event::DepthReceived(kind, time, depth));
+                    }
+                }
+                other => out.push(other),
+            }
+            stream::iter(out)
+        })
+        .boxed()
+}
+
+/// Binance lists XAUUSDT only since December 2025. Before its first bar in `[from, to)` the
+/// chart continues with Dukascopy's spot gold bid, which already sits on the CFD price level
+/// (the live offset is calibrated against a spot bid too); from that bar on, every price is
+/// Binance's. A failed download leaves the gap to be asked for again later.
+async fn earlier_history(source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to);
+    // only before the listing: a later hole in Binance's bars is not refilled
+    let until = until.min(LISTED_BY_MS);
+    if until <= from {
+        return Vec::new();
+    }
+    match super::dukascopy::klines_in(timeframe, from, until, crate::TradingDay::Utc).await {
+        Ok(bars) => bars.into_iter().filter(|k| !bar_closed(k.time.as_u64(), timeframe)).collect(),
+        Err(err) => {
+            log::warn!("XAUUSD CFD: earlier history from Dukascopy failed: {err}");
+            Vec::new()
+        }
+    }
+}
+
+/// A Binance market listed only recently (see `dukascopy::earlier_market`): before its first
+/// bar in `[from, to)` the chart continues with the same market's bars from Dukascopy (on UTC
+/// days, as Binance draws them). Their volume is the feed's own, not Binance's.
+async fn listed_late_history(ticker: &Ticker, source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+    let Some((inst, listed, yahoo)) = super::dukascopy::earlier_market(ticker) else {
+        return coin_earlier_history(ticker, source, timeframe, from, to).await;
+    };
+    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to).min(listed);
+    if until <= from {
+        return Vec::new();
+    }
+    // never hold Binance's own bars back for long: on a busy feed the download goes on by
+    // itself (its files are kept) and the chart's next request for the gap finds them. Day,
+    // week and month bars come from Yahoo (the whole history in one request), shorter ones
+    // from Dukascopy's files.
+    let mut fetch = match yahoo {
+        Some(symbol) if matches!(timeframe, Timeframe::D1 | Timeframe::W1 | Timeframe::MN1) => {
+            tokio::spawn(super::yahoo::klines(symbol, timeframe, from, until, inst.tick))
+        }
+        _ => tokio::spawn(super::dukascopy::klines_of(inst, timeframe, from, until, crate::TradingDay::Utc)),
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(10), &mut fetch).await {
+        Ok(Ok(Ok(bars))) => bars,
+        Ok(Err(err)) => {
+            log::warn!("{ticker}: earlier history from Dukascopy {} stopped: {err}", inst.code);
+            Vec::new()
+        }
+        Ok(Ok(Err(err))) => {
+            log::warn!("{ticker}: earlier history from Dukascopy {} failed: {err}", inst.code);
+            Vec::new()
+        }
+        Err(_) => {
+            log::warn!("{ticker}: earlier history from Dukascopy {} is slow, shown without it", inst.code);
+            Vec::new()
+        }
+    }
+}
+
+/// A Binance coin perpetual (listed 2019-2020): before its first bar the same coin's spot bars,
+/// and before those Yahoo's days (D / W / M). Never holds the perpetual's own bars back long.
+async fn coin_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+    let Some((spot, yahoo)) = super::spot_backfill::coin_of(ticker) else {
+        return forex_earlier_history(ticker, source, timeframe, from, to).await;
+    };
+    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to);
+    if until <= from {
+        return Vec::new();
+    }
+    // spot prices as they are (the chart rounds them to the market's step)
+    let tick: f32 = 0.000_000_01;
+    let calendar = matches!(timeframe, Timeframe::D1 | Timeframe::W1 | Timeframe::MN1);
+    let task = tokio::spawn(async move {
+        let spot_bars = super::spot_backfill::spot_klines(&spot, timeframe, from, until, tick).await.unwrap_or_default();
+        let spot_from = spot_bars.first().map_or(until, |k| k.time.as_u64());
+        let mut out = Vec::new();
+        if calendar && spot_from > from {
+            let name = super::yahoo::intern(&yahoo);
+            if let Ok(days) = super::yahoo::klines(name, timeframe, from, spot_from, tick).await {
+                out = days;
+            }
+        }
+        out.extend(spot_bars);
+        out
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {
+        Ok(Ok(bars)) => bars,
+        _ => {
+            log::warn!("{ticker}: earlier history (spot / Yahoo) is slow, shown without it");
+            Vec::new()
+        }
+    }
+}
+
+/// A currency perpetual listed only recently (MEXC's from 2025): before its first bar, the pair's
+/// days from Yahoo (D / W / M; most pairs from 2003, the majors packed into the program).
+async fn forex_earlier_history(ticker: &Ticker, source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
+    let Some(pair) = super::spot_backfill::forex_of(ticker) else {
+        return Vec::new();
+    };
+    if !matches!(timeframe, Timeframe::D1 | Timeframe::W1 | Timeframe::MN1) {
+        return Vec::new();
+    }
+    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to);
+    if until <= from {
+        return Vec::new();
+    }
+    let name = super::yahoo::intern(&pair);
+    let task = tokio::spawn(super::yahoo::klines(name, timeframe, from, until, 0.000_01));
+    match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {
+        Ok(Ok(Ok(bars))) => bars,
+        _ => {
+            log::warn!("{ticker}: earlier history from Yahoo {pair} is slow or missing, shown without it");
+            Vec::new()
+        }
+    }
+}
+
+impl AdapterHandles {
+    pub fn kline_stream(
+        &self,
+        config: &StreamConfig<Vec<(TickerInfo, Timeframe)>>,
+    ) -> BoxStream<'static, Event> {
+        if !config.id.iter().any(|(i, _)| is_convert(&i.ticker)) {
+            return self.kline_stream_inner(config);
+        }
+        let want_source = config.id.iter().any(|(i, _)| is_source(&i.ticker));
+        let mut ids: Vec<(TickerInfo, Timeframe)> = Vec::new();
+        for (info, tf) in &config.id {
+            let info = if is_convert(&info.ticker) { to_source(*info) } else { *info };
+            if !ids.contains(&(info, *tf)) {
+                ids.push((info, *tf));
+            }
+        }
+        let inner = self.kline_stream_inner(&StreamConfig { id: ids, ..config.clone() });
+        map_events(inner, want_source)
+    }
+
+    pub fn trade_stream(&self, config: &StreamConfig<Vec<TickerInfo>>) -> BoxStream<'static, Event> {
+        if !config.id.iter().any(|i| is_convert(&i.ticker)) {
+            return self.trade_stream_inner(config);
+        }
+        let want_source = config.id.iter().any(|i| is_source(&i.ticker));
+        let mut ids: Vec<TickerInfo> = Vec::new();
+        for info in &config.id {
+            let info = if is_convert(&info.ticker) { to_source(*info) } else { *info };
+            if !ids.contains(&info) {
+                ids.push(info);
+            }
+        }
+        let inner = self.trade_stream_inner(&StreamConfig { id: ids, ..config.clone() });
+        map_events(inner, want_source)
+    }
+
+    pub fn depth_stream(&self, config: &StreamConfig<TickerInfo>) -> BoxStream<'static, Event> {
+        if !is_convert(&config.id.ticker) {
+            return self.depth_stream_inner(config);
+        }
+        let inner = self.depth_stream_inner(&StreamConfig {
+            id: to_source(config.id),
+            ..config.clone()
+        });
+        map_events(inner, false)
+    }
+
+    pub async fn fetch_ticker_metadata(
+        &self,
+        venue: Venue,
+        markets: &[MarketKind],
+    ) -> Result<HashMap<Ticker, Option<TickerInfo>>, AdapterError> {
+        let mut out = self.fetch_ticker_metadata_inner(venue, markets).await?;
+        if let Some(Some(info)) = out.get(&source_ticker()).copied() {
+            out.insert(ticker(), Some(to_convert(info)));
+        }
+        Ok(out)
+    }
+
+    pub async fn fetch_ticker_stats(
+        &self,
+        venue: Venue,
+        markets: &[MarketKind],
+        contract_sizes: Option<HashMap<Ticker, crate::unit::ContractSize>>,
+    ) -> Result<HashMap<Ticker, TickerStats>, AdapterError> {
+        let mut out = self
+            .fetch_ticker_stats_inner(venue, markets, contract_sizes)
+            .await?;
+        if let Some(stats) = out.get(&source_ticker()).copied() {
+            let by = crate::Price::from_f64(offset()).units;
+            out.insert(
+                ticker(),
+                TickerStats {
+                    mark_price: shift(stats.mark_price, by),
+                    ..stats
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    pub async fn fetch_klines(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        range: Option<(UnixMs, UnixMs)>,
+    ) -> Result<Vec<Kline>, AdapterError> {
+        if !is_convert(&ticker_info.ticker) {
+            let source = self.fetch_klines_inner(ticker_info, timeframe, range).await?;
+            if let Some((from, to)) = range {
+                let mut out =
+                    listed_late_history(&ticker_info.ticker, &source, timeframe, from.as_u64(), to.as_u64().saturating_add(1))
+                        .await;
+                if !out.is_empty() {
+                    out.extend(source);
+                    return Ok(out);
+                }
+            }
+            return Ok(source);
+        }
+        calibrate_if_closed().await;
+        let by = offset_units(&ticker_info);
+        let source = self
+            .fetch_klines_inner(to_source(ticker_info), timeframe, range)
+            .await?;
+        let mut out = match range {
+            Some((from, to)) => {
+                earlier_history(&source, timeframe, from.as_u64(), to.as_u64().saturating_add(1))
+                    .await
+            }
+            None => Vec::new(),
+        };
+        out.extend(
+            source
+                .into_iter()
+                .filter(|k| !bar_closed(k.time.as_u64(), timeframe))
+                .map(|k| shift_kline(k, by, timeframe)),
+        );
+        Ok(out)
+    }
+
+    pub async fn fetch_klines_page(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        from: UnixMs,
+        to: UnixMs,
+    ) -> Result<KlinePage, AdapterError> {
+        if !is_convert(&ticker_info.ticker) {
+            let mut page = self.fetch_klines_page_inner(ticker_info, timeframe, from, to).await?;
+            let earlier =
+                listed_late_history(&ticker_info.ticker, &page.data, timeframe, from.as_u64(), page.next_from.as_u64())
+                    .await;
+            if !earlier.is_empty() {
+                page.data.splice(0..0, earlier);
+            }
+            return Ok(page);
+        }
+        calibrate_if_closed().await;
+        let by = offset_units(&ticker_info);
+        let mut page = self
+            .fetch_klines_page_inner(to_source(ticker_info), timeframe, from, to)
+            .await?;
+        let earlier =
+            earlier_history(&page.data, timeframe, from.as_u64(), page.next_from.as_u64()).await;
+        page.data.retain(|k| !bar_closed(k.time.as_u64(), timeframe));
+        for k in &mut page.data {
+            *k = shift_kline(*k, by, timeframe);
+        }
+        if !earlier.is_empty() {
+            page.data.splice(0..0, earlier);
+        }
+        Ok(page)
+    }
+
+    pub async fn fetch_open_interest(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        range: Option<(UnixMs, UnixMs)>,
+    ) -> Result<Vec<OpenInterest>, AdapterError> {
+        let info = if is_convert(&ticker_info.ticker) {
+            to_source(ticker_info)
+        } else {
+            ticker_info
+        };
+        self.fetch_open_interest_inner(info, timeframe, range).await
+    }
+
+    pub async fn fetch_trades(
+        &self,
+        ticker_info: TickerInfo,
+        from_time: UnixMs,
+        data_path: Option<PathBuf>,
+    ) -> Result<Vec<Trade>, AdapterError> {
+        if !is_convert(&ticker_info.ticker) {
+            return self.fetch_trades_inner(ticker_info, from_time, data_path).await;
+        }
+        let by = offset_units(&ticker_info);
+        Ok(self
+            .fetch_trades_inner(to_source(ticker_info), from_time, data_path)
+            .await?
+            .into_iter()
+            .filter(|t| !cfd_closed(t.time.as_u64()))
+            .map(|t| shift_trade(t, by))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn the_monday_reopen_takes_the_new_offset_at_once() {
+        // Friday's offset 2.0; Monday's market opens at 5.0
+        assert_eq!(next_offset(Some(2.0), 5.0, true), 5.0);
+        // then live samples ease in (a print of 5.6 moves it 1/15 of the way)
+        let eased = next_offset(Some(5.0), 5.6, false);
+        assert!((eased - 5.04).abs() < 1e-9);
+        // nothing known yet: taken as it is
+        assert_eq!(next_offset(None, 3.3, false), 3.3);
+    }
+
+    use super::*;
+
+    #[test]
+    fn binance_only_wick_is_capped_to_the_spot() {
+        // the spike of 20 Nov 2026 14:41 UTC: XAUUSDT dipped to 3555.69, the spot did not
+        let minute = 1_795_000_000_000u64 - 1_795_000_000_000u64 % MINUTE_MS;
+        record_bid(minute + 1_000, 3567.0);
+        record_bid(minute + 30_000, 3569.5);
+        let p = crate::Price::from_f64;
+        let k = Kline {
+            time: UnixMs::new(minute),
+            open: p(3569.5),
+            high: p(3570.8),
+            low: p(3548.6),
+            close: p(3567.7),
+            volume: crate::Volume::TotalOnly(crate::unit::Qty::ZERO),
+        };
+        let capped = cap_wicks(k, Timeframe::M1);
+        // 3567.0 - (2.0 + 0.25 * 2.5) = 3564.375: the 19-dollar spike is gone, the body stays
+        assert!((capped.low.to_f64() - 3564.375).abs() < 0.01, "{}", capped.low.to_f64());
+        assert!((capped.high.to_f64() - 3570.8).abs() < 0.01);
+        assert_eq!(capped.open, k.open);
+        assert_eq!(capped.close, k.close);
+        // a minute never sampled is left alone
+        let later = Kline { time: UnixMs::new(minute + 10 * MINUTE_MS), ..k };
+        assert_eq!(cap_wicks(later, Timeframe::M1).low, k.low);
+    }
+
+    #[test]
+    fn weekend_close_in_new_york_time() {
+        let at = |y, m, d, h| {
+            chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc().timestamp_millis() as u64
+        };
+        // winter (EST, UTC-5): Friday 2026-11-13 closes 22:00 UTC, Sunday 11-15 opens 23:00 UTC
+        assert!(!cfd_closed(at(2026, 11, 13, 21)));
+        assert!(cfd_closed(at(2026, 11, 13, 22)));
+        assert!(cfd_closed(at(2026, 11, 14, 12)));
+        assert!(cfd_closed(at(2026, 11, 15, 22)));
+        assert!(!cfd_closed(at(2026, 11, 15, 23)));
+        // summer (EDT, UTC-4): Friday 2026-07-10 closes 21:00 UTC, Sunday opens 22:00 UTC
+        assert!(cfd_closed(at(2026, 7, 10, 21)));
+        assert!(!cfd_closed(at(2026, 7, 12, 22)));
+        assert!(!cfd_closed(at(2026, 7, 13, 3)));
+    }
+
+    #[test]
+    fn reference_sample() {
+        let reference: serde_json::Value = serde_json::from_str(r#"[{"topo":{"platform":"SwissquoteLtd"},"spreadProfilePrices":[
+            {"spreadProfile":"premium","bid":3870.104,"ask":3870.766},
+            {"spreadProfile":"prime","bid":3870.118,"ask":3870.752}],"ts":1794932194868}]"#).unwrap();
+        let book: serde_json::Value =
+            serde_json::from_str(r#"{"symbol":"XAUUSDT","bidPrice":"3876.73","askPrice":"3876.75"}"#).unwrap();
+        let (bid, mid) = sample(&reference, &book, 1_794_932_200_000).unwrap();
+        assert_eq!(bid, 3870.118);
+        assert!((mid - 3876.74).abs() < 1e-9);
+        // a quote from an hour ago (market closed) is no reference
+        assert!(sample(&reference, &book, 1_794_932_194_868 + 3_600_000).is_none());
+    }
+}

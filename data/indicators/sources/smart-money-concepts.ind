@@ -1,0 +1,151 @@
+language(1)
+indicator("Smart Money Concepts", id = "core.smart-money-concepts", max_bars_back = 600, description = "Market structure as LuxAlgo Smart Money Concepts draws it: a close beyond the last swing high / low is a BOS when it continues the trend and a CHoCH when it turns it (line from the swing to the break, label centred above). Swing structure (pivot length 50, solid) and internal structure (length 5, dashed). EQH / EQL = two swing highs / lows within 0.1 ATR. Strong / Weak High and Low = the trailing extremes (the one the trend protects is strong), with the equilibrium (50%) between them.")
+display(view = "primary_overlay", layer_name = "SMC")
+swing_len = input.int(50, "Swing structure length", min = 10, max = 200)
+internal_len = input.int(5, "Internal structure length", min = 2, max = 20)
+show_internal = input.bool(true, "Internal structure (BOS / CHoCH)")
+show_swing = input.bool(true, "Swing structure (BOS / CHoCH)")
+show_eq = input.bool(true, "Equal highs / lows (EQH / EQL)")
+eq_threshold = input.float(0.1, "EQH / EQL threshold (ATR)", min = 0.0, max = 1.0, step = 0.05)
+eq_len = input.int(3, "EQH / EQL pivot length", min = 1, max = 10)
+show_strong_weak = input.bool(true, "Strong / Weak High & Low")
+show_eqm = input.bool(true, "Equilibrium (premium / discount 50%)")
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), 200)
+bull_c = color.rgb(8, 153, 129)
+bear_c = color.rgb(242, 54, 69)
+
+// ── swing structure ──
+sph = ta.pivothigh(chart.high, swing_len, swing_len)
+spl = ta.pivotlow(chart.low, swing_len, swing_len)
+state s_top = na
+state s_top_bar = 0
+state s_top_crossed = true
+state s_btm = na
+state s_btm_bar = 0
+state s_btm_crossed = true
+state s_trend = 0
+if !na(sph) {
+    s_top := sph
+    s_top_bar := bar_index - swing_len
+    s_top_crossed := false
+}
+if !na(spl) {
+    s_btm := spl
+    s_btm_bar := bar_index - swing_len
+    s_btm_crossed := false
+}
+s_bull_break = !na(s_top) && !s_top_crossed && chart.close > s_top
+s_bear_break = !na(s_btm) && !s_btm_crossed && chart.close < s_btm
+s_bull_text = select(s_trend < 0, "CHoCH", "BOS")
+s_bear_text = select(s_trend > 0, "CHoCH", "BOS")
+s_bull_level = s_top
+s_bull_from = s_top_bar
+s_bear_level = s_btm
+s_bear_from = s_btm_bar
+if s_bull_break {
+    s_top_crossed := true
+    s_trend := 1
+}
+if s_bear_break {
+    s_btm_crossed := true
+    s_trend := -1
+}
+segment(start_value = s_bull_level, end_value = s_bull_level, start_index = s_bull_from, end_index = bar_index, id = "swing_bull", title = "Swing bullish BOS / CHoCH", color_slot = "swing", width = 2, visible = show_swing && s_bull_break, color = bull_c, text = s_bull_text)
+segment(start_value = s_bear_level, end_value = s_bear_level, start_index = s_bear_from, end_index = bar_index, id = "swing_bear", title = "Swing bearish BOS / CHoCH", color_slot = "swing", width = 2, visible = show_swing && s_bear_break, color = bear_c, text = s_bear_text)
+
+// ── internal structure ──
+iph = ta.pivothigh(chart.high, internal_len, internal_len)
+ipl = ta.pivotlow(chart.low, internal_len, internal_len)
+state i_top = na
+state i_top_bar = 0
+state i_top_crossed = true
+state i_btm = na
+state i_btm_bar = 0
+state i_btm_crossed = true
+state i_trend = 0
+if !na(iph) {
+    i_top := iph
+    i_top_bar := bar_index - internal_len
+    i_top_crossed := false
+}
+if !na(ipl) {
+    i_btm := ipl
+    i_btm_bar := bar_index - internal_len
+    i_btm_crossed := false
+}
+// an internal break at the swing level is drawn once, as swing structure (LuxAlgo)
+i_bull_break = !na(i_top) && !i_top_crossed && chart.close > i_top && i_top != s_bull_level
+i_bear_break = !na(i_btm) && !i_btm_crossed && chart.close < i_btm && i_btm != s_bear_level
+i_bull_text = select(i_trend < 0, "CHoCH", "BOS")
+i_bear_text = select(i_trend > 0, "CHoCH", "BOS")
+i_bull_level = i_top
+i_bull_from = i_top_bar
+i_bear_level = i_btm
+i_bear_from = i_btm_bar
+if !na(i_top) && !i_top_crossed && chart.close > i_top {
+    i_top_crossed := true
+    i_trend := 1
+}
+if !na(i_btm) && !i_btm_crossed && chart.close < i_btm {
+    i_btm_crossed := true
+    i_trend := -1
+}
+segment(start_value = i_bull_level, end_value = i_bull_level, start_index = i_bull_from, end_index = bar_index, id = "internal_bull", title = "Internal bullish BOS / CHoCH", color_slot = "internal", width = 1, visible = show_internal && i_bull_break, color = bull_c, text = i_bull_text)
+segment(start_value = i_bear_level, end_value = i_bear_level, start_index = i_bear_from, end_index = bar_index, id = "internal_bear", title = "Internal bearish BOS / CHoCH", color_slot = "internal", width = 1, visible = show_internal && i_bear_break, color = bear_c, text = i_bear_text)
+
+// ── equal highs / lows ──
+eph = ta.pivothigh(chart.high, eq_len, eq_len)
+epl = ta.pivotlow(chart.low, eq_len, eq_len)
+state e_top = na
+state e_top_bar = 0
+state e_btm = na
+state e_btm_bar = 0
+eqh = !na(eph) && !na(e_top) && math.abs(eph - e_top) < eq_threshold * atr
+eql = !na(epl) && !na(e_btm) && math.abs(epl - e_btm) < eq_threshold * atr
+eqh_from = e_top_bar
+eqh_from_value = e_top
+eql_from = e_btm_bar
+eql_from_value = e_btm
+if !na(eph) {
+    e_top := eph
+    e_top_bar := bar_index - eq_len
+}
+if !na(epl) {
+    e_btm := epl
+    e_btm_bar := bar_index - eq_len
+}
+segment(start_value = eqh_from_value, end_value = eph, start_index = eqh_from, end_index = bar_index - eq_len, id = "eqh", title = "Equal highs", color_slot = "eq", width = 1, visible = show_eq && eqh, color = bear_c, text = "EQH")
+segment(start_value = eql_from_value, end_value = epl, start_index = eql_from, end_index = bar_index - eq_len, id = "eql", title = "Equal lows", color_slot = "eq", width = 1, visible = show_eq && eql, color = bull_c, text = "EQL")
+
+// ── strong / weak high & low: trailing extremes since the last swing pivots ──
+state t_top = chart.high
+state t_top_bar = 0
+state t_btm = chart.low
+state t_btm_bar = 0
+if !na(sph) {
+    t_top := sph
+    t_top_bar := bar_index - swing_len
+}
+if !na(spl) {
+    t_btm := spl
+    t_btm_bar := bar_index - swing_len
+}
+if chart.high > t_top {
+    t_top := chart.high
+    t_top_bar := bar_index
+}
+if chart.low < t_btm {
+    t_btm := chart.low
+    t_btm_bar := bar_index
+}
+last = barstate.islast
+eqm = (t_top + t_btm) / 2
+segment(start_value = t_top, end_value = t_top, start_index = t_top_bar, end_index = bar_index, id = "trail_high", title = "Strong / Weak High", color_slot = "trail", width = 1, visible = last && show_strong_weak, color = bear_c, text = select(s_trend < 0, "Strong High", "Weak High"))
+segment(start_value = t_btm, end_value = t_btm, start_index = t_btm_bar, end_index = bar_index, id = "trail_low", title = "Strong / Weak Low", color_slot = "trail", width = 1, visible = last && show_strong_weak, color = bull_c, text = select(s_trend > 0, "Strong Low", "Weak Low"))
+segment(start_value = eqm, end_value = eqm, start_index = select(t_top_bar < t_btm_bar, t_top_bar, t_btm_bar), end_index = bar_index, id = "equilibrium", title = "Equilibrium", color_slot = "eqm", width = 1, visible = last && show_eqm, color = color.rgb(135, 139, 148), text = "Equilibrium " + str.fixed(eqm, 2))
+style("swing", title = "Swing structure", role = "neutral")
+style("internal", title = "Internal structure", role = "neutral", line = "dashed")
+style("eq", title = "EQH / EQL", role = "neutral", line = "dotted")
+style("trail", title = "Strong / Weak High & Low", role = "neutral")
+style("eqm", title = "Equilibrium", role = "neutral", line = "dotted")

@@ -1,0 +1,66 @@
+language(1)
+indicator("Stochastic Divergence", id = "core.stochastic-divergence", max_bars_back = 80, description = "Stochastic (9, 3, 3 as the MT5 'Multi indicator divergence' preset) with divergence lines: price makes a lower low while %K makes a higher low (bullish) or a higher high against a lower %K high (bearish); hidden divergences optional. Pivots 5 bars each side, 5-60 bars apart.")
+display(attachment = "panel", layer_name = "Stoch div")
+format(precision = "fixed_step:0.1", max_decimals = 1)
+k_len = input.int(9, "%K length", min = 1, max = 500)
+k_smooth = input.int(3, "%K smoothing", min = 1, max = 50)
+d_len = input.int(3, "%D smoothing", min = 1, max = 50)
+upper_band = input.float(80.0, "Upper band", min = 50.0, max = 100.0)
+lower_band = input.float(20.0, "Lower band", min = 0.0, max = 50.0)
+hh = ta.highest(chart.high, k_len)
+ll = ta.lowest(chart.low, k_len)
+k_raw = select(hh - ll > 0, 100 * (chart.close - ll) / (hh - ll), 50)
+raw = ta.sma(k_raw, k_smooth)
+d = ta.sma(raw, d_len)
+// Divergence compares RSI(source) with base-chart price pivots.
+show_divergence = input.bool(true, "Show divergence", group = "divergence")
+pivot_left = input.int(5, "Pivot lookback left", min = 1, max = 50, group = "divergence", visible_when = "show_divergence")
+pivot_right = input.int(5, "Pivot lookback right", min = 1, max = 50, group = "divergence", visible_when = "show_divergence")
+range_lower = input.int(5, "Minimum pivot range", min = 1, max = 200, group = "divergence", visible_when = "show_divergence")
+range_upper = input.int(60, "Maximum pivot range", min = 1, max = 500, group = "divergence", visible_when = "show_divergence")
+show_regular_bullish = input.bool(true, "Regular bullish", group = "divergence", visible_when = "show_divergence")
+show_hidden_bullish = input.bool(false, "Hidden bullish", group = "divergence", visible_when = "show_divergence")
+show_regular_bearish = input.bool(true, "Regular bearish", group = "divergence", visible_when = "show_divergence")
+show_hidden_bearish = input.bool(false, "Hidden bearish", group = "divergence", visible_when = "show_divergence")
+
+pivot_window = pivot_left + pivot_right + 1
+pivot_low = show_divergence && coalesce(raw[pivot_right] == ta.lowest(raw, pivot_window), false)
+pivot_high = show_divergence && coalesce(raw[pivot_right] == ta.highest(raw, pivot_window), false)
+pivot_bar = select(show_divergence, bar_index - pivot_right, na)
+pivot_low_osc = select(show_divergence, raw[pivot_right], na)
+pivot_high_osc = select(show_divergence, raw[pivot_right], na)
+pivot_low_price = select(show_divergence, chart.low[pivot_right], na)
+pivot_high_price = select(show_divergence, chart.high[pivot_right], na)
+previous_low_osc = select(show_divergence, ta.previous_when(pivot_low, pivot_low_osc), na)
+previous_low_price = select(show_divergence, ta.previous_when(pivot_low, pivot_low_price), na)
+previous_low_bar = select(show_divergence, ta.previous_when(pivot_low, pivot_bar), na)
+previous_high_osc = select(show_divergence, ta.previous_when(pivot_high, pivot_high_osc), na)
+previous_high_price = select(show_divergence, ta.previous_when(pivot_high, pivot_high_price), na)
+previous_high_bar = select(show_divergence, ta.previous_when(pivot_high, pivot_bar), na)
+has_previous_low = !na(previous_low_bar)
+has_previous_high = !na(previous_high_bar)
+low_range = pivot_bar - previous_low_bar
+high_range = pivot_bar - previous_high_bar
+low_in_range = show_divergence && has_previous_low && low_range >= range_lower && low_range <= range_upper
+high_in_range = show_divergence && has_previous_high && high_range >= range_lower && high_range <= range_upper
+regular_bullish = show_divergence && pivot_low && low_in_range && pivot_low_price < previous_low_price && pivot_low_osc > previous_low_osc
+hidden_bullish = show_divergence && pivot_low && low_in_range && pivot_low_price > previous_low_price && pivot_low_osc < previous_low_osc
+regular_bearish = show_divergence && pivot_high && high_in_range && pivot_high_price > previous_high_price && pivot_high_osc < previous_high_osc
+hidden_bearish = show_divergence && pivot_high && high_in_range && pivot_high_price < previous_high_price && pivot_high_osc > previous_high_osc
+bullish_divergence = show_divergence && (show_regular_bullish && regular_bullish || show_hidden_bullish && hidden_bullish)
+bearish_divergence = show_divergence && (show_regular_bearish && regular_bearish || show_hidden_bearish && hidden_bearish)
+
+plot(raw, id = "value", title = "%K", precision = "decimals:1", color_slot = "k", width = 1.2)
+plot(d, id = "d", title = "%D", precision = "decimals:1", color_slot = "d")
+plot(upper_band, id = "upper", title = "Upper", precision = "decimals:0", color_slot = "band", width = 0.8)
+plot(lower_band, id = "lower", title = "Lower", precision = "decimals:0", color_slot = "band", width = 0.8)
+segment(start_value = previous_low_osc, end_value = pivot_low_osc, start_index = previous_low_bar, end_index = pivot_bar, id = "regular_bullish", title = "Regular bullish", color_slot = "bullish", width = 1.4, visible = show_divergence && show_regular_bullish && regular_bullish, text = "Bull")
+segment(start_value = previous_low_osc, end_value = pivot_low_osc, start_index = previous_low_bar, end_index = pivot_bar, id = "hidden_bullish", title = "Hidden bullish", color_slot = "bullish", width = 1.4, visible = show_divergence && show_hidden_bullish && hidden_bullish, text = "H Bull")
+segment(start_value = previous_high_osc, end_value = pivot_high_osc, start_index = previous_high_bar, end_index = pivot_bar, id = "regular_bearish", title = "Regular bearish", color_slot = "bearish", width = 1.4, visible = show_divergence && show_regular_bearish && regular_bearish, text = "Bear")
+segment(start_value = previous_high_osc, end_value = pivot_high_osc, start_index = previous_high_bar, end_index = pivot_bar, id = "hidden_bearish", title = "Hidden bearish", color_slot = "bearish", width = 1.4, visible = show_divergence && show_hidden_bearish && hidden_bearish, text = "H Bear")
+
+style("k", title = "%K", role = "primary")
+style("d", title = "%D", role = "warning")
+style("band", title = "Bands", role = "neutral", shade = "soft")
+style("bullish", title = "Bullish divergence", role = "success")
+style("bearish", title = "Bearish divergence", role = "danger")

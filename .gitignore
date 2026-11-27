@@ -1,0 +1,9 @@
+.DS_Store
+/target
+/.vscode
+*.log
+/target-*
+/testdata
+*.lzma.bak
+
+exchange/assets/*.lzma

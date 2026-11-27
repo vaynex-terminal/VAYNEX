@@ -1,0 +1,27 @@
+language(1)
+indicator("On Balance Volume", id = "core.obv", sourceable = true, max_bars_back = 2, description = "Running total of volume, added on up closes and subtracted on down closes, with a smoothing line and optional Bollinger bands around it.")
+display(attachment = "panel", layer_name = "OBV")
+format(precision = "base_ticker_min_qty", axis_labels = "abbreviated", header_labels = "abbreviated")
+signal_type = input.string("EMA", "Smoothing type", options = ["EMA", "SMA", "RMA", "None"], group = "Smoothing")
+signal_len = input.int(20, "Smoothing length", min = 1, max = 500, group = "Smoothing")
+show_bb = input.bool(false, "Bollinger bands around the smoothing line", group = "Smoothing")
+bb_mult = input.float(2.0, "BB StdDev", min = 0.1, max = 10.0, step = 0.1, group = "Smoothing")
+signed = select(chart.close > chart.close[1], chart.volume, select(chart.close < chart.close[1], 0 - chart.volume, 0))
+obv = ta.cum(signed)
+signal = switch signal_type {
+    "SMA" => ta.sma(obv, signal_len),
+    "RMA" => ta.rma(obv, signal_len),
+    "None" => na,
+    default => ta.ema(obv, signal_len)
+}
+dev = ta.stdev(obv, signal_len) * bb_mult
+bb_on = show_bb && signal_type != "None"
+plot(obv, id = "value", title = "OBV", color_slot = "main", width = 1.2)
+plot(signal, id = "signal", title = "Signal", color_slot = "signal")
+plot(select(bb_on, signal + dev, na), id = "bb_upper", title = "BB upper", color_slot = "bands")
+plot(select(bb_on, signal - dev, na), id = "bb_lower", title = "BB lower", color_slot = "bands")
+style("main", title = "OBV", role = "primary")
+style("signal", title = "Signal", role = "warning")
+style("bands", title = "Bollinger bands", role = "success")
+style("fill", title = "Bands fill", role = "success", shade = "faint")
+fill(upper = "bb_upper", lower = "bb_lower", geometry = "series_band", color_slot = "fill", opacity = 0.05)

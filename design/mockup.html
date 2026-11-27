@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VAYNEX UI Mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* VAYNEX palette — these map 1:1 to the iced theme */
+  --bg:#0d0e11;          /* chart background */
+  --panel:#15171c;       /* toolbars, side panels */
+  --panel-2:#1c1f26;     /* hover, inputs */
+  --line:#262a33;        /* borders, grid */
+  --grid:#1a1d23;
+  --text:#d6d9e0;
+  --muted:#8a909c;
+  --faint:#5c6270;
+  --brand-1:#ff3b30;     /* logo gradient start */
+  --brand-2:#b3122e;     /* logo gradient end */
+  --accent:#f0313f;      /* selected tool, active toggles */
+  --up:#22b39a;
+  --down:#ef4d5a;
+  --put:#4fc787;         /* OI support */
+  --call:#ff8a4c;        /* OI resist */
+  --em:#7aa7ff;
+  --ui: 'Inter', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font:13px/1.35 var(--ui);overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.app{display:grid;height:100vh;grid-template-rows:44px 1fr 24px;grid-template-columns:44px 1fr 300px 40px;
+  grid-template-areas:"top top top top" "tools chart side strip" "status status status status"}
+
+/* ── top bar ── */
+.top{grid-area:top;display:flex;align-items:center;gap:4px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:9px;padding-right:14px;margin-right:6px;border-right:1px solid var(--line);height:28px}
+.logo span{font-weight:700;letter-spacing:.22em;font-size:13px}
+.sym{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:6px;font-weight:600}
+.sym:hover,.tb:hover,.tool:hover,.sicon:hover{background:var(--panel-2)}
+.sym .src{font-weight:500;font-size:11px;color:var(--muted);padding:1px 6px;border:1px solid var(--line);border-radius:4px}
+.sep{width:1px;height:22px;background:var(--line);margin:0 6px}
+.tb{height:30px;min-width:30px;padding:0 8px;border-radius:6px;color:var(--muted);display:inline-flex;align-items:center;gap:6px;font-weight:500}
+.tb.on{color:var(--text);background:var(--panel-2)}
+.tb.accent{color:#fff;background:linear-gradient(135deg,var(--brand-1),var(--brand-2))}
+.tb svg{width:16px;height:16px}
+.grow{flex:1}
+.live{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;padding:0 8px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--up);box-shadow:0 0 6px var(--up)}
+
+/* ── left drawing tools ── */
+.tools{grid-area:tools;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:6px 0;gap:2px}
+.tool{width:34px;height:34px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.tool.on{color:var(--accent);background:rgba(240,49,63,.10)}
+.tool svg{width:18px;height:18px}
+.tools hr{width:22px;border:0;border-top:1px solid var(--line);margin:5px 0}
+
+/* ── chart ── */
+.chart{grid-area:chart;position:relative;display:grid;grid-template-rows:1fr 120px 22px;min-width:0}
+.pane{position:relative;border-bottom:1px solid var(--line);overflow:hidden}
+.pane svg{position:absolute;inset:0;width:100%;height:100%}
+.legend{position:absolute;left:10px;top:8px;z-index:2;font-size:12px}
+.legend .l1{display:flex;gap:10px;align-items:baseline}
+.legend .l1 b{font-size:14px}
+.legend .ohlc{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.legend .ohlc i{font-style:normal;color:var(--up)}
+.ind{display:flex;align-items:center;gap:8px;margin-top:4px;color:var(--muted);height:20px;padding:0 6px 0 0;border-radius:4px;width:max-content}
+.ind .sw{width:10px;height:2px;border-radius:2px}
+.ind .acts{display:none;gap:2px}
+.ind:hover{background:rgba(28,31,38,.85);color:var(--text)}
+.ind:hover .acts{display:flex}
+.ind .acts button{width:20px;height:20px;border-radius:4px;color:var(--muted)}
+.ind .acts button:hover{background:var(--line);color:var(--text)}
+.sublegend{position:absolute;left:10px;top:6px;font-size:12px;color:var(--muted);z-index:2}
+.sublegend b{color:var(--text);font-weight:600}
+.timeaxis{font-family:var(--mono);font-size:11px;color:var(--faint);display:flex;justify-content:space-around;align-items:center;padding-right:64px}
+
+/* ── right side panel ── */
+.side{grid-area:side;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.tabs{display:flex;border-bottom:1px solid var(--line);padding:0 6px}
+.tab{padding:11px 10px 9px;color:var(--muted);font-weight:500;border-bottom:2px solid transparent}
+.tab.on{color:var(--text);border-color:var(--accent)}
+.search{margin:8px;height:30px;border-radius:6px;background:var(--panel-2);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--faint)}
+.wl{flex:1;overflow:auto}
+.wlh,.row{display:grid;grid-template-columns:1fr 78px 62px;padding:0 12px;align-items:center}
+.wlh{font-size:11px;color:var(--faint);height:24px;text-transform:uppercase;letter-spacing:.05em}
+.grp{padding:10px 12px 4px;font-size:11px;color:var(--faint);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.row{height:38px;border-left:2px solid transparent}
+.row:hover{background:var(--panel-2)}
+.row.on{background:var(--panel-2);border-left-color:var(--accent)}
+.row .n{font-weight:600}
+.row .v{font-size:11px;color:var(--faint);font-weight:400;display:block}
+.row .p{font-family:var(--mono);text-align:right}
+.row .c{font-family:var(--mono);text-align:right;font-size:12px}
+.up{color:var(--up)} .dn{color:var(--down)}
+.details{border-top:1px solid var(--line);padding:12px;display:grid;gap:7px;font-size:12px}
+.details h4{font-size:13px;display:flex;justify-content:space-between}
+.kv{display:flex;justify-content:space-between;color:var(--muted)}
+.kv span:last-child{color:var(--text);font-family:var(--mono)}
+.badge{font-size:10.5px;font-weight:600;padding:2px 6px;border-radius:4px}
+.b-real{background:rgba(34,179,154,.14);color:var(--up)}
+.b-est{background:rgba(255,190,60,.14);color:#ffbe3c}
+
+/* ── right icon strip ── */
+.strip{grid-area:strip;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding-top:6px;gap:2px}
+.sicon{width:32px;height:32px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.sicon.on{color:var(--text);background:var(--panel-2)}
+.sicon svg{width:18px;height:18px}
+
+/* ── status bar ── */
+.status{grid-area:status;background:var(--panel);border-top:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 12px;font-size:11.5px;color:var(--muted)}
+.status .s{display:flex;align-items:center;gap:6px}
+.status .dot{width:6px;height:6px;box-shadow:none}
+
+/* popover: indicators dialog preview */
+.pop{position:absolute;top:52px;left:430px;width:300px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 18px 50px rgba(0,0,0,.55);z-index:5;overflow:hidden}
+.pop header{padding:12px 14px;font-weight:600;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
+.pop .opt{display:flex;align-items:center;gap:10px;padding:9px 14px}
+.pop .opt:hover{background:var(--panel-2)}
+.chk{width:16px;height:16px;border-radius:4px;border:1.5px solid var(--faint);display:grid;place-items:center}
+.chk.on{background:var(--accent);border-color:var(--accent)}
+.chk.on::after{content:"";width:8px;height:4px;border:2px solid #fff;border-top:0;border-right:0;transform:rotate(-45deg) translate(1px,-1px)}
+.pop .cat{padding:8px 14px 4px;font-size:11px;color:var(--faint);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.pop .desc{margin-left:auto;font-size:11px;color:var(--faint)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- TOP BAR -->
+  <div class="top">
+    <div class="logo">
+      <svg width="26" height="26" viewBox="0 0 64 64" aria-label="VAYNEX">
+        <defs>
+          <linearGradient id="vg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#ff4a3d"/><stop offset="1" stop-color="#a50f2b"/>
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="14" fill="#16181d"/>
+        <path d="M14 16 L29 50 L35 50 L20 16 Z" fill="url(#vg)"/>
+        <path d="M50 16 L35 50 L29 50 L44 16 Z" fill="url(#vg)" opacity=".55"/>
+        <rect x="30.5" y="9" width="3" height="10" rx="1.5" fill="#ff5a4a"/>
+      </svg>
+      <span>VAYNEX</span>
+    </div>
+    <button class="sym">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--muted)"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      XAUUSDT <span class="src">Binance</span>
+    </button>
+    <div class="sep"></div>
+    <button class="tb">1m</button><button class="tb on">5m</button><button class="tb">15m</button><button class="tb">1h</button><button class="tb">4h</button><button class="tb">D</button>
+    <button class="tb">▾</button>
+    <div class="sep"></div>
+    <button class="tb on" title="Candles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 3v4M7 17v4M17 6v3M17 15v4"/><rect x="5" y="7" width="4" height="10" rx="1"/><rect x="15" y="9" width="4" height="6" rx="1"/></svg>Candles ▾</button>
+    <button class="tb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 18c3-6 5-6 8-2s5 3 8-6"/></svg>Footprint</button>
+    <button class="tb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18" opacity=".5"/></svg>Heatmap</button>
+    <div class="sep"></div>
+    <button class="tb on"><b style="font-style:italic;font-family:serif">ƒx</b> Indicators</button>
+    <button class="tb accent">◆ OI Zones</button>
+    <button class="tb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a6 6 0 0 0-6 6c0 6-2 7-2 7h16s-2-1-2-7a6 6 0 0 0-6-6M10 20a2 2 0 0 0 4 0"/></svg>Alert</button>
+    <button class="tb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>Replay</button>
+    <div class="grow"></div>
+    <div class="live"><span class="dot"></span>Live · 14 ms</div>
+    <button class="tb" title="Layout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M3 12h9"/></svg></button>
+    <button class="tb" title="Screenshot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+    <button class="tb" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </div>
+
+  <!-- LEFT DRAWING TOOLS -->
+  <div class="tools">
+    <button class="tool on" title="Crosshair"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18"/></svg></button>
+    <button class="tool" title="Trend line"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19L19 5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button>
+    <button class="tool" title="Horizontal line"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button>
+    <button class="tool" title="Ray"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h16M17 8l4 4-4 4"/></svg></button>
+    <button class="tool" title="Fib retracement"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h18M3 10h18M3 14h18M3 19h18" opacity=".8"/></svg></button>
+    <button class="tool" title="Rectangle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="1"/></svg></button>
+    <button class="tool" title="Text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 6h14M12 6v13"/></svg></button>
+    <button class="tool" title="Measure"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></button>
+    <hr>
+    <button class="tool" title="Magnet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3v8a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg></button>
+    <button class="tool" title="Lock drawings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+    <button class="tool" title="Hide drawings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button class="tool" title="Remove drawings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+  </div>
+
+  <!-- CHART -->
+  <div class="chart">
+    <div class="pane" id="main">
+      <div class="legend">
+        <div class="l1"><b>XAUUSDT</b><span style="color:var(--muted)">· 5m · Binance TradFi Perp</span>
+          <span class="ohlc">O <i>3829.40</i> H <i>3838.10</i> L <i>3827.95</i> C <i>3836.22</i> <i>+6.82 (+0.18%)</i></span></div>
+        <div class="ind"><span class="sw" style="background:#f5c542"></span>VWAP Day ±σ<span class="acts"><button title="Hide">◉</button><button title="Settings">⚙</button><button title="Remove">✕</button></span></div>
+        <div class="ind"><span class="sw" style="background:#9b8cff"></span>GF Bands<span class="acts"><button>◉</button><button>⚙</button><button>✕</button></span></div>
+        <div class="ind"><span class="sw" style="background:var(--call)"></span>OI Zones · GLD proxy · 32 min<span class="acts"><button>◉</button><button>⚙</button><button>✕</button></span></div>
+        <div class="ind"><span class="sw" style="background:#58a6ff"></span>PD / PW Zones<span class="acts"><button>◉</button><button>⚙</button><button>✕</button></span></div>
+      </div>
+      <svg id="mainsvg"></svg>
+    </div>
+    <div class="pane" id="sub">
+      <div class="sublegend"><b>CVD</b> · real (exchange trades) &nbsp; <span class="up">+1,284.6</span> &nbsp;&nbsp; <b>Volume</b></div>
+      <svg id="subsvg"></svg>
+    </div>
+    <div class="timeaxis"><span>14:00</span><span>15:00</span><span>16:00</span><span>17:00</span><span>18:00</span><span>19:00</span><span>20:00</span><span>21:00</span></div>
+
+    <!-- Indicators dialog preview -->
+    <div class="pop">
+      <header>Indicators <span style="color:var(--faint);font-weight:400">⌘ /</span></header>
+      <div class="search" style="margin:10px 14px">⌕ Search indicators</div>
+      <div class="cat">VAYNEX Lines</div>
+      <div class="opt"><span class="chk on"></span>GF Bands<span class="desc">band</span></div>
+      <div class="opt"><span class="chk on"></span>VWAP Day / Week ±σ<span class="desc">vwap</span></div>
+      <div class="opt"><span class="chk on"></span>PD / PW / Swing zones<span class="desc">zone</span></div>
+      <div class="opt"><span class="chk"></span>ADR ladder<span class="desc">reverse</span></div>
+      <div class="opt"><span class="chk on"></span>OI Zones (auto)<span class="desc">options</span></div>
+      <div class="cat">Order flow</div>
+      <div class="opt"><span class="chk on"></span>CVD<span class="desc">real · Binance</span></div>
+      <div class="opt"><span class="chk"></span>Volume Profile (VP)<span class="desc">profile</span></div>
+      <div class="opt"><span class="chk"></span>TPO<span class="desc">profile</span></div>
+    </div>
+  </div>
+
+  <!-- RIGHT PANEL -->
+  <div class="side">
+    <div class="tabs"><button class="tab on">Watchlist</button><button class="tab">Order Book</button><button class="tab">Trades</button></div>
+    <div class="search">⌕ Add symbol</div>
+    <div class="wlh"><span>Symbol</span><span style="text-align:right">Last</span><span style="text-align:right">Chg%</span></div>
+    <div class="wl">
+      <div class="grp">Gold</div>
+      <div class="row on"><span class="n">XAUUSDT<span class="v">Binance · real flow</span></span><span class="p">3836.22</span><span class="c up">+0.18%</span></div>
+      <div class="row"><span class="n">GOLD<span class="v">Hyperliquid xyz</span></span><span class="p">3835.90</span><span class="c up">+0.16%</span></div>
+      <div class="row"><span class="n">XAUTUSDT<span class="v">Bybit</span></span><span class="p">3841.10</span><span class="c up">+0.21%</span></div>
+      <div class="row"><span class="n">XAUUSD<span class="v">IUX · MT5 · CFD</span></span><span class="p">3882.70</span><span class="c" style="color:var(--faint)">closed</span></div>
+      <div class="grp">Crypto</div>
+      <div class="row"><span class="n">BTCUSDT<span class="v">Binance Perp</span></span><span class="p">64,724.3</span><span class="c dn">−0.84%</span></div>
+      <div class="row"><span class="n">ETHUSDT<span class="v">Binance Perp</span></span><span class="p">2,486.15</span><span class="c dn">−1.12%</span></div>
+      <div class="row"><span class="n">PAXGUSDT<span class="v">Binance Perp</span></span><span class="p">3840.55</span><span class="c up">+0.20%</span></div>
+    </div>
+    <div class="details">
+      <h4>XAUUSDT <span class="badge b-real">REAL ORDER FLOW</span></h4>
+      <div class="kv"><span>Venue</span><span>Binance USDⓈ-M</span></div>
+      <div class="kv"><span>24h volume</span><span>$1.09B</span></div>
+      <div class="kv"><span>Trades 24h</span><span>1,119,296</span></div>
+      <div class="kv"><span>Basis vs XAUUSD (IUX)</span><span class="dn">−46.48</span></div>
+      <div class="kv"><span>OI walls source</span><span>GLD proxy <span class="badge b-est">EST</span></span></div>
+    </div>
+  </div>
+
+  <!-- RIGHT ICON STRIP -->
+  <div class="strip">
+    <button class="sicon on" title="Watchlist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+    <button class="sicon" title="DOM"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h9M4 9h13M4 13h7M4 17h15"/></svg></button>
+    <button class="sicon" title="Alerts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="13" r="7"/><path d="M12 9v4l2 2M5 3L2 6M19 3l3 3"/></svg></button>
+    <button class="sicon" title="Data feeds"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1.2"/><path d="M12 13v7"/></svg></button>
+  </div>
+
+  <!-- STATUS BAR -->
+  <div class="status">
+    <span class="s"><span class="dot"></span>Binance</span>
+    <span class="s"><span class="dot"></span>Hyperliquid</span>
+    <span class="s"><span class="dot"></span>Deribit OI · 41s</span>
+    <span class="s"><span class="dot" style="background:#ffbe3c"></span>MT5 IUX · market closed</span>
+    <span class="grow" style="flex:1"></span>
+    <span>UTC 22:41:07</span>
+  </div>
+</div>
+
+<script>
+// Demo data only — illustrates layout, not real prices.
+(function(){
+  const main=document.getElementById('mainsvg'), sub=document.getElementById('subsvg');
+  const W=main.clientWidth, H=main.clientHeight, axis=64, n=96, cw=(W-axis-20)/n;
+  let p=3812, bars=[]; let seed=7; const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+  for(let i=0;i<n;i++){const o=p;const c=o+(rnd()-.47)*6;const h=Math.max(o,c)+rnd()*3;const l=Math.min(o,c)-rnd()*3;bars.push({o,h,l,c,v:200+rnd()*900});p=c}
+  const lo=Math.min(...bars.map(b=>b.l))-12, hi=Math.max(...bars.map(b=>b.h))+14;
+  const y=v=>12+(hi-v)/(hi-lo)*(H-24);
+  let s='';
+  for(let g=Math.ceil(lo/10)*10; g<hi; g+=10){s+=`<line x1="0" x2="${W-axis}" y1="${y(g)}" y2="${y(g)}" stroke="var(--grid)"/>`+
+    `<text x="${W-axis+8}" y="${y(g)+4}" fill="var(--faint)" font-family="JetBrains Mono" font-size="11">${g.toFixed(2)}</text>`}
+  s+=`<line x1="${W-axis}" x2="${W-axis}" y1="0" y2="${H}" stroke="var(--line)"/>`;
+  // OI walls
+  const walls=[[hi-26,'call','RESIST 3845.0  OI 1,128',2],[lo+30,'put','SUPPORT 3823.2  OI 1,128',2],[lo+12,'put','◆◆ SUPPORT 3812.0  OI 692',3]];
+  walls.forEach(([v,k,t,w])=>{const c=k==='call'?'var(--call)':'var(--put)';
+    s+=`<line x1="${W*0.35}" x2="${W-axis}" y1="${y(v)}" y2="${y(v)}" stroke="${c}" stroke-width="${w}" opacity=".85"/>`+
+       `<text x="${W*0.35+6}" y="${y(v)-5}" fill="${c}" font-family="Inter" font-size="11" font-weight="600">${t}</text>`});
+  // expected move band
+  [hi-2,lo+4].forEach(v=>{s+=`<line x1="${W*0.35}" x2="${W-axis}" y1="${y(v)}" y2="${y(v)}" stroke="var(--em)" stroke-dasharray="5 4" opacity=".7"/>`});
+  // VWAP
+  let vw='';bars.forEach((b,i)=>{const x=10+i*cw+cw/2;const v=(b.h+b.l+b.c)/3*0.4+ (bars.slice(0,i+1).reduce((a,q)=>a+q.c,0)/(i+1))*0.6;vw+=(i?'L':'M')+x+' '+y(v)});
+  s+=`<path d="${vw}" fill="none" stroke="#f5c542" stroke-width="1.4"/>`;
+  bars.forEach((b,i)=>{const x=10+i*cw, up=b.c>=b.o, col=up?'var(--up)':'var(--down)';
+    s+=`<line x1="${x+cw/2}" x2="${x+cw/2}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/>`+
+       `<rect x="${x+cw*.18}" y="${y(Math.max(b.o,b.c))}" width="${cw*.64}" height="${Math.max(1,Math.abs(y(b.o)-y(b.c)))}" fill="${col}"/>`});
+  const last=bars[n-1].c, ly=y(last);
+  s+=`<line x1="0" x2="${W-axis}" y1="${ly}" y2="${ly}" stroke="var(--up)" stroke-dasharray="2 3" opacity=".8"/>`+
+     `<rect x="${W-axis}" y="${ly-10}" width="${axis}" height="20" rx="2" fill="var(--up)"/>`+
+     `<text x="${W-axis+6}" y="${ly+4}" fill="#06120f" font-family="JetBrains Mono" font-size="11" font-weight="600">${last.toFixed(2)}</text>`;
+  main.innerHTML=s;
+  // sub pane: volume + CVD
+  const SW=sub.clientWidth, SH=sub.clientHeight; let t='', cvd=0, path=''; const vmax=Math.max(...bars.map(b=>b.v));
+  bars.forEach((b,i)=>{const x=10+i*cw, up=b.c>=b.o; const hgt=b.v/vmax*(SH-30);
+    t+=`<rect x="${x+cw*.18}" y="${SH-hgt}" width="${cw*.64}" height="${hgt}" fill="${up?'var(--up)':'var(--down)'}" opacity=".35"/>`;
+    cvd+=(b.c-b.o)*b.v/40; path+=(i?'L':'M')+(x+cw/2)+' '+(SH/2-cvd/8)});
+  t+=`<path d="${path}" fill="none" stroke="#ff6b6b" stroke-width="1.5"/><line x1="${SW-axis}" x2="${SW-axis}" y1="0" y2="${SH}" stroke="var(--line)"/>`;
+  sub.innerHTML=t;
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+[package]
+name = "vaynex"
+version.workspace = true
+readme = "README.md"
+license = "GPL-3.0-or-later"
+description = "VAYNEX - gold and crypto charting and order-flow terminal"
+categories = ["finance", "visualization", "gui"]
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[workspace.package]
+version = "0.11.0"
+edition = "2024"
+repository = "https://github.com/vaynex-terminal/VAYNEX"
+homepage = "https://github.com/vaynex-terminal/VAYNEX"
+
+[workspace]
+members = [ "data", "exchange", "indicator-engine"]
+
+[workspace.dependencies]
+iced_core = { version = "0.14.0", features = ["serde"] }
+chrono = { version = "0.4.44", default-features = false, features = ["serde", "now", "clock"] }
+serde = { version = "1.0.228", default-features = false, features = ["derive"] }
+serde_json = "1.0.149"
+log = "0.4.29"
+thiserror = "2.0.18"
+regex = "1.12.3"
+palette = "0.7.6"
+num-traits = "0.2.19"
+rustc-hash = "2.1.2"
+enum-map = { version = "2.7.3", features = ["serde"] }
+url = "2.5.8"
+rand = "0.10.1"
+uuid = { version = "1.23.1", features = ["serde", "v4"] }
+data = { version = "0.11.0", path = "data", package = "flowsurface-data" }
+exchange = { version = "0.11.0", path = "exchange", package = "flowsurface-exchange" }
+indicator_engine = { version = "0.11.0", path = "indicator-engine", package = "flowsurface-indicator-engine" }
+arrow-ipc = { version = "59.1", default-features = false }
+arrow-array = { version = "59.1", default-features = false }
+arrow-schema = { version = "59.1", default-features = false }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1.52.3", default-features = false, features = ["rt"] }
+
+[dependencies]
+png = "0.17"
+iced = { version = "0.14.0", default-features = false, features = [
+    "wgpu",
+    "tokio",
+    "canvas",
+    "svg",
+    "sipper",
+    "advanced",
+    "unconditional-rendering",
+    "crisp",
+    "x11",
+    "wayland",
+] }
+iced_core.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+log.workspace = true
+uuid.workspace = true
+palette.workspace = true
+num-traits.workspace = true
+rustc-hash.workspace = true
+enum-map.workspace = true
+url.workspace = true
+ring = "0.17.14"
+fern = "0.7.1"
+reqwest.workspace = true
+tokio = { workspace = true, features = ["macros", "time"] }
+rodio = { version = "0.22.2", default-features = false, features = [ "playback", "wav", "mp3", "vorbis", "flac" ]}
+
+bytemuck = "1.25.0"
+# the progress sender of iced::task::sipper, named in helper signatures
+sipper = "0.1"
+iced_wgpu = "0.14.0"
+exchange.workspace = true
+arrow-ipc.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
+bytes = "1.11.1"
+# native Open / Save dialogs for template files (xdg portal on Linux, no GTK)
+# alert channels: Windows notification, e-mail through the trader's own SMTP account
+notify-rust = "4"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "rustls", "ring", "webpki-roots"] }
+rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "tokio"] }
+data.workspace = true
+indicator_engine.workspace = true
+
+[features]
+debug = ["iced/hot"]
+# Your own installer: chart history packed in (the files are not in the public repository).
+private = ["exchange/bundled-history"]
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0.2"
+
+[profile.packaging]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

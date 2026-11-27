@@ -1,0 +1,74 @@
+language(1)
+indicator("VAYNEX ADR Ladder", id = "core.vaynex-adr-ladder", max_bars_back = 6000, description = "How far price usually travels in a day, as levels around today's open (GoldFlow DrawADRZones): today's open +- 0.25 / 0.5 x ADR(14) = REVERSE (teal, solid) and +- 0.75 / 1.0 x ADR = TARGET (grey, dotted). ADR = average range of the last 14 completed broker days. Lines over the last 60 bars, labelled as in MT5 / Pine. Use an intraday chart.")
+display(view = "primary_overlay", layer_name = "ADR")
+format(precision = "base_ticker_min_tick")
+offset = input.int(0, "Broker day offset (hours from UTC)", min = -12, max = 12)
+days = input.int(14, "ADR days", min = 2, max = 60)
+show_reverse = input.bool(true, "REVERSE 0.25 / 0.50 ADR")
+show_target = input.bool(true, "TARGET 0.75 / 1.00 ADR")
+show_ext = input.bool(false, "EXTENDED 1.50 ADR")
+t = time.shift(chart.time, offset)
+day = time.day(t)
+new_day = day != day[1]
+state cur_h = chart.high
+state cur_l = chart.low
+state day_open = chart.open
+state ranges = array.new()
+if new_day && bar_index > 0 {
+    ranges := array.push(ranges, cur_h - cur_l)
+    if array.size(ranges) > 60 {
+        kept = array.new()
+        for i = 1 to array.size(ranges) - 1 {
+            kept := array.push(kept, array.get(ranges, i))
+        }
+        ranges := kept
+    }
+    cur_h := chart.high
+    cur_l := chart.low
+    day_open := chart.open
+} else {
+    cur_h := math.max(cur_h, chart.high)
+    cur_l := math.min(cur_l, chart.low)
+}
+n = array.size(ranges)
+adr = na
+// average of the last `days` completed days, or of every completed day loaded so far
+used_days = select(n >= days, days, n)
+if used_days >= 1 {
+    total = 0.0
+    for i = n - used_days to n - 1 {
+        total := total + array.get(ranges, i)
+    }
+    adr := total / used_days
+}
+// MT5 DrawADRZones reads the D1 series itself: ADR = mean range of D1 bars 1..14, open of D1 bar 0.
+// Same here from the exchange's daily bars (htf) when the day is the UTC day; chart bars otherwise.
+if barstate.islast && offset == 0 && !na(htf.value("D", "high", days)) {
+    adr := htf.mean("D", "range", 1, days)
+    day_open := htf.value("D", "open", 0)
+}
+last = barstate.islast && !na(adr)
+start = select(bar_index > 60, bar_index - 60, 0)
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+u25 = day_open + 0.25 * adr
+segment(start_value = u25, end_value = u25, start_index = start, end_index = bar_index, id = "u25", title = "+0.25 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.25ADR")
+d25 = day_open - 0.25 * adr
+segment(start_value = d25, end_value = d25, start_index = start, end_index = bar_index, id = "d25", title = "-0.25 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.25ADR")
+u50 = day_open + 0.5 * adr
+segment(start_value = u50, end_value = u50, start_index = start, end_index = bar_index, id = "u50", title = "+0.50 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.50ADR")
+d50 = day_open - 0.5 * adr
+segment(start_value = d50, end_value = d50, start_index = start, end_index = bar_index, id = "d50", title = "-0.50 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.50ADR")
+u75 = day_open + 0.75 * adr
+segment(start_value = u75, end_value = u75, start_index = start, end_index = bar_index, id = "u75", title = "+0.75 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 0.75ADR")
+d75 = day_open - 0.75 * adr
+segment(start_value = d75, end_value = d75, start_index = start, end_index = bar_index, id = "d75", title = "-0.75 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 0.75ADR")
+u100 = day_open + 1.0 * adr
+segment(start_value = u100, end_value = u100, start_index = start, end_index = bar_index, id = "u100", title = "+1.00 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 1.00ADR")
+d100 = day_open - 1.0 * adr
+segment(start_value = d100, end_value = d100, start_index = start, end_index = bar_index, id = "d100", title = "-1.00 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 1.00ADR")
+u150 = day_open + 1.5 * adr
+segment(start_value = u150, end_value = u150, start_index = start, end_index = bar_index, id = "u150", title = "+1.50 ADR", color_slot = "target", width = 1, visible = last && show_ext, color = color.rgb(150, 110, 60), text = "EXTENDED 1.50ADR")
+d150 = day_open - 1.5 * adr
+segment(start_value = d150, end_value = d150, start_index = start, end_index = bar_index, id = "d150", title = "-1.50 ADR", color_slot = "target", width = 1, visible = last && show_ext, color = color.rgb(150, 110, 60), text = "EXTENDED 1.50ADR")
+style("reverse", title = "REVERSE 0.25 / 0.50 ADR", role = "success")
+style("target", title = "TARGET 0.75 / 1.00 ADR", role = "neutral", shade = "soft", line = "dotted")

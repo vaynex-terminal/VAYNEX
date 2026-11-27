@@ -1,0 +1,81 @@
+language(1)
+indicator("Support and Resistance MultiTime", id = "core.sr-multitime", max_bars_back = 50, description = "Current day, week and month high / low as levels (MT5 'Support and Resistance MultiTime'): Daily red, Weekly orange, Monthly green, labelled 'Daily L: 3877.35'. Taken from the exchange's daily / weekly bars and kept live with this chart's candles; weeks start Monday, days and months are UTC. Optional: the previous period's high / low.")
+display(view = "primary_overlay", layer_name = "S/R MultiTime")
+show_d = input.bool(true, "Daily")
+show_w = input.bool(true, "Weekly")
+show_m = input.bool(true, "Monthly")
+show_prev = input.bool(false, "Previous period H / L too")
+back = input.int(120, "Line length (bars back)", min = 10, max = 1000)
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+// live extremes since each period began on this chart (the exchange bars can be minutes old)
+new_d = time.day(chart.time) != time.day(chart.time[1])
+new_w = time.week(chart.time) != time.week(chart.time[1])
+new_m = time.month(chart.time) != time.month(chart.time[1])
+state dh = chart.high
+state dl = chart.low
+state wh = chart.high
+state wl = chart.low
+state mh = chart.high
+state ml = chart.low
+if new_d {
+    dh := chart.high
+    dl := chart.low
+} else {
+    dh := math.max(dh, chart.high)
+    dl := math.min(dl, chart.low)
+}
+if new_w {
+    wh := chart.high
+    wl := chart.low
+} else {
+    wh := math.max(wh, chart.high)
+    wl := math.min(wl, chart.low)
+}
+if new_m {
+    mh := chart.high
+    ml := chart.low
+} else {
+    mh := math.max(mh, chart.high)
+    ml := math.min(ml, chart.low)
+}
+last = barstate.islast
+d_hi = dh
+d_lo = dl
+w_hi = wh
+w_lo = wl
+m_hi = mh
+m_lo = ml
+if last {
+    d_hi := math.max(dh, select(na(htf.value("D", "high", 0)), dh, htf.value("D", "high", 0)))
+    d_lo := math.min(dl, select(na(htf.value("D", "low", 0)), dl, htf.value("D", "low", 0)))
+    w_hi := math.max(wh, select(na(htf.value("W", "high", 0)), wh, htf.value("W", "high", 0)))
+    w_lo := math.min(wl, select(na(htf.value("W", "low", 0)), wl, htf.value("W", "low", 0)))
+    m_hi := math.max(mh, select(na(htf.value("M", "high", 0)), mh, htf.value("M", "high", 0)))
+    m_lo := math.min(ml, select(na(htf.value("M", "low", 0)), ml, htf.value("M", "low", 0)))
+}
+pd_hi = htf.value("D", "high", 1)
+pd_lo = htf.value("D", "low", 1)
+pw_hi = htf.value("W", "high", 1)
+pw_lo = htf.value("W", "low", 1)
+pm_hi = htf.value("M", "high", 1)
+pm_lo = htf.value("M", "low", 1)
+start = select(bar_index > back, bar_index - back, 0)
+c_d = color.rgb(235, 70, 70)
+c_w = color.rgb(240, 160, 40)
+c_m = color.rgb(60, 190, 110)
+segment(start_value = d_hi, end_value = d_hi, start_index = start, end_index = bar_index, id = "d_hi", title = "Daily H", color_slot = "daily", width = 1, visible = last && show_d, color = c_d, text = "Daily H: " + str.fixed(d_hi, 2))
+segment(start_value = d_lo, end_value = d_lo, start_index = start, end_index = bar_index, id = "d_lo", title = "Daily L", color_slot = "daily", width = 1, visible = last && show_d, color = c_d, text = "Daily L: " + str.fixed(d_lo, 2))
+segment(start_value = w_hi, end_value = w_hi, start_index = start, end_index = bar_index, id = "w_hi", title = "Weekly H", color_slot = "weekly", width = 2, visible = last && show_w, color = c_w, text = "Weekly H: " + str.fixed(w_hi, 2))
+segment(start_value = w_lo, end_value = w_lo, start_index = start, end_index = bar_index, id = "w_lo", title = "Weekly L", color_slot = "weekly", width = 2, visible = last && show_w, color = c_w, text = "Weekly L: " + str.fixed(w_lo, 2))
+segment(start_value = m_hi, end_value = m_hi, start_index = start, end_index = bar_index, id = "m_hi", title = "Monthly H", color_slot = "monthly", width = 2, visible = last && show_m, color = c_m, text = "Monthly H: " + str.fixed(m_hi, 2))
+segment(start_value = m_lo, end_value = m_lo, start_index = start, end_index = bar_index, id = "m_lo", title = "Monthly L", color_slot = "monthly", width = 2, visible = last && show_m, color = c_m, text = "Monthly L: " + str.fixed(m_lo, 2))
+segment(start_value = pd_hi, end_value = pd_hi, start_index = start, end_index = bar_index, id = "pd_hi", title = "Prev daily H", color_slot = "prev", width = 1, visible = last && show_prev && show_d && !na(pd_hi), color = c_d, text = "Prev Daily H: " + str.fixed(pd_hi, 2))
+segment(start_value = pd_lo, end_value = pd_lo, start_index = start, end_index = bar_index, id = "pd_lo", title = "Prev daily L", color_slot = "prev", width = 1, visible = last && show_prev && show_d && !na(pd_lo), color = c_d, text = "Prev Daily L: " + str.fixed(pd_lo, 2))
+segment(start_value = pw_hi, end_value = pw_hi, start_index = start, end_index = bar_index, id = "pw_hi", title = "Prev weekly H", color_slot = "prev", width = 1, visible = last && show_prev && show_w && !na(pw_hi), color = c_w, text = "Prev Weekly H: " + str.fixed(pw_hi, 2))
+segment(start_value = pw_lo, end_value = pw_lo, start_index = start, end_index = bar_index, id = "pw_lo", title = "Prev weekly L", color_slot = "prev", width = 1, visible = last && show_prev && show_w && !na(pw_lo), color = c_w, text = "Prev Weekly L: " + str.fixed(pw_lo, 2))
+segment(start_value = pm_hi, end_value = pm_hi, start_index = start, end_index = bar_index, id = "pm_hi", title = "Prev monthly H", color_slot = "prev", width = 1, visible = last && show_prev && show_m && !na(pm_hi), color = c_m, text = "Prev Monthly H: " + str.fixed(pm_hi, 2))
+segment(start_value = pm_lo, end_value = pm_lo, start_index = start, end_index = bar_index, id = "pm_lo", title = "Prev monthly L", color_slot = "prev", width = 1, visible = last && show_prev && show_m && !na(pm_lo), color = c_m, text = "Prev Monthly L: " + str.fixed(pm_lo, 2))
+style("daily", title = "Daily H / L", role = "danger", line = "dashed")
+style("weekly", title = "Weekly H / L", role = "warning")
+style("monthly", title = "Monthly H / L", role = "success")
+style("prev", title = "Previous period H / L", role = "neutral", line = "dotted")

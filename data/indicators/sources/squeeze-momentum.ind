@@ -1,0 +1,50 @@
+language(1)
+indicator("Squeeze Momentum", id = "core.squeeze-momentum", max_bars_back = 60, description = "LazyBear's Squeeze Momentum (TradingView's most-liked indicator): Bollinger Bands (20, 2.0) inside the Keltner Channel (20, 1.5 x true range) = squeeze on (yellow on the zero line: volatility compressed); BB outside = squeeze released (brown). The histogram is the linear regression of price against the mid of the 20-bar range and its SMA: momentum, brighter while it grows, darker while it fades.")
+display(attachment = "panel", layer_name = "Squeeze")
+format(precision = "base_ticker_min_tick", scale = "fit_visible_include_zero")
+length = input.int(20, "BB length", min = 2, max = 200)
+mult = input.float(2.0, "BB multiplier", min = 0.1, max = 10.0)
+length_kc = input.int(20, "KC length", min = 2, max = 200)
+mult_kc = input.float(1.5, "KC multiplier", min = 0.1, max = 10.0)
+basis = ta.sma(chart.close, length)
+dev = mult * ta.stdev(chart.close, length)
+upper_bb = basis + dev
+lower_bb = basis - dev
+ma = ta.sma(chart.close, length_kc)
+range_ma = ta.sma(ta.tr(chart.high, chart.low, chart.close), length_kc)
+upper_kc = ma + range_ma * mult_kc
+lower_kc = ma - range_ma * mult_kc
+squeeze_on = lower_bb > lower_kc && upper_bb < upper_kc
+mid = (ta.highest(chart.high, length_kc) + ta.lowest(chart.low, length_kc)) / 2
+src = chart.close - (mid + ma) / 2
+// linear regression value at the last bar (Pine linreg(src, n, 0))
+n = length_kc
+sx = 0.0
+sy = 0.0
+sxy = 0.0
+sxx = 0.0
+for i = 0 to n - 1 {
+    x = n - 1 - i
+    y = src[i]
+    sx := sx + x
+    sy := sy + y
+    sxy := sxy + x * y
+    sxx := sxx + x * x
+}
+den = n * sxx - sx * sx
+slope = select(den != 0, (n * sxy - sx * sy) / den, 0)
+intercept = (sy - slope * sx) / n
+val = intercept + slope * (n - 1)
+up = val >= 0
+growing = val > val[1]
+bright = (up && growing) || (!up && !growing)
+plot(val, id = "value", title = "Momentum", precision = "instrument", style = "histogram", style_by = "positive", true_color_slot = "bull", false_color_slot = "bear")
+plot(up, id = "positive", title = "Positive", display = "none", overlay = false, layer = false)
+plot(bright, id = "bright", title = "Growing", display = "none", overlay = false, layer = false)
+dot = chart.close * 0.0
+plot(dot, id = "squeeze", title = "Squeeze (yellow = on, brown = released)", precision = "instrument", style = "step", width = 3, style_by = "squeeze_on", true_color_slot = "on", false_color_slot = "off")
+plot(squeeze_on, id = "squeeze_on", title = "Squeeze on", display = "none", overlay = false, layer = false)
+style("bull", title = "Momentum up", role = "success")
+style("bear", title = "Momentum down", role = "danger")
+style("on", title = "Squeeze on", role = "warning", shade = "strong")
+style("off", title = "Squeeze off", role = "neutral", shade = "soft")

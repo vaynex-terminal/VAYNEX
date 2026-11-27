@@ -1,0 +1,261 @@
+{
+ "app": "VAYNEX 0.9.1",
+ "format": "vaynex-template",
+ "name": "Footprint + DOM",
+ "settings": {
+  "active_studies": [],
+  "candlestick": {
+   "colors": {
+    "bearish": {
+     "accent": null,
+     "role": "Danger",
+     "shade": "Base"
+    },
+    "bearish_rgb": null,
+    "bullish": {
+     "accent": null,
+     "role": "Success",
+     "shade": "Base"
+    },
+    "bullish_rgb": null
+   },
+   "opacity_percent": 100,
+   "visible": true
+  },
+  "footprint": {
+   "cluster_kind": "BidAsk",
+   "cluster_scaling": "VisibleRange",
+   "imbalance": {
+    "color": {
+     "accent": null,
+     "role": "Warning",
+     "shade": "Strong"
+    },
+    "highlight": true,
+    "ignore_zeros": true,
+    "threshold_percent": 200
+   },
+   "poc": {
+    "colors": {
+     "npoc": {
+      "accent": null,
+      "role": "Warning",
+      "shade": "Strong"
+     },
+     "poc": {
+      "accent": null,
+      "role": "Neutral",
+      "shade": "Strong"
+     }
+    },
+    "show_npoc": false,
+    "show_poc": false
+   },
+   "reads": {
+    "absorption": true,
+    "cluster_search": true,
+    "divergence": true,
+    "dynamic_levels": true,
+    "exhaustion": true,
+    "stacked": true,
+    "stop_runs": true,
+    "unfinished": true
+   },
+   "visible": true
+  },
+  "indicator_instances": [
+   {
+    "base_source_selections": {},
+    "config": {
+     "highlight_divergence": false,
+     "ma_len": 20,
+     "ma_type": "SMA",
+     "show_ma": false
+    },
+    "id": 9223426739075783268,
+    "indicator": "core.volume",
+    "source_bindings": {},
+    "style_overrides": {
+     "colors": {},
+     "fill_visible": true,
+     "line_widths": {},
+     "stroke_styles": {},
+     "version": 1
+    }
+   },
+   {
+    "base_source_selections": {},
+    "config": {
+     "ask_color": 4293874512,
+     "bid_color": 4280723098,
+     "big_mult": 0.0,
+     "color_mode": "Theme",
+     "grouping": 0,
+     "opacity": 75,
+     "show_events": false,
+     "show_sizes": true,
+     "width_pct": 18.0,
+     "max_rows": 0,
+     "row_mode": "Grouped"
+    },
+    "id": 1,
+    "indicator": "core.vaynex-dom-book",
+    "source_bindings": {},
+    "style_overrides": {
+     "colors": {},
+     "fill_visible": true,
+     "line_widths": {},
+     "stroke_styles": {},
+     "version": 1
+    }
+   }
+  ],
+  "legend_visibility": "KeepLegendVisible",
+  "oi_zones": false,
+  "panels": [
+   {
+    "base_layer": 1,
+    "comparison_policy": {
+     "force_line_for_non_base_sources": true,
+     "force_percent_scale_on_multi_source": true
+    },
+    "id": "Main",
+    "layers": [
+     {
+      "axis": "Primary",
+      "data_kind": "Ohlc",
+      "id": 1,
+      "mark": "Candle",
+      "mark_override": null,
+      "name": "Candles",
+      "purpose": "Plot",
+      "source": "Primary",
+      "style": {
+       "line_width": 1.0,
+       "opacity": 1.0
+      },
+      "visible": true
+     },
+     {
+      "axis": "Primary",
+      "data_kind": "Scalar",
+      "id": 4,
+      "mark": "Line",
+      "mark_override": null,
+      "name": "Plot",
+      "purpose": "Plot",
+      "source": {
+       "IndicatorOutput": {
+        "channel_id": "anchor",
+        "instance_id": 1
+       }
+      },
+      "style": {
+       "line_width": 1.0,
+       "opacity": 1.0
+      },
+      "visible": true
+     }
+    ],
+    "named_pane": null,
+    "preferred_scale": "Absolute",
+    "presentation": "Plot",
+    "title": null,
+    "value_label_policy": {
+     "axis_mode": "Compact",
+     "header_mode": "Commas",
+     "max_decimals": null
+    },
+    "value_precision": "BaseTickerMinTick"
+   },
+   {
+    "base_layer": 2,
+    "comparison_policy": {
+     "force_line_for_non_base_sources": true,
+     "force_percent_scale_on_multi_source": true
+    },
+    "id": {
+     "Aux": "631531c0-5a73-9a64-0000-000000000000"
+    },
+    "layers": [
+     {
+      "axis": "Secondary",
+      "data_kind": "Histogram",
+      "id": 2,
+      "mark": {
+       "Bar": {
+        "Histogram": "SignedOverlay"
+       }
+      },
+      "mark_override": null,
+      "name": "Volume",
+      "purpose": "Plot",
+      "source": {
+       "IndicatorOutput": {
+        "channel_id": "value",
+        "instance_id": 9223426739075783268
+       }
+      },
+      "style": {
+       "line_width": 1.0,
+       "opacity": 1.0
+      },
+      "visible": true
+     },
+     {
+      "axis": "Secondary",
+      "data_kind": "Scalar",
+      "id": 3,
+      "mark": "Line",
+      "mark_override": null,
+      "name": "Volume MA",
+      "purpose": "Plot",
+      "source": {
+       "IndicatorOutput": {
+        "channel_id": "ma",
+        "instance_id": 9223426739075783268
+       }
+      },
+      "style": {
+       "line_width": 1.0,
+       "opacity": 1.0
+      },
+      "visible": true
+     }
+    ],
+    "named_pane": null,
+    "preferred_scale": "FitVisibleIncludeZero",
+    "presentation": "Plot",
+    "title": "Volume",
+    "value_label_policy": {
+     "axis_mode": "Abbreviated",
+     "header_mode": "Commas",
+     "max_decimals": null
+    },
+    "value_precision": "BaseTickerMinQty"
+   }
+  ],
+  "primary_scale_inverted": false,
+  "primary_series_style": {
+   "color": {
+    "Theme": {
+     "accent": "Four",
+     "role": "Neutral",
+     "shade": "Base"
+    }
+   },
+   "line_width": 1,
+   "stroke_style": "Solid"
+  },
+  "splits": [
+   0.8500000238418579
+  ],
+  "study_configs": [],
+  "tpo_profile_edits": {
+   "added": [],
+   "removed": []
+  },
+  "trade_data_enabled": false
+ },
+ "version": 1
+}

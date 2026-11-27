@@ -1,0 +1,5 @@
+language(1)
+indicator("Elliott Wave (auto)", id = "core.elliott-wave", max_bars_back = 2, description = "An automatic Elliott count on the swing pivots (8 bars each side, legs of at least 2 x range14): the newest run of six pivots that keeps the three hard impulse rules - wave 2 does not retrace past the start of wave 1, wave 3 is not the shortest of 1 / 3 / 5, wave 4 does not enter wave 1's range - labelled 1-5, then (A)(B)(C) where the next pivots exist. Wave counting is interpretive: use it as a map and confirm by eye.")
+display(view = "primary_overlay", layer_name = "Elliott")
+swing_size = input.string("All", "Swing sizes", options = ["All", "Large", "Medium", "Small"])
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)

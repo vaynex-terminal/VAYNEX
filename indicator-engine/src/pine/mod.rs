@@ -1,0 +1,164 @@
+//! TradingView Pine Script (v5 / v6) support.
+//!
+//! Pine runs in its own interpreter rather than being lowered onto the
+//! engine's HIR: Pine gives every variable a history series, keeps separate
+//! state for each call of a function or `ta.*` builtin (including calls inside
+//! functions and branches), and has its own `na`, int/float and `var` rules.
+//! Lowering would mean relaxing those engine restrictions for every bundled
+//! indicator; a separate interpreter keeps both exact. Pine programs emit the
+//! engine's normal [`crate::FrameOutput`], and a generated native declaration
+//! "shell" ([`shell`]) gives the host the same descriptor (inputs, plots,
+//! styles, fills) it uses for native indicators.
+
+mod ast;
+mod compile;
+pub(crate) mod ir;
+mod lexer;
+mod parser;
+pub(crate) mod runtime;
+mod shell;
+mod value;
+mod objects;
+mod drawings;
+mod calls;
+mod deps;
+mod strategy;
+
+#[cfg(test)]
+mod tests;
+
+use crate::diagnostics::{Diagnostic, Span};
+use std::path::Path;
+use std::sync::Arc;
+
+pub use ir::Program;
+
+const PRELUDE: &str = include_str!("prelude.pine");
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PineError {
+    pub span: Span,
+    pub message: String,
+}
+
+impl PineError {
+    pub fn new(span: Span, message: impl Into<String>) -> Self {
+        Self { span, message: message.into() }
+    }
+}
+
+/// True for TradingView Pine sources (`//@version=N` annotation).
+pub fn is_pine_source(source: &str) -> bool {
+    version_annotation(source).is_some()
+}
+
+fn version_annotation(source: &str) -> Option<(usize, &str)> {
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("//") {
+            let rest = rest.trim_start();
+            if let Some(version) = rest.strip_prefix("@version=") {
+                return Some((offset + line.find('@').unwrap_or(0), version.trim()));
+            }
+        } else if !trimmed.is_empty() {
+            return None;
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// 1-based line and column of a byte offset.
+pub fn line_col(source: &str, offset: usize) -> (usize, usize) {
+    let offset = offset.min(source.len());
+    let before = &source[..offset];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |tail| tail.chars().count()) + 1;
+    (line, column)
+}
+
+fn diagnostic(source: &str, path: &Path, error: &PineError) -> Diagnostic {
+    let (line, column) = line_col(source, error.span.start);
+    let text = source.lines().nth(line - 1).unwrap_or("").trim();
+    let excerpt = if text.chars().count() > 80 {
+        format!("{}…", text.chars().take(80).collect::<String>())
+    } else {
+        text.to_owned()
+    };
+    Diagnostic::error(
+        path,
+        error.span,
+        format!("line {line}, column {column}: {}{}", error.message, if excerpt.is_empty() { String::new() } else { format!("  →  {excerpt}") }),
+    )
+}
+
+/// Indicator ID for a Pine file: `<folder>.<file stem>`, normalised.
+pub fn indicator_id_for(path: &Path) -> String {
+    let clean = |text: &str| -> String {
+        let mut out = String::new();
+        for ch in text.chars().flat_map(char::to_lowercase) {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch);
+            } else if !out.ends_with('-') && !out.is_empty() {
+                out.push('-');
+            }
+        }
+        out.trim_end_matches('-').to_owned()
+    };
+    let stem = path.file_stem().and_then(|s| s.to_str()).map(clean).filter(|s| !s.is_empty()).unwrap_or_else(|| "script".to_owned());
+    let namespace = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "pine".to_owned());
+    format!("{namespace}.{stem}")
+}
+
+/// Compile a Pine program without building the host descriptor.
+pub fn compile_program(source: &str) -> Result<Program, Vec<PineError>> {
+    let Some((offset, version)) = version_annotation(source) else {
+        return Err(vec![PineError::new(Span::new(0, 0), "missing //@version=5 or //@version=6 on the first line")]);
+    };
+    let version: u8 = match version {
+        "5" => 5,
+        "6" => 6,
+        other => {
+            return Err(vec![PineError::new(
+                Span::new(offset, offset + 10),
+                format!("Pine v{other} is not supported; use v5 or v6 (TradingView's editor can convert older scripts)"),
+            )]);
+        }
+    };
+    let tokens = lexer::lex(source).map_err(|e| vec![e])?;
+    let block = parser::parse(tokens).map_err(|e| vec![e])?;
+    let mut compiler = compile::Compiler::new(version);
+    let prelude_tokens = lexer::lex(PRELUDE).expect("prelude lexes");
+    let prelude = parser::parse(prelude_tokens).expect("prelude parses");
+    compiler.prelude(&prelude).expect("prelude compiles");
+    compiler.finish(&block)
+}
+
+/// Compile a Pine source into an engine indicator.
+pub fn compile(source: &str, path: &Path) -> Result<crate::CompiledIndicator, Vec<Diagnostic>> {
+    let program = compile_program(source)
+        .map_err(|errors| errors.iter().map(|error| diagnostic(source, path, error)).collect::<Vec<_>>())?;
+    let id = indicator_id_for(path);
+    let shell = shell::generate(&program, &id);
+    let mut compiled = crate::compile_with_limits(&shell, path, crate::CompileLimits::default()).map_err(|diagnostics| {
+        diagnostics
+            .into_iter()
+            .map(|d| Diagnostic::error(path, Span::new(0, 0), format!("internal error while preparing the indicator: {}", d.message)))
+            .collect::<Vec<_>>()
+    })?;
+    compiled.pine = Some(Arc::new(program));
+    Ok(compiled)
+}
+
+/// Shell source generated for a Pine file (for debugging and tests).
+pub fn shell_source(source: &str, path: &Path) -> Result<String, Vec<PineError>> {
+    let program = compile_program(source)?;
+    Ok(shell::generate(&program, &indicator_id_for(path)))
+}

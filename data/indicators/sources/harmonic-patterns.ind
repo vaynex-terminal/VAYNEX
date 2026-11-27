@@ -1,0 +1,6 @@
+language(1)
+indicator("Harmonic Patterns", id = "core.harmonic-patterns", max_bars_back = 2, description = "XABCD harmonic patterns (as MT5 'Basic Harmonic Pattern'): five alternating swing pivots (5 bars each side, legs of at least 1 x range14) checked against the classic ratio tables - Gartley (AB 0.618, AD 0.786 XA), Bat (AB 0.382-0.5, AD 0.886), Butterfly (AB 0.786, AD 1.27-1.618), Crab (AD 1.618), Cypher, Shark. Bullish patterns end at a low (green), bearish at a high (red). D is the potential reversal zone, not a signal by itself: wait for price to react there.")
+display(view = "primary_overlay", layer_name = "Harmonics")
+small_swings = input.bool(true, "Also small swings (3-bar pivots)")
+show_forming = input.bool(true, "Forming pattern (PRZ ahead)")
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)

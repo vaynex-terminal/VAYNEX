@@ -1,0 +1,25 @@
+language(1)
+indicator("Supertrend", id = "core.supertrend", sourceable = true, max_bars_back = 2, description = "ATR trailing stop that flips with the trend. Green below price = uptrend, red above = downtrend.")
+display(view = "primary_overlay", layer_name = "Supertrend")
+period = input.int(10, "ATR period", min = 1, max = 200)
+factor = input.float(3.0, "Factor", min = 0.1, max = 20.0, step = 0.1)
+tr = ta.tr(chart.high, chart.low, chart.close)
+atr = ta.rma(tr, period)
+mid = chart.hl2
+basic_up = mid - factor * atr
+basic_dn = mid + factor * atr
+prev_close = chart.close[1]
+state final_up = basic_up
+state final_dn = basic_dn
+state trend = 1
+prev_up = final_up
+prev_dn = final_dn
+final_up := select(prev_close > prev_up, math.max(basic_up, prev_up), basic_up)
+final_dn := select(prev_close < prev_dn, math.min(basic_dn, prev_dn), basic_dn)
+trend := select(trend == -1 && chart.close > prev_dn, 1, select(trend == 1 && chart.close < prev_up, -1, trend))
+is_up = trend == 1
+line = select(is_up, final_up, final_dn)
+plot(line, id = "value", title = "Supertrend", precision = "instrument", style_by = "is_up", true_color_slot = "up", false_color_slot = "down", width = 1.6)
+plot(is_up, id = "is_up", title = "Uptrend", display = "none", overlay = false, layer = false)
+style("up", title = "Uptrend", role = "success")
+style("down", title = "Downtrend", role = "danger")

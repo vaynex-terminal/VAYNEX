@@ -1,0 +1,47 @@
+language(1)
+indicator("VAYNEX Fair Value Gaps", id = "core.vaynex-fair-value-gaps", max_bars_back = 4, description = "Fair value gaps (ICT / LuxAlgo 'Fair Value Gap'): a three-candle imbalance where the third candle's low stays above the first candle's high (bullish gap) or its high below the first's low (bearish gap), at least the minimum size in ATR. Each unfilled gap is a zone extended right until price closes through it (filled); the newest ones are kept. Zones the market left without trading on both sides, not signals.")
+display(view = "primary_overlay", layer_name = "FVG")
+min_gap_atr = input.float(0.15, "Minimum gap (x ATR 14)", min = 0.0, max = 5.0, step = 0.05)
+max_open = input.int(10, "Unfilled gaps kept", min = 1, max = 40)
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), 14)
+high2 = chart.high[2]
+low2 = chart.low[2]
+bull_gap = !na(high2) && chart.low > high2 && chart.low - high2 >= min_gap_atr * nz(atr, 0)
+bear_gap = !na(low2) && chart.high < low2 && low2 - chart.high >= min_gap_atr * nz(atr, 0)
+state gaps = array.new()
+// a new gap is drawn once (persistent, extended right) and removed when filled
+if bull_gap {
+    gaps := array.push(gaps, { top: chart.low, bottom: high2, bull: true, key: bar_index })
+    region(key = bar_index, upper = chart.low, lower = high2, left_index = bar_index - 2, right_index = bar_index, id = "fvg", persistent = true, extend_right = true, style_by = true, true_color_slot = "bull", false_color_slot = "bear")
+}
+if bear_gap {
+    gaps := array.push(gaps, { top: low2, bottom: chart.high, bull: false, key: bar_index })
+    region(key = bar_index, upper = low2, lower = chart.high, left_index = bar_index - 2, right_index = bar_index, id = "fvg", persistent = true, extend_right = true, style_by = false, true_color_slot = "bull", false_color_slot = "bear")
+}
+open_gaps = array.new()
+for gap in gaps {
+    top = gap.top
+    bottom = gap.bottom
+    is_bull = gap.bull
+    filled = select(is_bull, chart.close < bottom, chart.close > top)
+    if filled {
+        region_remove(id = "fvg", key = gap.key)
+    } else {
+        open_gaps := array.push(open_gaps, gap)
+    }
+}
+kept = array.new()
+first = array.size(open_gaps) - max_open
+index = 0
+for gap in open_gaps {
+    if index < first {
+        region_remove(id = "fvg", key = gap.key)
+    } else {
+        kept := array.push(kept, gap)
+    }
+    index := index + 1
+}
+gaps := kept
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+style("bull", title = "Bullish gap", role = "success", shade = "faint")
+style("bear", title = "Bearish gap", role = "danger", shade = "faint")

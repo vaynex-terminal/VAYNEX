@@ -1,0 +1,17 @@
+language(1)
+indicator("Average True Range", id = "core.atr", sourceable = true, max_bars_back = 1, description = "Wilder ATR: the average bar range including gaps. Use it to size stops and judge volatility.")
+display(attachment = "panel", layer_name = "ATR")
+format(precision = "base_ticker_min_tick")
+period = input.int(14, "Period", min = 1, max = 500)
+method = input.string("Rma", "Smoothing", options = ["Rma", "Sma", "Ema"])
+tr = ta.tr(chart.high, chart.low, chart.close)
+rma = ta.rma(tr, period)
+sma = ta.sma(tr, period)
+ema = ta.ema(tr, period)
+value = switch method {
+    "Sma" => sma,
+    "Ema" => ema,
+    default => rma
+}
+plot(value, id = "value", title = "ATR", precision = "instrument", color_slot = "main", width = 1.2)
+style("main", title = "ATR", role = "warning")

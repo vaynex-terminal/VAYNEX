@@ -1,0 +1,1209 @@
+pub mod indicators;
+
+use super::Basis;
+use super::aggr::time::DataPoint;
+use exchange::unit::MinQtySize;
+use exchange::unit::price::{Price, PriceStep};
+use exchange::unit::qty::{Qty, SizeUnit, volume_size_unit};
+use exchange::{Timeframe, UnixMs, adapter::MarketKind, depth::Depth};
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, ops::ControlFlow};
+
+pub const CLEANUP_THRESHOLD: usize = 4800;
+
+#[derive(Debug, Copy, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Config {
+    pub trade_size_filter: f32,
+    pub order_size_filter: f32,
+    pub trade_size_scale: Option<i32>,
+    pub coalescing: Option<CoalesceKind>,
+    #[serde(default)]
+    pub color_scale: ColorScale,
+    /// Resting sizes at or above this percentile of the visible book paint at full intensity.
+    /// 100 = the visible maximum (one large order then washes out the rest of the map).
+    #[serde(default = "default_upper_cutoff_pct")]
+    pub upper_cutoff_pct: f32,
+    /// How executed trades are drawn over the book.
+    #[serde(default)]
+    pub trade_bubbles: TradeBubbles,
+    /// Bookmap's lower cutoff: resting sizes under this share (%) of the full-colour level stay
+    /// dark, so thin noise does not fill the map.
+    #[serde(default = "default_lower_cutoff_pct")]
+    pub lower_cutoff_pct: f32,
+    /// Contrast of the colour curve: higher keeps mid-sized levels darker, only walls glow.
+    #[serde(default = "default_contrast")]
+    pub contrast: f32,
+    /// Trade bubbles: show only the largest `auto_trade_show_pct` % of what is on screen, so
+    /// the filter fits any market (gold, BTC, an index) without typing sizes.
+    #[serde(default = "default_true")]
+    pub trade_filter_auto: bool,
+    #[serde(default = "default_auto_trade_show_pct")]
+    pub auto_trade_show_pct: f32,
+    /// Traded value written beside the trade bubbles ("$5.8M"), OpenMarket style.
+    #[serde(default = "default_true")]
+    pub bubble_values: bool,
+    /// Bubbles smaller than this radius (px) stay unlabelled.
+    #[serde(default = "default_bubble_value_min_px")]
+    pub bubble_value_min_px: f32,
+    /// The label in quote currency (volume x price); false = size in the base asset.
+    #[serde(default = "default_true")]
+    pub bubble_value_quote: bool,
+}
+
+pub const DEFAULT_BUBBLE_VALUE_MIN_PX: f32 = 9.0;
+
+fn default_bubble_value_min_px() -> f32 {
+    DEFAULT_BUBBLE_VALUE_MIN_PX
+}
+
+/// One-click looks for the liquidity colours: lower cutoff, upper cutoff and contrast together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContrastPreset {
+    /// Thin books (an index CFD, a quiet session): almost every level shows.
+    ThinBook,
+    /// The adaptive default.
+    Balanced,
+    /// Only the real walls glow; ordinary levels stay dark.
+    WallsOnly,
+    /// Everything in the book, flat curve: for reading the full ladder.
+    FullDetail,
+}
+
+impl ContrastPreset {
+    pub const ALL: [ContrastPreset; 4] =
+        [Self::ThinBook, Self::Balanced, Self::WallsOnly, Self::FullDetail];
+
+    /// (lower cutoff %, upper cutoff %, contrast)
+    pub const fn values(self) -> (f32, f32, f32) {
+        match self {
+            Self::ThinBook => (15.0, 94.0, 1.0),
+            Self::Balanced => (DEFAULT_LOWER_CUTOFF_PCT, DEFAULT_UPPER_CUTOFF_PCT, DEFAULT_CONTRAST),
+            Self::WallsOnly => (55.0, 99.0, 2.0),
+            Self::FullDetail => (0.0, 90.0, 0.7),
+        }
+    }
+
+    pub fn apply(self, config: Config) -> Config {
+        let (lower_cutoff_pct, upper_cutoff_pct, contrast) = self.values();
+        Config { lower_cutoff_pct, upper_cutoff_pct, contrast, ..config }
+    }
+
+    /// The preset the config matches, if any.
+    pub fn of(config: &Config) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| {
+            let (lower, upper, contrast) = preset.values();
+            (config.lower_cutoff_pct - lower).abs() < 0.01
+                && (config.upper_cutoff_pct - upper).abs() < 0.01
+                && (config.contrast - contrast).abs() < 0.01
+        })
+    }
+}
+
+impl std::fmt::Display for ContrastPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ThinBook => "Thin book",
+            Self::Balanced => "Balanced",
+            Self::WallsOnly => "Walls only",
+            Self::FullDetail => "Full detail",
+        })
+    }
+}
+
+pub const DEFAULT_LOWER_CUTOFF_PCT: f32 = 35.0;
+pub const DEFAULT_CONTRAST: f32 = 1.3;
+pub const DEFAULT_AUTO_TRADE_SHOW_PCT: f32 = 30.0;
+
+fn default_lower_cutoff_pct() -> f32 {
+    DEFAULT_LOWER_CUTOFF_PCT
+}
+
+fn default_contrast() -> f32 {
+    DEFAULT_CONTRAST
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_auto_trade_show_pct() -> f32 {
+    DEFAULT_AUTO_TRADE_SHOW_PCT
+}
+
+/// The size a trade (bubble) must exceed to show, from the sizes on screen: the largest
+/// `show_pct` % pass. Reorders `sizes`.
+pub fn auto_trade_threshold(sizes: &mut [f64], show_pct: f32) -> f64 {
+    if sizes.is_empty() || show_pct >= 100.0 {
+        return 0.0;
+    }
+    let keep = ((sizes.len() as f64) * (show_pct.clamp(1.0, 100.0) as f64) / 100.0).ceil() as usize;
+    let idx = sizes.len().saturating_sub(keep.max(1));
+    let (_, nth, _) = sizes.select_nth_unstable_by(idx, |a, b| a.total_cmp(b));
+    // strictly larger passes: step just under the cut value
+    *nth * (1.0 - 1e-9)
+}
+
+/// Trade markers on the heatmap.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum TradeBubbles {
+    /// One bubble per time column (Bookmap style): area by traded volume, buy / sell split
+    /// as a pie, outlined, at the volume-weighted price.
+    #[default]
+    Bookmap,
+    /// One dot per price level and side, as upstream Flowsurface draws them.
+    PerLevel,
+    Off,
+}
+
+impl TradeBubbles {
+    pub const ALL: [TradeBubbles; 3] = [TradeBubbles::Bookmap, TradeBubbles::PerLevel, TradeBubbles::Off];
+}
+
+impl std::fmt::Display for TradeBubbles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            TradeBubbles::Bookmap => "Bubbles",
+            TradeBubbles::PerLevel => "Per level",
+            TradeBubbles::Off => "Off",
+        })
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            trade_size_filter: 0.0,
+            order_size_filter: 0.0,
+            trade_size_scale: Some(100),
+            coalescing: Some(CoalesceKind::Average(0.15)),
+            color_scale: ColorScale::default(),
+            upper_cutoff_pct: DEFAULT_UPPER_CUTOFF_PCT,
+            trade_bubbles: TradeBubbles::default(),
+            lower_cutoff_pct: DEFAULT_LOWER_CUTOFF_PCT,
+            contrast: DEFAULT_CONTRAST,
+            trade_filter_auto: true,
+            auto_trade_show_pct: DEFAULT_AUTO_TRADE_SHOW_PCT,
+            bubble_values: true,
+            bubble_value_min_px: DEFAULT_BUBBLE_VALUE_MIN_PX,
+            bubble_value_quote: true,
+        }
+    }
+}
+
+pub const DEFAULT_UPPER_CUTOFF_PCT: f32 = 97.0;
+pub const MIN_UPPER_CUTOFF_PCT: f32 = 50.0;
+pub const MAX_UPPER_CUTOFF_PCT: f32 = 100.0;
+
+fn default_upper_cutoff_pct() -> f32 {
+    DEFAULT_UPPER_CUTOFF_PCT
+}
+
+/// How resting liquidity is coloured on the heatmap.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum ColorScale {
+    /// Bid and ask each in their own colour, intensity as opacity.
+    Sides,
+    /// One spectrum for both sides: deep blue -> cyan -> yellow -> red.
+    #[default]
+    Thermal,
+    /// One spectrum for both sides: black -> crimson -> orange -> white.
+    Ember,
+}
+
+impl ColorScale {
+    pub const ALL: [ColorScale; 3] = [ColorScale::Thermal, ColorScale::Ember, ColorScale::Sides];
+
+    /// Index read by the heatmap shader.
+    pub fn shader_mode(self) -> f32 {
+        match self {
+            ColorScale::Sides => 0.0,
+            ColorScale::Thermal => 1.0,
+            ColorScale::Ember => 2.0,
+        }
+    }
+}
+
+impl std::fmt::Display for ColorScale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ColorScale::Sides => "Bid / Ask",
+            ColorScale::Thermal => "Thermal",
+            ColorScale::Ember => "Ember",
+        })
+    }
+}
+
+/// Value at percentile `pct` (0..=100) of `values`, nearest-rank. Reorders `values`.
+pub fn percentile_nearest_rank(values: &mut [Qty], pct: f32) -> Qty {
+    if values.is_empty() {
+        return Qty::ZERO;
+    }
+    let pct = pct.clamp(0.0, 100.0) as f64;
+    let rank = ((pct / 100.0) * values.len() as f64).ceil() as usize;
+    let idx = rank.clamp(1, values.len()) - 1;
+    let (_, nth, _) = values.select_nth_unstable(idx);
+    *nth
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsSnapshot {
+    pub config: Option<Config>,
+    pub indicators: indicators::HeatmapIndicatorConfig,
+}
+
+#[derive(Default)]
+pub struct HeatmapDataPoint {
+    pub grouped_trades: Box<[GroupedTrade]>,
+    pub buy_sell: (Qty, Qty),
+}
+
+impl DataPoint for HeatmapDataPoint {
+    fn add_trade(&mut self, trade: &exchange::Trade, step: PriceStep) {
+        let grouped_price: Price = trade.price.round_to_side_step(trade.is_sell, step);
+
+        match self
+            .grouped_trades
+            .binary_search_by(|probe| probe.compare_with(grouped_price, trade.is_sell))
+        {
+            Ok(index) => self.grouped_trades[index].qty += trade.qty,
+            Err(index) => {
+                let mut trades = self.grouped_trades.to_vec();
+                trades.insert(
+                    index,
+                    GroupedTrade {
+                        is_sell: trade.is_sell,
+                        price: grouped_price,
+                        qty: trade.qty,
+                    },
+                );
+                self.grouped_trades = trades.into_boxed_slice();
+            }
+        }
+
+        if trade.is_sell {
+            self.buy_sell.1 += trade.qty;
+        } else {
+            self.buy_sell.0 += trade.qty;
+        }
+    }
+
+    fn clear_trades(&mut self) {
+        self.grouped_trades = Box::new([]);
+        self.buy_sell = (Qty::default(), Qty::default());
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct OrderRun {
+    pub start_time: UnixMs,
+    pub until_time: UnixMs,
+    pub qty: Qty,
+    pub is_bid: bool,
+}
+
+impl OrderRun {
+    pub fn new(start_time: UnixMs, aggr_time: Timeframe, qty: Qty, is_bid: bool) -> Self {
+        OrderRun {
+            start_time,
+            until_time: start_time.saturating_add(aggr_time.to_milliseconds()),
+            qty,
+            is_bid,
+        }
+    }
+
+    pub fn with_range(&self, earliest: UnixMs, latest: UnixMs) -> Option<&OrderRun> {
+        if self.start_time <= latest && self.until_time >= earliest {
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoricalDepth {
+    price_levels: BTreeMap<Price, Vec<OrderRun>>,
+    pub aggr_time: Timeframe,
+    tick_size: PriceStep,
+    min_order_qty: MinQtySize,
+    last_snapshot_time: Option<UnixMs>,
+}
+
+pub enum DepthSnapshotUpdate {
+    Stale,
+    Continuous,
+    Gap { start: UnixMs },
+}
+
+/// Saved heatmap history: the book's order runs and the trades per time column, so a heatmap
+/// reopened on the same market continues where it was (exchanges publish no past order book).
+pub mod saved {
+    use super::*;
+
+    const MAGIC: &[u8; 6] = b"VXHM01";
+
+    struct Reader<'a>(&'a [u8]);
+    impl Reader<'_> {
+        fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+            let (head, rest) = self.0.split_first_chunk::<N>()?;
+            self.0 = rest;
+            Some(*head)
+        }
+        fn u64(&mut self) -> Option<u64> {
+            self.take::<8>().map(u64::from_le_bytes)
+        }
+        fn i64(&mut self) -> Option<i64> {
+            self.take::<8>().map(i64::from_le_bytes)
+        }
+        fn u32(&mut self) -> Option<u32> {
+            self.take::<4>().map(u32::from_le_bytes)
+        }
+        fn u8(&mut self) -> Option<u8> {
+            self.take::<1>().map(|b| b[0])
+        }
+    }
+
+    /// The order runs and trades as bytes.
+    pub fn encode(depth: &HistoricalDepth, trades: &crate::aggr::time::TimeSeries<HeatmapDataPoint>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 << 20);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&depth.aggr_time_ms().to_le_bytes());
+        out.extend_from_slice(&depth.tick_size.units.to_le_bytes());
+        out.extend_from_slice(&depth.last_snapshot_time.map_or(0, UnixMs::as_u64).to_le_bytes());
+        out.extend_from_slice(&(depth.price_levels.len() as u32).to_le_bytes());
+        for (price, runs) in &depth.price_levels {
+            out.extend_from_slice(&price.units.to_le_bytes());
+            out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+            for run in runs {
+                out.extend_from_slice(&run.start_time.as_u64().to_le_bytes());
+                out.extend_from_slice(&run.until_time.as_u64().to_le_bytes());
+                out.extend_from_slice(&run.qty.units_i64_saturating().to_le_bytes());
+                out.push(u8::from(run.is_bid));
+            }
+        }
+        out.extend_from_slice(&(trades.datapoints.len() as u32).to_le_bytes());
+        for (time, point) in &trades.datapoints {
+            out.extend_from_slice(&time.as_u64().to_le_bytes());
+            out.extend_from_slice(&(point.grouped_trades.len() as u32).to_le_bytes());
+            for t in point.grouped_trades.iter() {
+                out.extend_from_slice(&t.price.units.to_le_bytes());
+                out.extend_from_slice(&t.qty.units_i64_saturating().to_le_bytes());
+                out.push(u8::from(t.is_sell));
+            }
+        }
+        out
+    }
+
+    /// Order runs and trades (time column, its trades) saved for this time step and tick size.
+    pub fn decode(
+        bytes: &[u8],
+        min_order_qty: MinQtySize,
+        tick_size: PriceStep,
+        basis: Basis,
+    ) -> Option<(HistoricalDepth, Vec<(UnixMs, Vec<exchange::Trade>)>)> {
+        let mut r = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
+        let mut depth = HistoricalDepth::new(min_order_qty, tick_size, basis);
+        if r.u64()? != depth.aggr_time_ms() || r.i64()? != tick_size.units {
+            return None;
+        }
+        let last = r.u64()?;
+        depth.last_snapshot_time = (last > 0).then(|| UnixMs::new(last));
+        for _ in 0..r.u32()? {
+            let price = Price { units: r.i64()? };
+            let n = r.u32()? as usize;
+            let mut runs = Vec::with_capacity(n.min(1 << 20));
+            for _ in 0..n {
+                runs.push(OrderRun {
+                    start_time: UnixMs::new(r.u64()?),
+                    until_time: UnixMs::new(r.u64()?),
+                    qty: Qty::from_units(r.i64()?.into()),
+                    is_bid: r.u8()? != 0,
+                });
+            }
+            depth.price_levels.insert(price, runs);
+        }
+        let mut trades = Vec::new();
+        for _ in 0..r.u32()? {
+            let time = UnixMs::new(r.u64()?);
+            let n = r.u32()? as usize;
+            let mut column = Vec::with_capacity(n.min(1 << 16));
+            for _ in 0..n {
+                let price = Price { units: r.i64()? };
+                let qty = Qty::from_units(r.i64()?.into());
+                column.push(exchange::Trade {
+                    time,
+                    is_sell: r.u8()? != 0,
+                    price,
+                    qty,
+                });
+            }
+            trades.push((time, column));
+        }
+        Some((depth, trades))
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+
+    #[test]
+    fn saved_history_round_trips() {
+        let tick = PriceStep { units: 1_000_000_000 };
+        let basis = Basis::Time(Timeframe::MS100);
+        let min_qty = MinQtySize::from(0.001_f32);
+        let mut depth = HistoricalDepth::new(min_qty, tick, basis);
+        depth.price_levels.insert(
+            Price { units: 3_870_000_000_000_00 },
+            vec![OrderRun { start_time: UnixMs::new(1_000), until_time: UnixMs::new(1_200), qty: Qty { units: 42 }, is_bid: true }],
+        );
+        depth.last_snapshot_time = Some(UnixMs::new(1_200));
+        let mut trades = crate::aggr::time::TimeSeries::<HeatmapDataPoint>::new(basis, tick);
+        let trade = exchange::Trade { time: UnixMs::new(1_100), is_sell: true, price: Price { units: 3_870_000_000_000_00 }, qty: Qty { units: 7 } };
+        trades.ingest_trades_bucket(UnixMs::new(1_100), &[trade], tick);
+        let bytes = saved::encode(&depth, &trades);
+        let (back, columns) = saved::decode(&bytes, min_qty, tick, basis).unwrap();
+        assert_eq!(back.price_levels, depth.price_levels);
+        assert_eq!(back.last_snapshot_time, depth.last_snapshot_time);
+        assert_eq!(columns.len(), 1);
+        assert_eq!(columns[0].1[0].qty, Qty::from_units(7));
+        // another time step or tick size: not this history
+        assert!(saved::decode(&bytes, min_qty, PriceStep { units: 5 }, basis).is_none());
+    }
+}
+
+impl HistoricalDepth {
+    pub fn new(min_order_qty: MinQtySize, tick_size: PriceStep, basis: Basis) -> Self {
+        Self {
+            price_levels: BTreeMap::new(),
+            aggr_time: match basis {
+                Basis::Time(interval) => interval,
+                Basis::Tick(_) => unimplemented!(),
+            },
+            tick_size,
+            min_order_qty,
+            last_snapshot_time: None,
+        }
+    }
+
+    #[inline]
+    pub fn aggr_time_ms(&self) -> u64 {
+        self.aggr_time.to_milliseconds()
+    }
+
+    pub fn latest_time(&self) -> Option<UnixMs> {
+        self.last_snapshot_time
+            .map(|time| time.floor_to(self.aggr_time))
+    }
+
+    pub fn insert_latest_depth(&mut self, depth: &Depth, time: UnixMs) -> DepthSnapshotUpdate {
+        if let Some(prev_time) = self.last_snapshot_time
+            && time < prev_time
+        {
+            return DepthSnapshotUpdate::Stale;
+        }
+
+        let bucket = time.floor_to(self.aggr_time);
+        let gap_start = self
+            .latest_time()
+            .map(|previous| previous.saturating_add(self.aggr_time_ms()))
+            .filter(|start| *start < bucket);
+
+        self.process_side(&depth.bids, bucket, true, gap_start.is_some());
+        self.process_side(&depth.asks, bucket, false, gap_start.is_some());
+        self.last_snapshot_time = Some(time);
+
+        gap_start.map_or(DepthSnapshotUpdate::Continuous, |start| {
+            DepthSnapshotUpdate::Gap { start }
+        })
+    }
+
+    fn process_side(
+        &mut self,
+        side: &BTreeMap<Price, Qty>,
+        time: UnixMs,
+        is_bid: bool,
+        has_snapshot_gap: bool,
+    ) {
+        let mut current_price = None;
+        let mut current_qty = Qty::ZERO;
+
+        let step = self.tick_size;
+
+        for (price, qty) in side {
+            let rounded_price = price.round_to_side_step(is_bid, step);
+            if Some(rounded_price) == current_price {
+                current_qty += *qty;
+            } else {
+                if let Some(price) = current_price {
+                    self.update_price_level(time, price, current_qty, is_bid, has_snapshot_gap);
+                }
+                current_price = Some(rounded_price);
+                current_qty = *qty;
+            }
+        }
+
+        if let Some(price) = current_price {
+            self.update_price_level(time, price, current_qty, is_bid, has_snapshot_gap);
+        }
+    }
+
+    fn update_price_level(
+        &mut self,
+        time: UnixMs,
+        price: Price,
+        qty: Qty,
+        is_bid: bool,
+        has_snapshot_gap: bool,
+    ) {
+        let aggr_time = self.aggr_time;
+        let price_level = self.price_levels.entry(price).or_default();
+
+        match price_level.last_mut() {
+            Some(last_run) if last_run.is_bid == is_bid => {
+                if time > last_run.until_time {
+                    if has_snapshot_gap {
+                        if qty == last_run.qty {
+                            last_run.until_time = time.saturating_add(aggr_time.to_milliseconds());
+                            return;
+                        }
+
+                        last_run.until_time = time;
+                    }
+
+                    price_level.push(OrderRun::new(time, aggr_time, qty, is_bid));
+                    return;
+                }
+
+                if qty == last_run.qty {
+                    let new_until = time.saturating_add(aggr_time.to_milliseconds());
+                    if new_until > last_run.until_time {
+                        last_run.until_time = new_until;
+                    }
+                } else {
+                    if last_run.until_time > time {
+                        last_run.until_time = time;
+                    }
+                    price_level.push(OrderRun::new(time, aggr_time, qty, is_bid));
+                }
+            }
+            Some(last_run) => {
+                if last_run.until_time > time {
+                    last_run.until_time = time;
+                }
+                price_level.push(OrderRun::new(time, aggr_time, qty, is_bid));
+            }
+            None => {
+                price_level.push(OrderRun::new(time, aggr_time, qty, is_bid));
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.price_levels.is_empty()
+    }
+
+    pub fn iter_time_filtered(
+        &self,
+        earliest: UnixMs,
+        latest: UnixMs,
+        highest: Price,
+        lowest: Price,
+    ) -> impl Iterator<Item = (&Price, &Vec<OrderRun>)> {
+        self.price_levels
+            .range(lowest..=highest)
+            .filter(move |(_, runs)| {
+                runs.iter()
+                    .any(|run| run.until_time >= earliest && run.start_time <= latest)
+            })
+    }
+
+    pub fn latest_order_runs(
+        &self,
+        highest: Price,
+        lowest: Price,
+        latest_timestamp: UnixMs,
+    ) -> impl Iterator<Item = (&Price, &OrderRun)> {
+        self.price_levels
+            .range(lowest..=highest)
+            .filter_map(move |(price, runs)| {
+                runs.last()
+                    .filter(|run| run.until_time >= latest_timestamp)
+                    .map(|run| (price, run))
+            })
+    }
+
+    pub fn depth_at(&self, time: UnixMs) -> Depth {
+        let mut depth = Depth::default();
+        for (&price, runs) in &self.price_levels {
+            let first = runs.partition_point(|run| run.until_time <= time);
+            if let Some(run) = runs.get(first)
+                && run.start_time <= time
+                && run.qty > Qty::ZERO
+            {
+                let side = if run.is_bid {
+                    &mut depth.bids
+                } else {
+                    &mut depth.asks
+                };
+                side.insert(price, run.qty);
+            }
+        }
+        depth
+    }
+
+    pub fn replay_depth_interruptible(
+        &self,
+        start: UnixMs,
+        mut on_snapshot: impl FnMut(UnixMs, &Depth),
+        mut control: impl FnMut() -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        enum Change {
+            Remove,
+            Insert,
+        }
+
+        let Some(latest) = self.latest_time().filter(|latest| *latest >= start) else {
+            return ControlFlow::Continue(());
+        };
+
+        // One pending event per price level bounds replay memory.
+        let mut cursors = Vec::new();
+        for (&price, runs) in &self.price_levels {
+            control()?;
+            let first = runs.partition_point(|run| run.until_time <= start);
+            let mut remaining = runs[first..]
+                .iter()
+                .take_while(|run| run.start_time <= latest)
+                .filter(|run| run.qty > Qty::ZERO && run.start_time < run.until_time);
+            if let Some(current) = remaining.next() {
+                cursors.push((price, current, remaining));
+            }
+        }
+
+        let mut changes = BTreeMap::<(UnixMs, Change), Vec<usize>>::new();
+        for (index, (_, run, _)) in cursors.iter().enumerate() {
+            control()?;
+            changes
+                .entry((run.start_time.max(start), Change::Insert))
+                .or_default()
+                .push(index);
+        }
+
+        let mut depth = Depth::default();
+        let mut time = start;
+        while let Some(((next, change), indices)) = changes.pop_first() {
+            control()?;
+            if next != time {
+                on_snapshot(time, &depth);
+                time = next;
+            }
+
+            for index in indices {
+                let (price, current, remaining) = &mut cursors[index];
+                let side = if current.is_bid {
+                    &mut depth.bids
+                } else {
+                    &mut depth.asks
+                };
+                match change {
+                    Change::Insert => {
+                        side.insert(*price, current.qty);
+                        if current.until_time <= latest {
+                            changes
+                                .entry((current.until_time, Change::Remove))
+                                .or_default()
+                                .push(index);
+                        }
+                    }
+                    Change::Remove => match remaining.next() {
+                        Some(next) if next.start_time == time && next.is_bid == current.is_bid => {
+                            side.insert(*price, next.qty);
+                            *current = next;
+                            if next.until_time <= latest {
+                                changes
+                                    .entry((next.until_time, Change::Remove))
+                                    .or_default()
+                                    .push(index);
+                            }
+                        }
+                        Some(next) => {
+                            side.remove(price);
+                            *current = next;
+                            changes
+                                .entry((next.start_time, Change::Insert))
+                                .or_default()
+                                .push(index);
+                        }
+                        None => {
+                            side.remove(price);
+                        }
+                    },
+                }
+            }
+        }
+
+        control()?;
+        on_snapshot(time, &depth);
+        if time < latest {
+            control()?;
+            on_snapshot(latest, &depth);
+        }
+
+        ControlFlow::Continue(())
+    }
+
+    pub fn cleanup_old_price_levels(&mut self, oldest_time: UnixMs) {
+        self.price_levels.iter_mut().for_each(|(_, runs)| {
+            runs.retain(|run| run.until_time >= oldest_time);
+        });
+
+        self.price_levels.retain(|_, runs| !runs.is_empty());
+    }
+
+    pub fn coalesced_runs(
+        &self,
+        earliest: UnixMs,
+        latest: UnixMs,
+        highest: Price,
+        lowest: Price,
+        market_type: MarketKind,
+        order_size_filter: f32,
+        coalesce_kind: CoalesceKind,
+    ) -> Vec<(Price, OrderRun)> {
+        let mut result_runs = Vec::new();
+
+        let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
+
+        for (price_at_level, runs_at_price_level) in
+            self.iter_time_filtered(earliest, latest, highest, lowest)
+        {
+            let candidate_runs = runs_at_price_level
+                .iter()
+                .filter(|run_ref| {
+                    if !(run_ref.until_time >= earliest && run_ref.start_time <= latest) {
+                        return false;
+                    }
+                    let order_size = market_type.qty_in_quote_value(
+                        run_ref.qty,
+                        *price_at_level,
+                        size_in_quote_ccy,
+                    );
+                    order_size as f32 > order_size_filter
+                })
+                .collect::<Vec<&OrderRun>>();
+
+            if candidate_runs.is_empty() {
+                continue;
+            }
+
+            let mut current_accumulator_opt: Option<CoalescingRun> = None;
+
+            for run_to_process_ref in candidate_runs {
+                let run_to_process = *run_to_process_ref;
+
+                if let Some(current_accumulator) = current_accumulator_opt.as_mut() {
+                    let comparison_base_qty = current_accumulator.comparison_qty(&coalesce_kind);
+                    let qty_within_threshold = coalesce_kind.is_within_lot_similarity(
+                        comparison_base_qty,
+                        run_to_process.qty,
+                        self.min_order_qty,
+                    );
+
+                    if run_to_process.start_time <= current_accumulator.until_time
+                        && run_to_process.is_bid == current_accumulator.is_bid
+                        && qty_within_threshold
+                    {
+                        current_accumulator.merge_run(&run_to_process);
+                    } else {
+                        result_runs.push((
+                            *price_at_level,
+                            current_accumulator.to_order_run(&coalesce_kind),
+                        ));
+                        current_accumulator_opt = Some(CoalescingRun::new(&run_to_process));
+                    }
+                } else {
+                    current_accumulator_opt = Some(CoalescingRun::new(&run_to_process));
+                }
+            }
+
+            if let Some(accumulator) = current_accumulator_opt {
+                result_runs.push((*price_at_level, accumulator.to_order_run(&coalesce_kind)));
+            }
+        }
+        result_runs
+    }
+
+    pub fn query_grid_qtys(
+        &self,
+        center_time: UnixMs,
+        center_price: Price,
+        time_interval_offsets: &[i64],
+        price_tick_offsets: &[i64],
+        market_type: MarketKind,
+        order_size_filter: f32,
+        coalesce_kind: Option<CoalesceKind>,
+    ) -> FxHashMap<(UnixMs, Price), (Qty, bool)> {
+        let aggr_time_ms = self.aggr_time_ms();
+        let aggr_time = self.aggr_time;
+
+        let step = self.tick_size;
+        let target_prices: Vec<Price> = price_tick_offsets
+            .iter()
+            .copied()
+            .filter_map(|offset| center_price.checked_add_steps(offset, step))
+            .collect();
+        let capacity = time_interval_offsets.len() * target_prices.len();
+        if target_prices.is_empty() {
+            return FxHashMap::with_capacity_and_hasher(capacity, FxBuildHasher);
+        }
+
+        let query_earliest_time = time_interval_offsets
+            .iter()
+            .map(|offset| center_time.offset_by_timeframe(aggr_time, *offset))
+            .min()
+            .unwrap_or(center_time);
+
+        let query_latest_time = time_interval_offsets
+            .iter()
+            .map(|offset| center_time.offset_by_timeframe(aggr_time, *offset))
+            .max()
+            .map_or(center_time, |t| t.saturating_add(aggr_time_ms));
+
+        let query_lowest = target_prices.iter().copied().min().unwrap_or(center_price);
+        let query_highest = target_prices.iter().copied().max().unwrap_or(center_price);
+
+        let runs_in_vicinity: Vec<(Price, OrderRun)> = if let Some(ck) = coalesce_kind {
+            self.coalesced_runs(
+                query_earliest_time,
+                query_latest_time,
+                query_highest,
+                query_lowest,
+                market_type,
+                order_size_filter,
+                ck,
+            )
+        } else {
+            self.iter_time_filtered(
+                query_earliest_time,
+                query_latest_time,
+                query_highest,
+                query_lowest,
+            )
+            .flat_map(|(price_level, runs_at_price)| {
+                runs_at_price.iter().map(move |run| (*price_level, *run))
+            })
+            .collect()
+        };
+
+        let mut grid_quantities: FxHashMap<(UnixMs, Price), (Qty, bool)> =
+            FxHashMap::with_capacity_and_hasher(capacity, FxBuildHasher);
+        for target_price_key in target_prices {
+            for time_offset in time_interval_offsets {
+                let target_time_val = center_time.offset_by_timeframe(aggr_time, *time_offset);
+                let current_grid_key = (target_time_val, target_price_key);
+
+                for (run_price_level, run_data) in &runs_in_vicinity {
+                    if *run_price_level == target_price_key
+                        && run_data.start_time <= target_time_val
+                        && run_data.until_time > target_time_val
+                    {
+                        grid_quantities.insert(current_grid_key, (run_data.qty, run_data.is_bid));
+                        break;
+                    }
+                }
+            }
+        }
+        grid_quantities
+    }
+
+    pub fn max_qty_in_range_raw(
+        &self,
+        earliest: UnixMs,
+        latest: UnixMs,
+        highest: Price,
+        lowest: Price,
+    ) -> Qty {
+        let mut max_qty = Qty::ZERO;
+
+        for (_price, runs) in self.price_levels.range(lowest..=highest) {
+            for run in runs.iter() {
+                if run.until_time < earliest || run.start_time > latest {
+                    continue;
+                }
+                max_qty = max_qty.max(run.qty);
+            }
+        }
+
+        max_qty
+    }
+
+    /// Upper colour cutoff for the visible window: the `pct` percentile of every resting
+    /// order run that overlaps it (runs at or under `order_size_filter`, in quote or base
+    /// value as the user chose, are left out, exactly as the renderer leaves them out).
+    pub fn depth_qty_percentile_in_range(
+        &self,
+        earliest: UnixMs,
+        latest: UnixMs,
+        highest: Price,
+        lowest: Price,
+        market_type: MarketKind,
+        order_size_filter: f32,
+        pct: f32,
+    ) -> Qty {
+        let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
+        let mut sizes: Vec<Qty> = Vec::new();
+
+        for (price, runs) in self.price_levels.range(lowest..=highest) {
+            for run in runs.iter() {
+                if run.until_time < earliest || run.start_time > latest || run.qty <= Qty::ZERO {
+                    continue;
+                }
+                if order_size_filter > 0.0 {
+                    let order_size =
+                        market_type.qty_in_quote_value(run.qty, *price, size_in_quote_ccy);
+                    if order_size as f32 <= order_size_filter {
+                        continue;
+                    }
+                }
+                sizes.push(run.qty);
+            }
+        }
+
+        percentile_nearest_rank(&mut sizes, pct)
+    }
+
+    pub fn max_depth_qty_in_range(
+        &self,
+        earliest: UnixMs,
+        latest: UnixMs,
+        highest: Price,
+        lowest: Price,
+        market_type: MarketKind,
+        order_size_filter: f32,
+    ) -> Qty {
+        let mut max_depth_qty = Qty::ZERO;
+        let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
+
+        for (price, runs) in self.price_levels.range(lowest..=highest) {
+            for run in runs.iter() {
+                if run.until_time < earliest || run.start_time > latest {
+                    continue;
+                }
+
+                let order_size = market_type.qty_in_quote_value(run.qty, *price, size_in_quote_ccy);
+
+                if order_size as f32 > order_size_filter {
+                    max_depth_qty = max_depth_qty.max(run.qty);
+                }
+            }
+        }
+
+        max_depth_qty
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+pub enum CoalesceKind {
+    First(f32),
+    Average(f32),
+    Max(f32),
+}
+
+impl CoalesceKind {
+    pub fn threshold(&self) -> f32 {
+        match self {
+            CoalesceKind::Average(t) | CoalesceKind::First(t) | CoalesceKind::Max(t) => *t,
+        }
+    }
+
+    pub fn with_threshold(&self, threshold: f32) -> Self {
+        match self {
+            CoalesceKind::First(_) => CoalesceKind::First(threshold),
+            CoalesceKind::Average(_) => CoalesceKind::Average(threshold),
+            CoalesceKind::Max(_) => CoalesceKind::Max(threshold),
+        }
+    }
+
+    fn is_within_lot_similarity(
+        self,
+        base_qty: Qty,
+        candidate_qty: Qty,
+        min_qty: MinQtySize,
+    ) -> bool {
+        let ratio = self.threshold().max(0.0);
+
+        if !ratio.is_finite() {
+            return false;
+        }
+
+        let base_lots = base_qty.to_lots(min_qty).max(0);
+        let candidate_lots = candidate_qty.to_lots(min_qty).max(0);
+
+        if base_lots == 0 {
+            return candidate_lots == 0;
+        }
+
+        let lots_diff = base_lots.abs_diff(candidate_lots) as f64;
+        let allowed_diff = (base_lots as f64) * (ratio as f64);
+
+        lots_diff <= allowed_diff
+    }
+}
+
+impl PartialEq for CoalesceKind {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+impl Eq for CoalesceKind {}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub struct CoalescingRun {
+    pub start_time: UnixMs,
+    pub until_time: UnixMs,
+    pub is_bid: bool,
+    pub qty_sum: Qty,
+    pub run_count: u32,
+    first_qty: Qty,
+    max_qty: Qty,
+}
+
+impl CoalescingRun {
+    pub fn new(run: &OrderRun) -> Self {
+        let run_qty = run.qty;
+        CoalescingRun {
+            start_time: run.start_time,
+            until_time: run.until_time,
+            is_bid: run.is_bid,
+            qty_sum: run_qty,
+            run_count: 1,
+            first_qty: run_qty,
+            max_qty: run_qty,
+        }
+    }
+
+    pub fn merge_run(&mut self, run: &OrderRun) {
+        self.until_time = self.until_time.max(run.until_time);
+        let run_qty = run.qty;
+        self.qty_sum += run_qty;
+        self.run_count += 1;
+        self.max_qty = self.max_qty.max(run_qty);
+    }
+
+    pub fn comparison_qty(&self, kind: &CoalesceKind) -> Qty {
+        match kind {
+            CoalesceKind::Average(_) => self.current_average_qty(),
+            CoalesceKind::Max(_) | CoalesceKind::First(_) => self.first_qty,
+        }
+    }
+
+    pub fn current_average_qty(&self) -> Qty {
+        if self.run_count == 0 {
+            Qty::ZERO
+        } else {
+            let count = i128::from(self.run_count);
+            let rounded_units = (self.qty_sum.units + (count / 2)) / count;
+            Qty::from_units(rounded_units)
+        }
+    }
+
+    pub fn to_order_run(&self, kind: &CoalesceKind) -> OrderRun {
+        let final_qty = match kind {
+            CoalesceKind::Average(_) => self.current_average_qty(),
+            CoalesceKind::First(_) => self.first_qty,
+            CoalesceKind::Max(_) => self.max_qty,
+        };
+        OrderRun {
+            start_time: self.start_time,
+            until_time: self.until_time,
+            qty: final_qty,
+            is_bid: self.is_bid,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupedTrade {
+    pub is_sell: bool,
+    pub price: Price,
+    pub qty: Qty,
+}
+
+impl GroupedTrade {
+    pub fn compare_with(&self, price: Price, is_sell: bool) -> std::cmp::Ordering {
+        if self.is_sell == is_sell {
+            self.price.cmp(&price)
+        } else {
+            self.is_sell.cmp(&is_sell)
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum ProfileKind {
+    FixedWindow(usize),
+    #[default]
+    VisibleRange,
+}
+
+impl std::fmt::Display for ProfileKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProfileKind::FixedWindow(_) => write!(f, "Fixed window"),
+            ProfileKind::VisibleRange => write!(f, "Visible range"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod color_cutoff_tests {
+    use super::*;
+
+    fn q(v: f64) -> Qty {
+        Qty::from_f64(v)
+    }
+
+    #[test]
+    fn percentile_of_empty_is_zero() {
+        assert_eq!(percentile_nearest_rank(&mut [], 97.0), Qty::ZERO);
+    }
+
+    #[test]
+    fn percentile_100_is_max_and_0_is_min() {
+        let mut v = vec![q(5.0), q(1.0), q(9.0), q(3.0)];
+        assert_eq!(percentile_nearest_rank(&mut v, 100.0), q(9.0));
+        assert_eq!(percentile_nearest_rank(&mut v, 0.0), q(1.0));
+    }
+
+    #[test]
+    fn one_wall_does_not_set_the_scale() {
+        // 99 ordinary levels of 1..=99 and one 10_000 wall: the 97th percentile stays with the
+        // ordinary book, so the wall saturates instead of washing everything else out.
+        let mut v: Vec<Qty> = (1..=99).map(|i| q(i as f64)).collect();
+        v.push(q(10_000.0));
+        assert_eq!(percentile_nearest_rank(&mut v, 97.0), q(97.0));
+        assert_eq!(percentile_nearest_rank(&mut v, 100.0), q(10_000.0));
+    }
+
+    #[test]
+    fn nearest_rank_matches_definition() {
+        // n = 20, p = 50 -> rank ceil(10) = 10 -> 10th smallest
+        let mut v: Vec<Qty> = (1..=20).rev().map(|i| q(i as f64)).collect();
+        assert_eq!(percentile_nearest_rank(&mut v, 50.0), q(10.0));
+        // p = 51 -> rank ceil(10.2) = 11
+        assert_eq!(percentile_nearest_rank(&mut v, 51.0), q(11.0));
+    }
+
+    #[test]
+    fn old_saved_config_loads_with_new_defaults() {
+        let json = r#"{"trade_size_filter":0.0,"order_size_filter":0.0,"trade_size_scale":100,"coalescing":null}"#;
+        let cfg: Config = serde_json::from_str(json).expect("legacy config");
+        assert_eq!(cfg.color_scale, ColorScale::Thermal);
+        assert_eq!(cfg.upper_cutoff_pct, DEFAULT_UPPER_CUTOFF_PCT);
+    }
+}

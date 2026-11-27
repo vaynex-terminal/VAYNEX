@@ -1,0 +1,27 @@
+language(1)
+indicator("Williams %R", id = "core.williams-r", sourceable = true, max_bars_back = 1, description = "Close relative to the recent high-low range, from 0 (top) to -100 (bottom).")
+display(attachment = "panel", layer_name = "%R")
+format(precision = "fixed_step:0.1", max_decimals = 1)
+period = input.int(14, "Length", min = 1, max = 500)
+source_mode = input.string("Close", "Source", options = ["Close", "HLC3", "OHLC4", "HL2"])
+upper_level = input.float(-20.0, "Upper band", min = -100.0, max = 0.0, step = 1.0, group = "Levels")
+lower_level = input.float(-80.0, "Lower band", min = -100.0, max = 0.0, step = 1.0, group = "Levels")
+show_middle = input.bool(false, "Middle band", group = "Levels")
+middle_level = input.float(-50.0, "Middle band level", min = -100.0, max = 0.0, step = 1.0, group = "Levels")
+src = switch source_mode {
+    "HLC3" => chart.hlc3,
+    "OHLC4" => chart.ohlc4,
+    "HL2" => chart.hl2,
+    default => chart.close
+}
+hh = ta.highest(chart.high, period)
+ll = ta.lowest(chart.low, period)
+r = select(hh - ll > 0, -100 * (hh - src) / (hh - ll), -50)
+plot(r, id = "value", title = "%R", precision = "decimals:1", color_slot = "main", width = 1.2)
+plot(upper_level, id = "upper", title = "Upper", precision = "decimals:0", color_slot = "band", width = 0.8)
+plot(lower_level, id = "lower", title = "Lower", precision = "decimals:0", color_slot = "band", width = 0.8)
+plot(select(show_middle, middle_level, na), id = "middle", title = "Middle", precision = "decimals:0", color_slot = "band", width = 0.8)
+style("main", title = "%R", role = "primary")
+style("band", title = "Bands", role = "neutral", shade = "soft")
+style("fill", title = "Background", role = "primary", shade = "faint")
+fill(upper = "upper", lower = "lower", geometry = "series_band", color_slot = "fill", opacity = 0.05)

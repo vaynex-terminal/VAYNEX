@@ -1,0 +1,23 @@
+language(1)
+indicator("Open Interest", id = "core.open-interest", sourceable = true, max_bars_back = 2, bases = ["time"], description = "Open interest of the perpetual, with optional change bars (absolute or percent) and a moving average.")
+format(precision = "base_ticker_min_qty", axis_labels = "abbreviated", header_labels = "commas")
+show_change_bars = input.bool(false, "Show change bars", group = "display")
+change_mode = input.string("Absolute", "Change bars as", options = ["Absolute", "Percent"], group = "display")
+show_ma = input.bool(false, "Moving average", group = "Moving average")
+ma_type = input.string("SMA", "MA type", options = ["SMA", "EMA"], group = "Moving average")
+ma_len = input.int(20, "MA length", min = 1, max = 500, group = "Moving average")
+value = open_interest
+diff = open_interest - open_interest[1]
+pct = select(open_interest[1] > 0, 100 * diff / open_interest[1], na)
+change = select(show_change_bars, select(change_mode == "Percent", pct, diff), na)
+ma = select(ma_type == "EMA", ta.ema(value, ma_len), ta.sma(value, ma_len))
+plot(value, id = "value", title = "Open Interest", precision = "instrument", offset = -1, color_slot = "main", overlay = false)
+plot(change, id = "change", title = "OI change", precision = "instrument", scale = "independent", style = "histogram", mark = "regular_bar", offset = -1, color_slot = "change", overlay = false)
+plot(select(show_ma, ma, na), id = "ma", title = "OI MA", precision = "instrument", offset = -1, color_slot = "ma", overlay = false)
+
+style("main", title = "Line")
+style("change", title = "Change bars", role = "secondary")
+style("ma", title = "Moving average", role = "warning")
+mark(title = "Line", source = "value", kind = "line", color_slot = "main")
+mark(title = "Bars", source = "value", kind = "regular_bar", color_slot = "main")
+mark(title = "Change bars", source = "change", kind = "regular_bar", color_slot = "change")

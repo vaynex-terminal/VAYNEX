@@ -1,0 +1,57 @@
+language(1)
+indicator("Volume Weighted Average Price", id = "core.vwap", sourceable = true, max_bars_back = 2, description = "VWAP over a rolling window or anchored to the session, week, month, quarter or year (TradingView style), with up to three bands by standard deviation or percent.")
+display(view = "primary_overlay", layer_name = "VWAP")
+anchor = input.string("Session", "Anchor period", options = ["Rolling", "Session", "Week", "Month", "Quarter", "Year"], tooltip = "Rolling: the last N bars. Session / Week / Month / Quarter / Year: restarts at each UTC period start.")
+period = input.int(20, "Rolling lookback", min = 1, max = 500)
+source_mode = input.string("HLC3", "Source", options = ["Close", "HLC3", "OHLC4", "HL2"])
+band_mode = input.string("Standard deviation", "Bands calculation", options = ["Standard deviation", "Percentage"], group = "Bands")
+show1 = input.bool(true, "Band #1", group = "Bands")
+mult1 = input.float(1.0, "Band #1 multiplier", min = 0.0, max = 10.0, step = 0.25, group = "Bands")
+show2 = input.bool(false, "Band #2", group = "Bands")
+mult2 = input.float(2.0, "Band #2 multiplier", min = 0.0, max = 10.0, step = 0.25, group = "Bands")
+show3 = input.bool(false, "Band #3", group = "Bands")
+mult3 = input.float(3.0, "Band #3 multiplier", min = 0.0, max = 10.0, step = 0.25, group = "Bands")
+src = switch source_mode {
+    "HLC3" => chart.hlc3,
+    "OHLC4" => chart.ohlc4,
+    "HL2" => chart.hl2,
+    default => chart.close
+}
+month = time.month(chart.time)
+key = switch anchor {
+    "Session" => time.day(chart.time),
+    "Week" => time.week(chart.time),
+    "Month" => month,
+    "Quarter" => math.floor(month / 3.0),
+    "Year" => math.floor(month / 12.0),
+    default => 0
+}
+new_period = key != key[1]
+state sv = 0.0
+state spv = 0.0
+state sp2 = 0.0
+sv := select(new_period, 0.0, sv) + chart.volume
+spv := select(new_period, 0.0, spv) + src * chart.volume
+sp2 := select(new_period, 0.0, sp2) + src * src * chart.volume
+anchored = select(sv > 0, spv / sv, na)
+anchored_sd = select(sv > 0, math.sqrt(math.max(sp2 / sv - anchored * anchored, 0)), na)
+rolling = anchor == "Rolling"
+// the line breaks where an anchored period restarts (no jump drawn from the old one)
+value = select(rolling, ta.vwma(src, chart.volume, period), select(new_period, na, anchored))
+sd = select(rolling, ta.stdev(src, period), anchored_sd)
+unit = select(band_mode == "Percentage", value / 100, sd)
+plot(value, id = "value", title = "VWAP", precision = "instrument", color_slot = "main", width = 1.2)
+plot(select(show1, value + mult1 * unit, na), id = "up1", title = "Upper #1", precision = "instrument", color_slot = "band1")
+plot(select(show1, value - mult1 * unit, na), id = "dn1", title = "Lower #1", precision = "instrument", color_slot = "band1")
+plot(select(show2, value + mult2 * unit, na), id = "up2", title = "Upper #2", precision = "instrument", color_slot = "band2")
+plot(select(show2, value - mult2 * unit, na), id = "dn2", title = "Lower #2", precision = "instrument", color_slot = "band2")
+plot(select(show3, value + mult3 * unit, na), id = "up3", title = "Upper #3", precision = "instrument", color_slot = "band3")
+plot(select(show3, value - mult3 * unit, na), id = "dn3", title = "Lower #3", precision = "instrument", color_slot = "band3")
+
+style("main", title = "VWAP", role = "primary")
+style("band1", title = "Band #1", role = "success")
+style("band2", title = "Band #2", role = "warning")
+style("band3", title = "Band #3", role = "secondary")
+style("fill1", title = "Band #1 fill", role = "success", shade = "faint")
+mark(title = "Line", source = "value", kind = "line", color_slot = "main")
+fill(upper = "up1", lower = "dn1", geometry = "series_band", color_slot = "fill1", opacity = 0.05)

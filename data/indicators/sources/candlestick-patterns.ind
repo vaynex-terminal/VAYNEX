@@ -1,0 +1,62 @@
+language(1)
+indicator("Candlestick Patterns", id = "core.candlestick-patterns", max_bars_back = 30, description = "Classic reversal candles named on the chart, as MT5 'Basic Candlestick Patterns': bullish ones under the low (green), bearish ones over the high (red). The trend before the candle (close against the 20 EMA) separates Hammer from Hanging Man and Inverted Hammer from Shooting Star. A pattern is context, not a signal: it matters at a level (S/R, OB, zone).")
+display(view = "primary_overlay", layer_name = "Candle patterns")
+show_hammer = input.bool(true, "Hammer / Hanging Man")
+show_inverted = input.bool(true, "Inverted Hammer / Shooting Star")
+show_engulf = input.bool(true, "Engulfing")
+show_star = input.bool(true, "Morning / Evening Star")
+show_pierce = input.bool(true, "Piercing / Dark Cloud")
+show_harami = input.bool(false, "Harami")
+show_doji = input.bool(false, "Doji")
+trend_len = input.int(20, "Trend EMA", min = 5, max = 200)
+o = chart.open
+h = chart.high
+l = chart.low
+c = chart.close
+body = math.abs(c - o)
+range = h - l
+upper = h - math.max(o, c)
+lower = math.min(o, c) - l
+ema = ta.ema(c, trend_len)
+atr = ta.rma(ta.tr(h, l, c), 14)
+down = c[1] < ema[1]
+up = c[1] > ema[1]
+bull = c > o
+bear = c < o
+body1 = math.abs(c[1] - o[1])
+body2 = math.abs(c[2] - o[2])
+small = range > 0 && body <= 0.35 * range
+hammer_shape = small && body > 0 && lower >= 2 * body && upper <= 0.6 * body
+inverted_shape = small && body > 0 && upper >= 2 * body && lower <= 0.6 * body
+hammer = show_hammer && hammer_shape && down
+hanging = show_hammer && hammer_shape && up
+inverted = show_inverted && inverted_shape && down
+shooting = show_inverted && inverted_shape && up
+bull_engulf = show_engulf && bull && c[1] < o[1] && o <= c[1] && c >= o[1] && body > body1 && body >= 0.4 * atr && down
+bear_engulf = show_engulf && bear && c[1] > o[1] && o >= c[1] && c <= o[1] && body > body1 && body >= 0.4 * atr && up
+morning = show_star && c[2] < o[2] && body2 >= atr * 0.6 && math.abs(c[1] - o[1]) <= body2 * 0.35 && bull && c > (o[2] + c[2]) / 2
+evening = show_star && c[2] > o[2] && body2 >= atr * 0.6 && math.abs(c[1] - o[1]) <= body2 * 0.35 && bear && c < (o[2] + c[2]) / 2
+piercing = show_pierce && c[1] < o[1] && body1 >= atr * 0.5 && bull && o < c[1] && c > (o[1] + c[1]) / 2 && c < o[1]
+dark_cloud = show_pierce && c[1] > o[1] && body1 >= atr * 0.5 && bear && o > c[1] && c < (o[1] + c[1]) / 2 && c > o[1]
+bull_harami = show_harami && c[1] < o[1] && body1 >= atr * 0.5 && bull && o > c[1] && c < o[1] && down
+bear_harami = show_harami && c[1] > o[1] && body1 >= atr * 0.5 && bear && o < c[1] && c > o[1] && up
+doji = show_doji && range > 0 && body <= 0.08 * range
+below = l - 0.25 * atr
+above = h + 0.25 * atr
+green = color.rgb(60, 200, 120)
+red = color.rgb(235, 80, 80)
+grey = color.rgb(160, 165, 175)
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+marker(below, id = "hammer", title = "Hammer", visible = hammer, color = green, text = "Hammer")
+marker(above, id = "hanging", title = "Hanging Man", visible = hanging, color = red, text = "Hanging Man")
+marker(below, id = "inverted", title = "Inverted Hammer", visible = inverted, color = green, text = "Inv. Hammer")
+marker(above, id = "shooting", title = "Shooting Star", visible = shooting, color = red, text = "Shooting Star")
+marker(below, id = "bull_engulf", title = "Bullish Engulfing", visible = bull_engulf, color = green, text = "Bull Engulfing")
+marker(above, id = "bear_engulf", title = "Bearish Engulfing", visible = bear_engulf, color = red, text = "Bear Engulfing")
+marker(below, id = "morning", title = "Morning Star", visible = morning, color = green, text = "Morning Star")
+marker(above, id = "evening", title = "Evening Star", visible = evening, color = red, text = "Evening Star")
+marker(below, id = "piercing", title = "Piercing", visible = piercing, color = green, text = "Piercing")
+marker(above, id = "dark_cloud", title = "Dark Cloud Cover", visible = dark_cloud, color = red, text = "Dark Cloud")
+marker(below, id = "bull_harami", title = "Bullish Harami", visible = bull_harami, color = green, text = "Bull Harami")
+marker(above, id = "bear_harami", title = "Bearish Harami", visible = bear_harami, color = red, text = "Bear Harami")
+marker(above, id = "doji", title = "Doji", visible = doji, color = grey, text = "Doji")

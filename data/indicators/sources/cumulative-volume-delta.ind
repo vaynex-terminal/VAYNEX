@@ -1,0 +1,32 @@
+language(1)
+indicator("CVD", id = "core.cumulative-volume-delta", sourceable = true, max_bars_back = 2, description = "Cumulative buy minus sell volume, over the whole history or restarted each session / week / month (TradingView anchor period), with an optional moving average.")
+display(layer_name = "Cumulative Volume Delta")
+format(precision = "base_ticker_min_qty", axis_labels = "abbreviated", header_labels = "commas")
+anchor = input.string("None", "Anchor period", options = ["None", "Session", "Week", "Month"], tooltip = "None: one running total. Session / Week / Month: restarts at each UTC period start.")
+show_change_bars = input.bool(false, "Show change bars", group = "display")
+show_ma = input.bool(false, "Moving average", group = "Moving average")
+ma_type = input.string("EMA", "MA type", options = ["EMA", "SMA"], group = "Moving average")
+ma_len = input.int(20, "MA length", min = 1, max = 500, group = "Moving average")
+delta = select(chart.directional_volume_available, chart.buy_qty - chart.sell_qty, na)
+key = switch anchor {
+    "Session" => time.day(chart.time),
+    "Week" => time.week(chart.time),
+    "Month" => time.month(chart.time),
+    default => 0
+}
+new_period = key != key[1]
+state anchored = 0.0
+anchored := select(new_period, 0.0, select(na(anchored), 0.0, anchored)) + select(na(delta), 0.0, delta)
+value = select(anchor == "None", ta.cum(delta), select(na(delta) || new_period, na, anchored))
+change = select(show_change_bars, delta, na)
+ma = select(ma_type == "SMA", ta.sma(value, ma_len), ta.ema(value, ma_len))
+plot(value, id = "value", title = "CVD", precision = "instrument", color_slot = "main", layer_title = "Cumulative Volume Delta", overlay = false)
+plot(change, id = "change", title = "CVD change", precision = "instrument", scale = "independent", style = "histogram", mark = "regular_bar", color_slot = "change", overlay = false)
+plot(select(show_ma, ma, na), id = "ma", title = "CVD MA", precision = "instrument", color_slot = "ma", overlay = false)
+
+style("main", title = "Line")
+style("change", title = "Change bars", role = "secondary")
+style("ma", title = "Moving average", role = "warning")
+mark(title = "Line", source = "value", kind = "line", color_slot = "main")
+mark(title = "Bars", source = "value", kind = "regular_bar", color_slot = "main")
+mark(title = "Change bars", source = "change", kind = "regular_bar", color_slot = "change")

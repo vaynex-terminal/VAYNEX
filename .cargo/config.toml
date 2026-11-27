@@ -1,0 +1,4 @@
+# The C runtime is linked into vaynex.exe: the installer's single file runs on a fresh Windows
+# without the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
