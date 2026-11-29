@@ -46,9 +46,14 @@ pub enum Message {
     Risk(&'static str),
     LotsInput(String),
     PlaceOrder,
+    /// Close every open position / move every stop to its entry / cancel every waiting order.
     ClosePosition,
     BreakEven,
     CancelOrder,
+    /// One position or waiting order, by its number.
+    CloseOne(u32),
+    BreakEvenOne(u32),
+    CancelOne(u32),
     AutoBreakEven(bool),
     Mode(&'static str),
     Spread(&'static str),
@@ -61,6 +66,11 @@ pub enum Message {
     NewAccountName(String),
     AddAccount,
     DeleteAccount,
+    /// The active account's leverage ("1:100").
+    Leverage(&'static str),
+    /// The new account form: its leverage and market.
+    NewLeverage(&'static str),
+    NewMode(&'static str),
     // sessions
     SaveSession,
     LoadSession(String),
@@ -75,9 +85,14 @@ pub enum Message {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
-    Order,
+    /// The order ticket and the open position.
+    Trade,
+    /// The practice accounts: balance, margin, leverage, new accounts.
+    Account,
+    /// Every closed trade in detail, and the saved sessions.
+    History,
+    /// What the trades add up to.
     Stats,
-    Journal,
 }
 
 /// A CFD (lots of 100 units, leverage 1:100) or a futures contract (units, 1:20).
@@ -96,6 +111,8 @@ enum OrderKind {
 
 #[derive(Debug, Clone, Copy)]
 struct Position {
+    /// Its number, shared with the order it came from (#3).
+    id: u32,
     long: bool,
     entry: f64,
     stop: f64,
@@ -105,11 +122,19 @@ struct Position {
     units: f64,
     risk: f64,
     opened_at: u64,
+    /// The spread paid for it.
+    cost: f64,
+    /// The furthest price went its way / against it since the fill (price distance).
+    best: f64,
+    worst: f64,
+    /// Bars it has been open.
+    bars: u32,
 }
 
 /// A limit or stop order waiting for price to come to it.
 #[derive(Debug, Clone, Copy)]
 struct Pending {
+    id: u32,
     long: bool,
     kind: OrderKind,
     price: f64,
@@ -117,7 +142,7 @@ struct Pending {
     target_dist: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClosedTrade {
     pub long: bool,
     pub pnl: f64,
@@ -136,6 +161,21 @@ pub struct ClosedTrade {
     pub target: f64,
     #[serde(default)]
     pub reason: String,
+    /// Units traded (lots x the lot size), the money at risk to the first stop, the spread paid.
+    #[serde(default)]
+    pub units: f64,
+    #[serde(default)]
+    pub risk: f64,
+    #[serde(default)]
+    pub cost: f64,
+    /// The best and the worst the trade stood at while open, in R.
+    #[serde(default)]
+    pub best_r: f64,
+    #[serde(default)]
+    pub worst_r: f64,
+    /// Bars it was open.
+    #[serde(default)]
+    pub bars: u32,
 }
 
 /// A practice account kept across replays (data folder, `replay-accounts.json`).
@@ -148,6 +188,16 @@ struct StoredAccount {
     max_drawdown: f64,
     #[serde(default)]
     closed: Vec<ClosedTrade>,
+    #[serde(default = "default_leverage")]
+    leverage: f64,
+    #[serde(default)]
+    mode: Option<Mode>,
+    #[serde(default)]
+    spread: f64,
+}
+
+fn default_leverage() -> f64 {
+    100.0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -198,7 +248,8 @@ pub struct Replay {
     stop_text: String,
     tp_text: String,
     mode: Mode,
-    position: Option<Position>,
+    /// Every open position and every order waiting to fill (several at once, A-Backtest style).
+    positions: Vec<Position>,
     pub closed: Vec<ClosedTrade>,
     peak: f64,
     max_drawdown: f64,
@@ -212,7 +263,9 @@ pub struct Replay {
     lots_text: String,
     auto_be: bool,
     spread: f64,
-    pending: Option<Pending>,
+    pending: Vec<Pending>,
+    /// The next order number.
+    next_id: u32,
     pub date_text: String,
     /// The chart's symbol and time frame (the journal's lines).
     pub label: String,
@@ -227,6 +280,10 @@ pub struct Replay {
     account_name: String,
     other_accounts: Vec<StoredAccount>,
     new_account_name: String,
+    /// The active account's leverage (1:N), and the new account form's.
+    leverage: f64,
+    new_leverage: f64,
+    new_mode: Mode,
 }
 
 /// Units in one standard CFD lot of `symbol`.
@@ -253,6 +310,53 @@ const MODES: [&str; 2] = ["CFD (lots)", "Futures"];
 const KINDS: [&str; 3] = ["Market", "Limit", "Stop"];
 const SIZE_MODES: [&str; 2] = ["Risk %", "Lots"];
 const SPREADS: [&str; 7] = ["0", "0.01", "0.1", "0.2", "0.3", "0.5", "1"];
+const LEVERAGES: [&str; 9] = [
+    "1:1", "1:10", "1:20", "1:30", "1:50", "1:100", "1:200", "1:500", "1:1000",
+];
+const GREEN: iced::Color = iced::Color::from_rgb(0.16, 0.78, 0.47);
+const RED: iced::Color = iced::Color::from_rgb(0.94, 0.31, 0.31);
+const DIM: iced::Color = iced::Color::from_rgb(0.59, 0.59, 0.63);
+
+fn leverage_label(leverage: f64) -> Option<&'static str> {
+    LEVERAGES
+        .iter()
+        .copied()
+        .find(|l| parse_leverage(l) == leverage)
+}
+
+fn parse_leverage(label: &str) -> f64 {
+    label
+        .split(':')
+        .nth(1)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(100.0)
+}
+
+/// 10310.5 -> "10,310.50"
+fn money(v: f64) -> String {
+    let s = format!("{:.2}", v.abs());
+    let (int, frac) = s.split_once('.').unwrap_or((&s, "00"));
+    let mut out = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{}{out}.{frac}", if v < 0.0 { "-" } else { "" })
+}
+
+fn signed_money(v: f64) -> String {
+    if v >= 0.0 {
+        format!("+{}", money(v))
+    } else {
+        money(v)
+    }
+}
+
+fn pnl_color(v: f64) -> iced::Color {
+    if v >= 0.0 { GREEN } else { RED }
+}
 
 /// Every closed practice trade is kept in `replay-journal.csv` (data folder), across sessions.
 #[allow(clippy::too_many_arguments)]
@@ -456,7 +560,7 @@ impl Replay {
             playing: false,
             speed: 1.0,
             next_at: Instant::now(),
-            panel: Some(Panel::Order),
+            panel: Some(Panel::Trade),
             balance: 10_000.0,
             start_balance: 10_000.0,
             balance_text: "10000".to_owned(),
@@ -465,7 +569,7 @@ impl Replay {
             stop_text: format!("{stop:.2}"),
             tp_text: format!("{:.2}", stop * 2.0),
             mode: Mode::Cfd,
-            position: None,
+            positions: Vec::new(),
             closed: Vec::new(),
             peak: 10_000.0,
             max_drawdown: 0.0,
@@ -478,7 +582,8 @@ impl Replay {
             lots_text: "0.10".to_owned(),
             auto_be: false,
             spread: 0.0,
-            pending: None,
+            pending: Vec::new(),
+            next_id: 1,
             date_text: String::new(),
             label: String::new(),
             trades: Vec::new(),
@@ -487,6 +592,9 @@ impl Replay {
             account_name: "Practice".to_owned(),
             other_accounts: Vec::new(),
             new_account_name: String::new(),
+            leverage: 100.0,
+            new_leverage: 100.0,
+            new_mode: Mode::Cfd,
         }
         .with_saved_accounts()
     }
@@ -523,8 +631,11 @@ impl Replay {
         self.peak = a.peak;
         self.max_drawdown = a.max_drawdown;
         self.closed = a.closed;
-        self.position = None;
-        self.pending = None;
+        self.leverage = a.leverage;
+        self.mode = a.mode.unwrap_or(Mode::Cfd);
+        self.spread = a.spread;
+        self.positions.clear();
+        self.pending.clear();
     }
 
     fn current_account(&self) -> StoredAccount {
@@ -535,6 +646,9 @@ impl Replay {
             peak: self.peak,
             max_drawdown: self.max_drawdown,
             closed: self.closed.clone(),
+            leverage: self.leverage,
+            mode: Some(self.mode),
+            spread: self.spread,
         }
     }
 
@@ -600,10 +714,17 @@ impl Replay {
             peak: start,
             max_drawdown: 0.0,
             closed: Vec::new(),
+            leverage: self.new_leverage,
+            mode: Some(self.new_mode),
+            spread: self.spread,
         });
         self.new_account_name.clear();
         self.save_accounts();
-        self.note = format!("New account \"{name}\" with {start:.0}: it is the active one now.");
+        self.note = format!(
+            "New account \"{name}\": {}, leverage 1:{:.0}. It is the active one now.",
+            money(start),
+            self.leverage
+        );
     }
 
     fn delete_account(&mut self) {
@@ -647,10 +768,6 @@ impl Replay {
     /// limit (entry better than the price) or a stop (entry beyond it); SL / TP where the box
     /// has them.
     pub fn place_bracket(&mut self, long: bool, entry: f64, stop: f64, target: f64) {
-        if self.position.is_some() || self.pending.is_some() {
-            self.note = "A position or order is open: close / cancel it first.".to_owned();
-            return;
-        }
         let Some(k) = self.current().copied() else {
             return;
         };
@@ -683,7 +800,9 @@ impl Replay {
         };
         self.kind = kind;
         self.price_text = format!("{entry:.2}");
-        self.pending = Some(Pending {
+        let id = self.take_id();
+        self.pending.push(Pending {
+            id,
             long,
             kind,
             price: entry,
@@ -732,30 +851,43 @@ impl Replay {
             return;
         };
         let (high, low) = (k.high.to_f64(), k.low.to_f64());
-        if let Some(order) = self.pending
-            && self.position.is_none()
-        {
+        let now = k.time.as_u64();
+        // every waiting order this bar reaches fills (it is checked for its exits from the
+        // next bar on, as before)
+        let mut i = 0;
+        while i < self.pending.len() {
+            let order = self.pending[i];
             let reached = match (order.kind, order.long) {
                 (OrderKind::Limit, true) | (OrderKind::Stop, false) => low <= order.price,
                 (OrderKind::Limit, false) | (OrderKind::Stop, true) => high >= order.price,
                 (OrderKind::Market, _) => true,
             };
             if reached {
-                self.pending = None;
-                self.fill(
+                self.pending.remove(i);
+                self.fill_as(
+                    order.id,
                     order.long,
                     order.price,
                     order.stop_dist,
                     order.target_dist,
-                    k.time.as_u64(),
+                    now,
                 );
-                return;
+            } else {
+                i += 1;
             }
         }
-        if let Some(p) = self.position {
-            if k.time.as_u64() <= p.opened_at {
-                return;
-            }
+        let mut exits: Vec<(u32, f64, &'static str)> = Vec::new();
+        let mut moved_to_entry = 0;
+        let auto_be = self.auto_be;
+        for p in self.positions.iter_mut().filter(|p| now > p.opened_at) {
+            p.bars += 1;
+            let (fav, adv) = if p.long {
+                (high - p.entry, p.entry - low)
+            } else {
+                (p.entry - low, high - p.entry)
+            };
+            p.best = p.best.max(fav.min((p.target - p.entry).abs()));
+            p.worst = p.worst.max(adv.min((p.entry - p.first_stop).abs()));
             let stop_hit = if p.long {
                 low <= p.stop
             } else {
@@ -772,31 +904,58 @@ impl Replay {
                 } else {
                     "stop loss"
                 };
-                self.close_at(p.stop, why);
+                exits.push((p.id, p.stop, why));
             } else if target_hit {
-                self.close_at(p.target, "take profit");
-            } else if self.auto_be {
+                exits.push((p.id, p.target, "take profit"));
+            } else if auto_be {
                 let one_r = (p.entry - p.first_stop).abs();
-                let ran = if p.long {
-                    high - p.entry
-                } else {
-                    p.entry - low
-                };
-                if one_r > 0.0 && ran >= one_r && (p.stop - p.entry).abs() > 1e-9 {
-                    if let Some(pos) = self.position.as_mut() {
-                        pos.stop = pos.entry;
-                    }
-                    self.note =
-                        "Price went 1R: the stop moved to the entry (break-even).".to_owned();
+                if one_r > 0.0 && fav >= one_r && (p.stop - p.entry).abs() > 1e-9 {
+                    p.stop = p.entry;
+                    moved_to_entry += 1;
                 }
             }
         }
+        for (id, price, why) in exits {
+            self.close_position(id, price, why);
+        }
+        if moved_to_entry > 0 {
+            self.note = "Price went 1R: the stop moved to the entry (break-even).".to_owned();
+        }
     }
 
-    fn close_at(&mut self, price: f64, why: &str) {
-        let Some(p) = self.position.take() else {
+    fn take_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// A position's open profit or loss at the current bar's close.
+    fn pnl_of(&self, p: &Position) -> f64 {
+        self.current().map_or(0.0, |k| {
+            (if p.long {
+                k.close.to_f64() - p.entry
+            } else {
+                p.entry - k.close.to_f64()
+            }) * p.units
+        })
+    }
+
+    /// Close every open position at the current bar's close.
+    fn close_all(&mut self, why: &str) {
+        let Some(price) = self.current().map(|k| k.close.to_f64()) else {
             return;
         };
+        let ids: Vec<u32> = self.positions.iter().map(|p| p.id).collect();
+        for id in ids {
+            self.close_position(id, price, why);
+        }
+    }
+
+    fn close_position(&mut self, id: u32, price: f64, why: &str) {
+        let Some(at) = self.positions.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let p = self.positions.remove(at);
         let move_ = if p.long {
             price - p.entry
         } else {
@@ -823,6 +982,20 @@ impl Replay {
             stop: p.first_stop,
             target: p.target,
             reason: why.to_owned(),
+            units: p.units,
+            risk: p.risk,
+            cost: p.cost,
+            best_r: if p.risk > 0.0 {
+                p.best * p.units / p.risk
+            } else {
+                0.0
+            },
+            worst_r: if p.risk > 0.0 {
+                -p.worst * p.units / p.risk
+            } else {
+                0.0
+            },
+            bars: p.bars,
         });
         journal(
             &self.label,
@@ -837,7 +1010,8 @@ impl Replay {
         );
         self.save_accounts();
         self.note = format!(
-            "{} closed at {price:.2} ({why}): {pnl:+.2} ({r:+.2}R)",
+            "#{} {} closed at {price:.2} ({why}): {pnl:+.2} ({r:+.2}R)",
+            p.id,
             if p.long { "Long" } else { "Short" }
         );
     }
@@ -859,10 +1033,6 @@ impl Replay {
     }
 
     fn place(&mut self) {
-        if self.position.is_some() || self.pending.is_some() {
-            self.note = "A position or order is open: close / cancel it first.".to_owned();
-            return;
-        }
         let Some(k) = self.current().copied() else {
             return;
         };
@@ -879,7 +1049,9 @@ impl Replay {
                 self.note = "Type the order's price.".to_owned();
                 return;
             };
-            self.pending = Some(Pending {
+            let id = self.take_id();
+            self.pending.push(Pending {
+                id,
                 long,
                 kind: self.kind,
                 price,
@@ -887,7 +1059,7 @@ impl Replay {
                 target_dist,
             });
             self.note = format!(
-                "{} {} at {price:.2} waiting",
+                "#{id} {} {} at {price:.2} waiting",
                 if long { "Buy" } else { "Sell" },
                 if self.kind == OrderKind::Limit {
                     "limit"
@@ -916,16 +1088,44 @@ impl Replay {
     }
 
     fn fill(&mut self, long: bool, entry: f64, stop_dist: f64, target_dist: f64, at: u64) {
+        let id = self.take_id();
+        self.fill_as(id, long, entry, stop_dist, target_dist, at);
+    }
+
+    fn fill_as(
+        &mut self,
+        id: u32,
+        long: bool,
+        entry: f64,
+        stop_dist: f64,
+        target_dist: f64,
+        at: u64,
+    ) {
         let units = self.units_for(stop_dist);
         let risk = units * stop_dist;
+        // the broker's margin call before it happens: no order the account cannot carry
+        let margin = entry * units / self.leverage.max(1.0);
+        let free = self.balance + self.open_pnl() - self.margin_used();
+        if units <= 0.0 || margin > free {
+            self.note = format!(
+                "#{id} not filled - not enough margin: {} needs {} at 1:{:.0}, free margin {}. Lower the size or raise the leverage (Account).",
+                self.size_text(units),
+                money(margin),
+                self.leverage,
+                money(free)
+            );
+            return;
+        }
         let (stop, target) = if long {
             (entry - stop_dist, entry + target_dist)
         } else {
             (entry + stop_dist, entry - target_dist)
         };
         // the spread's other half on the way out, paid now
+        let cost = self.spread * units;
         self.balance -= self.spread / 2.0 * units;
-        self.position = Some(Position {
+        self.positions.push(Position {
+            id,
             long,
             entry,
             stop,
@@ -934,9 +1134,13 @@ impl Replay {
             units,
             risk,
             opened_at: at,
+            cost,
+            best: 0.0,
+            worst: 0.0,
+            bars: 0,
         });
         self.note = format!(
-            "{} {} at {entry:.2}, SL {stop:.2}, TP {target:.2}, risk {risk:.2}",
+            "#{id} {} {} at {entry:.2}, SL {stop:.2}, TP {target:.2}, risk {risk:.2}",
             if long { "Long" } else { "Short" },
             self.size_text(units)
         );
@@ -1009,23 +1213,19 @@ impl Replay {
     }
 
     fn leverage(&self) -> f64 {
-        match self.mode {
-            Mode::Cfd => 100.0,
-            Mode::Futures => 20.0,
-        }
+        self.leverage.max(1.0)
+    }
+
+    /// Margin the open position holds.
+    fn margin_used(&self) -> f64 {
+        self.positions
+            .iter()
+            .map(|p| p.entry * p.units / self.leverage())
+            .sum()
     }
 
     fn open_pnl(&self) -> f64 {
-        match (self.position, self.current()) {
-            (Some(p), Some(k)) => {
-                (if p.long {
-                    k.close.to_f64() - p.entry
-                } else {
-                    p.entry - k.close.to_f64()
-                }) * p.units
-            }
-            _ => 0.0,
-        }
+        self.positions.iter().map(|p| self.pnl_of(p)).sum()
     }
 
     /// The trades and the waiting order, for the chart to draw.
@@ -1046,7 +1246,8 @@ impl Replay {
                 r: t.r,
             })
             .collect();
-        if let Some(p) = self.position {
+        for p in &self.positions {
+            let pnl = self.pnl_of(p);
             trades.push(ReplayTradeMark {
                 long: p.long,
                 opened: p.opened_at,
@@ -1054,33 +1255,34 @@ impl Replay {
                 stop: p.stop,
                 target: p.target,
                 closed: None,
-                pnl: self.open_pnl(),
-                r: if p.risk > 0.0 {
-                    self.open_pnl() / p.risk
-                } else {
-                    0.0
-                },
+                pnl,
+                r: if p.risk > 0.0 { pnl / p.risk } else { 0.0 },
             });
         }
         ReplayMarks {
             symbol: symbol.to_owned(),
             trades,
-            pending: self.pending.map(|o| {
-                (
-                    o.long,
-                    o.price,
-                    format!(
-                        "{} {} {:.2}",
-                        if o.long { "BUY" } else { "SELL" },
-                        if o.kind == OrderKind::Limit {
-                            "LIMIT"
-                        } else {
-                            "STOP"
-                        },
-                        o.price
-                    ),
-                )
-            }),
+            pending: self
+                .pending
+                .iter()
+                .map(|o| {
+                    (
+                        o.long,
+                        o.price,
+                        format!(
+                            "#{} {} {} {:.2}",
+                            o.id,
+                            if o.long { "BUY" } else { "SELL" },
+                            if o.kind == OrderKind::Limit {
+                                "LIMIT"
+                            } else {
+                                "STOP"
+                            },
+                            o.price
+                        ),
+                    )
+                })
+                .collect(),
             now: self.current().map_or(0, |k| k.time.as_u64()),
         }
     }
@@ -1136,8 +1338,8 @@ impl Replay {
         self.reward_risk = session.reward_risk;
         self.mode = session.mode;
         self.closed = session.closed;
-        self.position = None;
-        self.pending = None;
+        self.positions.clear();
+        self.pending.clear();
         self.resume_at = Some(session.at);
         self.note = format!(
             "Session resumed ({} trades, saved {}).",
@@ -1203,20 +1405,36 @@ impl Replay {
                 self.long_side = false;
                 self.place();
             }
-            Message::ClosePosition | Message::Close => {
-                if let Some(k) = self.current().copied() {
-                    self.close_at(k.close.to_f64(), "closed by hand");
+            Message::ClosePosition | Message::Close => self.close_all("closed by hand"),
+            Message::CloseOne(id) => {
+                if let Some(price) = self.current().map(|k| k.close.to_f64()) {
+                    self.close_position(*id, price, "closed by hand");
                 }
             }
             Message::BreakEven => {
-                if let Some(p) = self.position.as_mut() {
+                for p in &mut self.positions {
                     p.stop = p.entry;
-                    self.note = "Stop moved to the entry (break-even).".to_owned();
+                }
+                self.note = "Every stop moved to its entry (break-even).".to_owned();
+            }
+            Message::BreakEvenOne(id) => {
+                if let Some(p) = self.positions.iter_mut().find(|p| p.id == *id) {
+                    p.stop = p.entry;
+                    self.note = format!("#{id}: stop moved to the entry (break-even).");
                 }
             }
             Message::CancelOrder | Message::Cancel => {
-                if self.pending.take().is_some() {
-                    self.note = "Order cancelled.".to_owned();
+                let n = self.pending.len();
+                self.pending.clear();
+                if n > 0 {
+                    self.note = format!("{n} waiting order(s) cancelled.");
+                }
+            }
+            Message::CancelOne(id) => {
+                let before = self.pending.len();
+                self.pending.retain(|o| o.id != *id);
+                if self.pending.len() < before {
+                    self.note = format!("#{id} cancelled.");
                 }
             }
             Message::AutoBreakEven(on) => self.auto_be = *on,
@@ -1225,9 +1443,13 @@ impl Replay {
                     Mode::Cfd
                 } else {
                     Mode::Futures
-                }
+                };
+                self.save_accounts();
             }
-            Message::Spread(s) => self.spread = s.parse().unwrap_or(0.0),
+            Message::Spread(s) => {
+                self.spread = s.parse().unwrap_or(0.0);
+                self.save_accounts();
+            }
             Message::BalanceInput(s) => self.balance_text.clone_from(s),
             Message::ResetAccount => {
                 let start = self
@@ -1242,8 +1464,8 @@ impl Replay {
                 self.peak = start;
                 self.max_drawdown = 0.0;
                 self.closed.clear();
-                self.position = None;
-                self.pending = None;
+                self.positions.clear();
+                self.pending.clear();
                 self.note = format!("Account \"{}\" reset to {start:.0}.", self.account_name);
                 self.save_accounts();
             }
@@ -1252,6 +1474,22 @@ impl Replay {
             Message::AccountPick(name) => self.switch_account(name),
             Message::NewAccountName(name) => self.new_account_name.clone_from(name),
             Message::AddAccount => self.add_account(),
+            Message::Leverage(l) => {
+                self.leverage = parse_leverage(l);
+                self.save_accounts();
+                self.note = format!(
+                    "Account \"{}\": leverage 1:{:.0}.",
+                    self.account_name, self.leverage
+                );
+            }
+            Message::NewLeverage(l) => self.new_leverage = parse_leverage(l),
+            Message::NewMode(m) => {
+                self.new_mode = if m.starts_with("CFD") {
+                    Mode::Cfd
+                } else {
+                    Mode::Futures
+                }
+            }
             Message::DeleteAccount => self.delete_account(),
             Message::LoadSession(name) => self.load_session(name),
             _ => {}
@@ -1260,7 +1498,6 @@ impl Replay {
 
     /// The bar under the chart: playback, the timeline, the account, the panels.
     pub fn bottom_view(&self) -> Element<'_, Message> {
-        let k = self.current();
         let shown = self.scrub.unwrap_or(self.pos);
         let when = self.full.get(shown).map_or_else(String::new, |k| {
             format!("{} UTC", time_text(k.time.as_u64()))
@@ -1293,11 +1530,6 @@ impl Replay {
                 })
                 .on_press(Message::Panel(Some(panel)))
         };
-        let eq_color = if equity >= self.start_balance {
-            iced::Color::from_rgb8(40, 200, 120)
-        } else {
-            iced::Color::from_rgb8(240, 80, 80)
-        };
         let controls = row![
             container(text("TRAINING").size(10).font(crate::style::UI_BOLD))
                 .padding([2, 6])
@@ -1319,16 +1551,44 @@ impl Replay {
                 .padding([3, 10])
                 .style(iced::widget::button::danger)
                 .on_press(Message::PositionTool(false)),
-            iced::widget::space::horizontal(),
-            small(self.account_name.clone()),
-            small(format!("Bal {:.2}", self.balance)),
-            text(format!("Eq {equity:.2}")).size(12).color(eq_color),
-            text(format!("{open:+.2}")).size(12).color(eq_color),
+            iced::widget::space::horizontal().width(Length::Fixed(12.0)),
+            // the account at a glance
+            container(
+                row![
+                    text(self.account_name.clone())
+                        .size(12)
+                        .font(crate::style::UI_BOLD),
+                    text(format!("1:{:.0}", self.leverage()))
+                        .size(11)
+                        .color(DIM),
+                    text("Balance").size(11).color(DIM),
+                    small(money(self.balance)),
+                    text("Equity").size(11).color(DIM),
+                    text(money(equity))
+                        .size(12)
+                        .color(pnl_color(equity - self.start_balance)),
+                    text(signed_money(open)).size(12).color(pnl_color(open)),
+                    text(format!(
+                        "{} open \u{00B7} {} waiting",
+                        self.positions.len(),
+                        self.pending.len()
+                    ))
+                    .size(11)
+                    .color(DIM),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+            )
+            .padding([2, 8])
+            .style(container::rounded_box),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        // a narrow chart: the account moves to a second line instead of being squeezed
+        .wrap()
+        .vertical_spacing(4);
         let tools = row![
-            text_input("start at YYYY-MM-DD hh:mm", &self.date_text)
+            text_input("jump to YYYY-MM-DD hh:mm", &self.date_text)
                 .on_input(Message::DateInput)
                 .on_submit(Message::GoTo)
                 .size(12)
@@ -1336,9 +1596,10 @@ impl Replay {
             icon("Go", Message::GoTo),
             icon("Random", Message::Random),
             iced::widget::space::horizontal(),
-            tab("Order", Panel::Order),
+            tab("Trade", Panel::Trade),
+            tab("Account", Panel::Account),
+            tab("History", Panel::History),
             tab("Stats", Panel::Stats),
-            tab("Journal", Panel::Journal),
             icon("Save", Message::SaveSession),
             button(text("Exit").size(12))
                 .padding([3, 10])
@@ -1357,11 +1618,15 @@ impl Replay {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let _ = k;
         container(
-            column![controls, timeline, tools, small(self.note.clone())]
-                .spacing(4)
-                .width(Length::Fill),
+            column![
+                controls,
+                timeline,
+                tools,
+                text(self.note.clone()).size(12).color(DIM)
+            ]
+            .spacing(4)
+            .width(Length::Fill),
         )
         .padding([6, 10])
         .style(crate::style::chart_modal)
@@ -1369,30 +1634,90 @@ impl Replay {
         .into()
     }
 
-    /// The panel beside the chart: order ticket, statistics or journal.
+    /// The panel beside the chart: its tabs, then the page.
     pub fn side_view(&self) -> Option<Element<'_, Message>> {
         let panel = self.panel?;
+        let tab = |label: &'static str, p: Panel| {
+            let on = panel == p;
+            button(
+                text(label)
+                    .size(12)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 2])
+            .style(move |theme, status| crate::style::button::top_bar(theme, status, on))
+            .on_press(Message::Panel(Some(p)))
+        };
+        let tabs = row![
+            tab("Trade", Panel::Trade),
+            tab("Account", Panel::Account),
+            tab("History", Panel::History),
+            tab("Stats", Panel::Stats),
+            button(text("\u{2715}").size(12))
+                .padding([4, 6])
+                .style(iced::widget::button::text)
+                .on_press(Message::Panel(None)),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
         let content: Element<'_, Message> = match panel {
-            Panel::Order => self.order_view(),
+            Panel::Trade => self.trade_view(),
+            Panel::Account => self.account_view(),
+            Panel::History => self.history_view(),
             Panel::Stats => self.stats_view(),
-            Panel::Journal => self.journal_view(),
         };
         Some(
-            container(scrollable(container(content).padding([8, 10])).height(Length::Fill))
-                .width(300)
-                .height(Length::Fill)
-                .style(crate::style::chart_modal)
-                .into(),
+            container(
+                column![
+                    container(tabs).padding([6, 8]),
+                    scrollable(container(content).padding([4, 10])).height(Length::Fill)
+                ]
+                .spacing(2),
+            )
+            .width(340)
+            .height(Length::Fill)
+            .style(crate::style::chart_modal)
+            .into(),
         )
     }
 
-    fn order_view(&self) -> Element<'_, Message> {
-        let small = |s: String| text(s).size(12);
-        let label = |s: &'static str| {
-            text(s)
-                .size(11)
-                .color(iced::Color::from_rgb8(150, 150, 160))
-        };
+    /// A titled block.
+    fn section<'a>(title: &'static str, body: Element<'a, Message>) -> Element<'a, Message> {
+        container(
+            column![
+                text(title).size(12).font(crate::style::UI_BOLD).color(DIM),
+                body
+            ]
+            .spacing(6),
+        )
+        .padding(8)
+        .width(Length::Fill)
+        .style(container::rounded_box)
+        .into()
+    }
+
+    /// "name ............ value" rows.
+    fn kv<'a>(
+        name: &'static str,
+        value: String,
+        color: Option<iced::Color>,
+    ) -> Element<'a, Message> {
+        let v = text(value).size(12);
+        row![
+            text(name).size(12).color(DIM).width(Length::Fill),
+            match color {
+                Some(c) => v.color(c),
+                None => v,
+            }
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn trade_view(&self) -> Element<'_, Message> {
+        let label = |s: &'static str| text(s).size(11).color(DIM).width(78);
         let side_button = |name: &'static str, long: bool| {
             let active = self.long_side == long;
             button(
@@ -1427,38 +1752,24 @@ impl Replay {
         } else {
             self.price_text.trim().parse().unwrap_or(close)
         };
-        let (sl_price, tp_price, preview) = match self.distances() {
-            Ok((s, t)) => {
-                let units = self.units_for(s);
-                let (sl, tp) = if self.long_side {
-                    (entry - s, entry + t)
-                } else {
-                    (entry + s, entry - t)
-                };
-                (
-                    format!("{sl:.2}"),
-                    format!("{tp:.2}"),
-                    format!(
-                        "Size {}  |  risk {:.2}  reward {:.2}  ({:.2}R)  |  margin {:.0}",
-                        self.size_text(units),
-                        units * s,
-                        units * t,
-                        t / s,
-                        entry * units / self.leverage()
-                    ),
-                )
-            }
-            Err(e) => (String::new(), String::new(), e.to_owned()),
-        };
-        let mut col = column![
-            text("Place order").size(14).font(crate::style::UI_BOLD),
+        let rr_label = RRS
+            .iter()
+            .copied()
+            .find(|s| (pct(s) - self.reward_risk).abs() < 1e-9);
+        let risk_label = RISKS
+            .iter()
+            .copied()
+            .find(|s| (pct(s) - self.risk_pct).abs() < 1e-9);
+
+        // ---- the ticket
+        let mut ticket = column![
             row![
-                side_button("Long / Buy", true),
-                side_button("Short / Sell", false)
+                side_button("\u{2197} Long / Buy", true),
+                side_button("\u{2198} Short / Sell", false)
             ]
             .spacing(6),
             row![
-                label("Type"),
+                label("Order type"),
                 pick_list(KINDS, Some(kind_label), Message::OrderKind)
                     .text_size(12)
                     .padding([2, 6])
@@ -1468,9 +1779,13 @@ impl Replay {
         ]
         .spacing(8);
         if self.kind != OrderKind::Market {
-            col = col.push(
+            ticket = ticket.push(
                 row![
-                    label("Price"),
+                    label(if self.kind == OrderKind::Limit {
+                        "Limit price"
+                    } else {
+                        "Stop price"
+                    }),
                     text_input("order price", &self.price_text)
                         .on_input(Message::PriceInput)
                         .size(12)
@@ -1479,15 +1794,24 @@ impl Replay {
                 .align_y(Alignment::Center),
             );
         }
-        let rr_label = RRS
-            .iter()
-            .copied()
-            .find(|s| (pct(s) - self.reward_risk).abs() < 1e-9);
-        let risk_label = RISKS
-            .iter()
-            .copied()
-            .find(|s| (pct(s) - self.risk_pct).abs() < 1e-9);
-        col = col
+        let (sl_price, tp_price) = match self.distances() {
+            Ok((s, t)) => {
+                if self.long_side {
+                    (entry - s, entry + t)
+                } else {
+                    (entry + s, entry - t)
+                }
+            }
+            Err(_) => (f64::NAN, f64::NAN),
+        };
+        let at = |p: f64| {
+            if p.is_finite() {
+                format!("@ {p:.2}")
+            } else {
+                String::new()
+            }
+        };
+        ticket = ticket
             .push(
                 row![
                     label("Stop loss"),
@@ -1495,7 +1819,7 @@ impl Replay {
                         .on_input(Message::SlInput)
                         .size(12)
                         .width(80),
-                    small(format!("@ {sl_price}"))
+                    text(at(sl_price)).size(12).color(RED)
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1507,25 +1831,24 @@ impl Replay {
                         .on_input(Message::TpInput)
                         .size(12)
                         .width(80),
-                    small(format!("@ {tp_price}"))
+                    text(at(tp_price)).size(12).color(GREEN)
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
             .push(
                 row![
-                    label("TP from"),
+                    label("TP = stop x"),
                     pick_list(RRS, rr_label, Message::RewardRisk)
                         .text_size(12)
                         .padding([2, 6]),
-                    label("x the stop")
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
             .push(
                 row![
-                    label("Size"),
+                    label("Size by"),
                     pick_list(
                         SIZE_MODES,
                         Some(if self.size_in_lots { "Lots" } else { "Risk %" }),
@@ -1550,8 +1873,36 @@ impl Replay {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            )
-            .push(text(preview).size(11))
+            );
+        // what the order would be
+        match self.distances() {
+            Ok((s, t)) => {
+                let units = self.units_for(s);
+                let margin = entry * units / self.leverage();
+                ticket = ticket.push(
+                    container(
+                        column![
+                            Self::kv("Size", self.size_text(units), None),
+                            Self::kv("Risk (to SL)", format!("-{}", money(units * s)), Some(RED)),
+                            Self::kv(
+                                "Reward (to TP)",
+                                format!("+{}  ({:.2}R)", money(units * t), t / s),
+                                Some(GREEN)
+                            ),
+                            Self::kv(
+                                "Margin",
+                                format!("{}  (1:{:.0})", money(margin), self.leverage()),
+                                Some(if margin > self.balance { RED } else { DIM })
+                            ),
+                        ]
+                        .spacing(2),
+                    )
+                    .padding([4, 2]),
+                );
+            }
+            Err(e) => ticket = ticket.push(text(e).size(11).color(RED)),
+        }
+        ticket = ticket
             .push(
                 button(
                     text(format!(
@@ -1579,72 +1930,183 @@ impl Replay {
                     .text_size(12),
             );
 
-        // the open position and the waiting order
-        if let (Some(p), Some(k)) = (self.position, self.current()) {
-            let open = self.open_pnl();
-            col = col.push(
-                container(
-                    column![
-                        text(format!(
-                            "{} {}",
-                            if p.long { "LONG" } else { "SHORT" },
-                            self.size_text(p.units)
-                        ))
-                        .size(13)
-                        .font(crate::style::UI_BOLD),
-                        small(format!(
-                            "Entry {:.2}  SL {:.2}  TP {:.2}",
-                            p.entry, p.stop, p.target
-                        )),
-                        text(format!(
-                            "Open {open:+.2}  ({:+.2}R)  at {:.2}",
-                            if p.risk > 0.0 { open / p.risk } else { 0.0 },
-                            k.close.to_f64()
-                        ))
-                        .size(12)
-                        .color(if open >= 0.0 {
-                            iced::Color::from_rgb8(40, 200, 120)
-                        } else {
-                            iced::Color::from_rgb8(240, 80, 80)
-                        }),
-                        row![
-                            button(text("Close").size(12))
-                                .padding([3, 10])
-                                .style(iced::widget::button::danger)
-                                .on_press(Message::ClosePosition),
-                            button(text("SL to entry").size(12))
-                                .padding([3, 10])
-                                .on_press(Message::BreakEven),
-                        ]
-                        .spacing(6),
-                    ]
-                    .spacing(4),
-                )
-                .padding(8)
-                .style(container::rounded_box),
-            );
-        }
-        if let Some(o) = self.pending {
-            col = col.push(
+        // the ticket first: its button stays where it is as positions open and close
+        let mut col = column![Self::section("NEW ORDER", ticket.into())].spacing(8);
+        // ---- what is open and what is waiting, each with its own buttons
+        if !self.positions.is_empty() {
+            let total = self.open_pnl();
+            let mut list = column![
                 row![
-                    small(format!(
-                        "{} {} {:.2} waiting",
-                        if o.long { "Buy" } else { "Sell" },
-                        if o.kind == OrderKind::Limit {
-                            "limit"
-                        } else {
-                            "stop"
-                        },
-                        o.price
-                    )),
-                    button(text("Cancel").size(12))
-                        .padding([3, 10])
+                    text(format!("Open P/L {}", signed_money(total)))
+                        .size(12)
+                        .color(pnl_color(total)),
+                    iced::widget::space::horizontal(),
+                    button(text("All SL to entry").size(11))
+                        .padding([3, 8])
+                        .style(iced::widget::button::secondary)
+                        .on_press(Message::BreakEven),
+                    button(text("Close all").size(11))
+                        .padding([3, 8])
+                        .style(iced::widget::button::danger)
+                        .on_press(Message::ClosePosition),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+            ]
+            .spacing(6);
+            for p in &self.positions {
+                let open = self.pnl_of(p);
+                let r_now = if p.risk > 0.0 { open / p.risk } else { 0.0 };
+                list = list.push(
+                    container(
+                        column![
+                            row![
+                                text(format!("#{}", p.id)).size(12).color(DIM),
+                                text(if p.long { "LONG" } else { "SHORT" })
+                                    .size(12)
+                                    .font(crate::style::UI_BOLD)
+                                    .color(if p.long { GREEN } else { RED }),
+                                text(self.size_text(p.units)).size(12),
+                                iced::widget::space::horizontal(),
+                                text(format!("{}  {r_now:+.2}R", signed_money(open)))
+                                    .size(12)
+                                    .font(crate::style::UI_BOLD)
+                                    .color(pnl_color(open)),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            text(format!(
+                                "Entry {:.2}   SL {:.2}   TP {:.2}   {} bars",
+                                p.entry, p.stop, p.target, p.bars
+                            ))
+                            .size(11)
+                            .color(DIM),
+                            row![
+                                iced::widget::space::horizontal(),
+                                button(text("SL to entry").size(11))
+                                    .padding([2, 8])
+                                    .style(iced::widget::button::secondary)
+                                    .on_press(Message::BreakEvenOne(p.id)),
+                                button(text("Close").size(11))
+                                    .padding([2, 8])
+                                    .style(iced::widget::button::danger)
+                                    .on_press(Message::CloseOne(p.id)),
+                            ]
+                            .spacing(4),
+                        ]
+                        .spacing(3),
+                    )
+                    .padding([5, 7])
+                    .width(Length::Fill)
+                    .style(container::bordered_box),
+                );
+            }
+            col = col.push(Self::section(
+                if self.positions.len() == 1 {
+                    "OPEN POSITION (1)"
+                } else {
+                    "OPEN POSITIONS"
+                },
+                list.into(),
+            ));
+        }
+        if !self.pending.is_empty() {
+            let mut list = column![
+                row![
+                    text(format!("{} waiting", self.pending.len())).size(12),
+                    iced::widget::space::horizontal(),
+                    button(text("Cancel all").size(11))
+                        .padding([3, 8])
+                        .style(iced::widget::button::secondary)
                         .on_press(Message::CancelOrder),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
+                .align_y(Alignment::Center)
+            ]
+            .spacing(4);
+            let close = self.current().map_or(0.0, |k| k.close.to_f64());
+            for o in &self.pending {
+                let (sl, tp) = if o.long {
+                    (o.price - o.stop_dist, o.price + o.target_dist)
+                } else {
+                    (o.price + o.stop_dist, o.price - o.target_dist)
+                };
+                list = list.push(
+                    row![
+                        column![
+                            row![
+                                text(format!("#{}", o.id)).size(12).color(DIM),
+                                text(format!(
+                                    "{} {}",
+                                    if o.long { "Buy" } else { "Sell" },
+                                    if o.kind == OrderKind::Limit {
+                                        "limit"
+                                    } else {
+                                        "stop"
+                                    }
+                                ))
+                                .size(12)
+                                .font(crate::style::UI_BOLD)
+                                .color(if o.long {
+                                    GREEN
+                                } else {
+                                    RED
+                                }),
+                                text(format!("{:.2}", o.price)).size(12),
+                                text(format!("({:+.2} away)", o.price - close))
+                                    .size(11)
+                                    .color(DIM),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            text(format!(
+                                "SL {sl:.2}   TP {tp:.2}   ~{}",
+                                self.size_text(self.units_for(o.stop_dist))
+                            ))
+                            .size(11)
+                            .color(DIM),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                        button(text("Cancel").size(11))
+                            .padding([2, 8])
+                            .style(iced::widget::button::secondary)
+                            .on_press(Message::CancelOne(o.id)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            col = col.push(Self::section("WAITING ORDERS", list.into()));
         }
+        col = col.push(
+            text(format!(
+                "{} \u{00B7} balance {} \u{00B7} 1:{:.0} \u{00B7} {} \u{00B7} spread {}",
+                self.account_name,
+                money(self.balance),
+                self.leverage(),
+                if self.mode == Mode::Cfd {
+                    "CFD"
+                } else {
+                    "Futures"
+                },
+                self.spread
+            ))
+            .size(11)
+            .color(DIM),
+        );
+        col.into()
+    }
+
+    fn account_view(&self) -> Element<'_, Message> {
+        let open = self.open_pnl();
+        let equity = self.balance + open;
+        let net = equity - self.start_balance;
+        let ret = if self.start_balance > 0.0 {
+            net / self.start_balance * 100.0
+        } else {
+            0.0
+        };
+        let used = self.margin_used();
         let mode_label = Some(if self.mode == Mode::Cfd {
             MODES[0]
         } else {
@@ -1654,116 +2116,333 @@ impl Replay {
             .iter()
             .copied()
             .find(|s| s.parse::<f64>().ok() == Some(self.spread));
-        col = col
-            .push(text("Account").size(13).font(crate::style::UI_BOLD))
-            .push(
+        let pick =
+            |name: &'static str, el: Element<'static, Message>| -> Element<'static, Message> {
+                row![text(name).size(12).color(DIM).width(Length::Fill), el]
+                    .align_y(Alignment::Center)
+                    .into()
+            };
+        let active = Self::section(
+            "ACTIVE ACCOUNT",
+            column![
                 row![
-                    label("Market"),
+                    text(self.account_name.clone())
+                        .size(16)
+                        .font(crate::style::UI_BOLD),
+                    iced::widget::space::horizontal(),
+                    text(format!("{}  ({ret:+.2}%)", signed_money(net)))
+                        .size(13)
+                        .color(pnl_color(net)),
+                ]
+                .align_y(Alignment::Center),
+                Self::kv("Starting balance", money(self.start_balance), None),
+                Self::kv("Balance", money(self.balance), None),
+                Self::kv("Equity", money(equity), Some(pnl_color(net))),
+                Self::kv("Open P/L", signed_money(open), Some(pnl_color(open))),
+                Self::kv("Margin used", money(used), None),
+                Self::kv("Free margin", money(equity - used), None),
+                Self::kv(
+                    "Margin level",
+                    if used > 0.0 {
+                        format!("{:.0}%", equity / used * 100.0)
+                    } else {
+                        "-".to_owned()
+                    },
+                    None
+                ),
+                Self::kv("Max drawdown", format!("{:.2}%", self.max_drawdown), None),
+                Self::kv("Closed trades", self.closed.len().to_string(), None),
+            ]
+            .spacing(3)
+            .into(),
+        );
+        let settings = Self::section(
+            "TRADING CONDITIONS",
+            column![
+                pick(
+                    "Leverage",
+                    pick_list(LEVERAGES, leverage_label(self.leverage), Message::Leverage)
+                        .text_size(12)
+                        .padding([2, 6])
+                        .into()
+                ),
+                pick(
+                    "Market",
                     pick_list(MODES, mode_label, Message::Mode)
                         .text_size(12)
-                        .padding([2, 6]),
-                    label("Spread"),
+                        .padding([2, 6])
+                        .into()
+                ),
+                pick(
+                    "Spread (price)",
                     pick_list(SPREADS, spread_label, Message::Spread)
                         .text_size(12)
                         .padding([2, 6])
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .push({
-                let mut names: Vec<String> = vec![self.account_name.clone()];
-                names.extend(self.other_accounts.iter().map(|a| a.name.clone()));
+                        .into()
+                ),
+                text(format!(
+                    "1 lot = {:.0} units. Margin = price x units / leverage; an order the balance cannot carry is refused.",
+                    self.contract
+                ))
+                .size(11)
+                .color(DIM),
                 row![
-                    label("Account"),
-                    pick_list(names, Some(self.account_name.clone()), Message::AccountPick)
-                        .text_size(12)
-                        .padding([2, 6]),
-                    button(text("Reset").size(12))
-                        .padding([3, 8])
+                    button(text("Reset account").size(12))
+                        .padding([4, 10])
+                        .style(iced::widget::button::secondary)
                         .on_press(Message::ResetAccount),
-                    button(text("Delete").size(12))
-                        .padding([3, 8])
+                    button(text("Delete account").size(12))
+                        .padding([4, 10])
+                        .style(iced::widget::button::danger)
                         .on_press(Message::DeleteAccount),
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-            })
-            .push(
+                .spacing(6),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        // the other accounts, each a line with Use
+        let mut others = column![].spacing(4);
+        if self.other_accounts.is_empty() {
+            others = others.push(text("No other accounts yet.").size(11).color(DIM));
+        }
+        for a in &self.other_accounts {
+            let ret = if a.start_balance > 0.0 {
+                (a.balance / a.start_balance - 1.0) * 100.0
+            } else {
+                0.0
+            };
+            others = others.push(
                 row![
-                    text_input("new account name", &self.new_account_name)
-                        .on_input(Message::NewAccountName)
-                        .size(12)
-                        .width(120),
-                    text_input("balance", &self.balance_text)
+                    column![
+                        text(a.name.clone()).size(12).font(crate::style::UI_BOLD),
+                        text(format!(
+                            "{}  1:{:.0}  {} trades",
+                            money(a.balance),
+                            a.leverage,
+                            a.closed.len()
+                        ))
+                        .size(11)
+                        .color(DIM),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    text(format!("{ret:+.2}%")).size(12).color(pnl_color(ret)),
+                    button(text("Use").size(12))
+                        .padding([3, 10])
+                        .style(iced::widget::button::secondary)
+                        .on_press(Message::AccountPick(a.name.clone())),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        let new_mode = Some(if self.new_mode == Mode::Cfd {
+            MODES[0]
+        } else {
+            MODES[1]
+        });
+        let create = Self::section(
+            "NEW ACCOUNT",
+            column![
+                text_input("account name", &self.new_account_name)
+                    .on_input(Message::NewAccountName)
+                    .size(12),
+                pick(
+                    "Starting balance",
+                    text_input("10000", &self.balance_text)
                         .on_input(Message::BalanceInput)
                         .size(12)
-                        .width(70),
-                    button(text("+ Add account").size(12))
-                        .padding([3, 8])
-                        .style(iced::widget::button::primary)
-                        .on_press(Message::AddAccount),
+                        .width(110)
+                        .into()
+                ),
+                pick(
+                    "Leverage",
+                    pick_list(
+                        LEVERAGES,
+                        leverage_label(self.new_leverage),
+                        Message::NewLeverage
+                    )
+                    .text_size(12)
+                    .padding([2, 6])
+                    .into()
+                ),
+                pick(
+                    "Market",
+                    pick_list(MODES, new_mode, Message::NewMode)
+                        .text_size(12)
+                        .padding([2, 6])
+                        .into()
+                ),
+                button(
+                    text("+ Create account")
+                        .size(13)
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center)
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(iced::widget::button::primary)
+                .on_press(Message::AddAccount),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        column![
+            active,
+            settings,
+            Self::section("OTHER ACCOUNTS", others.into()),
+            create
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    fn history_view(&self) -> Element<'_, Message> {
+        let mut col = column![].spacing(6);
+        // the exits at a glance
+        let count = |why: &str| self.closed.iter().filter(|t| t.reason == why).count();
+        let net: f64 = self.closed.iter().map(|t| t.pnl).sum();
+        col = col.push(Self::section(
+            "SUMMARY",
+            column![
+                Self::kv(
+                    "Trades",
+                    format!(
+                        "{}  ({} won / {} lost)",
+                        self.closed.len(),
+                        self.closed.iter().filter(|t| t.pnl > 0.0).count(),
+                        self.closed.iter().filter(|t| t.pnl <= 0.0).count()
+                    ),
+                    None
+                ),
+                Self::kv("Net", signed_money(net), Some(pnl_color(net))),
+                Self::kv(
+                    "Exits",
+                    format!(
+                        "TP {}  \u{00B7}  SL {}  \u{00B7}  BE {}  \u{00B7}  by hand {}",
+                        count("take profit"),
+                        count("stop loss"),
+                        count("break-even"),
+                        count("closed by hand")
+                    ),
+                    None
+                ),
+            ]
+            .spacing(3)
+            .into(),
+        ));
+        if self.closed.is_empty() {
+            col = col.push(
+                text("No closed trades yet: every trade closed in this account shows here.")
+                    .size(12)
+                    .color(DIM),
+            );
+        }
+        for (i, t) in self.closed.iter().enumerate().rev() {
+            let lots = if t.units > 0.0 {
+                self.size_text(t.units)
+            } else {
+                String::new()
+            };
+            let reason_color = match t.reason.as_str() {
+                "take profit" => GREEN,
+                "stop loss" => RED,
+                _ => DIM,
+            };
+            let mut card = column![
+                row![
+                    text(format!("#{}", i + 1)).size(12).color(DIM),
+                    text(if t.long { "LONG" } else { "SHORT" })
+                        .size(12)
+                        .font(crate::style::UI_BOLD)
+                        .color(if t.long { GREEN } else { RED }),
+                    text(lots).size(12),
+                    iced::widget::space::horizontal(),
+                    text(format!("{}  {:+.2}R", signed_money(t.pnl), t.r))
+                        .size(13)
+                        .font(crate::style::UI_BOLD)
+                        .color(pnl_color(t.pnl)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-            )
-            .push(
-                column(
-                    std::iter::once((
-                        self.account_name.clone(),
-                        self.start_balance,
-                        self.balance + self.open_pnl(),
-                        self.closed.len(),
-                        true,
-                    ))
-                    .chain(self.other_accounts.iter().map(|a| {
-                        (
-                            a.name.clone(),
-                            a.start_balance,
-                            a.balance,
-                            a.closed.len(),
-                            false,
+                text(format!(
+                    "{} \u{2192} {}{}",
+                    time_text(t.opened_at),
+                    time_text(t.closed_at),
+                    if t.bars > 0 {
+                        format!("  ({} bars)", t.bars)
+                    } else {
+                        String::new()
+                    }
+                ))
+                .size(11)
+                .color(DIM),
+                text(format!(
+                    "Entry {:.2} \u{2192} Exit {:.2}   SL {:.2}   TP {:.2}",
+                    t.entry, t.exit, t.stop, t.target
+                ))
+                .size(11),
+                row![
+                    text(t.reason.clone()).size(11).color(reason_color),
+                    iced::widget::space::horizontal(),
+                    text(if t.risk > 0.0 {
+                        format!(
+                            "risk {}  \u{00B7}  best {:+.2}R  worst {:+.2}R",
+                            money(t.risk),
+                            t.best_r + 0.0,
+                            if t.worst_r.abs() < 0.005 {
+                                0.0
+                            } else {
+                                t.worst_r
+                            }
                         )
-                    }))
-                    .map(|(name, start, bal, n, active)| {
-                        let ret = if start > 0.0 {
-                            (bal / start - 1.0) * 100.0
-                        } else {
-                            0.0
-                        };
-                        text(format!(
-                            "{}{name}: {bal:.2} ({ret:+.2}%), {n} trades",
-                            if active { "\u{25CF} " } else { "   " }
-                        ))
+                    } else {
+                        String::new()
+                    })
+                    .size(11)
+                    .color(DIM),
+                ],
+            ]
+            .spacing(2);
+            if t.cost > 0.0 {
+                card = card.push(
+                    text(format!("spread paid {}", money(t.cost)))
                         .size(11)
-                        .color(if ret >= 0.0 {
-                            iced::Color::from_rgb8(40, 200, 120)
-                        } else {
-                            iced::Color::from_rgb8(240, 80, 80)
-                        })
-                        .into()
-                    }),
-                )
-                .spacing(2),
-            )
-            .push(small(format!(
-                "Leverage 1:{:.0}  |  1 lot = {:.0} units",
-                self.leverage(),
-                self.contract
-            )));
+                        .color(DIM),
+                );
+            }
+            col = col.push(
+                container(card)
+                    .padding([6, 8])
+                    .width(Length::Fill)
+                    .style(container::rounded_box),
+            );
+        }
+        // the saved sessions
+        let mut sessions = column![].spacing(2);
+        let saved = saved_sessions();
+        if saved.is_empty() {
+            sessions = sessions.push(
+                text("Save (bottom bar) keeps this session - account, trades, the bar - to resume later.")
+                    .size(11)
+                    .color(DIM),
+            );
+        }
+        for name in saved {
+            sessions = sessions.push(
+                button(text(name.trim_end_matches(".json").to_owned()).size(11))
+                    .padding([2, 6])
+                    .style(iced::widget::button::text)
+                    .on_press(Message::LoadSession(name)),
+            );
+        }
+        col = col.push(Self::section("SAVED SESSIONS", sessions.into()));
         col.into()
     }
 
     fn stats_view(&self) -> Element<'_, Message> {
         let s = Stats::of(&self.closed, self.start_balance);
-        let line = |name: &'static str, value: String| {
-            row![
-                text(name).size(12).width(Length::FillPortion(3)),
-                text(value)
-                    .size(12)
-                    .width(Length::FillPortion(2))
-                    .align_x(Alignment::End)
-            ]
-        };
         let ret = if self.start_balance > 0.0 {
             s.net / self.start_balance * 100.0
         } else {
@@ -1773,115 +2452,137 @@ impl Replay {
             if n == 0 {
                 "-".to_owned()
             } else {
-                format!("{n} ({:.0}% win)", w as f64 / n as f64 * 100.0)
+                format!("{n} trades, {:.0}% won", w as f64 / n as f64 * 100.0)
             }
         };
+        let avg = |v: f64, n: usize| if n > 0 { v / n as f64 } else { 0.0 };
+        let largest_win = self.closed.iter().map(|t| t.pnl).fold(0.0, f64::max);
+        let largest_loss = self.closed.iter().map(|t| t.pnl).fold(0.0, f64::min);
+        let with_bars: Vec<&ClosedTrade> = self.closed.iter().filter(|t| t.bars > 0).collect();
+        let avg_bars = avg(
+            with_bars.iter().map(|t| t.bars as f64).sum(),
+            with_bars.len(),
+        );
+        let with_r: Vec<&ClosedTrade> = self.closed.iter().filter(|t| t.risk > 0.0).collect();
+        let avg_best = avg(with_r.iter().map(|t| t.best_r).sum(), with_r.len());
+        let avg_worst = avg(with_r.iter().map(|t| t.worst_r).sum(), with_r.len());
+        let tp_rate = if s.trades > 0 {
+            self.closed
+                .iter()
+                .filter(|t| t.reason == "take profit")
+                .count() as f64
+                / s.trades as f64
+                * 100.0
+        } else {
+            0.0
+        };
         column![
-            text("Performance").size(14).font(crate::style::UI_BOLD),
-            canvas(EquityCurve(s.equity.clone()))
-                .width(Length::Fill)
-                .height(90),
-            line("Net profit", format!("{:+.2} ({ret:+.2}%)", s.net)),
-            line("Trades", s.trades.to_string()),
-            line(
-                "Win rate",
-                format!("{:.1}%  ({}W / {}L)", s.win_rate(), s.wins, s.losses)
-            ),
-            line(
-                "Profit factor",
-                s.profit_factor()
-                    .map_or_else(|| "-".to_owned(), |pf| format!("{pf:.2}"))
-            ),
-            line("Expectancy", format!("{:+.2}R a trade", s.expectancy_r())),
-            line("Total R", format!("{:+.2}R", s.total_r)),
-            line(
-                "Best / worst",
-                format!("{:+.2}R / {:+.2}R", s.best_r, s.worst_r)
-            ),
-            line(
-                "Avg win / loss",
-                format!(
-                    "{:.2} / {:.2}",
-                    if s.wins > 0 {
-                        s.gross_profit / s.wins as f64
-                    } else {
-                        0.0
-                    },
-                    if s.losses > 0 {
-                        s.gross_loss / s.losses as f64
-                    } else {
-                        0.0
-                    }
-                )
-            ),
-            line("Max drawdown", format!("{:.2}%", s.max_drawdown_pct)),
-            line(
-                "Win / loss streak",
-                format!("{} / {}", s.max_win_streak, s.max_loss_streak)
-            ),
-            line("Longs", side(s.longs)),
-            line("Shorts", side(s.shorts)),
-            text(self.breakdown()).size(11),
-        ]
-        .spacing(5)
-        .into()
-    }
-
-    fn journal_view(&self) -> Element<'_, Message> {
-        let mut col = column![text("Journal").size(14).font(crate::style::UI_BOLD)].spacing(4);
-        if self.closed.is_empty() {
-            col = col.push(text("No trades yet.").size(12));
-        }
-        for (i, t) in self.closed.iter().enumerate().rev() {
-            let color = if t.pnl >= 0.0 {
-                iced::Color::from_rgb8(40, 200, 120)
-            } else {
-                iced::Color::from_rgb8(240, 80, 80)
-            };
-            col = col.push(
+            Self::section(
+                "EQUITY",
                 column![
-                    row![
-                        text(format!(
-                            "#{} {}",
-                            i + 1,
-                            if t.long { "LONG" } else { "SHORT" }
-                        ))
-                        .size(12)
-                        .font(crate::style::UI_BOLD),
-                        iced::widget::space::horizontal(),
-                        text(format!("{:+.2}  {:+.2}R", t.pnl, t.r))
-                            .size(12)
-                            .color(color),
-                    ],
-                    text(format!(
-                        "{}  {:.2} \u{2192} {:.2}  ({})",
-                        time_text(t.opened_at),
-                        t.entry,
-                        t.exit,
-                        t.reason
-                    ))
-                    .size(11),
+                    canvas(EquityCurve(s.equity.clone()))
+                        .width(Length::Fill)
+                        .height(100),
+                    Self::kv(
+                        "Net profit",
+                        format!("{}  ({ret:+.2}%)", signed_money(s.net)),
+                        Some(pnl_color(s.net))
+                    ),
+                    Self::kv("Max drawdown", format!("{:.2}%", s.max_drawdown_pct), None),
                 ]
-                .spacing(1),
-            );
-        }
-        col = col.push(text("Sessions").size(14).font(crate::style::UI_BOLD));
-        let sessions = saved_sessions();
-        if sessions.is_empty() {
-            col = col.push(
-                text("Save keeps this session (account, trades, the bar) to resume later.")
-                    .size(11),
-            );
-        }
-        for name in sessions {
-            col = col.push(
-                button(text(name.trim_end_matches(".json").to_owned()).size(11))
-                    .padding([2, 6])
-                    .style(iced::widget::button::text)
-                    .on_press(Message::LoadSession(name)),
-            );
-        }
-        col.into()
+                .spacing(4)
+                .into()
+            ),
+            Self::section(
+                "RESULTS",
+                column![
+                    Self::kv("Trades", s.trades.to_string(), None),
+                    Self::kv(
+                        "Win rate",
+                        format!("{:.1}%  ({}W / {}L)", s.win_rate(), s.wins, s.losses),
+                        None
+                    ),
+                    Self::kv("Took profit", format!("{tp_rate:.1}% of trades"), None),
+                    Self::kv(
+                        "Profit factor",
+                        s.profit_factor()
+                            .map_or_else(|| "-".to_owned(), |pf| format!("{pf:.2}")),
+                        None
+                    ),
+                    Self::kv(
+                        "Gross profit",
+                        format!("+{}", money(s.gross_profit)),
+                        Some(GREEN)
+                    ),
+                    Self::kv("Gross loss", format!("-{}", money(s.gross_loss)), Some(RED)),
+                    Self::kv(
+                        "Average win / loss",
+                        format!(
+                            "+{} / -{}",
+                            money(avg(s.gross_profit, s.wins)),
+                            money(avg(s.gross_loss, s.losses))
+                        ),
+                        None
+                    ),
+                    Self::kv(
+                        "Largest win / loss",
+                        format!("{} / {}", signed_money(largest_win), money(largest_loss)),
+                        None
+                    ),
+                ]
+                .spacing(3)
+                .into()
+            ),
+            Self::section(
+                "IN R (MULTIPLES OF THE RISK)",
+                column![
+                    Self::kv(
+                        "Expectancy",
+                        format!("{:+.2}R a trade", s.expectancy_r()),
+                        None
+                    ),
+                    Self::kv("Total", format!("{:+.2}R", s.total_r), None),
+                    Self::kv(
+                        "Best / worst trade",
+                        format!("{:+.2}R / {:+.2}R", s.best_r, s.worst_r),
+                        None
+                    ),
+                    Self::kv(
+                        "Went for / against you",
+                        format!("{avg_best:+.2}R / {avg_worst:+.2}R on average"),
+                        None
+                    ),
+                    text(self.breakdown()).size(11).color(DIM),
+                ]
+                .spacing(3)
+                .into()
+            ),
+            Self::section(
+                "HABITS",
+                column![
+                    Self::kv("Longs", side(s.longs), None),
+                    Self::kv("Shorts", side(s.shorts), None),
+                    Self::kv(
+                        "Win / loss streak",
+                        format!("{} / {}", s.max_win_streak, s.max_loss_streak),
+                        None
+                    ),
+                    Self::kv(
+                        "Average hold",
+                        if with_bars.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            format!("{avg_bars:.1} bars")
+                        },
+                        None
+                    ),
+                ]
+                .spacing(3)
+                .into()
+            ),
+        ]
+        .spacing(8)
+        .into()
     }
 }
 
@@ -1988,7 +2689,90 @@ mod tests {
             stop: 0.0,
             target: 0.0,
             reason: String::new(),
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn several_orders_wait_fill_and_close_on_their_own() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 100.5, 97.5, 98.0),
+            bar(2, 98.0, 103.5, 97.8, 103.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        r.stop_text = "1".to_owned();
+        r.update(&Message::RewardRisk("2R"));
+        // a buy limit at 98, a buy stop at 103, a sell limit at 104: three waiting
+        for (kind, long, price) in [
+            ("Limit", true, "98"),
+            ("Stop", true, "103"),
+            ("Limit", false, "104"),
+        ] {
+            r.update(&Message::Side(long));
+            r.update(&Message::OrderKind(kind));
+            r.update(&Message::PriceInput(price.to_owned()));
+            r.update(&Message::PlaceOrder);
+        }
+        assert_eq!(r.pending.len(), 3);
+        // one cancelled by its number
+        let sell = r.pending[2].id;
+        r.update(&Message::CancelOne(sell));
+        assert_eq!(r.pending.len(), 2);
+        r.pos = 1;
+        r.on_bar(); // the limit at 98 fills
+        assert_eq!((r.positions.len(), r.pending.len()), (1, 1));
+        r.pos = 2;
+        r.on_bar(); // the stop at 103 fills; the first long reaches its target 100
+        assert_eq!(r.closed.len(), 1);
+        assert_eq!(r.closed[0].reason, "take profit");
+        assert_eq!((r.positions.len(), r.pending.len()), (1, 0));
+        r.update(&Message::ClosePosition);
+        assert!(r.positions.is_empty());
+        assert_eq!(r.closed.len(), 2);
+    }
+
+    #[test]
+    fn money_has_thousands_separators() {
+        assert_eq!(money(10_310.5), "10,310.50");
+        assert_eq!(money(-1_234_567.891), "-1,234,567.89");
+        assert_eq!(signed_money(147.46), "+147.46");
+        assert_eq!(money(0.0), "0.00");
+    }
+
+    #[test]
+    fn leverage_limits_the_size_and_the_trade_keeps_its_details() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 101.5, 98.5, 101.0),
+            bar(2, 101.0, 104.5, 100.5, 104.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        // 10 lots of 100 units at 100 = 100 000 of exposure: 1:1 needs 100 000 of margin
+        r.size_in_lots = true;
+        r.lots_text = "10".to_owned();
+        r.stop_text = "2".to_owned();
+        r.update(&Message::RewardRisk("2R"));
+        r.update(&Message::Leverage("1:1"));
+        r.update(&Message::Buy);
+        assert!(
+            r.positions.first().copied().is_none(),
+            "1:1 cannot carry 100 000 on 10 000"
+        );
+        r.update(&Message::Leverage("1:100"));
+        r.update(&Message::Buy); // entry 100, stop 98, target 104, 1000 units
+        assert!(r.positions.first().copied().is_some());
+        r.pos = 1;
+        r.on_bar(); // went 1.0 its way and 1.5 against
+        r.pos = 2;
+        r.on_bar(); // target
+        let t = &r.closed[0];
+        assert_eq!(t.reason, "take profit");
+        assert!((t.units - 1000.0).abs() < 1e-9);
+        assert!((t.risk - 2000.0).abs() < 1e-9);
+        assert_eq!(t.bars, 2);
+        assert!((t.worst_r + 0.75).abs() < 1e-9, "{}", t.worst_r);
+        assert!((t.best_r - 2.0).abs() < 1e-9, "{}", t.best_r);
     }
 
     #[test]
@@ -2042,10 +2826,10 @@ mod tests {
         r.update(&Message::OrderType("Limit"));
         r.update(&Message::LimitInput("98".to_owned()));
         r.update(&Message::Buy);
-        assert!(r.pending.is_some());
+        assert!(r.pending.first().copied().is_some());
         r.pos = 1;
         r.on_bar(); // reaches 98: filled, stop 97, target 100
-        assert!(r.pending.is_none() && r.position.is_some());
+        assert!(r.pending.first().copied().is_none() && r.positions.first().copied().is_some());
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[0].r - 2.0).abs() < 1e-9);
@@ -2058,7 +2842,12 @@ mod tests {
         s.update(&Message::PlaceOrder);
         s.pos = 2;
         s.on_bar();
-        assert!(s.position.is_some_and(|p| (p.entry - 101.0).abs() < 1e-9));
+        assert!(
+            s.positions
+                .first()
+                .copied()
+                .is_some_and(|p| (p.entry - 101.0).abs() < 1e-9)
+        );
     }
 
     #[test]
@@ -2075,7 +2864,12 @@ mod tests {
         r.update(&Message::PlaceOrder); // long 100, stop 99
         r.pos = 1;
         r.on_bar(); // high 101.2 = +1.2R: stop to 100
-        assert!(r.position.is_some_and(|p| (p.stop - 100.0).abs() < 1e-9));
+        assert!(
+            r.positions
+                .first()
+                .copied()
+                .is_some_and(|p| (p.stop - 100.0).abs() < 1e-9)
+        );
         r.pos = 2;
         r.on_bar(); // back to 99.9: out at break-even
         assert_eq!(r.closed[0].reason, "break-even");
@@ -2091,16 +2885,23 @@ mod tests {
         // the entry at the close: a market order with the box's SL / TP
         let mut r = Replay::new(full.clone(), 0, 1.0);
         r.place_bracket(true, 100.0, 98.0, 104.0);
-        let p = r.position.expect("filled");
+        let p = r.positions.first().copied().expect("filled");
         assert!((p.stop - 98.0).abs() < 1e-9 && (p.target - 104.0).abs() < 1e-9);
         // a long entry under the price: a buy limit, filled when the bar reaches it
         let mut r = Replay::new(full.clone(), 0, 1.0);
         r.place_bracket(true, 97.0, 95.0, 101.0);
-        assert!(r.pending.is_some_and(|o| o.kind == OrderKind::Limit));
+        assert!(
+            r.pending
+                .first()
+                .copied()
+                .is_some_and(|o| o.kind == OrderKind::Limit)
+        );
         r.pos = 1;
         r.on_bar();
         assert!(
-            r.position
+            r.positions
+                .first()
+                .copied()
                 .is_some_and(|p| (p.entry - 97.0).abs() < 1e-9 && (p.stop - 95.0).abs() < 1e-9)
         );
         // a short entry under the price: a sell stop
@@ -2108,6 +2909,8 @@ mod tests {
         r.place_bracket(false, 97.0, 99.0, 93.0);
         assert!(
             r.pending
+                .first()
+                .copied()
                 .is_some_and(|o| o.kind == OrderKind::Stop && !o.long)
         );
     }

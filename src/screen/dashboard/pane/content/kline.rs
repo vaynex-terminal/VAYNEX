@@ -91,6 +91,8 @@ pub enum Action {
     ClosePaneSettings,
     /// Open the indicators panel (the Pine Editor shows in it).
     OpenIndicatorsPanel,
+    /// The Pine button: the Pine Editor opened, or closed when it is the page showing.
+    TogglePineEditor,
     /// Save this part of the window (the chart) as a PNG named after the chart.
     SaveImage(iced::Rectangle, String),
 }
@@ -526,6 +528,16 @@ impl KlineChart {
         message: Message,
         chart_settings: &mut ChartSettings,
     ) -> Option<Action> {
+        // drawings dragged on a broker CFD's axis (no weekend session) move by bars
+        let weekend_axis = match self.basis {
+            Basis::Time(timeframe) => {
+                let ticker = self.base_ticker();
+                (ticker.exchange.is_quote_feed() || exchange::adapter::convert::is_convert(&ticker))
+                    .then_some(timeframe)
+            }
+            _ => None,
+        };
+        data::chart::kline::drawing::set_weekend_axis(weekend_axis);
         match message {
             Message::IndicatorRebuildCompleted { job_id } => {
                 self.complete_indicator_rebuild(job_id);
@@ -801,7 +813,35 @@ impl KlineChart {
                     self.indicator_browser.toggle_favorite(&indicator);
                 }
                 indicator_browser::Message::ToggleIndicator(indicator) => {
+                    // on the chart already: a second click takes it off (the newest copy)
+                    let newest = self
+                        .indicators
+                        .composition
+                        .selected_indicators()
+                        .into_iter()
+                        .filter(|id| self.indicator_kind(*id).as_ref() == Some(&indicator))
+                        .last();
+                    if let Some(id) = newest {
+                        return self.apply_browser_action(ChartCommand::RemoveIndicator(id));
+                    }
                     return self.apply_browser_action(ChartCommand::AddIndicator(indicator));
+                }
+                indicator_browser::Message::AddAnotherIndicator(indicator) => {
+                    return self.apply_browser_action(ChartCommand::AddIndicator(indicator));
+                }
+                indicator_browser::Message::OpenIndicatorSettings(indicator) => {
+                    if let Some(id) = self
+                        .indicators
+                        .instances
+                        .instances()
+                        .iter()
+                        .find(|instance| instance.kind == indicator)
+                        .map(|instance| instance.id)
+                    {
+                        self.change_settings_target(|inspector| {
+                            inspector.open_indicator(id, indicator);
+                        });
+                    }
                 }
                 indicator_browser::Message::OpenPineImport => {
                     self.indicator_browser.open_pine_import();
@@ -853,8 +893,7 @@ impl KlineChart {
                 self.render_invalidation.invalidate();
             }
             Message::OpenPineEditor => {
-                self.indicator_browser.open_pine_import();
-                return Some(Action::OpenIndicatorsPanel);
+                return Some(Action::TogglePineEditor);
             }
             Message::FootprintMode(mode) => {
                 let config = self.options.footprint.with_mode(mode);
@@ -1522,6 +1561,10 @@ impl KlineChart {
     pub fn invalidate(&mut self, now: Option<Instant>) -> Option<ChartAction> {
         if let Some(ts) = now {
             self.last_maintenance_at = ts;
+            // a drawing group's button held: its list opens while it is still down
+            if self.drawings.tools.poll_group_hold() {
+                self.render_invalidation.invalidate();
+            }
             if self.replay.as_mut().is_some_and(|r| r.due(ts)) {
                 self.replay_step(1);
                 self.sync_replay_marks();
@@ -1631,6 +1674,15 @@ impl KlineChart {
         self.indicator_browser
             .view(self, catalog)
             .map(Message::IndicatorBrowser)
+    }
+
+    /// The side panel shows the Pine Editor (its Pine tab).
+    pub fn indicator_browser_is_pine(&self) -> bool {
+        self.indicator_browser.is_pine()
+    }
+
+    pub fn indicator_browser_open_pine(&mut self) {
+        self.indicator_browser.open_pine_import();
     }
 
     pub fn indicator_browser_go_back(&mut self) -> bool {
@@ -2677,15 +2729,15 @@ impl KlineChart {
         };
 
         let mut batches = input.desired_fetch_batches();
-        // painted from the disk cache: the bars since it was saved, once
+        // painted from the disk cache: the bars since it was saved, once it is out (a fetch
+        // still running over the same bars refuses it: it is asked again next time, never lost,
+        // or the chart would end on the cached bars until restarted)
+        let mut topup_queued = None;
         if let Some(from) = self.cache_topup.take() {
-            log::info!(
-                "perf: chart {} tops up its cached bars from {}",
-                base_ticker.ticker,
-                from.as_u64()
-            );
+            let range = data::chart::kline::FetchRange::Kline(from, UnixMs::now());
+            topup_queued = Some((from, range));
             batches.push(FetchBatch {
-                range: data::chart::kline::FetchRange::Kline(from, UnixMs::now()),
+                range,
                 tickers: vec![base_ticker],
             });
         }
@@ -2756,6 +2808,17 @@ impl KlineChart {
                 {
                     request.include_forming = true;
                 }
+            }
+        }
+        if let Some((from, range)) = topup_queued {
+            if requests.iter().any(|r| r.fetch == range) {
+                log::info!(
+                    "perf: chart {} tops up its cached bars from {}",
+                    base_ticker.ticker,
+                    from.as_u64()
+                );
+            } else {
+                self.cache_topup = Some(from);
             }
         }
         requests.extend(self.fetch.collect_requests(study_ranges, self.basis));

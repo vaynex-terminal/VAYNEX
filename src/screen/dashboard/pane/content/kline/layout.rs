@@ -86,7 +86,9 @@ impl IndicatorRebuildReason {
     }
 
     fn hides_output(self) -> bool {
-        !self.allows_partial_recalculation()
+        // trade data switched on (an order flow tool): the bars are the same, so the indicators
+        // keep showing what they had while the trades load (minutes) instead of going blank
+        !self.allows_partial_recalculation() && self != Self::TradeDataModeChanged
     }
 
     fn invalidates_input_coverage(self) -> bool {

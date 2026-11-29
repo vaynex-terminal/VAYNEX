@@ -123,7 +123,7 @@ where
 
                 let body = container(
                     text(toast.body.as_str())
-                        .wrapping(iced::widget::text::Wrapping::Word)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                         .width(Fill),
                 )
                 .width(Fill)
@@ -134,7 +134,7 @@ where
                 container(column![header, body])
                     .style(style::chart_modal)
                     .padding(4)
-                    .max_width(200)
+                    .max_width(320)
                     .into()
             })
             .collect();

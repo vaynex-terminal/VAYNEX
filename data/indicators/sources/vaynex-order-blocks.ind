@@ -1,7 +1,7 @@
 language(1)
 indicator("VAYNEX Order Blocks", id = "core.vaynex-order-blocks", max_bars_back = 10, description = "Order blocks from five time frames as lines with labels, exactly as the GoldFlow MT5 indicator (CollectOB / DrawOrderBlocks): on M5, M15, H1, H4 and D1 bars (this time frame and up) a down candle that sweeps the 6 older lows, followed within 5 bars by a close at least 1.2 x range14 above it that also breaks the 10-bar prior high, with a 0.5 x range14 body (mirror for bearish). Blocks price has not broken, within 8% of price, 4 per time frame, marked 'fresh' while price never came back into them (the 'Fresh only' input keeps just those); blocks on several time frames merge ('OB M5·H1↑ fresh 3870.31'). Drawn as lines: D1 / H4 bright and thick, H1 medium, M5 / M15 dim and thin.")
 display(view = "primary_overlay", layer_name = "Order blocks")
-only_fresh = input.bool(false, "Fresh only", tooltip = "Off: every block price has not broken - 'fresh' in the label when price never came back into it. On: only the fresh ones, as the MT5 default InpOBFresh.")
+only_fresh = input.bool(true, "Fresh only", tooltip = "On (as the MT5 indicator, InpOBFresh): only blocks price never came back into. Off: every block price has not broken, 'fresh' in the label when it was never touched.")
 max_dist = input.float(8.0, "Max distance from price (%)", min = 0.5, max = 30.0, step = 0.5)
 bull_color = input.color(color.rgb(90, 230, 140), "Bullish blocks", group = "Style", tooltip = "D1 / H4 blocks in this colour, H1 a little darker, M5 / M15 darker still.")
 bear_color = input.color(color.rgb(255, 120, 120), "Bearish blocks", group = "Style")

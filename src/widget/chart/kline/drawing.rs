@@ -1051,18 +1051,37 @@ impl DrawingView<'_> {
                     points.push((DrawingHandleKind::TrendlineEnd, end_point));
                 }
 
-                // positions: a take-profit handle on the target line, under the entry handle
+                // positions: six corner dots (target, entry and stop, left and right), each moving
+                // its line's price and its side's edge
                 if let DrawingObject::Levels {
                     kind: kind @ (LevelsKind::Long | LevelsKind::Short),
                     target,
                     ..
                 } = object
-                    && let Some(target_point) = self.anchor_to_overlay_point(DrawingAnchor {
+                    && let (Some(s), Some(e)) = (
+                        self.anchor_to_overlay_point(*start),
+                        self.anchor_to_overlay_point(*end),
+                    )
+                    && let Some(t) = self.anchor_to_overlay_point(DrawingAnchor {
                         y_unit: kind.position_target(start.y_unit, end.y_unit, *target),
                         ..*start
                     })
                 {
-                    points.push((DrawingHandleKind::PositionTarget, target_point));
+                    // the box is drawn at least LEVELS_MIN_WIDTH_PX wide: the dots sit on the
+                    // edges that are seen
+                    let left = s.x.min(e.x);
+                    let right = s.x.max(e.x).max(left + LEVELS_MIN_WIDTH_PX);
+                    points.clear();
+                    for (line, y) in [(0u8, t.y), (1, s.y), (2, e.y)] {
+                        points.push((
+                            DrawingHandleKind::PositionCorner(line, false),
+                            Point::new(left, y),
+                        ));
+                        points.push((
+                            DrawingHandleKind::PositionCorner(line, true),
+                            Point::new(right, y),
+                        ));
+                    }
                 }
 
                 points
@@ -1192,8 +1211,69 @@ impl DrawingView<'_> {
                 }
             }
         }
+        if let Some((_, id, kind)) = best {
+            return Some((id, kind));
+        }
 
-        best.map(|(_, id, kind)| (id, kind))
+        // a position box: its target, entry and stop lines grab anywhere along them, its left
+        // and right edges anywhere along them
+        const LINE_PX: f32 = 5.0;
+        for drawing in self.snapshot.selected_visible_drawings() {
+            if drawing.locked {
+                continue;
+            }
+            let DrawingObject::Levels {
+                kind: kind @ (LevelsKind::Long | LevelsKind::Short),
+                start,
+                end,
+                target,
+            } = &drawing.object
+            else {
+                continue;
+            };
+            let (Some(s), Some(e)) = (
+                self.anchor_to_overlay_point(*start),
+                self.anchor_to_overlay_point(*end),
+            ) else {
+                continue;
+            };
+            let Some(t) = self.anchor_to_overlay_point(DrawingAnchor {
+                y_unit: kind.position_target(start.y_unit, end.y_unit, *target),
+                ..*start
+            }) else {
+                continue;
+            };
+            let left = s.x.min(e.x);
+            let right = s.x.max(e.x).max(left + LEVELS_MIN_WIDTH_PX);
+            let (top, bottom) = (t.y.min(e.y), t.y.max(e.y));
+            if point.x >= left - LINE_PX && point.x <= right + LINE_PX {
+                let lines = [
+                    (DrawingHandleKind::PositionTarget, t.y),
+                    (DrawingHandleKind::PositionEntry, s.y),
+                    (DrawingHandleKind::PositionStop, e.y),
+                ];
+                if let Some((kind, _)) = lines
+                    .into_iter()
+                    .filter(|(_, y)| (point.y - y).abs() <= LINE_PX)
+                    .min_by(|a, b| (point.y - a.1).abs().total_cmp(&(point.y - b.1).abs()))
+                {
+                    return Some((drawing.id, kind));
+                }
+            }
+            if point.y >= top - LINE_PX && point.y <= bottom + LINE_PX {
+                let edge = [
+                    (DrawingHandleKind::PositionLeft, left),
+                    (DrawingHandleKind::PositionRight, right),
+                ];
+                if let Some((kind, _)) = edge
+                    .into_iter()
+                    .find(|(_, x)| (point.x - x).abs() <= LINE_PX)
+                {
+                    return Some((drawing.id, kind));
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn fill_drawing_objects(

@@ -961,6 +961,21 @@ impl<'a> IndicatorView<'a> {
             })
     }
 
+    /// A script's note for its legend row: the text of its segment with the id "status" (an
+    /// indicator with nothing to draw says so beside its name, not over the candles).
+    pub(super) fn indicator_status_text(&self, value_id: PanelValueId) -> Option<String> {
+        if self.presentation.is_unavailable(value_id) {
+            return None;
+        }
+        self.host
+            .segment_outputs_for(value_id, 0..usize::MAX, |_, _| true)
+            .into_iter()
+            .rev()
+            .find(|segment| segment.id == "status")
+            .and_then(|segment| segment.text)
+            .filter(|text| !text.is_empty())
+    }
+
     pub(super) fn indicator_levels(
         &self,
         value_id: PanelValueId,

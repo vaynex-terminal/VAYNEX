@@ -1,5 +1,5 @@
 //! Keeps the indicator engine's higher-time-frame store (`data::htf`) filled for every symbol on
-//! a chart: M5 / M15 / H1 / H4 / D1 / W1, 600 bars each (1500 daily) (what the MT5 indicator scans), fetched
+//! a chart: M1 / M5 / M15 / M30 / H1 / H4 / D1 / W1, 600 bars each (1500 daily) (what the MT5 indicator scans), fetched
 //! from the symbol's own exchange and refreshed every five minutes.
 
 use exchange::adapter::AdapterHandles;
@@ -17,15 +17,182 @@ const REFRESH: Duration = Duration::from_secs(300);
 const MAX_DEMANDED_BARS: u64 = 20_000;
 /// Bars per request when fetching a long range.
 const WINDOW_BARS: u64 = 900;
-const TIMEFRAMES: [Timeframe; 7] = [
+const TIMEFRAMES: [Timeframe; 8] = [
     Timeframe::M1,
     Timeframe::M5,
     Timeframe::M15,
+    Timeframe::M30,
     Timeframe::H1,
     Timeframe::H4,
     Timeframe::D1,
     Timeframe::W1,
 ];
+
+/// Which days the gold CFD's daily (and weekly) bars are: the indicators read them for ADR, the
+/// previous day / week, swing highs and lows, so they must be the same days as the trader's broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrokerDay {
+    /// Monday to Friday, midnight to midnight UTC (Binance's days without the weekend).
+    Weekdays,
+    /// MT5 servers on GMT+0 all year (Exness): UTC days, and the hour the market reopens on
+    /// Sunday night is a small day of its own, as those terminals count it.
+    Gmt0,
+    /// MT5 servers on London time, GMT+0 in winter and +1 in summer (IUX, measured on its feed):
+    /// days at London midnight, Sunday's reopening a small day of its own.
+    London,
+    /// MT5 servers on GMT+2 / +3 (IC Markets, Pepperstone and most brokers) and TradingView:
+    /// days roll over at 17:00 New York; Sunday's reopening belongs to Monday. The default: on
+    /// four broker feeds 2023-2025 these days' ADR described the next day best (33.5% average
+    /// miss, against 34.1% for UTC weekdays and 36.1% for GMT+0 days with Sunday's hour).
+    #[default]
+    NewYorkClose,
+}
+
+impl BrokerDay {
+    fn label(self) -> &'static str {
+        match self {
+            BrokerDay::Weekdays => "UTC Mon-Fri",
+            BrokerDay::Gmt0 => "GMT+0",
+            BrokerDay::London => "London, GMT+0/+1",
+            BrokerDay::NewYorkClose => "17:00 NY, GMT+2/+3",
+        }
+    }
+}
+
+/// A broker and the server time its MT5 terminals count days on. The first two sets were
+/// measured on the brokers' own M1 history (IC Markets, Pepperstone: GMT+2 / +3; IUX: London
+/// time; Exness: GMT+0); the others are the server times those brokers publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrokerPreset {
+    pub name: &'static str,
+    pub day: BrokerDay,
+}
+
+impl std::fmt::Display for BrokerPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}  ·  {}", self.name, self.day.label())
+    }
+}
+
+pub const BROKER_PRESETS: [BrokerPreset; 15] = [
+    BrokerPreset {
+        name: "Most brokers",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "IC Markets",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "Pepperstone",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "FTMO",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "XM",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "Tickmill",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "Vantage",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "FP Markets",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "TradingView",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "IUX",
+        day: BrokerDay::London,
+    },
+    BrokerPreset {
+        name: "Exness",
+        day: BrokerDay::Gmt0,
+    },
+    BrokerPreset {
+        name: "Other broker",
+        day: BrokerDay::NewYorkClose,
+    },
+    BrokerPreset {
+        name: "Other broker",
+        day: BrokerDay::London,
+    },
+    BrokerPreset {
+        name: "Other broker",
+        day: BrokerDay::Gmt0,
+    },
+    BrokerPreset {
+        name: "No broker",
+        day: BrokerDay::Weekdays,
+    },
+];
+
+const BROKER_DAY_FILE: &str = "broker-day.txt";
+static BROKER_PRESET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Read the choice saved in the data folder ("IC Markets|nyclose"; older files hold the code).
+pub fn init_broker_day() {
+    let saved = std::fs::read_to_string(data::data_path(Some(BROKER_DAY_FILE))).unwrap_or_default();
+    let saved = saved.trim();
+    let index = BROKER_PRESETS
+        .iter()
+        .position(|p| preset_key(*p) == saved)
+        .or(match saved {
+            // the first version's codes: its GMT+0 was chosen for IUX
+            "gmt0" => BROKER_PRESETS.iter().position(|p| p.name == "IUX"),
+            "weekdays" => BROKER_PRESETS
+                .iter()
+                .position(|p| p.day == BrokerDay::Weekdays),
+            _ => None,
+        })
+        .unwrap_or(0);
+    BROKER_PRESET.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn preset_key(p: BrokerPreset) -> String {
+    format!("{}|{:?}", p.name, p.day)
+}
+
+pub fn broker_preset() -> BrokerPreset {
+    BROKER_PRESETS
+        [BROKER_PRESET.load(std::sync::atomic::Ordering::Relaxed) as usize % BROKER_PRESETS.len()]
+}
+
+pub fn broker_day() -> BrokerDay {
+    broker_preset().day
+}
+
+/// Save the choice and fetch every symbol's bars again (its indicators are rebuilt).
+pub fn set_broker_preset(preset: BrokerPreset) {
+    let index = BROKER_PRESETS
+        .iter()
+        .position(|p| *p == preset)
+        .unwrap_or(0);
+    BROKER_PRESET.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::write(data::data_path(Some(BROKER_DAY_FILE)), preset_key(preset));
+    if let Ok(mut last) = last_fetch().lock() {
+        last.clear();
+    }
+}
+
+/// The gold CFD's own daily / weekly bars as fetched (Binance's days, weekend dropped), before
+/// they are rebuilt on the broker's days.
+type RawCalendar = Mutex<HashMap<(u64, u64), Vec<data::htf::HtfBar>>>;
+
+fn raw_calendar() -> &'static RawCalendar {
+    static RAW: OnceLock<RawCalendar> = OnceLock::new();
+    RAW.get_or_init(Default::default)
+}
 
 fn last_fetch() -> &'static Mutex<HashMap<u64, Instant>> {
     static LAST: OnceLock<Mutex<HashMap<u64, Instant>>> = OnceLock::new();
@@ -53,10 +220,14 @@ pub fn claim_due(info: &TickerInfo, now: Instant) -> bool {
 pub async fn fetch(handles: AdapterHandles, info: TickerInfo) {
     let key = data::htf_key(&info);
     let now = UnixMs::now().as_u64();
+    let cfd = exchange::adapter::convert::is_convert(&info.ticker);
     for timeframe in TIMEFRAMES {
         let tf_ms = timeframe.to_milliseconds();
         let bars = if timeframe == Timeframe::D1 {
             DAILY_BARS
+        } else if cfd && timeframe == Timeframe::H1 {
+            // the broker's days are rebuilt from hours: about 44 trading days of them
+            H1_FOR_DAYS
         } else {
             BARS
         };
@@ -118,6 +289,15 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo) {
                 bars.sort_by_key(|bar| bar.time);
                 bars.dedup_by_key(|bar| bar.time);
                 log::debug!("htf {timeframe}: {} bars for {:?}", bars.len(), info.ticker);
+                if cfd && matches!(timeframe, Timeframe::D1 | Timeframe::W1) {
+                    // kept as fetched; the stored days / weeks are rebuilt below
+                    if let Ok(mut raw) = raw_calendar().lock() {
+                        let previous = raw.get(&(key, tf_ms)).cloned();
+                        let (merged, _) = merge_htf(previous.as_deref(), bars, tf_ms, now);
+                        raw.insert((key, tf_ms), merged);
+                    }
+                    continue;
+                }
                 let previous = data::htf::bars(key, tf_ms);
                 let (merged, closed_changed) =
                     merge_htf(previous.as_deref().map(Vec::as_slice), bars, tf_ms, now);
@@ -134,6 +314,184 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo) {
             ),
         }
     }
+    if cfd {
+        store_broker_calendar(key, now);
+    }
+}
+
+/// Hours fetched for the gold CFD so its broker days can be rebuilt (Binance's largest page).
+const H1_FOR_DAYS: u64 = 1500;
+const HOUR_MS: u64 = 3_600_000;
+const DAY_MS: u64 = 86_400_000;
+const WEEK_MS: u64 = 604_800_000;
+
+/// The CFD's days and weeks on the broker's calendar, stored for the indicators.
+fn store_broker_calendar(key: u64, now: u64) {
+    let (raw_days, raw_weeks) = match raw_calendar().lock() {
+        Ok(raw) => (
+            raw.get(&(key, DAY_MS)).cloned().unwrap_or_default(),
+            raw.get(&(key, WEEK_MS)).cloned().unwrap_or_default(),
+        ),
+        Err(_) => return,
+    };
+    if raw_days.is_empty() {
+        log::warn!("gold CFD calendar: no daily bars fetched yet");
+        return;
+    }
+    let hours = data::htf::bars(key, HOUR_MS);
+    let days = broker_days(
+        &raw_days,
+        hours.as_deref().map_or(&[][..], Vec::as_slice),
+        broker_day(),
+    );
+    let weeks = broker_weeks(&days, &raw_weeks);
+    log::debug!(
+        "gold CFD calendar ({}): {} days (last {:?}), {} weeks, from {} raw days and {} hours",
+        broker_preset(),
+        days.len(),
+        days.last().map(|d| (d.time, d.open, d.high, d.low)),
+        weeks.len(),
+        raw_days.len(),
+        hours.as_deref().map_or(0, Vec::len),
+    );
+    for (tf_ms, bars) in [(DAY_MS, days), (WEEK_MS, weeks)] {
+        let previous = data::htf::bars(key, tf_ms);
+        let closed = |b: &&data::htf::HtfBar| b.time.max(0) as u64 + tf_ms <= now;
+        let same_closed = previous
+            .as_deref()
+            .is_some_and(|p| p.iter().filter(closed).eq(bars.iter().filter(closed)));
+        if same_closed {
+            data::htf::set_bars_quiet(key, tf_ms, bars);
+        } else {
+            data::htf::set_bars(key, tf_ms, bars);
+        }
+    }
+}
+
+/// The trading date (UTC midnight) an hour belongs to, or None for an hour the broker is shut
+/// (the daily break 17:00-18:00 New York).
+fn trading_date(hour_open: u64, day: BrokerDay) -> Option<u64> {
+    let ny_lead = exchange::TradingDay::NewYorkClose.lead_ms(hour_open);
+    // 17:00 New York in UTC hours: 21 under daylight time, 22 otherwise
+    let break_hour = 24 - ny_lead / HOUR_MS;
+    if (hour_open % DAY_MS) / HOUR_MS == break_hour {
+        return None;
+    }
+    Some(match day {
+        BrokerDay::NewYorkClose => (hour_open + ny_lead) / DAY_MS * DAY_MS,
+        BrokerDay::London => (hour_open + london_lead(hour_open)) / DAY_MS * DAY_MS,
+        BrokerDay::Weekdays | BrokerDay::Gmt0 => hour_open / DAY_MS * DAY_MS,
+    })
+}
+
+/// London's lead over UTC: an hour under British summer time (the last Sunday of March 01:00
+/// UTC to the last Sunday of October 01:00 UTC).
+fn london_lead(time_ms: u64) -> u64 {
+    use chrono::{Datelike, TimeZone};
+    let Some(t) = chrono::Utc.timestamp_millis_opt(time_ms as i64).single() else {
+        return 0;
+    };
+    let last_sunday_1am = |month: u32| -> Option<i64> {
+        let first_next = if month == 12 {
+            chrono::NaiveDate::from_ymd_opt(t.year() + 1, 1, 1)?
+        } else {
+            chrono::NaiveDate::from_ymd_opt(t.year(), month + 1, 1)?
+        };
+        let last = first_next.pred_opt()?;
+        let back = last.weekday().num_days_from_sunday();
+        let sunday = last - chrono::Duration::days(i64::from(back));
+        Some(sunday.and_hms_opt(1, 0, 0)?.and_utc().timestamp_millis())
+    };
+    match (last_sunday_1am(3), last_sunday_1am(10)) {
+        (Some(start), Some(end)) if (start..end).contains(&(time_ms as i64)) => HOUR_MS,
+        _ => 0,
+    }
+}
+
+/// 1970-01-01 was a Thursday: 0 = Monday .. 6 = Sunday.
+fn weekday(date: u64) -> u64 {
+    (date / DAY_MS + 3) % 7
+}
+
+/// Daily bars on the broker's calendar: Binance's weekday days before the hours begin, then the
+/// days built from the hours (the market's closed hours are already left out of them).
+fn broker_days(
+    raw_days: &[data::htf::HtfBar],
+    hours: &[data::htf::HtfBar],
+    day: BrokerDay,
+) -> Vec<data::htf::HtfBar> {
+    if day == BrokerDay::Weekdays || hours.len() < 48 {
+        return raw_days.to_vec();
+    }
+    let mut built: Vec<(u64, data::htf::HtfBar)> = Vec::new();
+    for hour in hours {
+        let Some(date) = trading_date(hour.time.max(0) as u64, day) else {
+            continue;
+        };
+        // NY-close days have no Saturday / Sunday; GMT+0 ones keep Sunday's reopening hour
+        let wd = weekday(date);
+        if wd == 5 || (wd == 6 && day == BrokerDay::NewYorkClose) {
+            continue;
+        }
+        match built.last_mut() {
+            Some((d, bar)) if *d == date => {
+                bar.high = bar.high.max(hour.high);
+                bar.low = bar.low.min(hour.low);
+                bar.close = hour.close;
+                bar.volume += hour.volume;
+            }
+            _ => built.push((date, *hour)),
+        }
+    }
+    // the first day may have started before the hours did: Binance's day stands in for it
+    if built.len() > 1 {
+        built.remove(0);
+    }
+    let Some(first_date) = built.first().map(|(date, _)| *date as i64) else {
+        return raw_days.to_vec();
+    };
+    let first_open = built[0].1.time;
+    let mut out: Vec<data::htf::HtfBar> = raw_days
+        .iter()
+        .copied()
+        .filter(|b| b.time < first_date.min(first_open))
+        .collect();
+    out.extend(built.into_iter().map(|(_, bar)| bar));
+    out
+}
+
+/// Weekly bars from the days (a broker's week has no weekend prices; a GMT+0 broker's opens with
+/// Sunday's hour), Binance's weeks before the first day.
+fn broker_weeks(
+    days: &[data::htf::HtfBar],
+    raw_weeks: &[data::htf::HtfBar],
+) -> Vec<data::htf::HtfBar> {
+    let mut built: Vec<(u64, data::htf::HtfBar)> = Vec::new();
+    for bar in days {
+        let time = bar.time.max(0) as u64;
+        // the day's date (NY-close days open the evening before), then the Monday of its week;
+        // a Sunday belongs to the week it opens
+        let date = (time + 6 * HOUR_MS) / DAY_MS * DAY_MS;
+        let next = date + DAY_MS;
+        let monday = next - weekday(next) * DAY_MS;
+        match built.last_mut() {
+            Some((week, w)) if *week == monday => {
+                w.high = w.high.max(bar.high);
+                w.low = w.low.min(bar.low);
+                w.close = bar.close;
+                w.volume += bar.volume;
+            }
+            _ => built.push((monday, *bar)),
+        }
+    }
+    let first = built.first().map_or(i64::MAX, |(monday, _)| *monday as i64);
+    let mut out: Vec<data::htf::HtfBar> = raw_weeks
+        .iter()
+        .copied()
+        .filter(|w| w.time + (WEEK_MS as i64) <= first)
+        .collect();
+    out.extend(built.into_iter().map(|(_, w)| w));
+    out
 }
 
 /// The fetched bars merged into the stored ones: closed bars already stored stay as they are (a
@@ -174,6 +532,76 @@ fn merge_htf(
         }
     }
     (out, changed)
+}
+
+#[cfg(test)]
+mod broker_day_tests {
+    use super::*;
+    use data::htf::HtfBar;
+
+    fn hour(time: u64, price: f64) -> HtfBar {
+        HtfBar {
+            time: time as i64,
+            open: price,
+            high: price + 1.0,
+            low: price - 1.0,
+            close: price,
+            volume: 1.0,
+        }
+    }
+
+    /// Thursday 2026-11-19 00:00 UTC to Tuesday 24 Nov, hourly, without the CFD's closed hours.
+    fn hours() -> Vec<HtfBar> {
+        let start = 1_795_046_400_000u64; // 2026-11-19 00:00 UTC (Thursday)
+        (0..24 * 6)
+            .map(|i| start + i * HOUR_MS)
+            .filter(|&t| !exchange::adapter::convert::cfd_closed(t))
+            .map(|t| hour(t, 100.0 + ((t / HOUR_MS) % 50) as f64))
+            .collect()
+    }
+
+    #[test]
+    fn london_time_runs_an_hour_ahead_in_british_summer_time() {
+        // 2026-07-15 12:00 UTC: summer; 2026-11-19 12:00 UTC: winter
+        assert_eq!(london_lead(1_784_116_800_000), HOUR_MS);
+        assert_eq!(london_lead(1_795_089_600_000), 0);
+        // the change days: 29 March 2026 01:00 UTC on, 25 October 2026 01:00 UTC off
+        assert_eq!(london_lead(1_774_746_000_000 - 1), 0);
+        assert_eq!(london_lead(1_774_746_000_000), HOUR_MS);
+        assert_eq!(london_lead(1_792_890_000_000), 0);
+        // a summer hour at 23:00 UTC belongs to the next London day
+        let t = 1_784_156_400_000; // 2026-07-15 23:00 UTC
+        assert_eq!(
+            trading_date(t, BrokerDay::London),
+            Some((t / DAY_MS + 1) * DAY_MS)
+        );
+        assert_eq!(trading_date(t, BrokerDay::Gmt0), Some(t / DAY_MS * DAY_MS));
+    }
+
+    #[test]
+    fn gmt0_keeps_sundays_hour_as_a_day_and_new_york_folds_it_into_monday() {
+        let raw = Vec::new();
+        let gmt0 = broker_days(&raw, &hours(), BrokerDay::Gmt0);
+        let wd: Vec<u64> = gmt0
+            .iter()
+            .map(|d| weekday(d.time as u64 / DAY_MS * DAY_MS))
+            .collect();
+        // Fri, Sun (the reopening hour), Mon, Tue (Thursday dropped: it may be partial)
+        assert_eq!(wd, vec![4, 6, 0, 1]);
+        let ny = broker_days(&raw, &hours(), BrokerDay::NewYorkClose);
+        // NY-close days open the evening before (winter, after the 22:00 UTC break): Fri, Mon,
+        // Tue and the Wednesday that opens at 23:00 UTC on Tuesday
+        let dates: Vec<u64> = ny
+            .iter()
+            .map(|d| weekday((d.time as u64 + 2 * HOUR_MS) / DAY_MS * DAY_MS))
+            .collect();
+        assert_eq!(dates, vec![4, 0, 1, 2]);
+        // Monday opens with Sunday's 23:00 UTC hour
+        assert_eq!((ny[1].time as u64 % DAY_MS) / HOUR_MS, 23);
+        // a week of these days: Sunday's day belongs to the new week
+        let weeks = broker_weeks(&gmt0, &[]);
+        assert_eq!(weeks.len(), 2);
+    }
 }
 
 #[cfg(test)]

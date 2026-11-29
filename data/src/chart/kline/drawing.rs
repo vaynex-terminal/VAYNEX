@@ -973,6 +973,18 @@ impl DrawingX {
 
     fn translated(self, origin: Self, current: Self) -> Option<Self> {
         match (self, origin, current) {
+            // an axis that leaves the weekend close out (broker CFDs): moved by the bars the
+            // mouse crossed, not by clock time, or a drawing dragged across the close is
+            // squeezed into it and stretched out again
+            (Self::Time(time), Self::Time(origin), Self::Time(current))
+                if WEEKEND_AXIS.with(std::cell::Cell::get).is_some() =>
+            {
+                let tf = WEEKEND_AXIS.with(std::cell::Cell::get)?;
+                let gap = super::viewport::WeekendGap::new(tf);
+                let c = |t: UnixMs| gap.compress(t.as_u64() as i64);
+                let moved = c(time) + (c(current) - c(origin));
+                Some(Self::Time(UnixMs::new(gap.expand(moved).max(0) as u64)))
+            }
             (Self::Time(time), Self::Time(origin), Self::Time(current)) => {
                 Some(Self::Time(if current >= origin {
                     time.saturating_add(current.saturating_diff(origin))
@@ -989,6 +1001,18 @@ impl DrawingX {
             _ => None,
         }
     }
+}
+
+thread_local! {
+    /// The time frame of the chart whose drawings are being edited when its axis leaves the
+    /// weekend close out (set by the chart before it handles a message).
+    static WEEKEND_AXIS: std::cell::Cell<Option<exchange::Timeframe>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The chart about to edit its drawings: its time frame when its axis skips the weekend close.
+pub fn set_weekend_axis(timeframe: Option<exchange::Timeframe>) {
+    WEEKEND_AXIS.with(|axis| axis.set(timeframe));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1649,6 +1673,15 @@ pub enum DrawingHandleKind {
     TrendlineEnd,
     /// Long / short position take-profit.
     PositionTarget,
+    /// A position's entry / stop line moved up or down only (its edges stay), and its left /
+    /// right edge moved in time only (its prices stay): grabbed anywhere along the line.
+    PositionEntry,
+    PositionStop,
+    PositionLeft,
+    PositionRight,
+    /// A position's corner dot: line 0 = target, 1 = entry, 2 = stop, on the right side or the
+    /// left; it moves that line's price and that side's edge together.
+    PositionCorner(u8, bool),
     HorizontalLineStart,
     BoxTopLeft,
     BoxTopRight,
@@ -1974,6 +2007,21 @@ impl DrawingObject {
                 (Self::Trendline { end, .. }, DrawingHandleKind::TrendlineEnd)
                 | (Self::Levels { end, .. }, DrawingHandleKind::TrendlineEnd) => end.x,
                 (Self::HorizontalLine { x, .. }, DrawingHandleKind::HorizontalLineStart) => *x,
+                (
+                    Self::Levels { start, .. },
+                    DrawingHandleKind::PositionTarget
+                    | DrawingHandleKind::PositionEntry
+                    | DrawingHandleKind::PositionStop
+                    | DrawingHandleKind::PositionLeft,
+                ) => start.x,
+                (Self::Levels { end, .. }, DrawingHandleKind::PositionRight) => end.x,
+                (Self::Levels { start, end, .. }, DrawingHandleKind::PositionCorner(_, right)) => {
+                    if (start.x <= end.x) == right {
+                        end.x
+                    } else {
+                        start.x
+                    }
+                }
                 (Self::Points { points, .. }, DrawingHandleKind::Point(i)) => {
                     points.get(i as usize)?.x
                 }
@@ -2035,6 +2083,108 @@ impl DrawingObject {
                 end: *end,
                 kind: *kind,
                 target: Some(anchor.y_unit),
+            }),
+            // the entry / stop lines move their price only; the target stays where it is
+            (
+                Self::Levels {
+                    start,
+                    end,
+                    kind,
+                    target,
+                },
+                DrawingHandleKind::PositionEntry,
+            ) => Some(Self::Levels {
+                start: DrawingAnchor {
+                    y_unit: anchor.y_unit,
+                    ..*start
+                },
+                end: *end,
+                kind: *kind,
+                target: Some(kind.position_target(start.y_unit, end.y_unit, *target)),
+            }),
+            (
+                Self::Levels {
+                    start,
+                    end,
+                    kind,
+                    target,
+                },
+                DrawingHandleKind::PositionStop,
+            ) => Some(Self::Levels {
+                start: *start,
+                end: DrawingAnchor {
+                    y_unit: anchor.y_unit,
+                    ..*end
+                },
+                kind: *kind,
+                target: Some(kind.position_target(start.y_unit, end.y_unit, *target)),
+            }),
+            // a corner dot: its line's price and its side's edge
+            (
+                Self::Levels {
+                    start,
+                    end,
+                    kind,
+                    target,
+                },
+                DrawingHandleKind::PositionCorner(line, right),
+            ) => {
+                let mut start = *start;
+                let mut end = *end;
+                let mut target = Some(kind.position_target(start.y_unit, end.y_unit, *target));
+                // the right side is the later of the two anchors
+                let end_is_right = start.x <= end.x;
+                if end_is_right == right {
+                    end.x = anchor.x;
+                } else {
+                    start.x = anchor.x;
+                }
+                match line {
+                    0 => target = Some(anchor.y_unit),
+                    1 => start.y_unit = anchor.y_unit,
+                    _ => end.y_unit = anchor.y_unit,
+                }
+                Some(Self::Levels {
+                    start,
+                    end,
+                    kind: *kind,
+                    target,
+                })
+            }
+            // the left / right edges move in time only
+            (
+                Self::Levels {
+                    start,
+                    end,
+                    kind,
+                    target,
+                },
+                DrawingHandleKind::PositionLeft,
+            ) => Some(Self::Levels {
+                start: DrawingAnchor {
+                    x: anchor.x,
+                    ..*start
+                },
+                end: *end,
+                kind: *kind,
+                target: *target,
+            }),
+            (
+                Self::Levels {
+                    start,
+                    end,
+                    kind,
+                    target,
+                },
+                DrawingHandleKind::PositionRight,
+            ) => Some(Self::Levels {
+                start: *start,
+                end: DrawingAnchor {
+                    x: anchor.x,
+                    ..*end
+                },
+                kind: *kind,
+                target: *target,
             }),
             (Self::Trendline { start, end }, DrawingHandleKind::TrendlineStart) => {
                 Some(Self::Trendline {
@@ -2139,6 +2289,11 @@ impl DrawingObject {
             | DrawingHandleKind::TrendlineEnd
             | DrawingHandleKind::HorizontalLineStart
             | DrawingHandleKind::PositionTarget
+            | DrawingHandleKind::PositionEntry
+            | DrawingHandleKind::PositionStop
+            | DrawingHandleKind::PositionLeft
+            | DrawingHandleKind::PositionRight
+            | DrawingHandleKind::PositionCorner(..)
             | DrawingHandleKind::Point(_) => {
                 return None;
             }
@@ -2176,6 +2331,11 @@ impl DrawingObject {
             | DrawingHandleKind::BoxTopRight
             | DrawingHandleKind::BoxBottomRight
             | DrawingHandleKind::PositionTarget
+            | DrawingHandleKind::PositionEntry
+            | DrawingHandleKind::PositionStop
+            | DrawingHandleKind::PositionLeft
+            | DrawingHandleKind::PositionRight
+            | DrawingHandleKind::PositionCorner(..)
             | DrawingHandleKind::Point(_) => return None,
         };
 
@@ -2221,4 +2381,75 @@ pub fn has_position_defaults() -> bool {
 
 fn position_defaults() -> Option<(i64, u64)> {
     POSITION_DEFAULTS.lock().ok().and_then(|d| *d)
+}
+
+#[cfg(test)]
+mod position_drag_tests {
+    use super::*;
+
+    fn at(t: u64, y: i64) -> DrawingAnchor {
+        DrawingAnchor {
+            panel_id: PanelId::Main,
+            x: DrawingX::Time(UnixMs::new(t)),
+            y_unit: YUnit(y),
+        }
+    }
+
+    #[test]
+    fn a_position_line_moves_only_its_price_and_an_edge_only_its_time() {
+        // entry 100 at t=10, stop 90 at t=50, target 120
+        let pos = DrawingObject::Levels {
+            start: at(10, 100),
+            end: at(50, 90),
+            kind: LevelsKind::Long,
+            target: Some(YUnit(120)),
+        };
+        let grab = at(30, 0);
+        let moved = |handle, to: DrawingAnchor| match pos.handle_dragged(handle, grab, to) {
+            Some(DrawingObject::Levels {
+                start, end, target, ..
+            }) => (start, end, target),
+            other => panic!("{other:?}"),
+        };
+        // the entry line grabbed mid-box: the entry price moves, the box keeps its edges
+        let (s, e, t) = moved(DrawingHandleKind::PositionEntry, at(33, 104));
+        assert_eq!(
+            (s.x, s.y_unit, e, t),
+            (at(10, 0).x, YUnit(104), at(50, 90), Some(YUnit(120)))
+        );
+        let (s, e, t) = moved(DrawingHandleKind::PositionStop, at(20, 85));
+        assert_eq!(
+            (s, e.x, e.y_unit, t),
+            (at(10, 100), at(50, 0).x, YUnit(85), Some(YUnit(120)))
+        );
+        let (_, _, t) = moved(DrawingHandleKind::PositionTarget, at(44, 130));
+        assert_eq!(t, Some(YUnit(130)));
+        // an edge: time only
+        let (s, e, _) = moved(DrawingHandleKind::PositionRight, at(70, 5));
+        assert_eq!((s, e.x, e.y_unit), (at(10, 100), at(70, 0).x, YUnit(90)));
+        let (s, e, _) = moved(DrawingHandleKind::PositionLeft, at(2, 5));
+        assert_eq!((s.x, s.y_unit, e), (at(2, 0).x, YUnit(100), at(50, 90)));
+        // a corner dot: its line's price and its side's edge together
+        let (s, e, t) = moved(DrawingHandleKind::PositionCorner(0, false), at(4, 125));
+        assert_eq!(
+            (s.x, s.y_unit, e, t),
+            (at(4, 0).x, YUnit(100), at(50, 90), Some(YUnit(125)))
+        );
+        let (s, e, t) = moved(DrawingHandleKind::PositionCorner(1, true), at(80, 102));
+        assert_eq!(
+            (s.x, s.y_unit, e.x, e.y_unit, t),
+            (
+                at(10, 0).x,
+                YUnit(102),
+                at(80, 0).x,
+                YUnit(90),
+                Some(YUnit(120))
+            )
+        );
+        let (s, e, _) = moved(DrawingHandleKind::PositionCorner(2, false), at(6, 88));
+        assert_eq!(
+            (s.x, s.y_unit, e.x, e.y_unit),
+            (at(6, 0).x, YUnit(100), at(50, 0).x, YUnit(88))
+        );
+    }
 }

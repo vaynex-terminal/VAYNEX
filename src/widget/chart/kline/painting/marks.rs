@@ -1106,10 +1106,14 @@ impl MarkRenderer<'_> {
                         // names of neighbouring candles step away from the candle instead of
                         // printing over each other
                         let half = text.chars().count() as f32 * 9.5 * 0.6 * 0.5 + 2.0;
-                        let center = if below {
-                            reserve_label_slot(x - half, x + half, y + 13.0, 11.0)
+                        // a name pushed more than two rows from its candle reads as another
+                        // candle's: the marker stays, the name is left out
+                        let Some(center) = (if below {
+                            try_reserve_slot(x - half, x + half, y + 13.0, 11.0, 11.0, 2)
                         } else {
-                            reserve_label_slot_upward(x - half, x + half, y - 9.0, 11.0)
+                            try_reserve_slot(x - half, x + half, y - 9.0, 11.0, -11.0, 2)
+                        }) else {
+                            continue;
                         };
                         frame.fill_text(canvas::Text {
                             content: text,
@@ -1179,7 +1183,11 @@ impl MarkRenderer<'_> {
             |source_index: usize| self.bar_unit_at_series_index(0, source_index);
         let segments = self
             .indicators
-            .indicator_segments(value_id, start..end, scene);
+            .indicator_segments(value_id, start..end, scene)
+            .into_iter()
+            // "status" is the legend note (indicator_status_text), not a mark
+            .filter(|segment| segment.id != "status")
+            .collect::<Vec<_>>();
         if std::env::var_os("VAYNEX_DEBUG_SEGMENTS").is_some() && !segments.is_empty() {
             log::info!(
                 "segments {value_id:?} in {start}..{end}: {}",
@@ -1262,10 +1270,21 @@ impl MarkRenderer<'_> {
                 && segment.start_index != segment.end_index;
             if is_level {
                 let live = segment.end_index + 1 >= series.point_count();
+                // a live level ends 8 bars past the live bar, as OI Zones' walls
                 let end_x = if live {
                     end.x + 8.0 * scene.logical_bar_spacing()
                 } else {
                     end.x
+                };
+                // a live level starts at most 90 bars before the live bar, as OI Zones' walls; one
+                // whose id starts "o:" runs from where it formed (an HVN's period, an absorption bar)
+                let start = if live && !segment.id.starts_with("o:") {
+                    Point::new(
+                        start.x.max(end.x - 90.0 * scene.logical_bar_spacing()),
+                        start.y,
+                    )
+                } else {
+                    start
                 };
                 frame.stroke(
                     &canvas::Path::line(start, Point::new(end_x, end.y)),
@@ -2348,10 +2367,10 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
         }
     }
 
-    // 2. every label stays on its own line, right after the line's end, in the chart's own
-    //    coordinates (TradingView / Pine label_style_left): scrolling moves line and label
-    //    together and past the plot's edge the label is cut off; it never slides onto the
-    //    candles to stay in view.
+    // 2. every label sits right after its line's end, in the chart's own coordinates, as OI
+    //    Zones' labels: line and label move together like a drawing, past the plot's edge the
+    //    label is cut off, and it never jumps elsewhere to stay in view (only stacked out of
+    //    another label's way).
     //    Labels that would overlap are nudged down a little; only when a cluster is so tight
     //    that a label would leave its line by more than a row does it join the label above.
     struct Placed {
@@ -2368,25 +2387,34 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
             .sum::<f32>()
             + (parts.len().saturating_sub(1) * GAP.chars().count()) as f32 * CHAR_W
     };
-    let right_edge = plot.x + plot.width - 4.0;
     let mut placed: Vec<Placed> = Vec::new();
     for label in merged {
         let parts = vec![(label.text, label.color)];
         let width = text_w(&parts);
         let x = label.end_x + 6.0;
         let mut center = label.y;
-        if let Some(prev) = placed.last_mut() {
-            let overlaps_x = x < prev.x + prev.width + 8.0 && prev.x < x + width + 8.0;
-            if overlaps_x && center - prev.center < ROW_H {
-                let nudged = prev.center + ROW_H;
-                if nudged - label.y > ROW_H * 1.5 {
-                    // too tight to keep apart: one row of coloured parts at the upper label
-                    prev.parts.extend(parts);
-                    prev.width = text_w(&prev.parts);
-                    continue;
-                }
-                center = nudged;
+        // every label placed so far (not only the last: lines end at different x), lowest last
+        let mut joined = false;
+        for _ in 0..4 {
+            let clash = placed.iter().rposition(|prev| {
+                x < prev.x + prev.width + 8.0
+                    && prev.x < x + width + 8.0
+                    && (center - prev.center).abs() < ROW_H
+            });
+            let Some(i) = clash else { break };
+            let nudged = placed[i].center + ROW_H;
+            if nudged - label.y > ROW_H * 1.5 {
+                // too tight to keep apart: one row of coloured parts at the label above
+                let prev = &mut placed[i];
+                prev.parts.extend(parts.iter().cloned());
+                prev.width = text_w(&prev.parts);
+                joined = true;
+                break;
             }
+            center = nudged;
+        }
+        if joined {
+            continue;
         }
         placed.push(Placed {
             line_y: label.y,
@@ -2397,7 +2425,6 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
         });
     }
 
-    let _ = right_edge;
     frame.with_clip(plot, |frame| {
         for row in placed {
             let Placed {
@@ -2412,7 +2439,7 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
             frame.fill_rectangle(
                 Point::new(x - 2.0, center - ROW_H * 0.5),
                 iced::Size::new(width + 4.0, ROW_H),
-                iced::Color::from_rgba8(13, 14, 18, 0.72),
+                iced::Color::from_rgba8(13, 14, 18, 0.86),
             );
             for (i, (text, color)) in parts.into_iter().enumerate() {
                 if i > 0 {
@@ -2475,6 +2502,36 @@ pub(in crate::widget::chart::kline) fn reserve_label_slot_upward(
     line_h: f32,
 ) -> f32 {
     reserve_slot(left, right, center, line_h, -line_h)
+}
+
+/// As `reserve_slot`, giving up (None, nothing reserved) after `max_tries` moves.
+fn try_reserve_slot(
+    left: f32,
+    right: f32,
+    center: f32,
+    line_h: f32,
+    step: f32,
+    max_tries: usize,
+) -> Option<f32> {
+    LABEL_SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        let overlaps = |center: f32, slots: &[(f32, f32, f32, f32)]| {
+            slots.iter().any(|(l, r, t, b)| {
+                left < *r && right > *l && center + line_h * 0.5 > *t && center - line_h * 0.5 < *b
+            })
+        };
+        let mut center = center;
+        let mut tries = 0;
+        while overlaps(center, &slots) {
+            if tries >= max_tries {
+                return None;
+            }
+            center += step;
+            tries += 1;
+        }
+        slots.push((left, right, center - line_h * 0.5, center + line_h * 0.5));
+        Some(center)
+    })
 }
 
 fn reserve_slot(left: f32, right: f32, center: f32, line_h: f32, step: f32) -> f32 {

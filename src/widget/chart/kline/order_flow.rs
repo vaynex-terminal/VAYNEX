@@ -25,7 +25,7 @@ use data::chart::Basis;
 use iced::widget::canvas;
 use iced::{Point, Size};
 
-const ID: &str = "core.vaynex-order-flow";
+pub(super) const ID: &str = "core.vaynex-order-flow";
 
 #[derive(Clone)]
 struct Bar {
@@ -992,7 +992,8 @@ impl KlineWidget<'_> {
             if show_panel {
                 button = self.paint_order_flow_panel(frame, scene, &bars, tf_ms, lookback, &thresholds, notes);
             }
-            paint_tooltip(frame, scene);
+            // the mouse-over is painted in the top layer (paint_tooltip_on_top): in this one the
+            // labels' text would print over it
         });
         button
     }
@@ -1013,6 +1014,10 @@ impl KlineWidget<'_> {
         thresholds: &Thresholds,
         notes: Vec<(String, iced::Color, i8)>,
     ) -> Option<(iced::Rectangle, iced::Rectangle)> {
+        // the panel is solid whatever the indicator's opacity: see-through, the marks behind it
+        // print through its text
+        let _solid = painting::AlphaScope::new(1.0);
+        painting::set_dim(false);
         let plot = *scene.primary_plot();
         let mode = panel_mode();
         let left = plot.x + 8.0;
@@ -1230,7 +1235,7 @@ impl KlineWidget<'_> {
                 Size::new(width, height),
                 4.0.into(),
             ),
-            iced::Color::from_rgba8(14, 16, 22, 0.94),
+            iced::Color::from_rgb8(14, 16, 22),
         );
         frame.fill_text(canvas::Text {
             content: "ORDER FLOW".to_string(),
@@ -1967,7 +1972,7 @@ fn register(content: &str, x: f32, y: f32, align: iced::Alignment) {
 }
 
 /// The explanation of the tag under the mouse, in a box next to it.
-fn paint_tooltip(frame: &mut painting::PaintInputs, scene: &Scene) {
+pub(super) fn paint_tooltip(frame: &mut painting::PaintInputs, scene: &Scene) {
     let Some(cursor) = scene.interaction.cursor else {
         return;
     };

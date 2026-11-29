@@ -770,7 +770,7 @@ pub fn chart_modal(theme: &Theme) -> Style {
         text_color: Some(palette.background.base.text),
         background: Some(
             Color {
-                a: 0.99,
+                a: 1.0,
                 ..palette.background.base.color
             }
             .into(),
@@ -789,9 +789,10 @@ pub fn dashboard_modal(theme: &Theme) -> Style {
     let palette = theme.extended_palette();
 
     Style {
+        // solid: the watchlist's text must not show through a menu opened over it
         background: Some(
             Color {
-                a: 0.99,
+                a: 1.0,
                 ..palette.background.base.color
             }
             .into(),

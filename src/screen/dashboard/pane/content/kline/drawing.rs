@@ -317,6 +317,9 @@ impl DrawingState {
                 | DrawingMessage::SelectBoxBorderStyle
                 | DrawingMessage::SelectBoxFillStyle
                 | DrawingMessage::SelectGroup(_)
+                | DrawingMessage::GroupPress(_)
+                | DrawingMessage::GroupRelease(_)
+                | DrawingMessage::GroupMenu(_)
                 | DrawingMessage::ToggleStayInDrawingMode
                 | DrawingMessage::ToggleSettings
                 | DrawingMessage::OpenSettings),
@@ -819,8 +822,14 @@ enum DrawingObjectChange {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawingMessage {
-    /// Click on a sidebar group: pick its tool, open / close its list of tools.
+    /// Pick a sidebar group's tool (the last one used in it), its list closed.
     SelectGroup(ToolGroup),
+    /// A group's button pressed / released: a click picks its tool, a press held (as in
+    /// Photoshop) opens the list of its tools.
+    GroupPress(ToolGroup),
+    GroupRelease(ToolGroup),
+    /// Right click on a group's button: its list of tools.
+    GroupMenu(ToolGroup),
     ToggleStayInDrawingMode,
     ToggleLockAll,
     ToggleHideAll,
@@ -957,6 +966,9 @@ pub struct DrawingTools {
     measure: Option<DrawingMeasure>,
     /// The sidebar group whose tools are listed.
     open_group: Option<ToolGroup>,
+    /// A group's button held down since (a long press opens its list), and whether the hold
+    /// has opened it already.
+    group_press: Option<(ToolGroup, std::time::Instant, bool)>,
     /// The tool each group's button shows (the last one used), by ToolGroup::ALL order.
     group_choice: [DrawingTool; ToolGroup::ALL.len()],
     settings_open: bool,
@@ -964,6 +976,24 @@ pub struct DrawingTools {
     fib_input: Option<(usize, String)>,
     /// Mirror of the chart setting, for the sidebar button.
     stay_in_drawing_mode: bool,
+}
+
+/// How long a group's button is held before its list opens (Photoshop opens on a short hold).
+const GROUP_HOLD: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl DrawingTools {
+    /// Called on the app's clock: a group's button held long enough opens its list while it is
+    /// still down. True when the list opened now.
+    pub(super) fn poll_group_hold(&mut self) -> bool {
+        match self.group_press {
+            Some((group, at, false)) if at.elapsed() >= GROUP_HOLD && group.tools().len() > 1 => {
+                self.group_press = Some((group, at, true));
+                self.open_group = Some(group);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 fn default_group_choice() -> [DrawingTool; ToolGroup::ALL.len()] {
@@ -987,6 +1017,7 @@ impl Default for DrawingTools {
             box_style_target: BoxStyleTarget::default(),
             measure: None,
             open_group: None,
+            group_press: None,
             group_choice: default_group_choice(),
             settings_open: false,
             fib_input: None,
@@ -1063,6 +1094,7 @@ impl DrawingTools {
             box_style_target: BoxStyleTarget::default(),
             measure: None,
             open_group: None,
+            group_press: None,
             group_choice: default_group_choice(),
             settings_open: false,
             fib_input: None,
@@ -1314,16 +1346,36 @@ impl DrawingTools {
             DrawingMessage::SelectGroup(group) => {
                 let slot = ToolGroup::ALL.iter().position(|g| *g == group).unwrap_or(0);
                 let tool = self.group_choice[slot];
-                if group.tools().len() > 1 {
-                    self.open_group = if self.open_group == Some(group) {
-                        None
-                    } else {
-                        Some(group)
-                    };
-                } else {
-                    self.open_group = None;
-                }
+                self.open_group = None;
                 self.select_tool(tool);
+                DrawingUpdate::Visual
+            }
+            DrawingMessage::GroupPress(group) => {
+                self.group_press = Some((group, std::time::Instant::now(), false));
+                DrawingUpdate::None
+            }
+            DrawingMessage::GroupRelease(group) => {
+                let press = self.group_press.take().filter(|(g, _, _)| *g == group);
+                let opened = press.is_some_and(|(_, _, opened)| opened);
+                let held = press.is_some_and(|(_, at, _)| at.elapsed() >= GROUP_HOLD);
+                if opened || (held && group.tools().len() > 1) {
+                    // held: the list stays open for a pick (it opened while the button was down)
+                    self.open_group = Some(group);
+                } else {
+                    // a click: straight to the group's tool
+                    let slot = ToolGroup::ALL.iter().position(|g| *g == group).unwrap_or(0);
+                    self.open_group = None;
+                    self.select_tool(self.group_choice[slot]);
+                }
+                DrawingUpdate::Visual
+            }
+            DrawingMessage::GroupMenu(group) => {
+                self.group_press = None;
+                self.open_group = if self.open_group == Some(group) || group.tools().len() < 2 {
+                    None
+                } else {
+                    Some(group)
+                };
                 DrawingUpdate::Visual
             }
             DrawingMessage::ToggleStayInDrawingMode => {
@@ -2478,12 +2530,41 @@ impl DrawingTools {
             } else {
                 tool_icon::view(ToolIcon::of(shown), in_group, 22.0)
             };
-            let button = icon_button(
-                icon,
+            // a click picks the group's tool; held (or right click) lists the others
+            let look = style::button::transparent(
+                &iced::Theme::Dark,
+                iced::widget::button::Status::Active,
                 in_group,
-                Some(on_sidebar_message(DrawingMessage::SelectGroup(group))),
             );
-            tools = tools.push(tooltip(button, Some(group.label()), TooltipPosition::Right));
+            let face = iced::widget::container(icon)
+                .center_x(iced::Length::Fill)
+                .padding([4, 0])
+                .width(iced::Length::Fill)
+                .style(move |theme: &iced::Theme| {
+                    let b = style::button::transparent(
+                        theme,
+                        iced::widget::button::Status::Active,
+                        in_group,
+                    );
+                    iced::widget::container::Style {
+                        background: b.background,
+                        border: b.border,
+                        text_color: Some(b.text_color),
+                        ..Default::default()
+                    }
+                });
+            let _ = look;
+            let button = iced::widget::mouse_area(face)
+                .on_press(on_sidebar_message(DrawingMessage::GroupPress(group)))
+                .on_release(on_sidebar_message(DrawingMessage::GroupRelease(group)))
+                .on_right_press(on_sidebar_message(DrawingMessage::GroupMenu(group)))
+                .interaction(iced::mouse::Interaction::Pointer);
+            let tip = if many {
+                group_hint(group)
+            } else {
+                group.label()
+            };
+            tools = tools.push(tooltip(button, Some(tip), TooltipPosition::Right));
 
             if many && self.open_group == Some(group) {
                 // the group's tools, listed under its button
@@ -2793,6 +2874,12 @@ impl DrawingTools {
                     return DrawingUpdate::AtomicEdit;
                 }
                 if self.cancel_drawing_draft() {
+                    DrawingUpdate::Visual
+                } else if self.active_tool != DrawingTool::Cursor {
+                    // a right click with a tool picked and nothing being drawn: put the tool
+                    // down (back to the cursor), as Photoshop's Escape
+                    self.open_group = None;
+                    self.select_tool(DrawingTool::Cursor);
                     DrawingUpdate::Visual
                 } else {
                     DrawingUpdate::None
@@ -3757,4 +3844,25 @@ impl DrawingTools {
             SidebarPage::ObjectList => OBJECT_LIST_SIDEBAR_WIDTH,
         }
     }
+}
+
+/// "Lines  (hold or right-click: more tools)", made once per group.
+fn group_hint(group: ToolGroup) -> &'static str {
+    static HINTS: std::sync::OnceLock<Vec<(ToolGroup, &'static str)>> = std::sync::OnceLock::new();
+    HINTS
+        .get_or_init(|| {
+            ToolGroup::ALL
+                .into_iter()
+                .map(|g| {
+                    let text: &'static str = Box::leak(
+                        format!("{}  (hold or right-click: more tools)", g.label())
+                            .into_boxed_str(),
+                    );
+                    (g, text)
+                })
+                .collect()
+        })
+        .iter()
+        .find(|(g, _)| *g == group)
+        .map_or(group.label(), |(_, t)| *t)
 }

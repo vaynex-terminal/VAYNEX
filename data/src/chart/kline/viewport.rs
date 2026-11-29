@@ -235,7 +235,7 @@ pub enum XAxis {
 /// The weekly close of broker CFD markets (Friday 22:00 to Sunday 22:00 UTC, trimmed inward to
 /// whole bars so no bar of the session falls inside it), removed from the time axis.
 #[derive(Debug, Clone, Copy)]
-struct WeekendGap {
+pub(crate) struct WeekendGap {
     /// Window start / end from Monday 00:00 UTC, in ms.
     start: i64,
     len: i64,
@@ -246,7 +246,7 @@ impl WeekendGap {
     /// Monday 1970-01-05 00:00 UTC.
     const MONDAY: i64 = 4 * 86_400_000;
 
-    fn new(timeframe: Timeframe) -> Self {
+    pub(crate) fn new(timeframe: Timeframe) -> Self {
         let step = timeframe.to_milliseconds().max(1) as i64;
         if step >= 86_400_000 {
             // daily bars are trading days, Monday to Friday
@@ -266,7 +266,7 @@ impl WeekendGap {
     }
 
     /// Time with every weekend window before it taken out.
-    fn compress(self, t: i64) -> i64 {
+    pub(crate) fn compress(self, t: i64) -> i64 {
         let rel = t - Self::MONDAY;
         let week = rel.div_euclid(Self::WEEK);
         let within = rel.rem_euclid(Self::WEEK);
@@ -274,7 +274,7 @@ impl WeekendGap {
     }
 
     /// Inverse of `compress` (a time inside a window comes back as the window's end).
-    fn expand(self, c: i64) -> i64 {
+    pub(crate) fn expand(self, c: i64) -> i64 {
         let open = Self::WEEK - self.len;
         let rel = c - Self::MONDAY;
         let week = rel.div_euclid(open);

@@ -341,6 +341,15 @@ impl Dashboard {
                         .unwrap_or_else(Task::none);
                     return (task, None);
                 }
+                pane::Message::InspectorTab(pane, tab) => {
+                    self.set_focus(window, pane);
+                    let task = self
+                        .get_mut_pane(main_window.id, window, pane)
+                        .and_then(|state| state.select_inspector_tab(tab))
+                        .map(iced::widget::operation::focus)
+                        .unwrap_or_else(Task::none);
+                    return (task, None);
+                }
                 pane::Message::SyncKlineSettings(pane) => {
                     return (
                         self.sync_kline_settings(main_window.id, window, pane, data_sources),

@@ -464,7 +464,8 @@ impl IntrinsicRegistry {
                 vec![
                     ArgumentSignature {
                         name: "timeframe",
-                        ty: Type::simple(ValueType::String),
+                        // any string, also one worked out on the chart (e.g. one step above it)
+                        ty: Type::series(ValueType::String),
                     },
                     ArgumentSignature {
                         name: "field",
@@ -491,7 +492,8 @@ impl IntrinsicRegistry {
                 vec![
                     ArgumentSignature {
                         name: "timeframe",
-                        ty: Type::simple(ValueType::String),
+                        // any string, also one worked out on the chart (e.g. one step above it)
+                        ty: Type::series(ValueType::String),
                     },
                     ArgumentSignature {
                         name: "field",
@@ -518,7 +520,8 @@ impl IntrinsicRegistry {
                 vec![
                     ArgumentSignature {
                         name: "timeframe",
-                        ty: Type::simple(ValueType::String),
+                        // any string, also one worked out on the chart (e.g. one step above it)
+                        ty: Type::series(ValueType::String),
                     },
                     ArgumentSignature {
                         name: "field",
@@ -540,12 +543,230 @@ impl IntrinsicRegistry {
             eval_htf_lowest,
         );
         registry.register(
+            "htf.absorb",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "oldest_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "rank",
+                        ty: Type::series(ValueType::Int),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_absorb,
+        );
+        registry.register(
+            "htf.absorb_time",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "oldest_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "rank",
+                        ty: Type::series(ValueType::Int),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_absorb_time,
+        );
+        registry.register(
+            "htf.azone",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "rank",
+                        ty: Type::series(ValueType::Int),
+                    },
+                    ArgumentSignature {
+                        name: "field",
+                        ty: Type::simple(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "oldest_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "bin",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "back",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "break_dist",
+                        ty: Type::series(ValueType::Float),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_azone,
+        );
+        registry.register(
+            "htf.touch",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "level",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "since_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "away",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "back",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "break_dist",
+                        ty: Type::series(ValueType::Float),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_touch,
+        );
+        registry.register(
+            "htf.barpoc",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "sub_timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "oldest_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "rank",
+                        ty: Type::series(ValueType::Int),
+                    },
+                    ArgumentSignature {
+                        name: "field",
+                        ty: Type::simple(ValueType::String),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_barpoc,
+        );
+        registry.register(
+            "htf.hvn_node",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "from_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "to_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "bin",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "rank",
+                        ty: Type::series(ValueType::Int),
+                    },
+                    ArgumentSignature {
+                        name: "field",
+                        ty: Type::simple(ValueType::String),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_hvn_node,
+        );
+        registry.register(
+            "htf.hvn",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "from_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "to_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "bin",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "rank",
+                        ty: Type::series(ValueType::Int),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_hvn,
+        );
+        registry.register(
             "htf.value",
             signature(
                 vec![
                     ArgumentSignature {
                         name: "timeframe",
-                        ty: Type::simple(ValueType::String),
+                        // any string, also one worked out on the chart (e.g. one step above it)
+                        ty: Type::series(ValueType::String),
                     },
                     ArgumentSignature {
                         name: "field",
@@ -643,6 +864,29 @@ impl IntrinsicRegistry {
             ),
             IntrinsicEffects::PURE,
             eval_array_size,
+        );
+        registry.register(
+            "array.near",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "array",
+                        ty: Type::series(ValueType::Array),
+                    },
+                    ArgumentSignature {
+                        name: "value",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "tolerance",
+                        ty: Type::series(ValueType::Float),
+                    },
+                ],
+                Type::series(ValueType::Bool),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_array_near,
         );
         registry.register(
             "record.new",
@@ -1365,6 +1609,389 @@ fn eval_htf_value(
     })
 }
 
+/// htf.absorb(tf, oldest_time, rank) / htf.absorb_time(..): the middle / open time of the rank-th newest
+/// absorption bar (crate::htf::absorption_bars) since oldest_time; na when there is none.
+fn eval_htf_absorb_field(
+    context: &mut IntrinsicEvalContext<'_>,
+    args: &[Value],
+    time_field: bool,
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let Some(oldest) = args.get(1).and_then(Value::as_float) else {
+        return Ok(Value::Na);
+    };
+    let Some(rank) = args
+        .get(2)
+        .and_then(Value::as_int)
+        .and_then(|r| usize::try_from(r).ok())
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Na);
+    };
+    context.charge(16 + bars.len() / 8)?;
+    Ok(
+        crate::htf::absorption_bars(&bars, context.bar_time, oldest as i64)
+            .get(rank)
+            .map_or(Value::Na, |(t, mid)| {
+                if time_field {
+                    Value::Int(*t)
+                } else {
+                    Value::Float(*mid)
+                }
+            }),
+    )
+}
+
+fn eval_htf_absorb(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    eval_htf_absorb_field(context, args, false)
+}
+
+fn eval_htf_absorb_time(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    eval_htf_absorb_field(context, args, true)
+}
+
+/// htf.azone(tf, rank, field, oldest_time, bin, back, break): the rank-th newest absorption zone
+/// (crate::htf::absorption_zones on tf absorption bars - M1 / M5 / M15 / M30 / H1 / H4 - with the
+/// previous day's M15 volume nodes, H1 touches, D days);
+/// field "price" / "time" / "touch" / "status" / "side". The zones of one bar are worked out once.
+fn eval_htf_azone(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    type Key = (
+        u64,
+        u64,
+        i64,
+        u64,
+        u64,
+        u64,
+        u64,
+        usize,
+        usize,
+        usize,
+        usize,
+    );
+    thread_local! {
+        // a few entries: one per time frame a chart's scripts ask for
+        static CACHE: std::cell::RefCell<Vec<(Key, std::rc::Rc<Vec<crate::htf::AbsorptionZone>>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let Some(rank) = args
+        .get(1)
+        .and_then(Value::as_int)
+        .and_then(|r| usize::try_from(r).ok())
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(Value::String(field)) = args.get(2) else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(oldest), Some(bin), Some(back), Some(brk)) = (num(3), num(4), num(5), num(6)) else {
+        return Ok(Value::Na);
+    };
+    let Some(abs_ms) = crate::htf::timeframe_ms(tf) else {
+        return Ok(Value::Na);
+    };
+    // how long an absorption level waits for its first touch, in H1 bars (as measured)
+    let life = match abs_ms {
+        60_000 | 300_000 => 24,
+        14_400_000 => 240,
+        _ => 120,
+    };
+    context.charge(24)?;
+    const M15_MS: u64 = 900_000;
+    const H1_MS: u64 = 3_600_000;
+    // the history the zones need, fetched by the host if it is not loaded yet
+    let key = context.instrument_key;
+    let from = oldest as i64 - 3 * 86_400_000;
+    crate::htf::request_coverage(key, M15_MS, from);
+    crate::htf::request_coverage(key, H1_MS, from);
+    crate::htf::request_coverage(key, abs_ms, from);
+    let (Some(abs_bars), Some(m15), Some(h1), Some(days)) = (
+        crate::htf::bars_for(key, tf),
+        crate::htf::bars_for(key, "M15"),
+        crate::htf::bars_for(key, "H1"),
+        crate::htf::bars_for(key, "D"),
+    ) else {
+        return Ok(Value::Na);
+    };
+    let cache_key: Key = (
+        key,
+        abs_ms,
+        context.bar_time,
+        (oldest as i64) as u64,
+        bin.to_bits(),
+        back.to_bits(),
+        brk.to_bits(),
+        abs_bars.len(),
+        m15.len(),
+        h1.len(),
+        days.len(),
+    );
+    let zones = CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, zones)) = cache.iter().find(|(k, _)| *k == cache_key) {
+            return zones.clone();
+        }
+        let zones = std::rc::Rc::new(crate::htf::absorption_zones(
+            &abs_bars,
+            abs_ms as i64,
+            &h1,
+            &days,
+            &m15,
+            context.bar_time,
+            oldest as i64,
+            bin,
+            life,
+            back,
+            brk,
+        ));
+        cache.push((cache_key, zones.clone()));
+        if cache.len() > 12 {
+            cache.remove(0);
+        }
+        zones
+    });
+    let Some(zone) = zones.get(rank) else {
+        return Ok(Value::Na);
+    };
+    Ok(match field.as_str() {
+        "price" => Value::Float(zone.price),
+        "time" => Value::Int(zone.time),
+        "touch" => zone.touch.map_or(Value::Na, Value::Int),
+        "status" => Value::Int(i64::from(zone.status)),
+        "side" => Value::Int(i64::from(zone.side)),
+        "live" => Value::Int(i64::from(zone.live)),
+        _ => Value::Na,
+    })
+}
+
+/// htf.touch(tf, level, since_time, away, back, break): a level's first-touch status on the tf bars
+/// since since_time (crate::htf::first_touch), as status + 10 x side code (0 none, 1 from below,
+/// 2 from above): 21 = touched, price came from above.
+fn eval_htf_touch(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(level), Some(since), Some(away), Some(back), Some(brk)) =
+        (num(1), num(2), num(3), num(4), num(5))
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(bar_ms) = crate::htf::timeframe_ms(tf) else {
+        return Ok(Value::Na);
+    };
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Na);
+    };
+    context.charge(16 + 126 / 4)?;
+    let (status, side) = crate::htf::first_touch(
+        &bars,
+        context.bar_time,
+        level,
+        since as i64,
+        bar_ms as i64,
+        away,
+        back,
+        brk,
+    );
+    let side_code = match side {
+        -1 => 1,
+        1 => 2,
+        _ => 0,
+    };
+    Ok(Value::Float(
+        f64::from(status) + 10.0 * f64::from(side_code),
+    ))
+}
+
+/// htf.barpoc(tf, sub_tf, oldest_time, rank, field): the rank-th newest heavy tf bar's POC
+/// (crate::htf::heavy_bar_pocs: volume >= 2 x the 20 before, the fullest sub_tf bar's middle);
+/// field "price" / "time"; na when there is none.
+fn eval_htf_barpoc(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let (Some(Value::String(tf)), Some(Value::String(sub_tf))) = (args.first(), args.get(1)) else {
+        return Ok(Value::Na);
+    };
+    let Some(oldest) = args.get(2).and_then(Value::as_float) else {
+        return Ok(Value::Na);
+    };
+    let Some(rank) = args
+        .get(3)
+        .and_then(Value::as_int)
+        .and_then(|r| usize::try_from(r).ok())
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(Value::String(field)) = args.get(4) else {
+        return Ok(Value::Na);
+    };
+    let (Some(bar_ms), Some(sub_ms)) = (
+        crate::htf::timeframe_ms(tf),
+        crate::htf::timeframe_ms(sub_tf),
+    ) else {
+        return Ok(Value::Na);
+    };
+    let key = context.instrument_key;
+    crate::htf::request_coverage(key, bar_ms, oldest as i64 - 2 * 3_600_000);
+    crate::htf::request_coverage(key, sub_ms, oldest as i64);
+    let (Some(bars), Some(sub)) = (
+        crate::htf::bars_for(key, tf),
+        crate::htf::bars_for(key, sub_tf),
+    ) else {
+        return Ok(Value::Na);
+    };
+    context.charge(16 + bars.len() / 8)?;
+    let pocs =
+        crate::htf::heavy_bar_pocs(&bars, bar_ms as i64, &sub, context.bar_time, oldest as i64);
+    let Some((time, price)) = pocs.get(rank) else {
+        return Ok(Value::Na);
+    };
+    Ok(match field.as_str() {
+        "price" => Value::Float(*price),
+        "time" => Value::Int(*time),
+        _ => Value::Na,
+    })
+}
+
+/// htf.hvn_node(tf, from_time, to_time, bin, rank, field): the rank-th fullest node of the tf bars
+/// opening in [from_time, to_time) (crate::htf::hvn_nodes); field "price" / "strength" (x the
+/// median price's volume) / "low" / "high" (where it still has half the peak's volume); na if none.
+fn eval_htf_hvn_node(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(from), Some(to), Some(bin)) = (num(1), num(2), num(3)) else {
+        return Ok(Value::Na);
+    };
+    let Some(rank) = args
+        .get(4)
+        .and_then(Value::as_int)
+        .and_then(|r| usize::try_from(r).ok())
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(Value::String(field)) = args.get(5) else {
+        return Ok(Value::Na);
+    };
+    // a week's or a month's profile may reach back further than the bars loaded: ask for them
+    if let Some(tf_ms) = crate::htf::timeframe_ms(tf) {
+        crate::htf::request_coverage(context.instrument_key, tf_ms, from as i64);
+    }
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Na);
+    };
+    // a period's nodes are worked out once; the fields and ranks after that are lookups
+    type Key = (u64, u64, i64, i64, u64, usize, i64);
+    thread_local! {
+        static NODES: std::cell::RefCell<Vec<(Key, std::rc::Rc<Vec<crate::htf::VolumeNode>>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let cache_key: Key = (
+        context.instrument_key,
+        crate::htf::timeframe_ms(tf).unwrap_or(0),
+        from as i64,
+        to as i64,
+        bin.to_bits(),
+        bars.len(),
+        bars.last().map_or(0, |b| b.time),
+    );
+    let cached = NODES.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, _)| *k == cache_key)
+            .map(|(_, n)| n.clone())
+    });
+    let nodes = match cached {
+        Some(nodes) => {
+            context.charge(8)?;
+            nodes
+        }
+        None => {
+            context.charge(16 + bars.len() / 4)?;
+            let nodes = std::rc::Rc::new(crate::htf::hvn_nodes(&bars, from as i64, to as i64, bin));
+            NODES.with(|c| {
+                let mut c = c.borrow_mut();
+                c.push((cache_key, nodes.clone()));
+                if c.len() > 16 {
+                    c.remove(0);
+                }
+            });
+            nodes
+        }
+    };
+    let Some(node) = nodes.get(rank) else {
+        return Ok(Value::Na);
+    };
+    Ok(Value::Float(match field.as_str() {
+        "price" => node.price,
+        "strength" => node.strength,
+        "low" => node.low,
+        "high" => node.high,
+        _ => return Ok(Value::Na),
+    }))
+}
+
+/// htf.hvn(tf, from_time, to_time, bin, rank): the rank-th fullest high-volume node (0 = the fullest)
+/// of the tf bars opening in [from_time, to_time) (crate::htf::hvn_peaks); na when there is none.
+fn eval_htf_hvn(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(from), Some(to), Some(bin)) = (num(1), num(2), num(3)) else {
+        return Ok(Value::Na);
+    };
+    let Some(rank) = args
+        .get(4)
+        .and_then(Value::as_int)
+        .and_then(|r| usize::try_from(r).ok())
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Na);
+    };
+    context.charge(16 + bars.len() / 4)?;
+    Ok(crate::htf::hvn_peaks(&bars, from as i64, to as i64, bin)
+        .get(rank)
+        .map_or(Value::Na, |v| Value::Float(*v)))
+}
+
 /// htf.mean / htf.highest / htf.lowest(tf, field, from_ago, to_ago): over bars `from_ago..=to_ago`
 /// before the one containing this bar (e.g. the 200-day close MA = htf.mean("D", "close", 0, 199)).
 /// na when the range is not fully loaded.
@@ -1546,6 +2173,30 @@ fn eval_array_size(
         ));
     };
     Ok(Value::Int(values.len() as i64))
+}
+
+/// array.near(array, value, tolerance): true when a number in the array lies within `tolerance` of
+/// `value` (one call instead of a comparison per element in the script).
+fn eval_array_near(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::Array(values)) = args.first() else {
+        return Err(IntrinsicError::InvalidArguments(
+            "array.near expects an array",
+        ));
+    };
+    let (Some(value), Some(tolerance)) = (
+        args.get(1).and_then(Value::as_float),
+        args.get(2).and_then(Value::as_float),
+    ) else {
+        return Ok(Value::Bool(false));
+    };
+    context.charge(1 + values.len() / 8)?;
+    Ok(Value::Bool(values.as_slice().iter().any(|v| {
+        v.as_float().is_some_and(|x| (x - value).abs() <= tolerance)
+    })))
 }
 
 fn eval_record_new(

@@ -18,7 +18,13 @@ pub enum Message {
     SearchChanged(String),
     /// Fold / unfold a category of the list.
     ToggleCategory(&'static str),
+    /// Click on an indicator: put it on the chart, or take it off when it is there (the newest
+    /// copy when there are several).
     ToggleIndicator(IndicatorId),
+    /// "+" on an indicator already on the chart: another copy with its own settings (two EMAs).
+    AddAnotherIndicator(IndicatorId),
+    /// An indicator already on the chart: open its settings (the first of them).
+    OpenIndicatorSettings(IndicatorId),
     ToggleStudy(KlineStudy),
     /// Star / unstar an indicator (the Favorites list at the top).
     ToggleFavorite(IndicatorId),
@@ -70,6 +76,10 @@ impl State {
 
     pub(super) fn open_pine_import(&mut self) {
         self.page = Page::PineImport;
+    }
+
+    pub(super) fn is_pine(&self) -> bool {
+        self.page == Page::PineImport
     }
 
     pub(super) fn edit_pine(&mut self, action: iced::widget::text_editor::Action) {

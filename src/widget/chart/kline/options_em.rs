@@ -1207,7 +1207,7 @@ impl KlineWidget<'_> {
                     }
                 }
             }
-            if let Some((buy, price, text)) = &marks.pending {
+            for (buy, price, text) in &marks.pending {
                 let y = y_of(*price);
                 if y.is_finite() {
                     let c = if *buy { long_c } else { short_c };

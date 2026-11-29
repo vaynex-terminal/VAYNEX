@@ -18,6 +18,7 @@ pub enum Message {
     TimezoneChanged(data::UserTimezone),
     SetMetadataCaching(bool),
     SetTradeRecording(bool),
+    SetBrokerDay(crate::htf_feed::BrokerPreset),
     RefreshMetadata,
     SetVolumeSizeUnit(exchange::SizeUnit),
     SetAntialiasing(bool),
@@ -116,6 +117,7 @@ impl Settings {
             Message::SetTradeRecording(enabled) => {
                 crate::trade_recorder::set_enabled(enabled);
             }
+            Message::SetBrokerDay(preset) => crate::htf_feed::set_broker_preset(preset),
             Message::RefreshMetadata => return Some(Action::RefreshMetadata),
             Message::OpenDataFolder => return Some(Action::OpenDataFolder),
             Message::OpenUrl(url) => return Some(Action::OpenUrl(url)),
@@ -433,6 +435,22 @@ impl Settings {
                         ),
                     ]
                     .spacing(4)
+                    .into(),
+                ),
+                section(
+                    "Gold CFD days",
+                    column![
+                        pick_list(
+                            &crate::htf_feed::BROKER_PRESETS[..],
+                            Some(crate::htf_feed::broker_preset()),
+                            Message::SetBrokerDay,
+                        )
+                        .width(iced::Length::Fill),
+                        text("Your MT5 broker: XAUUSD CFD's daily and weekly levels (ADR, previous day / week, swings) are counted on its server's days, so they match its terminal. Not listed? Check the server time in MT5's Market Watch: GMT+2 / +3 = 17:00 New York (most brokers), GMT+0 / +1 = London time, GMT+0 all year = GMT+0. 17:00 New York described the day best on four broker feeds 2023-2025.")
+                            .size(11.5)
+                            .style(style::secondary_text),
+                    ]
+                    .spacing(6)
                     .into(),
                 ),
                 section("Network", toggle_network_editor.into()),

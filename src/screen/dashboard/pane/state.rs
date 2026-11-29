@@ -82,6 +82,14 @@ pub enum InspectorPage {
     Indicators,
 }
 
+/// The tabs along the top of a chart's side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Indicators,
+    Pine,
+    Settings,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     PaneClicked(pane_grid::Pane),
@@ -103,6 +111,8 @@ pub enum Message {
     SwitchLinkGroup(pane_grid::Pane, Option<LinkGroup>),
     VisualConfigChanged(pane_grid::Pane, VisualConfig, bool),
     ToggleInspector(pane_grid::Pane, InspectorPage),
+    /// A tab of the chart's side panel: Indicators / Pine Editor / Chart settings.
+    InspectorTab(pane_grid::Pane, InspectorTab),
     SyncKlineSettings(pane_grid::Pane),
     PaneEvent(pane_grid::Pane, Event),
 }
@@ -1205,8 +1215,45 @@ impl State {
     }
 
     pub fn toggle_inspector(&mut self, page: InspectorPage) -> Option<iced::widget::Id> {
+        // Indicators always opens on the indicator list: from the Pine Editor it switches to the
+        // list instead of closing the panel
+        if page == InspectorPage::Indicators
+            && let Content::Kline {
+                chart: Some(chart), ..
+            } = &mut self.content
+            && chart.indicator_browser_is_pine()
+        {
+            chart.indicator_browser_go_back();
+            if self.inspector == Some(page) {
+                return self.indicators_sidebar_focus_id();
+            }
+        }
         self.set_inspector((self.inspector != Some(page)).then_some(page));
         (self.inspector == Some(InspectorPage::Indicators))
+            .then(|| self.indicators_sidebar_focus_id())
+            .flatten()
+    }
+
+    /// Show one tab of the chart's side panel.
+    pub fn select_inspector_tab(&mut self, tab: InspectorTab) -> Option<iced::widget::Id> {
+        if let Content::Kline {
+            chart: Some(chart), ..
+        } = &mut self.content
+        {
+            match tab {
+                InspectorTab::Indicators => {
+                    chart.indicator_browser_go_back();
+                }
+                InspectorTab::Pine => chart.indicator_browser_open_pine(),
+                InspectorTab::Settings => {}
+            }
+        }
+        let page = match tab {
+            InspectorTab::Settings => InspectorPage::PaneSettings,
+            InspectorTab::Indicators | InspectorTab::Pine => InspectorPage::Indicators,
+        };
+        self.set_inspector(Some(page));
+        (tab == InspectorTab::Indicators)
             .then(|| self.indicators_sidebar_focus_id())
             .flatten()
     }
@@ -1259,14 +1306,61 @@ impl State {
         let close = button(icon_text(Icon::Close, 14))
             .style(|theme, status| style::button::transparent(theme, status, false))
             .on_press(Message::ToggleInspector(pane, page));
-        let header = row![
-            widget::text::title(title)
-                .wrapping(iced::widget::text::Wrapping::Word)
-                .width(Length::Fill),
-            close,
-        ]
-        .align_y(Alignment::Center)
-        .spacing(8);
+        // a chart's panel: tabs for its indicators, the Pine Editor and its settings
+        let header: Element<'a, Message> = if let Some(chart) = self.kline_chart() {
+            let active = match page {
+                InspectorPage::PaneSettings => InspectorTab::Settings,
+                InspectorPage::Indicators if chart.indicator_browser_is_pine() => {
+                    InspectorTab::Pine
+                }
+                InspectorPage::Indicators => InspectorTab::Indicators,
+            };
+            let tab = |label: &'static str, tab: InspectorTab| {
+                let on = active == tab;
+                button(
+                    iced::widget::text(label)
+                        .size(12)
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 4])
+                .style(move |theme, status| style::button::top_bar(theme, status, on))
+                .on_press(Message::InspectorTab(pane, tab))
+            };
+            let tabs = row![
+                tab("Indicators", InspectorTab::Indicators),
+                tab("Pine Editor", InspectorTab::Pine),
+                tab("Settings", InspectorTab::Settings),
+                close,
+            ]
+            .align_y(Alignment::Center)
+            .spacing(2);
+            // a sub-page's name under the tabs (e.g. Browse indicators); not the tab's own name again
+            if ["Pine Editor", "Chart settings", "Indicators & studies"].contains(&title.as_str()) {
+                tabs.into()
+            } else {
+                column![
+                    tabs,
+                    iced::widget::text(title)
+                        .size(12)
+                        .style(style::secondary_text)
+                        .wrapping(iced::widget::text::Wrapping::Word),
+                ]
+                .spacing(4)
+                .into()
+            }
+        } else {
+            row![
+                widget::text::title(title)
+                    .wrapping(iced::widget::text::Wrapping::Word)
+                    .width(Length::Fill),
+                close,
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8)
+            .into()
+        };
 
         Some(
             container(column![
@@ -1277,7 +1371,11 @@ impl State {
                         .unwrap_or_else(|| column![].into())
                 }),
             ])
-            .width(240)
+            .width(if self.kline_chart().is_some() {
+                264
+            } else {
+                240
+            })
             .height(Length::Fill)
             .padding([4, 8])
             .style(style::chart_sidebar_container)
@@ -1713,6 +1811,25 @@ impl State {
             }
             Some(KlineAction::OpenIndicatorsPanel) => {
                 self.set_inspector(Some(InspectorPage::Indicators));
+                None
+            }
+            Some(KlineAction::TogglePineEditor) => {
+                let showing = self.inspector == Some(InspectorPage::Indicators)
+                    && self
+                        .kline_chart()
+                        .is_some_and(KlineChart::indicator_browser_is_pine);
+                if showing {
+                    // pressed again: the Pine Editor closes
+                    self.set_inspector(None);
+                } else {
+                    if let Content::Kline {
+                        chart: Some(chart), ..
+                    } = &mut self.content
+                    {
+                        chart.indicator_browser_open_pine();
+                    }
+                    self.set_inspector(Some(InspectorPage::Indicators));
+                }
                 None
             }
             Some(KlineAction::SaveImage(bounds, name)) => Some(Effect::SaveImage(bounds, name)),

@@ -20,6 +20,7 @@ fn main() {
         Some("new") => command_new(&arguments[1..]),
         Some("check") => command_check(&arguments[1..], "check"),
         Some("test") => command_test(&arguments[1..]),
+        Some("run") => command_run(&arguments[1..]),
         Some("catalog") => command_catalog(&arguments[1..]),
         Some(command) => Err(format!("unknown subcommand '{command}'")),
         None => Err(usage()),
@@ -982,4 +983,179 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
     }
+}
+
+/// `run <file.ind> --bars <csv> [--htf D=<csv>]... [--input name=value]... [--asset gold|btc]
+/// [--tick 0.01]`: evaluate a script over real bars (CSV: time_ms,open,high,low,close,volume)
+/// and print what it draws on the last bar (segments, levels, markers, plots). Parity checks
+/// against other implementations (MT5 / Pine) feed both the same bars.
+fn command_run(arguments: &[String]) -> Result<(), String> {
+    let usage = "usage: flowsurface-indicator run <file.ind> --bars <csv> [--htf D=<csv>]... [--input name=value]... [--asset gold|btc] [--tick 0.01] [--markers N]";
+    let path = arguments.first().ok_or(usage)?;
+    let mut bars_path = None;
+    let mut htf = Vec::new();
+    let mut inputs = Vec::new();
+    let mut asset = 0u8;
+    let mut tick = 0.01;
+    let mut marker_bars = 0usize;
+    let mut rest = arguments[1..].iter();
+    while let Some(flag) = rest.next() {
+        let value = rest.next().ok_or(usage)?;
+        match flag.as_str() {
+            "--bars" => bars_path = Some(value.clone()),
+            "--htf" => htf.push(value.split_once('=').ok_or(usage)?),
+            "--input" => inputs.push(value.split_once('=').ok_or(usage)?),
+            "--asset" => {
+                asset = if value == "gold" {
+                    1
+                } else if value == "btc" {
+                    2
+                } else {
+                    0
+                }
+            }
+            "--tick" => tick = value.parse().map_err(|_| usage)?,
+            "--markers" => marker_bars = value.parse().map_err(|_| usage)?,
+            _ => return Err(usage.to_owned()),
+        }
+    }
+    let read_csv = |path: &str| -> Result<Vec<[f64; 6]>, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let cells: Vec<f64> = line
+                .split(',')
+                .filter_map(|c| c.trim().parse().ok())
+                .collect();
+            if cells.len() >= 5 {
+                rows.push([
+                    cells[0],
+                    cells[1],
+                    cells[2],
+                    cells[3],
+                    cells[4],
+                    cells.get(5).copied().unwrap_or(0.0),
+                ]);
+            }
+        }
+        Ok(rows)
+    };
+    const KEY: u64 = 7;
+    for (tf, file) in &htf {
+        let tf_ms: u64 = match flowsurface_indicator_engine::htf::timeframe_ms(tf) {
+            Some(ms) => ms,
+            None => return Err(format!("unknown time frame {tf}")),
+        };
+        let rows = read_csv(file)?
+            .into_iter()
+            .map(|r| flowsurface_indicator_engine::htf::HtfBar {
+                time: r[0] as i64,
+                open: r[1],
+                high: r[2],
+                low: r[3],
+                close: r[4],
+                volume: r[5],
+            })
+            .collect();
+        flowsurface_indicator_engine::htf::set_bars(KEY, tf_ms, rows);
+    }
+    let source = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let indicator =
+        compile(&source, path).map_err(|d| format!("{} diagnostics: {:?}", d.len(), d.first()))?;
+    let mut config = IndicatorConfig::default();
+    for (name, value) in inputs {
+        let value = if let Ok(v) = value.parse::<i64>() {
+            flowsurface_indicator_engine::InputValue::Int(v)
+        } else if let Ok(v) = value.parse::<f64>() {
+            flowsurface_indicator_engine::InputValue::Float(v)
+        } else if let Ok(v) = value.parse::<bool>() {
+            flowsurface_indicator_engine::InputValue::Bool(v)
+        } else {
+            flowsurface_indicator_engine::InputValue::String(value.to_owned())
+        };
+        config = config.with(name, value);
+    }
+    let mut instance = indicator
+        .instantiate_with_limits(config, {
+            // VAYNEX_WORK_LIMIT: measure a script's work per bar (the app runs with untrusted())
+            let mut limits = RuntimeLimits::untrusted();
+            if let Some(n) = std::env::var("VAYNEX_WORK_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
+                limits.max_evaluated_nodes = n;
+            }
+            limits
+        })
+        .map_err(|e| format!("could not instantiate: {e}"))?;
+    let bars = read_csv(bars_path.as_deref().ok_or(usage)?)?;
+    let total = bars.len();
+    let mut last = None;
+    for (index, r) in bars.iter().enumerate() {
+        let frame = IndicatorFrame {
+            index,
+            time: r[0] as i64,
+            basis: TimeOrTick::Time,
+            instrument: InstrumentContext {
+                min_tick: Some(tick),
+                key: KEY,
+                asset,
+            },
+            chart: ChartFrame {
+                open: Some(r[1]),
+                high: Some(r[2]),
+                low: Some(r[3]),
+                close: Some(r[4]),
+                volume: Some(r[5]),
+                directional_volume_available: false,
+                buy_qty: 0.0,
+                sell_qty: 0.0,
+                trade: None,
+            },
+            open_interest: None,
+            series_inputs: Vec::new().into(),
+            context: None,
+        };
+        // the last row is the forming bar (MT5 shift 0, Pine's realtime bar): barstate.islast
+        let output = if index + 1 == total {
+            instance.preview_open(frame)
+        } else {
+            instance.evaluate_closed(frame)
+        }
+        .map_err(|e| format!("bar {index} failed: {e}"))?;
+        if marker_bars > 0 && index + marker_bars >= total {
+            for m in output.markers.iter() {
+                println!(
+                    "marker\t{index}\t{}\t{:?}\t{}",
+                    m.id,
+                    m.value,
+                    m.text.as_deref().unwrap_or("")
+                );
+            }
+        }
+        last = Some(output);
+    }
+    let output = last.ok_or("no bars")?;
+    println!("bars\t{total}\tlast_time\t{}", output.time);
+    for s in output.segments.iter() {
+        println!(
+            "segment\t{}\t{}\t{:?}\t{}\t{:?}\t{}",
+            s.id,
+            s.start_index,
+            s.start_value,
+            s.end_index,
+            s.end_value,
+            s.text.as_deref().unwrap_or("")
+        );
+    }
+    for l in output.levels.iter() {
+        println!("level\t{}\t{:?}", l.id, l.value);
+    }
+    for p in output.plots.iter() {
+        println!("plot\t{}\t{:?}", p.id, p.value);
+    }
+    if let Some(drawings) = &output.drawings {
+        println!("drawings\t{drawings:?}");
+    }
+    Ok(())
 }

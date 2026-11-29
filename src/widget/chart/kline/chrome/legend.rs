@@ -456,11 +456,17 @@ impl<'a> LegendView<'a> {
             text: Vec::new(),
             end_x: title_end_x,
         };
+        let mut x = title_end_x + PANEL_TITLE_TO_CONTROLS_GAP;
+        let y = scene.layout.regions.plot.y + row.y_center;
+        // the script's own note beside its name, always shown ("no zone in the last five days")
+        if let Some(status) = self.indicators.indicator_status_text(row.value_id) {
+            let muted = palette.background.base.text.scale_alpha(0.55);
+            prepared.end_x = prepared.push_text(status, Point::new(x, y), muted);
+            x = prepared.end_x + LEGEND_READOUT_GAP;
+        }
         if !show_values {
             return prepared;
         }
-        let mut x = title_end_x + PANEL_TITLE_TO_CONTROLS_GAP;
-        let y = scene.layout.regions.plot.y + row.y_center;
         let row_alpha = if row.visible {
             1.0
         } else {
@@ -1559,10 +1565,10 @@ impl<'a> LegendView<'a> {
         else {
             return;
         };
-        let price = |v: f64| {
-            self.coordinates
-                .format_panel_header_value(scene.primary.panel_index, v)
-        };
+        // prices at the market's own tick (3685.65), as the legend's OHLC: the axis format
+        // rounded them to whole numbers (3,686)
+        let precision = base_series.ticker_info.min_ticksize;
+        let price = |v: f64| exchange::unit::Price::from_f64(v).to_string(precision);
         let time = chrono::DateTime::from_timestamp_millis(bar.time.as_u64() as i64)
             .map(|t| {
                 t.with_timezone(&chrono::Local)
@@ -1627,7 +1633,8 @@ impl<'a> LegendView<'a> {
             let overlay = readout.panel_index == scene.primary.panel_index;
             let title = self.indicator_title(readout.panel_index, overlay, readout.value_id);
             let values: Vec<String> = readout.text.iter().map(|t| t.content.clone()).collect();
-            if values.is_empty() {
+            // the bar's volume, buy and sell are already rows of their own
+            if values.is_empty() || title == "Volume" {
                 continue;
             }
             rows.push((title, values.join(" "), text_color));
@@ -1650,15 +1657,25 @@ impl<'a> LegendView<'a> {
         let width = (label_w + value_w + 34.0).min(plot.width * 0.75);
         let row_h = 16.0;
         let height = rows.len() as f32 * row_h + 26.0;
+        // on a narrow chart (a split layout) only while the mouse is over that chart, so the
+        // other charts stay clear
+        let cursor_x = scene.interaction.cursor.map(|c| c.x_plot);
+        if plot.width < 900.0 && cursor_x.is_none() {
+            return;
+        }
+        // always the same place, the top right corner: a box that jumps with the mouse is
+        // harder to read than one it can be found in
         let left = plot.x + plot.width - width - 10.0;
-        let top = plot.y + 34.0;
+        let top = (plot.y + 34.0)
+            .min(plot.y + plot.height - height - 4.0)
+            .max(plot.y + 4.0);
         if left < plot.x || height > plot.height {
             return;
         }
         inputs.fill_rectangle(
             Point::new(left, top),
             iced::Size::new(width, height),
-            palette.background.base.color.scale_alpha(0.92),
+            palette.background.base.color,
         );
         inputs.fill_rectangle(
             Point::new(left, top),

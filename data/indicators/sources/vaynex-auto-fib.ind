@@ -1,7 +1,8 @@
 language(1)
-indicator("VAYNEX Auto Fib", id = "core.vaynex-auto-fib", max_bars_back = 60, description = "Auto Fibonacci of the current swing. Live leg (default): from the last confirmed pivot to the furthest price reached since, updated on every tick of the live bar, so the fib follows a new low / high at once. Confirmed leg: the last confirmed pivot high and low only (they confirm 'Pivot bars right' bars late). 1 = swing start, 0 = swing end. Retracements 0.236 - 0.786 with the 0.618 - 0.786 golden zone; extensions beyond the swing start (1.272 - 2.618); and the targets if the swing end breaks (-0.272, -0.618, -1.0: the move's projection beyond its extreme). Two extra levels of your own.")
+indicator("VAYNEX Auto Fib", id = "core.vaynex-auto-fib", max_bars_back = 3000, description = "Auto Fibonacci of the current swing. The swing is found on a bigger time frame than the chart by default (Swing time frame = Auto: 1-5 minute charts use H1 swings, 15-30 minutes H4, 1 hour D; H4 and up their own bars), so a 1-minute chart gets the swing traders actually see, not a 20-minute wiggle. Live leg (default): from the last confirmed pivot to the furthest price reached since, updated on every tick of the live bar, so the fib follows a new low / high at once. Confirmed leg: the last confirmed pivot high and low only (they confirm 'Pivot bars right' bars late). 1 = swing start, 0 = swing end. Retracements 0.236 - 0.786 with the 0.618 - 0.786 golden zone; extensions beyond the swing start (1.272 - 2.618); and the targets if the swing end breaks (-0.272, -0.618, -1.0: the move's projection beyond its extreme). Two extra levels of your own.")
 display(view = "primary_overlay", layer_name = "Auto Fib")
 leg = input.string("Live", "Leg", options = ["Live", "Confirmed"])
+swing_tf = input.string("Auto", "Swing time frame", options = ["Auto", "Chart", "M15", "H1", "H4", "D"], tooltip = "Where the swing's pivots are found. Auto: one step above the chart (1-5m -> H1, 15-30m -> H4, 1h -> D; H4 and up: the chart). Chart: this chart's own bars, as before.")
 left = input.int(10, "Pivot bars left", min = 2, max = 50)
 right = input.int(10, "Pivot bars right", min = 1, max = 50)
 show_inner = input.bool(true, "Retracements 0.236 / 0.382 / 0.5", group = "levels")
@@ -45,6 +46,67 @@ last_is_high = hi_bar > lo_bar
 start_price = select(live, select(last_is_high, hi, lo), select(lo_bar < hi_bar, lo, hi))
 end_price = select(live, select(last_is_high, run_lo, run_hi), select(lo_bar < hi_bar, hi, lo))
 start_bar = select(live, select(last_is_high, hi_bar, lo_bar), select(lo_bar < hi_bar, lo_bar, hi_bar))
+// A bigger time frame's swing (htf bars), worked out on the live bar only.
+// the chart's bar length in minutes from the last few bars' clock (0 on daily and longer bars)
+m0 = time.hour(chart.time) * 60 + time.minute(chart.time)
+m1 = time.hour(chart.time[1]) * 60 + time.minute(chart.time[1])
+m2 = time.hour(chart.time[2]) * 60 + time.minute(chart.time[2])
+d1 = select(m0 - m1 < 0, m0 - m1 + 1440, m0 - m1)
+d2 = select(m1 - m2 < 0, m1 - m2 + 1440, m1 - m2)
+interval = select(d1 == 0, d2, select(d2 == 0, d1, math.min(d1, d2)))
+tf = select(swing_tf == "Auto", select(interval == 0, "Chart", select(interval <= 5, "H1", select(interval <= 30, "H4", select(interval <= 60, "D", "Chart")))), swing_tf)
+htf_ok = barstate.islast && tf != "Chart" && !na(htf.value(tf, "high", left + right + 2))
+if htf_ok {
+    // the newest confirmed pivot high / low: a bar not exceeded `left` older and `right` newer bars
+    p_hi = na
+    p_hi_ago = -1
+    p_lo = na
+    p_lo_ago = -1
+    for i = right + 1 to 400 {
+        if p_hi_ago < 0 || p_lo_ago < 0 {
+            h = htf.value(tf, "high", i)
+            l = htf.value(tf, "low", i)
+            if !na(h) && !na(htf.value(tf, "high", i + left)) {
+                is_h = p_hi_ago < 0 && h >= htf.highest(tf, "high", i - right, i + left)
+                is_l = p_lo_ago < 0 && l <= htf.lowest(tf, "low", i - right, i + left)
+                if is_h {
+                    p_hi := h
+                    p_hi_ago := i
+                }
+                if is_l {
+                    p_lo := l
+                    p_lo_ago := i
+                }
+            }
+        }
+    }
+    if p_hi_ago > 0 && p_lo_ago > 0 {
+        h_last_is_high = p_hi_ago < p_lo_ago
+        // live leg: from the newer pivot to the furthest price since (the forming bar included)
+        newer = select(h_last_is_high, p_hi_ago, p_lo_ago)
+        run_end = select(h_last_is_high, math.min(htf.lowest(tf, "low", 0, newer - 1), chart.low), math.max(htf.highest(tf, "high", 0, newer - 1), chart.high))
+        start_price := select(live, select(h_last_is_high, p_hi, p_lo), select(h_last_is_high, p_lo, p_hi))
+        end_price := select(live, run_end, select(h_last_is_high, p_hi, p_lo))
+        ago = select(live, newer, select(p_hi_ago > p_lo_ago, p_hi_ago, p_lo_ago))
+        // that bar's place on this chart: count this chart's bars back to its open time
+        t0 = htf.value(tf, "time", ago)
+        // chart.time[k] falls as k grows: coarse steps of 50 bars, then single bars
+        base = 0
+        for c = 1 to 58 {
+            if c * 50 <= bar_index && chart.time[c * 50] >= t0 {
+                base := c * 50
+            }
+        }
+        back = base
+        for f = 1 to 49 {
+            if base + f <= bar_index && chart.time[base + f] >= t0 {
+                back := base + f
+            }
+        }
+        start_bar := bar_index - back
+    }
+}
+ready := ready || htf_ok
 // Segments are kept per bar, so draw the levels only on the live bar: one fib, always current.
 show_now = ready && !na(end_price) && barstate.islast
 span = start_price - end_price

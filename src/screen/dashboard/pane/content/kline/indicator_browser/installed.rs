@@ -171,6 +171,10 @@ impl ViewState {
 /// What a trader looks for, not which data feed an indicator reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Category {
+    /// Gold's alone: measured to work on gold only.
+    Gold,
+    /// Bitcoin's alone (none yet: every VAYNEX tool that works on bitcoin works elsewhere too).
+    Bitcoin,
     Vaynex,
     Trend,
     Oscillators,
@@ -182,8 +186,10 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Pine,
+        Self::Gold,
+        Self::Bitcoin,
         Self::Vaynex,
         Self::Trend,
         Self::Oscillators,
@@ -193,6 +199,18 @@ impl Category {
         Self::Other,
     ];
 
+    /// The market an indicator belongs to when it is that market's alone (measured to work there
+    /// only); one that works on any market - or on gold and bitcoin alike - stays in VAYNEX tools.
+    fn markets_of(indicator: &IndicatorId) -> &'static [Self] {
+        let id = indicator.id();
+        let name = id.rsplit('.').next().unwrap_or(id);
+        match name {
+            // its zones beat random levels on gold only (not on bitcoin, not measured elsewhere)
+            "vaynex-absorption-zones" => &[Self::Gold],
+            _ => &[],
+        }
+    }
+
     fn of(indicator: &IndicatorId) -> Self {
         let id = indicator.id();
         let name = id.rsplit('.').next().unwrap_or(id);
@@ -200,7 +218,11 @@ impl Category {
             return Self::Pine;
         }
         if name.starts_with("vaynex-") {
-            return Self::Vaynex;
+            // a market's own tools are listed under that market, the rest under VAYNEX tools
+            return Self::markets_of(indicator)
+                .first()
+                .copied()
+                .unwrap_or(Self::Vaynex);
         }
         match name {
             "moving-averages"
@@ -240,6 +262,8 @@ impl Category {
 
     const fn label(self) -> &'static str {
         match self {
+            Self::Gold => "VAYNEX · Gold",
+            Self::Bitcoin => "VAYNEX · Bitcoin",
             Self::Vaynex => "VAYNEX tools",
             Self::Trend => "Trend",
             Self::Oscillators => "Oscillators",
@@ -290,8 +314,8 @@ pub(super) fn toggle_favorite(id: &data::chart::kline::IndicatorId) {
     let _ = std::fs::write(data::data_path(Some("indicator-favorites.txt")), text);
 }
 
-/// Sections open by default ("On chart", "Favorites"): the set holds the folded ones.
-const OPEN_BY_DEFAULT: [&str; 2] = ["On chart", "Favorites"];
+/// Sections open by default ("Favorites"; "On chart" starts folded): the set holds the folded ones.
+const OPEN_BY_DEFAULT: [&str; 1] = ["Favorites"];
 
 /// A category heading that folds / unfolds its list, with the number of entries.
 fn fold_title(label: &'static str, count: usize, folded: bool) -> Element<'static, BrowserMessage> {
@@ -333,15 +357,17 @@ fn available_column(
         |label: &str| !searching && (expanded.contains(label) == OPEN_BY_DEFAULT.contains(&label));
     let mut sections = Vec::new();
 
-    // On chart: everything active, one click to remove (studies) or add another (indicators).
+    // On chart: everything active; a click opens an indicator's settings (another one is added
+    // from its category below), a study is removed
     let active_rows: Vec<Element<'static, BrowserMessage>> = indicators
         .iter()
         .filter(|available| available.active_count > 0)
         .map(|available| {
-            indicator_row(
+            indicator_row_with(
                 available.indicator.clone(),
                 available.unavailable_reason,
                 available.active_count,
+                true,
             )
         })
         .chain(
@@ -400,9 +426,16 @@ fn available_column(
     let mut by_category: Vec<(Category, Vec<AvailableIndicator>)> =
         Category::ALL.into_iter().map(|c| (c, Vec::new())).collect();
     for available in indicators {
-        let category = Category::of(&available.indicator);
-        if let Some((_, entries)) = by_category.iter_mut().find(|(c, _)| *c == category) {
-            entries.push(available);
+        let mut categories = vec![Category::of(&available.indicator)];
+        for market in Category::markets_of(&available.indicator) {
+            if !categories.contains(market) {
+                categories.push(*market);
+            }
+        }
+        for category in categories {
+            if let Some((_, entries)) = by_category.iter_mut().find(|(c, _)| *c == category) {
+                entries.push(available.clone());
+            }
         }
     }
 
@@ -546,6 +579,15 @@ fn indicator_row(
     unavailable_reason: Option<IndicatorUnsupportedReason>,
     active_count: usize,
 ) -> Element<'static, BrowserMessage> {
+    indicator_row_with(indicator, unavailable_reason, active_count, false)
+}
+
+fn indicator_row_with(
+    indicator: IndicatorId,
+    unavailable_reason: Option<IndicatorUnsupportedReason>,
+    active_count: usize,
+    opens_settings: bool,
+) -> Element<'static, BrowserMessage> {
     let active = active_count > 0;
     let description = data::chart::kline::indicators::indicator_definition(&indicator)
         .description
@@ -590,14 +632,31 @@ fn indicator_row(
         .padding(6),
         Position::Left,
     );
+    // the name takes what is left and wraps, so the count, "+" and star always fit
     let mut title_row = row![
-        iced::widget::text(indicator.to_string()).size(crate::style::text_size::EMPHASIS),
-        space::horizontal()
+        iced::widget::text(indicator.to_string())
+            .size(crate::style::text_size::EMPHASIS)
+            .width(Length::Fill)
     ]
     .spacing(4)
     .align_y(Alignment::Center);
     if let Some(badge) = count_badge(active_count) {
         title_row = title_row.push(badge);
+    }
+    // on the chart: "+" adds another copy with its own settings (a click on the row takes it off)
+    if active && unavailable_reason.is_none() {
+        title_row = title_row.push(iced::widget::tooltip(
+            button(iced::widget::text("+").size(13))
+                .padding([0, 2])
+                .style(|theme, status| style::button::transparent(theme, status, false))
+                .on_press(BrowserMessage::AddAnotherIndicator(indicator.clone())),
+            container(iced::widget::text(
+                "Add another copy with its own settings (e.g. a second EMA)",
+            ))
+            .style(style::tooltip)
+            .padding(6),
+            Position::Left,
+        ));
     }
     title_row = title_row.push(star);
 
@@ -612,9 +671,11 @@ fn indicator_row(
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    let toggle = unavailable_reason
-        .is_none()
-        .then_some(BrowserMessage::ToggleIndicator(indicator));
+    let toggle = unavailable_reason.is_none().then_some(if opens_settings {
+        BrowserMessage::OpenIndicatorSettings(indicator)
+    } else {
+        BrowserMessage::ToggleIndicator(indicator)
+    });
 
     let row = picker_button(content, toggle, active);
 

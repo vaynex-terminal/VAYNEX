@@ -68,6 +68,7 @@ fn main() {
     calendar_feed::start();
     exchange::asset_class::init(data::data_path(Some("asset-classes.json")));
     trade_recorder::init();
+    htf_feed::init_broker_day();
     widget::chart::kline::sync::init();
     oi_zones::start();
     exchange::adapter::convert::start();

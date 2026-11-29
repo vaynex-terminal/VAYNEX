@@ -205,12 +205,370 @@ pub fn timeframe_ms(code: &str) -> Option<u64> {
         "1" | "M1" | "1M_" => 60_000,
         "5" | "M5" | "5M" => 300_000,
         "15" | "M15" | "15M" => 900_000,
+        "30" | "M30" | "30M" => 1_800_000,
         "60" | "H1" | "1H" => 3_600_000,
         "240" | "H4" | "4H" => 14_400_000,
         "D" | "D1" | "1D" => 86_400_000,
         "W" | "W1" | "1W" => 604_800_000,
         _ => return None,
     })
+}
+
+/// The high-volume nodes of the bars opening in `[from, to)`: each bar's volume spread evenly over the
+/// `bin`-wide price bins it covers, smoothed over 3 bins; peaks at least 1.5 x the median of the occupied
+/// bins, fullest first (as tools/parity/reaction_study.py measured them). Prices are bin middles.
+pub fn hvn_peaks(bars: &[HtfBar], from: i64, to: i64, bin: f64) -> Vec<f64> {
+    hvn_nodes(bars, from, to, bin)
+        .into_iter()
+        .map(|node| node.price)
+        .collect()
+}
+
+/// A high-volume node (hvn_nodes): its peak price, its strength (the peak's smoothed volume / the
+/// median occupied bin's) and the prices around it still at least half the peak's volume.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolumeNode {
+    pub price: f64,
+    pub strength: f64,
+    pub low: f64,
+    pub high: f64,
+}
+
+/// hvn_peaks with each node's strength and extent, fullest first.
+pub fn hvn_nodes(bars: &[HtfBar], from: i64, to: i64, bin: f64) -> Vec<VolumeNode> {
+    if !(bin > 0.0) {
+        return Vec::new();
+    }
+    let day: Vec<&HtfBar> = bars
+        .iter()
+        .filter(|b| b.time >= from && b.time < to && b.high >= b.low)
+        .collect();
+    if day.len() < 3 {
+        return Vec::new();
+    }
+    let lo = day
+        .iter()
+        .map(|b| (b.low / bin).floor() as i64)
+        .min()
+        .unwrap_or(0);
+    let hi = day
+        .iter()
+        .map(|b| (b.high / bin).floor() as i64)
+        .max()
+        .unwrap_or(0);
+    let size = (hi - lo + 1) as usize;
+    if size <= 2 || size > 20_000 {
+        return Vec::new();
+    }
+    let mut hist = vec![0.0f64; size];
+    for b in &day {
+        let l = ((b.low / bin).floor() as i64 - lo) as usize;
+        let h = ((b.high / bin).floor() as i64 - lo) as usize;
+        let share = b.volume / (h - l + 1) as f64;
+        for cell in &mut hist[l..=h] {
+            *cell += share;
+        }
+    }
+    // numpy convolve(.., ones(3) / 3, "same"): the edges see a zero beyond
+    let sm: Vec<f64> = (0..size)
+        .map(|i| {
+            let left = if i > 0 { hist[i - 1] } else { 0.0 };
+            let right = if i + 1 < size { hist[i + 1] } else { 0.0 };
+            (left + hist[i] + right) / 3.0
+        })
+        .collect();
+    let mut occupied: Vec<f64> = sm.iter().copied().filter(|v| *v > 0.0).collect();
+    if occupied.is_empty() {
+        return Vec::new();
+    }
+    occupied.sort_by(f64::total_cmp);
+    let m = occupied.len();
+    let median = if m % 2 == 1 {
+        occupied[m / 2]
+    } else {
+        (occupied[m / 2 - 1] + occupied[m / 2]) / 2.0
+    };
+    let mut peaks: Vec<usize> = (1..size - 1)
+        .filter(|&i| sm[i] >= sm[i - 1] && sm[i] > sm[i + 1] && sm[i] >= 1.5 * median)
+        .collect();
+    peaks.sort_by(|a, b| sm[*b].total_cmp(&sm[*a]));
+    let price = |i: usize| (i as i64 + lo) as f64 * bin + bin / 2.0;
+    peaks
+        .into_iter()
+        .map(|i| {
+            let half = sm[i] / 2.0;
+            let mut a = i;
+            while a > 0 && sm[a - 1] >= half {
+                a -= 1;
+            }
+            let mut b = i;
+            while b + 1 < size && sm[b + 1] >= half {
+                b += 1;
+            }
+            VolumeNode {
+                price: price(i),
+                strength: sm[i] / median,
+                low: price(a) - bin / 2.0,
+                high: price(b) + bin / 2.0,
+            }
+        })
+        .collect()
+}
+
+/// Absorption bars (much traded, price held), newest first: closed bars before the one containing
+/// `time`, opening at or after `oldest`, with volume >= 1.5 x the mean of the 20 bars before and a range
+/// <= 0.8 x the mean range of the 14 bars ending with it. (open time, middle of the bar).
+pub fn absorption_bars(bars: &[HtfBar], time: i64, oldest: i64) -> Vec<(i64, f64)> {
+    let Some(containing) = bars.partition_point(|bar| bar.time <= time).checked_sub(1) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for j in (20..containing).rev() {
+        let bar = &bars[j];
+        if bar.time < oldest {
+            break;
+        }
+        let v20 = bars[j - 20..j].iter().map(|b| b.volume).sum::<f64>() / 20.0;
+        let a14 = bars[j - 13..=j].iter().map(|b| b.high - b.low).sum::<f64>() / 14.0;
+        if v20 > 0.0 && a14 > 0.0 && bar.volume >= 1.5 * v20 && bar.high - bar.low <= 0.8 * a14 {
+            out.push((bar.time, (bar.high + bar.low) / 2.0));
+        }
+    }
+    out
+}
+
+/// A level's first genuine touch on the bars since `since` (those ending after it, at most 126,
+/// through the one containing `time`): price first closes `away` from it, then a later bar reaches
+/// it; from the bar after that, `back` the other way = bounced, `brk` past it = broken (checked
+/// first). Returns (status 0 = not touched, 1 = touched, 2 = bounced, 3 = broken; side the price came
+/// from: -1 below, 1 above, 0 not yet away).
+pub fn first_touch(
+    bars: &[HtfBar],
+    time: i64,
+    level: f64,
+    since: i64,
+    bar_ms: i64,
+    away: f64,
+    back: f64,
+    brk: f64,
+) -> (u8, i8) {
+    let Some(containing) = bars.partition_point(|bar| bar.time <= time).checked_sub(1) else {
+        return (0, 0);
+    };
+    let first = bars[..=containing].partition_point(|bar| bar.time + bar_ms <= since);
+    let first = first.max((containing + 1).saturating_sub(126));
+    let (mut status, mut side, mut is_away, mut touched) = (0u8, 0i8, false, false);
+    for bar in &bars[first..=containing] {
+        if status >= 2 {
+            break;
+        }
+        if !is_away {
+            if (bar.close - level).abs() >= away {
+                is_away = true;
+                side = if bar.close < level { -1 } else { 1 };
+            }
+            continue;
+        }
+        if touched {
+            let (past, bounce) = if side < 0 {
+                (bar.high - level, level - bar.low)
+            } else {
+                (level - bar.low, bar.high - level)
+            };
+            if past >= brk {
+                status = 3;
+            } else if bounce >= back {
+                status = 2;
+            }
+        }
+        if !touched && bar.low <= level && level <= bar.high {
+            touched = true;
+            status = 1;
+        }
+    }
+    (status, side)
+}
+
+/// One absorption zone (Absorption Zones): an absorption bar's middle that sat on one of the previous
+/// day's three fullest volume nodes when it was first touched (or sits on yesterday's now, untouched).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AbsorptionZone {
+    pub price: f64,
+    /// Open time of the absorption bar.
+    pub time: i64,
+    /// Open time of the H1 bar of the first genuine touch.
+    pub touch: Option<i64>,
+    /// 0 = not touched yet, 1 = touched (no result yet, or none within 48 H1 bars), 2 = bounced,
+    /// 3 = broken.
+    pub status: u8,
+    /// The side price came from: -1 below, 1 above, 0 not yet away.
+    pub side: i8,
+    /// Still waiting for its retest, or retested with no result yet within 48 H1 bars.
+    pub live: bool,
+}
+
+const H1_MS: i64 = 3_600_000;
+
+/// Absorption zones as tools/parity/absorb_tf_study.py measured them, newest first: absorption bars
+/// of `abs_bars` (bar length `abs_ms`) since `oldest`, each alive `life_h1` H1 bars from its close;
+/// its first genuine touch on the H1 bars (price first closes 0.6 x the 24-bar H1 ATR away, then a
+/// bar reaches it); kept when one of the three fullest nodes of the previous day's profile
+/// (`hvn_bars`, `bin`, day bounds from `days`) lies within 0.25 ATR of it at that touch (untouched:
+/// yesterday's nodes now). From the bar after the touch, within 48 H1 bars: `brk` past it = broken
+/// (checked first), `back` the other way = bounced; `back` / `brk` <= 0 mean 0.5 / 1.5 ATR.
+#[allow(clippy::too_many_arguments)]
+pub fn absorption_zones(
+    abs_bars: &[HtfBar],
+    abs_ms: i64,
+    h1: &[HtfBar],
+    days: &[HtfBar],
+    hvn_bars: &[HtfBar],
+    time: i64,
+    oldest: i64,
+    bin: f64,
+    life_h1: usize,
+    back: f64,
+    brk: f64,
+) -> Vec<AbsorptionZone> {
+    let Some(hc) = h1.partition_point(|bar| bar.time <= time).checked_sub(1) else {
+        return Vec::new();
+    };
+    let atr = |i: usize| -> Option<f64> {
+        (i >= 23).then(|| h1[i - 23..=i].iter().map(|b| b.high - b.low).sum::<f64>() / 24.0)
+    };
+    // the previous day's nodes for the day containing `t`
+    let nodes_before_day_of = |t: i64| -> Vec<f64> {
+        let Some(k) = days.partition_point(|d| d.time <= t).checked_sub(1) else {
+            return Vec::new();
+        };
+        if k == 0 {
+            return Vec::new();
+        }
+        let mut peaks = hvn_peaks(hvn_bars, days[k - 1].time, days[k].time, bin);
+        peaks.truncate(3);
+        peaks
+    };
+    let mut out = Vec::new();
+    for (t0, px) in absorption_bars(abs_bars, time, oldest) {
+        let close = t0 + abs_ms;
+        let a = h1.partition_point(|bar| bar.time + H1_MS <= close);
+        if a > hc {
+            continue;
+        }
+        let Some(a0) = atr(a) else { continue };
+        let life_end = a + life_h1;
+        let end = life_end.min(hc + 1);
+        let Some(away) = (a..end).find(|&j| (h1[j].close - px).abs() >= 0.6 * a0) else {
+            if life_end > hc {
+                // still alive, price not yet away
+                let nodes = nodes_before_day_of(h1[hc].time);
+                let at = atr(hc).unwrap_or(a0);
+                if nodes.iter().any(|n| (px - n).abs() <= 0.25 * at) {
+                    out.push(AbsorptionZone {
+                        price: px,
+                        time: t0,
+                        touch: None,
+                        status: 0,
+                        side: 0,
+                        live: true,
+                    });
+                }
+            }
+            continue;
+        };
+        let side: i8 = if h1[away].close < px { -1 } else { 1 };
+        let touch = (away + 1..end).find(|&j| h1[j].low <= px && px <= h1[j].high);
+        let Some(t) = touch else {
+            if life_end > hc {
+                let nodes = nodes_before_day_of(h1[hc].time);
+                let at = atr(hc).unwrap_or(a0);
+                if nodes.iter().any(|n| (px - n).abs() <= 0.25 * at) {
+                    out.push(AbsorptionZone {
+                        price: px,
+                        time: t0,
+                        touch: None,
+                        status: 0,
+                        side,
+                        live: true,
+                    });
+                }
+            }
+            continue;
+        };
+        let at = atr(t).unwrap_or(a0);
+        let nodes = nodes_before_day_of(h1[t].time);
+        if !nodes.iter().any(|n| (px - n).abs() <= 0.25 * at) {
+            continue;
+        }
+        let back = if back > 0.0 { back } else { 0.5 * at };
+        let brk = if brk > 0.0 { brk } else { 1.5 * at };
+        let mut status = 1u8;
+        for bar in &h1[t + 1..=(t + 47).min(hc)] {
+            let (past, bounce) = if side < 0 {
+                (bar.high - px, px - bar.low)
+            } else {
+                (px - bar.low, bar.high - px)
+            };
+            if past >= brk {
+                status = 3;
+                break;
+            }
+            if bounce >= back {
+                status = 2;
+                break;
+            }
+        }
+        out.push(AbsorptionZone {
+            price: px,
+            time: t0,
+            touch: Some(h1[t].time),
+            status,
+            side,
+            live: status == 1 && t + 48 > hc,
+        });
+    }
+    // live zones first (newest first), then the past ones (newest first)
+    out.sort_by_key(|zone| !zone.live);
+    out
+}
+
+/// Heavy bars' points of control, newest first: closed bars of `bars` (length `bar_ms`) before the
+/// one containing `time`, opening at or after `oldest`, with volume >= 2 x the mean of the 20 bars
+/// before; the POC is the middle of the fullest `sub` bar inside it. (open time, POC).
+pub fn heavy_bar_pocs(
+    bars: &[HtfBar],
+    bar_ms: i64,
+    sub: &[HtfBar],
+    time: i64,
+    oldest: i64,
+) -> Vec<(i64, f64)> {
+    let Some(containing) = bars.partition_point(|bar| bar.time <= time).checked_sub(1) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for j in (20..containing).rev() {
+        let bar = &bars[j];
+        if bar.time < oldest {
+            break;
+        }
+        let v20 = bars[j - 20..j].iter().map(|b| b.volume).sum::<f64>() / 20.0;
+        if !(v20 > 0.0 && bar.volume >= 2.0 * v20) {
+            continue;
+        }
+        let a = sub.partition_point(|s| s.time < bar.time);
+        let b = sub.partition_point(|s| s.time < bar.time + bar_ms);
+        // the fullest; the earliest of equals
+        if let Some(full) = sub[a..b]
+            .iter()
+            .fold(None::<&HtfBar>, |best, s| match best {
+                Some(b) if b.volume >= s.volume => Some(b),
+                _ => Some(s),
+            })
+        {
+            out.push((bar.time, (full.high + full.low) / 2.0));
+        }
+    }
+    out
 }
 
 /// The bar `ago` bars before the one containing `time` (0 = that bar itself).
@@ -224,6 +582,85 @@ pub fn bar_at(bars: &[HtfBar], time: i64, ago: usize) -> Option<HtfBar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vbar(time: i64, low: f64, high: f64, volume: f64) -> HtfBar {
+        HtfBar {
+            time,
+            open: low,
+            high,
+            low,
+            close: high,
+            volume,
+        }
+    }
+
+    #[test]
+    fn hvn_peaks_are_the_fullest_bins_first() {
+        // most volume around 100.5, a smaller node around 105.5, thin elsewhere
+        let mut bars = Vec::new();
+        for i in 0..20 {
+            bars.push(vbar(i, 100.0, 101.0, 50.0));
+        }
+        for i in 20..30 {
+            bars.push(vbar(i, 105.0, 106.0, 30.0));
+        }
+        for i in 30..40 {
+            bars.push(vbar(i, 98.0, 108.0, 2.0));
+        }
+        let peaks = hvn_peaks(&bars, 0, 40, 0.5);
+        assert!(peaks.len() >= 2, "{peaks:?}");
+        assert!((peaks[0] - 100.5).abs() <= 0.5, "{peaks:?}");
+        assert!((peaks[1] - 105.5).abs() <= 0.5, "{peaks:?}");
+        assert!(hvn_peaks(&bars, 40, 50, 0.5).is_empty());
+    }
+
+    #[test]
+    fn first_touch_away_then_touch_then_bounce_or_break() {
+        let bar = |t: i64, l: f64, h: f64, c: f64| HtfBar {
+            time: t,
+            open: c,
+            high: h,
+            low: l,
+            close: c,
+            volume: 1.0,
+        };
+        // from below: away (closes 10 under 100), touch, then 6 back down = bounced
+        let bars = vec![
+            bar(0, 89.0, 91.0, 90.0),
+            bar(10, 95.0, 100.5, 99.0),
+            bar(20, 93.0, 99.0, 94.0),
+        ];
+        assert_eq!(
+            first_touch(&bars, 25, 100.0, 0, 10, 6.0, 5.0, 15.0),
+            (2, -1)
+        );
+        // the touch bar's own far end is not the bounce
+        assert_eq!(
+            first_touch(&bars[..2], 15, 100.0, 0, 10, 6.0, 5.0, 15.0),
+            (1, -1)
+        );
+        // never away first: not a genuine touch
+        let near = vec![bar(0, 98.0, 101.0, 99.0), bar(10, 98.0, 101.0, 99.0)];
+        assert_eq!(first_touch(&near, 15, 100.0, 0, 10, 6.0, 5.0, 15.0), (0, 0));
+        // through it by 15 = broken, checked before the bounce
+        let brk = vec![
+            bar(0, 89.0, 91.0, 90.0),
+            bar(10, 95.0, 100.5, 99.0),
+            bar(20, 90.0, 116.0, 110.0),
+        ];
+        assert_eq!(first_touch(&brk, 25, 100.0, 0, 10, 6.0, 5.0, 15.0), (3, -1));
+    }
+
+    #[test]
+    fn absorption_is_heavy_volume_in_a_small_bar() {
+        let mut bars: Vec<HtfBar> = (0..40).map(|i| vbar(i * 10, 100.0, 102.0, 10.0)).collect();
+        bars[30] = vbar(300, 100.5, 101.5, 30.0); // 3 x the volume, half the range
+        bars[32] = vbar(320, 99.0, 104.0, 30.0); // heavy but wide: not absorption
+        let found = absorption_bars(&bars, 395, 0);
+        assert_eq!(found, vec![(300, 101.0)]);
+        // the bar containing the time is still forming: not counted
+        assert!(absorption_bars(&bars, 305, 0).is_empty());
+    }
 
     fn bar(time: i64, high: f64) -> HtfBar {
         HtfBar {

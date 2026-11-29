@@ -820,17 +820,11 @@ impl<'a> KlineWidget<'a> {
                 CanvasLayer::Overlay => {
                     painting::set_dim(true);
                     self.paint_volume_bubbles(&mut inputs, scene);
-                    painting::set_dim(false);
-                    if self.trade_data_enabled {
-                        footprint::FootprintRenderer {
-                            series: self.series,
-                            candlestick: &self.candlestick,
-                            footprint: &self.footprint,
-                        }
-                        .fill_footprint_hover(&mut inputs, scene);
-                    }
                     painting::set_dim(true);
                     self.paint_dom_book(&mut inputs, scene, palette);
+                    // the order flow panel is solid: marks behind a see-through panel printed
+                    // through its text
+                    painting::set_dim(false);
                     let order_flow =
                         self.paint_order_flow(&mut inputs, scene, state.order_flow_panel);
                     state.order_flow_button = order_flow.map(|o| o.0);
@@ -867,6 +861,24 @@ impl<'a> KlineWidget<'a> {
                     }
                 }
                 CanvasLayer::SelectionMarquee => {
+                    // mouse-overs above everything: text painted in the Overlay layer (level
+                    // labels) would print through them there, text being drawn after shapes
+                    if self.trade_data_enabled {
+                        footprint::FootprintRenderer {
+                            series: self.series,
+                            candlestick: &self.candlestick,
+                            footprint: &self.footprint,
+                        }
+                        .fill_footprint_hover(&mut inputs, scene);
+                    }
+                    if self
+                        .instances_shown()
+                        .any(|instance| instance.kind.as_str() == order_flow::ID)
+                    {
+                        let _full = painting::AlphaScope::new(1.0);
+                        painting::set_dim(false);
+                        order_flow::paint_tooltip(&mut inputs, scene);
+                    }
                     if let Some(marquee) = state.marquee()
                         && let Some(rect) = self.drawing_view(scene).clipped_marquee_rect(
                             marquee.panel_index,
@@ -2387,8 +2399,11 @@ where
                             PointerMove::Idle => Vector::new(0.0, 0.0),
                         }
                     }
+                    // right click: cancel what is being drawn, else put the picked tool down
                     mouse::Event::ButtonPressed(mouse::Button::Right)
-                        if self.drawing_snapshot.drawing_draft.is_some() =>
+                        if self.drawing_snapshot.drawing_draft.is_some()
+                            || self.drawing_snapshot.active_tool
+                                != data::chart::kline::drawing::DrawingTool::Cursor =>
                     {
                         shell.publish(M::from(KlineWidgetEvent::from(
                             KlineWidgetDrawingEvent::DraftCanceled,
@@ -5054,7 +5069,7 @@ impl KlineWidget<'_> {
             fresh_only: config
                 .get("only_fresh")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+                .unwrap_or(true),
             max_dist_pct: config
                 .get("max_dist")
                 .and_then(|v| v.as_f64())
