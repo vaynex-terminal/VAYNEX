@@ -1,7 +1,8 @@
 language(1)
-indicator("VAYNEX HVN Zones", id = "core.vaynex-hvn-zones", max_bars_back = 3000, description = "High-volume nodes (HVN): the prices where the most volume traded in the previous period, from that period's volume profile (smoothed over 3 bins; peaks at least 1.5 x the median price's volume), the fullest first, each drawn as a band where it still holds half its peak volume, from the start of the current period. Periods: the previous day (M15 bars, $0.5 bins on gold), week (H1, $1), month (H1, $2), and the short ones: the previous hour (M1, $0.25), 4 hours (UTC blocks, M5, $0.5) and session (UTC Asia 00-07, London 07-13, New York 13-21; M5, $0.5); the 'fine profile' option builds the day from M5 and the week from M15 bars; elsewhere bins are a fraction of price. Strength = the node's volume / the median price's volume: Strong 3.2x and up, Medium 2x - 3.2x, Low under 2x. Optional: the point of control of every heavy M5 bar (volume 2x the 20 before; the fullest M1 bar inside). Measured on gold (broker feeds, minute bars 2023-2025, first genuine touch after price went 0.6 H1 ATR away; $5 back before $10 past, against levels drawn at random in the same period's range): DAY Low 69 / Medium 68 / Strong 66% vs 66%; WEEK 66 / 69 / 74% vs 69% (Strong held better on every feed and in both 2023-24 and 2025); MONTH 65 / 55 / 72% vs 62% (few, 2025 no better); HOUR 67 / 68 / 64% vs 66%; 4 HOURS 67 / 67 / 66% vs 67%; SESSION 68 / 66 / 66% vs 67%; fine DAY 65 / 70 / 66% vs 66%; fine WEEK 72 / 63 / 72% vs 68%; heavy M5 bar POCs 67% vs 66%. Only the week's Strong nodes held clearly better; the short periods and bar POCs were no better than random. Strength says where most was traded (price often comes back to it), not that it will hold. Volume is the chart's own: on the XAUUSD CFD chart Binance's XAUUSDT, not a broker's tick volume.")
+indicator("VAYNEX HVN Zones", id = "core.vaynex-hvn-zones", max_bars_back = 3000, description = "High-volume nodes (HVN): the prices where the most volume traded in the previous period, from that period's volume profile (smoothed over 3 bins; peaks at least 1.5 x the median price's volume), the fullest first, each drawn as a band where the profile still has at least half the peak volume. Fractional bins use the last close of the source period. The line and band span from the first source bar that reached that volume bin. Periods: the previous day (M15 bars, $0.5 bins on gold), week (H1, $1), month (H1, $2), and the short ones: the previous hour (M1, $0.25), 4 hours (UTC blocks, M5, $0.5) and session (UTC Asia 00-07, London 07-13, New York 13-21; M5, $0.5); the 'fine profile' option builds the day from M5 and the week from M15 bars; elsewhere bins are a fraction of price. Strength = the node's volume / the median price's volume: Strong 3.2x and up, Medium 2x - 3.2x, Low under 2x. M5 uses a rolling profile of completed M5 bars (12 by default) with up to 3 local high-volume nodes. The volume percentage is the estimated share of the profile inside the shaded core. Measured on gold (broker feeds, minute bars 2023-2025, first genuine touch after price went 0.6 H1 ATR away; $5 back before $10 past, against levels drawn at random in the same period's range): DAY Low 69 / Medium 68 / Strong 66% vs 66%; WEEK 66 / 69 / 74% vs 69% (Strong held better on every feed and in both 2023-24 and 2025); MONTH 65 / 55 / 72% vs 62% (few, 2025 no better); HOUR 67 / 68 / 64% vs 66%; 4 HOURS 67 / 67 / 66% vs 67%; SESSION 68 / 66 / 66% vs 67%; fine DAY 65 / 70 / 66% vs 66%; fine WEEK 72 / 63 / 72% vs 68%. Only the week's Strong nodes held clearly better; the previously measured short periods were no better than random. Strength says where most was traded (price often comes back to it), not that it will hold. Volume is the chart's own: on the XAUUSD CFD chart Binance's XAUUSDT, not a broker's tick volume.")
 display(view = "primary_overlay", layer_name = "HVN")
 format(precision = "base_ticker_min_tick")
+use_m5 = input.bool(true, "M5 high-volume nodes", group = "Periods", tooltip = "A rolling profile of completed M5 bars. Each shaded core is around a local volume peak.")
 use_day = input.bool(true, "Previous day's nodes", group = "Periods", tooltip = "Gold: Low 69%, Medium 68%, Strong 66% against 66% at random - strength did not help.")
 use_week = input.bool(false, "Previous week's nodes", group = "Periods", tooltip = "Gold: Low 66%, Medium 69%, Strong 74% against 69% at random - strong week nodes held better (every feed, both periods).")
 use_month = input.bool(false, "Previous month's nodes", group = "Periods", tooltip = "Gold: Low 65%, Medium 55%, Strong 72% against 62% - few (about 9 a year), 2025 no better.")
@@ -9,13 +10,15 @@ use_hour = input.bool(false, "Previous hour's nodes", group = "Periods", tooltip
 use_h4 = input.bool(false, "Previous 4 hours' nodes", group = "Periods", tooltip = "Gold: 67 / 67 / 66% against 67% - no better than random.")
 use_session = input.bool(false, "Previous session's nodes", group = "Periods", tooltip = "UTC sessions: Asia 00-07, London 07-13, New York 13-21. Gold: 68 / 66 / 66% against 67% - no better than random.")
 fine = input.bool(false, "Fine profile (day from M5, week from M15)", group = "Periods", tooltip = "Gold: fine day 65 / 70 / 66% against 66%, fine week 72 / 63 / 72% against 68% - not better than the standard profile (week Strong 74% against 69%).")
-use_poc = input.bool(false, "Heavy M5 bar POCs", group = "Periods", tooltip = "The point of control of each M5 bar with 2x the volume of the 20 before (the fullest M1 bar inside), the last 6 of the past 24 hours. Gold: 67% against 66% - no better than random.")
+m5_lookback = input.int(12, "M5 profile bars", min = 6, max = 48, group = "Periods")
+show_share = input.bool(true, "Show profile volume %", group = "Style", tooltip = "Estimated share of the selected period volume in the shaded core.")
 nodes = input.int(5, "Nodes per period", min = 1, max = 5, tooltip = "The fullest nodes of each period's profile, fullest first; 12 in all at most.")
 min_class = input.string("Low", "Show from", options = ["Low", "Medium", "Strong"], tooltip = "Low shows every node; Strong only the 3.2x and up.")
+show_core = input.bool(true, "Show volume core", group = "Style", tooltip = "Shading covers the price bins with at least half the peak volume. The line marks the peak.")
 strong_color = input.color(color.rgb(255, 170, 60), "Strong", group = "Style")
 medium_color = input.color(color.rgb(230, 200, 120), "Medium", group = "Style")
 low_color = input.color(color.rgb(150, 150, 160), "Low", group = "Style")
-poc_color = input.color(color.rgb(120, 200, 255), "Bar POC", group = "Style")
+m5_color = input.color(color.rgb(105, 211, 255), "M5 nodes", group = "Style")
 plot(na, id = "anchor", display = "none", pane = "main", layer = true)
 last = barstate.islast
 gold = instrument.asset() == "gold"
@@ -31,954 +34,1162 @@ dstart = math.floor(now_t / 86400000) * 86400000
 hh = (now_t - dstart) / 3600000
 sess1 = select(hh < 7, dstart - 86400000 + 13 * 3600000, select(hh < 13, dstart, select(hh < 21, dstart + 7 * 3600000, dstart + 13 * 3600000)))
 sess0 = select(hh < 7, dstart - 86400000 + 21 * 3600000, select(hh < 13, dstart + 7 * 3600000, select(hh < 21, dstart + 13 * 3600000, dstart + 21 * 3600000)))
+Lp1 = na
+Llo1 = na
+Lhi1 = na
+Lc1 = 0
+Lk1 = 0
+Lt1 = ""
+Lp2 = na
+Llo2 = na
+Lhi2 = na
+Lc2 = 0
+Lk2 = 0
+Lt2 = ""
+Lp3 = na
+Llo3 = na
+Lhi3 = na
+Lc3 = 0
+Lk3 = 0
+Lt3 = ""
+Lp4 = na
+Llo4 = na
+Lhi4 = na
+Lc4 = 0
+Lk4 = 0
+Lt4 = ""
+Lp5 = na
+Llo5 = na
+Lhi5 = na
+Lc5 = 0
+Lk5 = 0
+Lt5 = ""
 Wp1 = na
 Wlo1 = na
 Whi1 = na
 Wc1 = 0
+Wk1 = 0
 Wt1 = ""
 Wp2 = na
 Wlo2 = na
 Whi2 = na
 Wc2 = 0
+Wk2 = 0
 Wt2 = ""
 Wp3 = na
 Wlo3 = na
 Whi3 = na
 Wc3 = 0
+Wk3 = 0
 Wt3 = ""
 Wp4 = na
 Wlo4 = na
 Whi4 = na
 Wc4 = 0
+Wk4 = 0
 Wt4 = ""
 Wp5 = na
 Wlo5 = na
 Whi5 = na
 Wc5 = 0
+Wk5 = 0
 Wt5 = ""
-Wk = 0
 Mp1 = na
 Mlo1 = na
 Mhi1 = na
 Mc1 = 0
+Mk1 = 0
 Mt1 = ""
 Mp2 = na
 Mlo2 = na
 Mhi2 = na
 Mc2 = 0
+Mk2 = 0
 Mt2 = ""
 Mp3 = na
 Mlo3 = na
 Mhi3 = na
 Mc3 = 0
+Mk3 = 0
 Mt3 = ""
 Mp4 = na
 Mlo4 = na
 Mhi4 = na
 Mc4 = 0
+Mk4 = 0
 Mt4 = ""
 Mp5 = na
 Mlo5 = na
 Mhi5 = na
 Mc5 = 0
+Mk5 = 0
 Mt5 = ""
-Mk = 0
 Dp1 = na
 Dlo1 = na
 Dhi1 = na
 Dc1 = 0
+Dk1 = 0
 Dt1 = ""
 Dp2 = na
 Dlo2 = na
 Dhi2 = na
 Dc2 = 0
+Dk2 = 0
 Dt2 = ""
 Dp3 = na
 Dlo3 = na
 Dhi3 = na
 Dc3 = 0
+Dk3 = 0
 Dt3 = ""
 Dp4 = na
 Dlo4 = na
 Dhi4 = na
 Dc4 = 0
+Dk4 = 0
 Dt4 = ""
 Dp5 = na
 Dlo5 = na
 Dhi5 = na
 Dc5 = 0
+Dk5 = 0
 Dt5 = ""
-Dk = 0
 Hp1 = na
 Hlo1 = na
 Hhi1 = na
 Hc1 = 0
+Hk1 = 0
 Ht1 = ""
 Hp2 = na
 Hlo2 = na
 Hhi2 = na
 Hc2 = 0
+Hk2 = 0
 Ht2 = ""
 Hp3 = na
 Hlo3 = na
 Hhi3 = na
 Hc3 = 0
+Hk3 = 0
 Ht3 = ""
 Hp4 = na
 Hlo4 = na
 Hhi4 = na
 Hc4 = 0
+Hk4 = 0
 Ht4 = ""
 Hp5 = na
 Hlo5 = na
 Hhi5 = na
 Hc5 = 0
+Hk5 = 0
 Ht5 = ""
-Hk = 0
 Fp1 = na
 Flo1 = na
 Fhi1 = na
 Fc1 = 0
+Fk1 = 0
 Ft1 = ""
 Fp2 = na
 Flo2 = na
 Fhi2 = na
 Fc2 = 0
+Fk2 = 0
 Ft2 = ""
 Fp3 = na
 Flo3 = na
 Fhi3 = na
 Fc3 = 0
+Fk3 = 0
 Ft3 = ""
 Fp4 = na
 Flo4 = na
 Fhi4 = na
 Fc4 = 0
+Fk4 = 0
 Ft4 = ""
 Fp5 = na
 Flo5 = na
 Fhi5 = na
 Fc5 = 0
+Fk5 = 0
 Ft5 = ""
-Fk = 0
 Sp1 = na
 Slo1 = na
 Shi1 = na
 Sc1 = 0
+Sk1 = 0
 St1 = ""
 Sp2 = na
 Slo2 = na
 Shi2 = na
 Sc2 = 0
+Sk2 = 0
 St2 = ""
 Sp3 = na
 Slo3 = na
 Shi3 = na
 Sc3 = 0
+Sk3 = 0
 St3 = ""
 Sp4 = na
 Slo4 = na
 Shi4 = na
 Sc4 = 0
+Sk4 = 0
 St4 = ""
 Sp5 = na
 Slo5 = na
 Shi5 = na
 Sc5 = 0
+Sk5 = 0
 St5 = ""
-Sk = 0
-pp1 = na
-pk1 = 0
-pp2 = na
-pk2 = 0
-pp3 = na
-pk3 = 0
-pp4 = na
-pk4 = 0
-pp5 = na
-pk5 = 0
-pp6 = na
-pk6 = 0
-if last && use_week && !na(htf.value("W", "time", 1)) && !na(htf.value("W", "time", 0)) {
-    s1 = htf.value("W", "time", 1)
-    s0 = htf.value("W", "time", 0)
-    tf = select(fine, "M15", "H1")
-    bin = select(gold, 1.0, chart.close * 0.0004)
+if last && use_m5 && !na(htf.value("M5", "time", m5_lookback)) && !na(htf.value("M5", "time", 0)) {
+    s1 = htf.value("M5", "time", m5_lookback)
+    s0 = htf.value("M5", "time", 0)
+    tf = "M5"
     shown = 0
     for r = 0 to 4 {
-        px = htf.hvn_node(tf, s1, s0, bin, r, "price")
-        if r < nodes && !na(px) {
-            sg = htf.hvn_node(tf, s1, s0, bin, r, "strength")
+        px = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "price"))
+        if r < math.min(nodes, 3) && !na(px) {
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "strength"))
             dup = array.near(drawn, px, 0.1 * atr_h1)
             if sg >= need && total < 12 && !dup {
                 total := total + 1
                 drawn := array.push(drawn, px)
                 cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
                 cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
-                txt = "Week · " + cname + " " + str.fixed(sg, 1) + "x  " + str.fixed(px, 2)
+                share = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "volume_share"))
+                txt = "HVN M5 · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
                 shown := shown + 1
                 if shown == 1 {
-                    Wp1 := px
-                    Wlo1 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Whi1 := htf.hvn_node(tf, s1, s0, bin, r, "high")
-                    Wc1 := cls
-                    Wt1 := txt
+                    Lp1 := px
+                    Llo1 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Lhi1 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
+                    Lc1 := cls
+                    Lk1 := back
+                    Lt1 := txt
                 }
                 if shown == 2 {
-                    Wp2 := px
-                    Wlo2 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Whi2 := htf.hvn_node(tf, s1, s0, bin, r, "high")
-                    Wc2 := cls
-                    Wt2 := txt
+                    Lp2 := px
+                    Llo2 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Lhi2 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
+                    Lc2 := cls
+                    Lk2 := back
+                    Lt2 := txt
                 }
                 if shown == 3 {
-                    Wp3 := px
-                    Wlo3 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Whi3 := htf.hvn_node(tf, s1, s0, bin, r, "high")
-                    Wc3 := cls
-                    Wt3 := txt
+                    Lp3 := px
+                    Llo3 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Lhi3 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
+                    Lc3 := cls
+                    Lk3 := back
+                    Lt3 := txt
                 }
                 if shown == 4 {
-                    Wp4 := px
-                    Wlo4 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Whi4 := htf.hvn_node(tf, s1, s0, bin, r, "high")
-                    Wc4 := cls
-                    Wt4 := txt
+                    Lp4 := px
+                    Llo4 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Lhi4 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
+                    Lc4 := cls
+                    Lk4 := back
+                    Lt4 := txt
                 }
                 if shown == 5 {
-                    Wp5 := px
-                    Wlo5 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Whi5 := htf.hvn_node(tf, s1, s0, bin, r, "high")
-                    Wc5 := cls
-                    Wt5 := txt
+                    Lp5 := px
+                    Llo5 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Lhi5 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
+                    Lc5 := cls
+                    Lk5 := back
+                    Lt5 := txt
                 }
             }
         }
     }
-    // the line runs from the start of the previous week, where the node traded (binary search on
-    // time, unrolled); its band and label sit at the live bar
-    if Wk + 2048 <= 2999 && chart.time[Wk + 2048] >= s1 {
-        Wk := Wk + 2048
-    }
-    if Wk + 1024 <= 2999 && chart.time[Wk + 1024] >= s1 {
-        Wk := Wk + 1024
-    }
-    if Wk + 512 <= 2999 && chart.time[Wk + 512] >= s1 {
-        Wk := Wk + 512
-    }
-    if Wk + 256 <= 2999 && chart.time[Wk + 256] >= s1 {
-        Wk := Wk + 256
-    }
-    if Wk + 128 <= 2999 && chart.time[Wk + 128] >= s1 {
-        Wk := Wk + 128
-    }
-    if Wk + 64 <= 2999 && chart.time[Wk + 64] >= s1 {
-        Wk := Wk + 64
-    }
-    if Wk + 32 <= 2999 && chart.time[Wk + 32] >= s1 {
-        Wk := Wk + 32
-    }
-    if Wk + 16 <= 2999 && chart.time[Wk + 16] >= s1 {
-        Wk := Wk + 16
-    }
-    if Wk + 8 <= 2999 && chart.time[Wk + 8] >= s1 {
-        Wk := Wk + 8
-    }
-    if Wk + 4 <= 2999 && chart.time[Wk + 4] >= s1 {
-        Wk := Wk + 4
-    }
-    if Wk + 2 <= 2999 && chart.time[Wk + 2] >= s1 {
-        Wk := Wk + 2
-    }
-    if Wk + 1 <= 2999 && chart.time[Wk + 1] >= s1 {
-        Wk := Wk + 1
+}
+if last && use_week && !na(htf.value("W", "time", 1)) && !na(htf.value("W", "time", 0)) {
+    s1 = htf.value("W", "time", 1)
+    s0 = htf.value("W", "time", 0)
+    tf = select(fine, "M15", "H1")
+    shown = 0
+    for r = 0 to 4 {
+        px = select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "price"))
+        if r < nodes && !na(px) {
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "strength"))
+            dup = array.near(drawn, px, 0.1 * atr_h1)
+            if sg >= need && total < 12 && !dup {
+                total := total + 1
+                drawn := array.push(drawn, px)
+                cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
+                cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
+                share = select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "volume_share"))
+                txt = "HVN Week · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
+                shown := shown + 1
+                if shown == 1 {
+                    Wp1 := px
+                    Wlo1 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "low"))
+                    Whi1 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "high"))
+                    Wc1 := cls
+                    Wk1 := back
+                    Wt1 := txt
+                }
+                if shown == 2 {
+                    Wp2 := px
+                    Wlo2 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "low"))
+                    Whi2 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "high"))
+                    Wc2 := cls
+                    Wk2 := back
+                    Wt2 := txt
+                }
+                if shown == 3 {
+                    Wp3 := px
+                    Wlo3 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "low"))
+                    Whi3 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "high"))
+                    Wc3 := cls
+                    Wk3 := back
+                    Wt3 := txt
+                }
+                if shown == 4 {
+                    Wp4 := px
+                    Wlo4 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "low"))
+                    Whi4 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "high"))
+                    Wc4 := cls
+                    Wk4 := back
+                    Wt4 := txt
+                }
+                if shown == 5 {
+                    Wp5 := px
+                    Wlo5 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "low"))
+                    Whi5 := select(gold, htf.hvn_node(tf, s1, s0, 1.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0004, r, "high"))
+                    Wc5 := cls
+                    Wk5 := back
+                    Wt5 := txt
+                }
+            }
+        }
     }
 }
 if last && use_month && !na(htf.value("M", "time", 1)) && !na(htf.value("M", "time", 0)) {
     s1 = htf.value("M", "time", 1)
     s0 = htf.value("M", "time", 0)
     tf = "H1"
-    bin = select(gold, 2.0, chart.close * 0.0008)
     shown = 0
     for r = 0 to 4 {
-        px = htf.hvn_node(tf, s1, s0, bin, r, "price")
+        px = select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "price"))
         if r < nodes && !na(px) {
-            sg = htf.hvn_node(tf, s1, s0, bin, r, "strength")
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "strength"))
             dup = array.near(drawn, px, 0.1 * atr_h1)
             if sg >= need && total < 12 && !dup {
                 total := total + 1
                 drawn := array.push(drawn, px)
                 cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
                 cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
-                txt = "Month · " + cname + " " + str.fixed(sg, 1) + "x  " + str.fixed(px, 2)
+                share = select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "volume_share"))
+                txt = "HVN Month · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
                 shown := shown + 1
                 if shown == 1 {
                     Mp1 := px
-                    Mlo1 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Mhi1 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Mlo1 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "low"))
+                    Mhi1 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "high"))
                     Mc1 := cls
+                    Mk1 := back
                     Mt1 := txt
                 }
                 if shown == 2 {
                     Mp2 := px
-                    Mlo2 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Mhi2 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Mlo2 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "low"))
+                    Mhi2 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "high"))
                     Mc2 := cls
+                    Mk2 := back
                     Mt2 := txt
                 }
                 if shown == 3 {
                     Mp3 := px
-                    Mlo3 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Mhi3 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Mlo3 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "low"))
+                    Mhi3 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "high"))
                     Mc3 := cls
+                    Mk3 := back
                     Mt3 := txt
                 }
                 if shown == 4 {
                     Mp4 := px
-                    Mlo4 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Mhi4 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Mlo4 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "low"))
+                    Mhi4 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "high"))
                     Mc4 := cls
+                    Mk4 := back
                     Mt4 := txt
                 }
                 if shown == 5 {
                     Mp5 := px
-                    Mlo5 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Mhi5 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Mlo5 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "low"))
+                    Mhi5 := select(gold, htf.hvn_node(tf, s1, s0, 2.0, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0008, r, "high"))
                     Mc5 := cls
+                    Mk5 := back
                     Mt5 := txt
                 }
             }
         }
-    }
-    // the line runs from the start of the previous month, where the node traded (binary search on
-    // time, unrolled); its band and label sit at the live bar
-    if Mk + 2048 <= 2999 && chart.time[Mk + 2048] >= s1 {
-        Mk := Mk + 2048
-    }
-    if Mk + 1024 <= 2999 && chart.time[Mk + 1024] >= s1 {
-        Mk := Mk + 1024
-    }
-    if Mk + 512 <= 2999 && chart.time[Mk + 512] >= s1 {
-        Mk := Mk + 512
-    }
-    if Mk + 256 <= 2999 && chart.time[Mk + 256] >= s1 {
-        Mk := Mk + 256
-    }
-    if Mk + 128 <= 2999 && chart.time[Mk + 128] >= s1 {
-        Mk := Mk + 128
-    }
-    if Mk + 64 <= 2999 && chart.time[Mk + 64] >= s1 {
-        Mk := Mk + 64
-    }
-    if Mk + 32 <= 2999 && chart.time[Mk + 32] >= s1 {
-        Mk := Mk + 32
-    }
-    if Mk + 16 <= 2999 && chart.time[Mk + 16] >= s1 {
-        Mk := Mk + 16
-    }
-    if Mk + 8 <= 2999 && chart.time[Mk + 8] >= s1 {
-        Mk := Mk + 8
-    }
-    if Mk + 4 <= 2999 && chart.time[Mk + 4] >= s1 {
-        Mk := Mk + 4
-    }
-    if Mk + 2 <= 2999 && chart.time[Mk + 2] >= s1 {
-        Mk := Mk + 2
-    }
-    if Mk + 1 <= 2999 && chart.time[Mk + 1] >= s1 {
-        Mk := Mk + 1
     }
 }
 if last && use_day && !na(htf.value("D", "time", 1)) && !na(htf.value("D", "time", 0)) {
     s1 = htf.value("D", "time", 1)
     s0 = htf.value("D", "time", 0)
     tf = select(fine, "M5", "M15")
-    bin = select(gold, 0.5, chart.close * 0.0002)
     shown = 0
     for r = 0 to 4 {
-        px = htf.hvn_node(tf, s1, s0, bin, r, "price")
+        px = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "price"))
         if r < nodes && !na(px) {
-            sg = htf.hvn_node(tf, s1, s0, bin, r, "strength")
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "strength"))
             dup = array.near(drawn, px, 0.1 * atr_h1)
             if sg >= need && total < 12 && !dup {
                 total := total + 1
                 drawn := array.push(drawn, px)
                 cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
                 cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
-                txt = "Day · " + cname + " " + str.fixed(sg, 1) + "x  " + str.fixed(px, 2)
+                share = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "volume_share"))
+                txt = "HVN Day · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
                 shown := shown + 1
                 if shown == 1 {
                     Dp1 := px
-                    Dlo1 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Dhi1 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Dlo1 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Dhi1 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Dc1 := cls
+                    Dk1 := back
                     Dt1 := txt
                 }
                 if shown == 2 {
                     Dp2 := px
-                    Dlo2 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Dhi2 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Dlo2 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Dhi2 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Dc2 := cls
+                    Dk2 := back
                     Dt2 := txt
                 }
                 if shown == 3 {
                     Dp3 := px
-                    Dlo3 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Dhi3 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Dlo3 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Dhi3 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Dc3 := cls
+                    Dk3 := back
                     Dt3 := txt
                 }
                 if shown == 4 {
                     Dp4 := px
-                    Dlo4 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Dhi4 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Dlo4 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Dhi4 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Dc4 := cls
+                    Dk4 := back
                     Dt4 := txt
                 }
                 if shown == 5 {
                     Dp5 := px
-                    Dlo5 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Dhi5 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Dlo5 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Dhi5 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Dc5 := cls
+                    Dk5 := back
                     Dt5 := txt
                 }
             }
         }
-    }
-    // the line runs from the start of the previous day, where the node traded (binary search on
-    // time, unrolled); its band and label sit at the live bar
-    if Dk + 2048 <= 2999 && chart.time[Dk + 2048] >= s1 {
-        Dk := Dk + 2048
-    }
-    if Dk + 1024 <= 2999 && chart.time[Dk + 1024] >= s1 {
-        Dk := Dk + 1024
-    }
-    if Dk + 512 <= 2999 && chart.time[Dk + 512] >= s1 {
-        Dk := Dk + 512
-    }
-    if Dk + 256 <= 2999 && chart.time[Dk + 256] >= s1 {
-        Dk := Dk + 256
-    }
-    if Dk + 128 <= 2999 && chart.time[Dk + 128] >= s1 {
-        Dk := Dk + 128
-    }
-    if Dk + 64 <= 2999 && chart.time[Dk + 64] >= s1 {
-        Dk := Dk + 64
-    }
-    if Dk + 32 <= 2999 && chart.time[Dk + 32] >= s1 {
-        Dk := Dk + 32
-    }
-    if Dk + 16 <= 2999 && chart.time[Dk + 16] >= s1 {
-        Dk := Dk + 16
-    }
-    if Dk + 8 <= 2999 && chart.time[Dk + 8] >= s1 {
-        Dk := Dk + 8
-    }
-    if Dk + 4 <= 2999 && chart.time[Dk + 4] >= s1 {
-        Dk := Dk + 4
-    }
-    if Dk + 2 <= 2999 && chart.time[Dk + 2] >= s1 {
-        Dk := Dk + 2
-    }
-    if Dk + 1 <= 2999 && chart.time[Dk + 1] >= s1 {
-        Dk := Dk + 1
     }
 }
 if last && use_hour && !na(htf.value("H1", "time", 1)) && !na(htf.value("H1", "time", 0)) {
     s1 = htf.value("H1", "time", 1)
     s0 = htf.value("H1", "time", 0)
     tf = "M1"
-    bin = select(gold, 0.25, chart.close * 0.0001)
     shown = 0
     for r = 0 to 4 {
-        px = htf.hvn_node(tf, s1, s0, bin, r, "price")
+        px = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "price"))
         if r < nodes && !na(px) {
-            sg = htf.hvn_node(tf, s1, s0, bin, r, "strength")
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "strength"))
             dup = array.near(drawn, px, 0.1 * atr_h1)
             if sg >= need && total < 12 && !dup {
                 total := total + 1
                 drawn := array.push(drawn, px)
                 cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
                 cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
-                txt = "Hour · " + cname + " " + str.fixed(sg, 1) + "x  " + str.fixed(px, 2)
+                share = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "volume_share"))
+                txt = "HVN Hour · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
                 shown := shown + 1
                 if shown == 1 {
                     Hp1 := px
-                    Hlo1 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Hhi1 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Hlo1 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Hhi1 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
                     Hc1 := cls
+                    Hk1 := back
                     Ht1 := txt
                 }
                 if shown == 2 {
                     Hp2 := px
-                    Hlo2 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Hhi2 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Hlo2 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Hhi2 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
                     Hc2 := cls
+                    Hk2 := back
                     Ht2 := txt
                 }
                 if shown == 3 {
                     Hp3 := px
-                    Hlo3 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Hhi3 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Hlo3 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Hhi3 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
                     Hc3 := cls
+                    Hk3 := back
                     Ht3 := txt
                 }
                 if shown == 4 {
                     Hp4 := px
-                    Hlo4 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Hhi4 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Hlo4 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Hhi4 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
                     Hc4 := cls
+                    Hk4 := back
                     Ht4 := txt
                 }
                 if shown == 5 {
                     Hp5 := px
-                    Hlo5 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Hhi5 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Hlo5 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "low"))
+                    Hhi5 := select(gold, htf.hvn_node(tf, s1, s0, 0.25, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0001, r, "high"))
                     Hc5 := cls
+                    Hk5 := back
                     Ht5 := txt
                 }
             }
         }
-    }
-    // the line runs from the start of the previous hour, where the node traded (binary search on
-    // time, unrolled); its band and label sit at the live bar
-    if Hk + 2048 <= 2999 && chart.time[Hk + 2048] >= s1 {
-        Hk := Hk + 2048
-    }
-    if Hk + 1024 <= 2999 && chart.time[Hk + 1024] >= s1 {
-        Hk := Hk + 1024
-    }
-    if Hk + 512 <= 2999 && chart.time[Hk + 512] >= s1 {
-        Hk := Hk + 512
-    }
-    if Hk + 256 <= 2999 && chart.time[Hk + 256] >= s1 {
-        Hk := Hk + 256
-    }
-    if Hk + 128 <= 2999 && chart.time[Hk + 128] >= s1 {
-        Hk := Hk + 128
-    }
-    if Hk + 64 <= 2999 && chart.time[Hk + 64] >= s1 {
-        Hk := Hk + 64
-    }
-    if Hk + 32 <= 2999 && chart.time[Hk + 32] >= s1 {
-        Hk := Hk + 32
-    }
-    if Hk + 16 <= 2999 && chart.time[Hk + 16] >= s1 {
-        Hk := Hk + 16
-    }
-    if Hk + 8 <= 2999 && chart.time[Hk + 8] >= s1 {
-        Hk := Hk + 8
-    }
-    if Hk + 4 <= 2999 && chart.time[Hk + 4] >= s1 {
-        Hk := Hk + 4
-    }
-    if Hk + 2 <= 2999 && chart.time[Hk + 2] >= s1 {
-        Hk := Hk + 2
-    }
-    if Hk + 1 <= 2999 && chart.time[Hk + 1] >= s1 {
-        Hk := Hk + 1
     }
 }
 if last && use_h4 && !na(htf.value("H4", "time", 1)) && !na(htf.value("H4", "time", 0)) {
     s1 = htf.value("H4", "time", 1)
     s0 = htf.value("H4", "time", 0)
     tf = "M5"
-    bin = select(gold, 0.5, chart.close * 0.0002)
     shown = 0
     for r = 0 to 4 {
-        px = htf.hvn_node(tf, s1, s0, bin, r, "price")
+        px = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "price"))
         if r < nodes && !na(px) {
-            sg = htf.hvn_node(tf, s1, s0, bin, r, "strength")
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "strength"))
             dup = array.near(drawn, px, 0.1 * atr_h1)
             if sg >= need && total < 12 && !dup {
                 total := total + 1
                 drawn := array.push(drawn, px)
                 cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
                 cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
-                txt = "4 hours · " + cname + " " + str.fixed(sg, 1) + "x  " + str.fixed(px, 2)
+                share = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "volume_share"))
+                txt = "HVN 4 hours · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
                 shown := shown + 1
                 if shown == 1 {
                     Fp1 := px
-                    Flo1 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Fhi1 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Flo1 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Fhi1 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Fc1 := cls
+                    Fk1 := back
                     Ft1 := txt
                 }
                 if shown == 2 {
                     Fp2 := px
-                    Flo2 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Fhi2 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Flo2 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Fhi2 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Fc2 := cls
+                    Fk2 := back
                     Ft2 := txt
                 }
                 if shown == 3 {
                     Fp3 := px
-                    Flo3 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Fhi3 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Flo3 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Fhi3 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Fc3 := cls
+                    Fk3 := back
                     Ft3 := txt
                 }
                 if shown == 4 {
                     Fp4 := px
-                    Flo4 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Fhi4 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Flo4 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Fhi4 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Fc4 := cls
+                    Fk4 := back
                     Ft4 := txt
                 }
                 if shown == 5 {
                     Fp5 := px
-                    Flo5 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Fhi5 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Flo5 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Fhi5 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Fc5 := cls
+                    Fk5 := back
                     Ft5 := txt
                 }
             }
         }
-    }
-    // the line runs from the start of the previous 4 hours, where the node traded (binary search on
-    // time, unrolled); its band and label sit at the live bar
-    if Fk + 2048 <= 2999 && chart.time[Fk + 2048] >= s1 {
-        Fk := Fk + 2048
-    }
-    if Fk + 1024 <= 2999 && chart.time[Fk + 1024] >= s1 {
-        Fk := Fk + 1024
-    }
-    if Fk + 512 <= 2999 && chart.time[Fk + 512] >= s1 {
-        Fk := Fk + 512
-    }
-    if Fk + 256 <= 2999 && chart.time[Fk + 256] >= s1 {
-        Fk := Fk + 256
-    }
-    if Fk + 128 <= 2999 && chart.time[Fk + 128] >= s1 {
-        Fk := Fk + 128
-    }
-    if Fk + 64 <= 2999 && chart.time[Fk + 64] >= s1 {
-        Fk := Fk + 64
-    }
-    if Fk + 32 <= 2999 && chart.time[Fk + 32] >= s1 {
-        Fk := Fk + 32
-    }
-    if Fk + 16 <= 2999 && chart.time[Fk + 16] >= s1 {
-        Fk := Fk + 16
-    }
-    if Fk + 8 <= 2999 && chart.time[Fk + 8] >= s1 {
-        Fk := Fk + 8
-    }
-    if Fk + 4 <= 2999 && chart.time[Fk + 4] >= s1 {
-        Fk := Fk + 4
-    }
-    if Fk + 2 <= 2999 && chart.time[Fk + 2] >= s1 {
-        Fk := Fk + 2
-    }
-    if Fk + 1 <= 2999 && chart.time[Fk + 1] >= s1 {
-        Fk := Fk + 1
     }
 }
 if last && use_session && !na(sess1) && !na(sess0) {
     s1 = sess1
     s0 = sess0
     tf = "M5"
-    bin = select(gold, 0.5, chart.close * 0.0002)
     shown = 0
     for r = 0 to 4 {
-        px = htf.hvn_node(tf, s1, s0, bin, r, "price")
+        px = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "price"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "price"))
         if r < nodes && !na(px) {
-            sg = htf.hvn_node(tf, s1, s0, bin, r, "strength")
+            sg = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "strength"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "strength"))
             dup = array.near(drawn, px, 0.1 * atr_h1)
             if sg >= need && total < 12 && !dup {
                 total := total + 1
                 drawn := array.push(drawn, px)
                 cls = select(sg >= 3.2, 2, select(sg >= 2.0, 1, 0))
                 cname = select(cls == 2, "Strong", select(cls == 1, "Medium", "Low"))
-                txt = "Session · " + cname + " " + str.fixed(sg, 1) + "x  " + str.fixed(px, 2)
+                share = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "volume_share"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "volume_share"))
+                txt = "HVN Session · " + cname + " " + str.fixed(sg, 1) + "x" + select(show_share && !na(share), " · " + str.fixed(share * 100, 0) + "% vol", "")
+                first = select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "time"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "time"))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= coalesce(first, s1) {
+                    back := back + 2048
+                }
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= coalesce(first, s1) {
+                    back := back + 1024
+                }
+                if back + 512 <= 2999 && chart.time[back + 512] >= coalesce(first, s1) {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= coalesce(first, s1) {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= coalesce(first, s1) {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= coalesce(first, s1) {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= coalesce(first, s1) {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= coalesce(first, s1) {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= coalesce(first, s1) {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= coalesce(first, s1) {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= coalesce(first, s1) {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= coalesce(first, s1) {
+                    back := back + 1
+                }
                 shown := shown + 1
                 if shown == 1 {
                     Sp1 := px
-                    Slo1 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Shi1 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Slo1 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Shi1 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Sc1 := cls
+                    Sk1 := back
                     St1 := txt
                 }
                 if shown == 2 {
                     Sp2 := px
-                    Slo2 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Shi2 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Slo2 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Shi2 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Sc2 := cls
+                    Sk2 := back
                     St2 := txt
                 }
                 if shown == 3 {
                     Sp3 := px
-                    Slo3 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Shi3 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Slo3 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Shi3 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Sc3 := cls
+                    Sk3 := back
                     St3 := txt
                 }
                 if shown == 4 {
                     Sp4 := px
-                    Slo4 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Shi4 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Slo4 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Shi4 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Sc4 := cls
+                    Sk4 := back
                     St4 := txt
                 }
                 if shown == 5 {
                     Sp5 := px
-                    Slo5 := htf.hvn_node(tf, s1, s0, bin, r, "low")
-                    Shi5 := htf.hvn_node(tf, s1, s0, bin, r, "high")
+                    Slo5 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "low"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "low"))
+                    Shi5 := select(gold, htf.hvn_node(tf, s1, s0, 0.5, r, "high"), htf.hvn_node_pct(tf, s1, s0, 0.0002, r, "high"))
                     Sc5 := cls
+                    Sk5 := back
                     St5 := txt
                 }
             }
         }
     }
-    // the line runs from the start of the previous session, where the node traded (binary search on
-    // time, unrolled); its band and label sit at the live bar
-    if Sk + 2048 <= 2999 && chart.time[Sk + 2048] >= s1 {
-        Sk := Sk + 2048
-    }
-    if Sk + 1024 <= 2999 && chart.time[Sk + 1024] >= s1 {
-        Sk := Sk + 1024
-    }
-    if Sk + 512 <= 2999 && chart.time[Sk + 512] >= s1 {
-        Sk := Sk + 512
-    }
-    if Sk + 256 <= 2999 && chart.time[Sk + 256] >= s1 {
-        Sk := Sk + 256
-    }
-    if Sk + 128 <= 2999 && chart.time[Sk + 128] >= s1 {
-        Sk := Sk + 128
-    }
-    if Sk + 64 <= 2999 && chart.time[Sk + 64] >= s1 {
-        Sk := Sk + 64
-    }
-    if Sk + 32 <= 2999 && chart.time[Sk + 32] >= s1 {
-        Sk := Sk + 32
-    }
-    if Sk + 16 <= 2999 && chart.time[Sk + 16] >= s1 {
-        Sk := Sk + 16
-    }
-    if Sk + 8 <= 2999 && chart.time[Sk + 8] >= s1 {
-        Sk := Sk + 8
-    }
-    if Sk + 4 <= 2999 && chart.time[Sk + 4] >= s1 {
-        Sk := Sk + 4
-    }
-    if Sk + 2 <= 2999 && chart.time[Sk + 2] >= s1 {
-        Sk := Sk + 2
-    }
-    if Sk + 1 <= 2999 && chart.time[Sk + 1] >= s1 {
-        Sk := Sk + 1
-    }
 }
-if last && use_poc {
-    oldest = htf.value("H1", "time", 24)
-    for i = 0 to 5 {
-        px = htf.barpoc("M5", "M1", oldest, i, "price")
-        pt = htf.barpoc("M5", "M1", oldest, i, "time")
-        kp = 0
-        if !na(px) {
-            if kp + 2048 <= 2999 && chart.time[kp + 2048] >= pt {
-                kp := kp + 2048
-            }
-            if kp + 1024 <= 2999 && chart.time[kp + 1024] >= pt {
-                kp := kp + 1024
-            }
-            if kp + 512 <= 2999 && chart.time[kp + 512] >= pt {
-                kp := kp + 512
-            }
-            if kp + 256 <= 2999 && chart.time[kp + 256] >= pt {
-                kp := kp + 256
-            }
-            if kp + 128 <= 2999 && chart.time[kp + 128] >= pt {
-                kp := kp + 128
-            }
-            if kp + 64 <= 2999 && chart.time[kp + 64] >= pt {
-                kp := kp + 64
-            }
-            if kp + 32 <= 2999 && chart.time[kp + 32] >= pt {
-                kp := kp + 32
-            }
-            if kp + 16 <= 2999 && chart.time[kp + 16] >= pt {
-                kp := kp + 16
-            }
-            if kp + 8 <= 2999 && chart.time[kp + 8] >= pt {
-                kp := kp + 8
-            }
-            if kp + 4 <= 2999 && chart.time[kp + 4] >= pt {
-                kp := kp + 4
-            }
-            if kp + 2 <= 2999 && chart.time[kp + 2] >= pt {
-                kp := kp + 2
-            }
-            if kp + 1 <= 2999 && chart.time[kp + 1] >= pt {
-                kp := kp + 1
-            }
-        }
-        if i == 0 && !na(px) {
-            pp1 := px
-            pk1 := kp
-        }
-        if i == 1 && !na(px) {
-            pp2 := px
-            pk2 := kp
-        }
-        if i == 2 && !na(px) {
-            pp3 := px
-            pk3 := kp
-        }
-        if i == 3 && !na(px) {
-            pp4 := px
-            pk4 := kp
-        }
-        if i == 4 && !na(px) {
-            pp5 := px
-            pk5 := kp
-        }
-        if i == 5 && !na(px) {
-            pp6 := px
-            pk6 := kp
-        }
-    }
+any_on = use_m5 || use_day || use_week || use_month || use_hour || use_h4 || use_session
+segment(start_value = chart.close, end_value = chart.close, start_index = bar_index, end_index = bar_index, id = "status", title = "Status", color_slot = "low", width = 1, visible = last && total == 0, text = select(!any_on, "Choose a period in settings", "No qualifying HVN in the selected periods or data still loading"))
+Lorigin1 = select(bar_index < Lk1, 0, bar_index - Lk1)
+segment(start_value = Lp1, end_value = Lp1, start_index = Lorigin1, end_index = bar_index, id = "o:l1", title = "M5 node 1", color_slot = "strong", width = 1, visible = last && !na(Lp1), color = m5_color, text = Lt1)
+if last && show_core && !na(Lp1) {
+    region(key = 1, upper = Lhi1, lower = Llo1, left_index = Lorigin1, right_index = bar_index, id = "o:lb1", extend_right = false, fill_color = color.rgb(105, 211, 255, 20), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:lb1", key = 1)
 }
-any_on = use_day || use_week || use_month || use_hour || use_h4 || use_session || use_poc
-segment(start_value = chart.close, end_value = chart.close, start_index = bar_index, end_index = bar_index, id = "status", title = "Status", color_slot = "low", width = 1, visible = last && (!any_on || (na(Dp1) && na(Wp1) && na(Mp1) && na(Hp1) && na(Fp1) && na(Sp1) && na(pp1)) ), text = select(!any_on, "no period chosen (settings: Periods)", select(na(Dp1) && na(Wp1) && na(Mp1) && na(Hp1) && na(Fp1) && na(Sp1) && na(pp1), "no node of that strength in the chosen periods (or their bars are still loading)", "gold, $5 back before $10 past: week Strong 74% vs 69% at random; day, hour, 4 h, session nodes and bar POCs no better than random")))
-Wstart = select(bar_index - 90 < 0, 0, bar_index - 90)
-Worigin = select(bar_index - Wk < 0, 0, bar_index - Wk)
-segment(start_value = Wp1, end_value = Wp1, start_index = Worigin, end_index = bar_index, id = "o:w1", title = "Week node 1", color_slot = "strong", width = 2, visible = last && !na(Wp1), color = select(Wc1 == 2, strong_color, select(Wc1 == 1, medium_color, low_color)), text = Wt1)
-if last && !na(Wp1) {
-    region(key = 1, upper = Whi1, lower = Wlo1, left_index = Worigin, right_index = bar_index, id = "wb1", extend_right = false, fill_color = select(Wc1 == 2, color.rgb(255, 170, 60, 40), select(Wc1 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Lorigin2 = select(bar_index < Lk2, 0, bar_index - Lk2)
+segment(start_value = Lp2, end_value = Lp2, start_index = Lorigin2, end_index = bar_index, id = "o:l2", title = "M5 node 2", color_slot = "strong", width = 1, visible = last && !na(Lp2), color = m5_color, text = Lt2)
+if last && show_core && !na(Lp2) {
+    region(key = 2, upper = Lhi2, lower = Llo2, left_index = Lorigin2, right_index = bar_index, id = "o:lb2", extend_right = false, fill_color = color.rgb(105, 211, 255, 20), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:lb2", key = 2)
 }
-segment(start_value = Wp2, end_value = Wp2, start_index = Worigin, end_index = bar_index, id = "o:w2", title = "Week node 2", color_slot = "strong", width = 2, visible = last && !na(Wp2), color = select(Wc2 == 2, strong_color, select(Wc2 == 1, medium_color, low_color)), text = Wt2)
-if last && !na(Wp2) {
-    region(key = 2, upper = Whi2, lower = Wlo2, left_index = Worigin, right_index = bar_index, id = "wb2", extend_right = false, fill_color = select(Wc2 == 2, color.rgb(255, 170, 60, 40), select(Wc2 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Lorigin3 = select(bar_index < Lk3, 0, bar_index - Lk3)
+segment(start_value = Lp3, end_value = Lp3, start_index = Lorigin3, end_index = bar_index, id = "o:l3", title = "M5 node 3", color_slot = "strong", width = 1, visible = last && !na(Lp3), color = m5_color, text = Lt3)
+if last && show_core && !na(Lp3) {
+    region(key = 3, upper = Lhi3, lower = Llo3, left_index = Lorigin3, right_index = bar_index, id = "o:lb3", extend_right = false, fill_color = color.rgb(105, 211, 255, 20), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:lb3", key = 3)
 }
-segment(start_value = Wp3, end_value = Wp3, start_index = Worigin, end_index = bar_index, id = "o:w3", title = "Week node 3", color_slot = "strong", width = 2, visible = last && !na(Wp3), color = select(Wc3 == 2, strong_color, select(Wc3 == 1, medium_color, low_color)), text = Wt3)
-if last && !na(Wp3) {
-    region(key = 3, upper = Whi3, lower = Wlo3, left_index = Worigin, right_index = bar_index, id = "wb3", extend_right = false, fill_color = select(Wc3 == 2, color.rgb(255, 170, 60, 40), select(Wc3 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Lorigin4 = select(bar_index < Lk4, 0, bar_index - Lk4)
+segment(start_value = Lp4, end_value = Lp4, start_index = Lorigin4, end_index = bar_index, id = "o:l4", title = "M5 node 4", color_slot = "strong", width = 1, visible = last && !na(Lp4), color = m5_color, text = Lt4)
+if last && show_core && !na(Lp4) {
+    region(key = 4, upper = Lhi4, lower = Llo4, left_index = Lorigin4, right_index = bar_index, id = "o:lb4", extend_right = false, fill_color = color.rgb(105, 211, 255, 20), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:lb4", key = 4)
 }
-segment(start_value = Wp4, end_value = Wp4, start_index = Worigin, end_index = bar_index, id = "o:w4", title = "Week node 4", color_slot = "strong", width = 2, visible = last && !na(Wp4), color = select(Wc4 == 2, strong_color, select(Wc4 == 1, medium_color, low_color)), text = Wt4)
-if last && !na(Wp4) {
-    region(key = 4, upper = Whi4, lower = Wlo4, left_index = Worigin, right_index = bar_index, id = "wb4", extend_right = false, fill_color = select(Wc4 == 2, color.rgb(255, 170, 60, 40), select(Wc4 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Lorigin5 = select(bar_index < Lk5, 0, bar_index - Lk5)
+segment(start_value = Lp5, end_value = Lp5, start_index = Lorigin5, end_index = bar_index, id = "o:l5", title = "M5 node 5", color_slot = "strong", width = 1, visible = last && !na(Lp5), color = m5_color, text = Lt5)
+if last && show_core && !na(Lp5) {
+    region(key = 5, upper = Lhi5, lower = Llo5, left_index = Lorigin5, right_index = bar_index, id = "o:lb5", extend_right = false, fill_color = color.rgb(105, 211, 255, 20), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:lb5", key = 5)
 }
-segment(start_value = Wp5, end_value = Wp5, start_index = Worigin, end_index = bar_index, id = "o:w5", title = "Week node 5", color_slot = "strong", width = 2, visible = last && !na(Wp5), color = select(Wc5 == 2, strong_color, select(Wc5 == 1, medium_color, low_color)), text = Wt5)
-if last && !na(Wp5) {
-    region(key = 5, upper = Whi5, lower = Wlo5, left_index = Worigin, right_index = bar_index, id = "wb5", extend_right = false, fill_color = select(Wc5 == 2, color.rgb(255, 170, 60, 40), select(Wc5 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Worigin1 = select(bar_index < Wk1, 0, bar_index - Wk1)
+segment(start_value = Wp1, end_value = Wp1, start_index = Worigin1, end_index = bar_index, id = "o:w1", title = "Week node 1", color_slot = "strong", width = 1, visible = last && !na(Wp1), color = select(Wc1 == 2, strong_color, select(Wc1 == 1, medium_color, low_color)), text = Wt1)
+if last && show_core && !na(Wp1) {
+    region(key = 11, upper = Whi1, lower = Wlo1, left_index = Worigin1, right_index = bar_index, id = "o:wb1", extend_right = false, fill_color = select(Wc1 == 2, color.rgb(255, 170, 60, 12), select(Wc1 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:wb1", key = 11)
 }
-Mstart = select(bar_index - 90 < 0, 0, bar_index - 90)
-Morigin = select(bar_index - Mk < 0, 0, bar_index - Mk)
-segment(start_value = Mp1, end_value = Mp1, start_index = Morigin, end_index = bar_index, id = "o:m1", title = "Month node 1", color_slot = "strong", width = 2, visible = last && !na(Mp1), color = select(Mc1 == 2, strong_color, select(Mc1 == 1, medium_color, low_color)), text = Mt1)
-if last && !na(Mp1) {
-    region(key = 11, upper = Mhi1, lower = Mlo1, left_index = Morigin, right_index = bar_index, id = "mb1", extend_right = false, fill_color = select(Mc1 == 2, color.rgb(255, 170, 60, 40), select(Mc1 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Worigin2 = select(bar_index < Wk2, 0, bar_index - Wk2)
+segment(start_value = Wp2, end_value = Wp2, start_index = Worigin2, end_index = bar_index, id = "o:w2", title = "Week node 2", color_slot = "strong", width = 1, visible = last && !na(Wp2), color = select(Wc2 == 2, strong_color, select(Wc2 == 1, medium_color, low_color)), text = Wt2)
+if last && show_core && !na(Wp2) {
+    region(key = 12, upper = Whi2, lower = Wlo2, left_index = Worigin2, right_index = bar_index, id = "o:wb2", extend_right = false, fill_color = select(Wc2 == 2, color.rgb(255, 170, 60, 12), select(Wc2 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:wb2", key = 12)
 }
-segment(start_value = Mp2, end_value = Mp2, start_index = Morigin, end_index = bar_index, id = "o:m2", title = "Month node 2", color_slot = "strong", width = 2, visible = last && !na(Mp2), color = select(Mc2 == 2, strong_color, select(Mc2 == 1, medium_color, low_color)), text = Mt2)
-if last && !na(Mp2) {
-    region(key = 12, upper = Mhi2, lower = Mlo2, left_index = Morigin, right_index = bar_index, id = "mb2", extend_right = false, fill_color = select(Mc2 == 2, color.rgb(255, 170, 60, 40), select(Mc2 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Worigin3 = select(bar_index < Wk3, 0, bar_index - Wk3)
+segment(start_value = Wp3, end_value = Wp3, start_index = Worigin3, end_index = bar_index, id = "o:w3", title = "Week node 3", color_slot = "strong", width = 1, visible = last && !na(Wp3), color = select(Wc3 == 2, strong_color, select(Wc3 == 1, medium_color, low_color)), text = Wt3)
+if last && show_core && !na(Wp3) {
+    region(key = 13, upper = Whi3, lower = Wlo3, left_index = Worigin3, right_index = bar_index, id = "o:wb3", extend_right = false, fill_color = select(Wc3 == 2, color.rgb(255, 170, 60, 12), select(Wc3 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:wb3", key = 13)
 }
-segment(start_value = Mp3, end_value = Mp3, start_index = Morigin, end_index = bar_index, id = "o:m3", title = "Month node 3", color_slot = "strong", width = 2, visible = last && !na(Mp3), color = select(Mc3 == 2, strong_color, select(Mc3 == 1, medium_color, low_color)), text = Mt3)
-if last && !na(Mp3) {
-    region(key = 13, upper = Mhi3, lower = Mlo3, left_index = Morigin, right_index = bar_index, id = "mb3", extend_right = false, fill_color = select(Mc3 == 2, color.rgb(255, 170, 60, 40), select(Mc3 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Worigin4 = select(bar_index < Wk4, 0, bar_index - Wk4)
+segment(start_value = Wp4, end_value = Wp4, start_index = Worigin4, end_index = bar_index, id = "o:w4", title = "Week node 4", color_slot = "strong", width = 1, visible = last && !na(Wp4), color = select(Wc4 == 2, strong_color, select(Wc4 == 1, medium_color, low_color)), text = Wt4)
+if last && show_core && !na(Wp4) {
+    region(key = 14, upper = Whi4, lower = Wlo4, left_index = Worigin4, right_index = bar_index, id = "o:wb4", extend_right = false, fill_color = select(Wc4 == 2, color.rgb(255, 170, 60, 12), select(Wc4 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:wb4", key = 14)
 }
-segment(start_value = Mp4, end_value = Mp4, start_index = Morigin, end_index = bar_index, id = "o:m4", title = "Month node 4", color_slot = "strong", width = 2, visible = last && !na(Mp4), color = select(Mc4 == 2, strong_color, select(Mc4 == 1, medium_color, low_color)), text = Mt4)
-if last && !na(Mp4) {
-    region(key = 14, upper = Mhi4, lower = Mlo4, left_index = Morigin, right_index = bar_index, id = "mb4", extend_right = false, fill_color = select(Mc4 == 2, color.rgb(255, 170, 60, 40), select(Mc4 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Worigin5 = select(bar_index < Wk5, 0, bar_index - Wk5)
+segment(start_value = Wp5, end_value = Wp5, start_index = Worigin5, end_index = bar_index, id = "o:w5", title = "Week node 5", color_slot = "strong", width = 1, visible = last && !na(Wp5), color = select(Wc5 == 2, strong_color, select(Wc5 == 1, medium_color, low_color)), text = Wt5)
+if last && show_core && !na(Wp5) {
+    region(key = 15, upper = Whi5, lower = Wlo5, left_index = Worigin5, right_index = bar_index, id = "o:wb5", extend_right = false, fill_color = select(Wc5 == 2, color.rgb(255, 170, 60, 12), select(Wc5 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:wb5", key = 15)
 }
-segment(start_value = Mp5, end_value = Mp5, start_index = Morigin, end_index = bar_index, id = "o:m5", title = "Month node 5", color_slot = "strong", width = 2, visible = last && !na(Mp5), color = select(Mc5 == 2, strong_color, select(Mc5 == 1, medium_color, low_color)), text = Mt5)
-if last && !na(Mp5) {
-    region(key = 15, upper = Mhi5, lower = Mlo5, left_index = Morigin, right_index = bar_index, id = "mb5", extend_right = false, fill_color = select(Mc5 == 2, color.rgb(255, 170, 60, 40), select(Mc5 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Morigin1 = select(bar_index < Mk1, 0, bar_index - Mk1)
+segment(start_value = Mp1, end_value = Mp1, start_index = Morigin1, end_index = bar_index, id = "o:m1", title = "Month node 1", color_slot = "strong", width = 1, visible = last && !na(Mp1), color = select(Mc1 == 2, strong_color, select(Mc1 == 1, medium_color, low_color)), text = Mt1)
+if last && show_core && !na(Mp1) {
+    region(key = 21, upper = Mhi1, lower = Mlo1, left_index = Morigin1, right_index = bar_index, id = "o:mb1", extend_right = false, fill_color = select(Mc1 == 2, color.rgb(255, 170, 60, 12), select(Mc1 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:mb1", key = 21)
 }
-Dstart = select(bar_index - 90 < 0, 0, bar_index - 90)
-Dorigin = select(bar_index - Dk < 0, 0, bar_index - Dk)
-segment(start_value = Dp1, end_value = Dp1, start_index = Dorigin, end_index = bar_index, id = "o:d1", title = "Day node 1", color_slot = "strong", width = 2, visible = last && !na(Dp1), color = select(Dc1 == 2, strong_color, select(Dc1 == 1, medium_color, low_color)), text = Dt1)
-if last && !na(Dp1) {
-    region(key = 21, upper = Dhi1, lower = Dlo1, left_index = Dorigin, right_index = bar_index, id = "db1", extend_right = false, fill_color = select(Dc1 == 2, color.rgb(255, 170, 60, 40), select(Dc1 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Morigin2 = select(bar_index < Mk2, 0, bar_index - Mk2)
+segment(start_value = Mp2, end_value = Mp2, start_index = Morigin2, end_index = bar_index, id = "o:m2", title = "Month node 2", color_slot = "strong", width = 1, visible = last && !na(Mp2), color = select(Mc2 == 2, strong_color, select(Mc2 == 1, medium_color, low_color)), text = Mt2)
+if last && show_core && !na(Mp2) {
+    region(key = 22, upper = Mhi2, lower = Mlo2, left_index = Morigin2, right_index = bar_index, id = "o:mb2", extend_right = false, fill_color = select(Mc2 == 2, color.rgb(255, 170, 60, 12), select(Mc2 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:mb2", key = 22)
 }
-segment(start_value = Dp2, end_value = Dp2, start_index = Dorigin, end_index = bar_index, id = "o:d2", title = "Day node 2", color_slot = "strong", width = 2, visible = last && !na(Dp2), color = select(Dc2 == 2, strong_color, select(Dc2 == 1, medium_color, low_color)), text = Dt2)
-if last && !na(Dp2) {
-    region(key = 22, upper = Dhi2, lower = Dlo2, left_index = Dorigin, right_index = bar_index, id = "db2", extend_right = false, fill_color = select(Dc2 == 2, color.rgb(255, 170, 60, 40), select(Dc2 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Morigin3 = select(bar_index < Mk3, 0, bar_index - Mk3)
+segment(start_value = Mp3, end_value = Mp3, start_index = Morigin3, end_index = bar_index, id = "o:m3", title = "Month node 3", color_slot = "strong", width = 1, visible = last && !na(Mp3), color = select(Mc3 == 2, strong_color, select(Mc3 == 1, medium_color, low_color)), text = Mt3)
+if last && show_core && !na(Mp3) {
+    region(key = 23, upper = Mhi3, lower = Mlo3, left_index = Morigin3, right_index = bar_index, id = "o:mb3", extend_right = false, fill_color = select(Mc3 == 2, color.rgb(255, 170, 60, 12), select(Mc3 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:mb3", key = 23)
 }
-segment(start_value = Dp3, end_value = Dp3, start_index = Dorigin, end_index = bar_index, id = "o:d3", title = "Day node 3", color_slot = "strong", width = 2, visible = last && !na(Dp3), color = select(Dc3 == 2, strong_color, select(Dc3 == 1, medium_color, low_color)), text = Dt3)
-if last && !na(Dp3) {
-    region(key = 23, upper = Dhi3, lower = Dlo3, left_index = Dorigin, right_index = bar_index, id = "db3", extend_right = false, fill_color = select(Dc3 == 2, color.rgb(255, 170, 60, 40), select(Dc3 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Morigin4 = select(bar_index < Mk4, 0, bar_index - Mk4)
+segment(start_value = Mp4, end_value = Mp4, start_index = Morigin4, end_index = bar_index, id = "o:m4", title = "Month node 4", color_slot = "strong", width = 1, visible = last && !na(Mp4), color = select(Mc4 == 2, strong_color, select(Mc4 == 1, medium_color, low_color)), text = Mt4)
+if last && show_core && !na(Mp4) {
+    region(key = 24, upper = Mhi4, lower = Mlo4, left_index = Morigin4, right_index = bar_index, id = "o:mb4", extend_right = false, fill_color = select(Mc4 == 2, color.rgb(255, 170, 60, 12), select(Mc4 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:mb4", key = 24)
 }
-segment(start_value = Dp4, end_value = Dp4, start_index = Dorigin, end_index = bar_index, id = "o:d4", title = "Day node 4", color_slot = "strong", width = 2, visible = last && !na(Dp4), color = select(Dc4 == 2, strong_color, select(Dc4 == 1, medium_color, low_color)), text = Dt4)
-if last && !na(Dp4) {
-    region(key = 24, upper = Dhi4, lower = Dlo4, left_index = Dorigin, right_index = bar_index, id = "db4", extend_right = false, fill_color = select(Dc4 == 2, color.rgb(255, 170, 60, 40), select(Dc4 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Morigin5 = select(bar_index < Mk5, 0, bar_index - Mk5)
+segment(start_value = Mp5, end_value = Mp5, start_index = Morigin5, end_index = bar_index, id = "o:m5", title = "Month node 5", color_slot = "strong", width = 1, visible = last && !na(Mp5), color = select(Mc5 == 2, strong_color, select(Mc5 == 1, medium_color, low_color)), text = Mt5)
+if last && show_core && !na(Mp5) {
+    region(key = 25, upper = Mhi5, lower = Mlo5, left_index = Morigin5, right_index = bar_index, id = "o:mb5", extend_right = false, fill_color = select(Mc5 == 2, color.rgb(255, 170, 60, 12), select(Mc5 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:mb5", key = 25)
 }
-segment(start_value = Dp5, end_value = Dp5, start_index = Dorigin, end_index = bar_index, id = "o:d5", title = "Day node 5", color_slot = "strong", width = 2, visible = last && !na(Dp5), color = select(Dc5 == 2, strong_color, select(Dc5 == 1, medium_color, low_color)), text = Dt5)
-if last && !na(Dp5) {
-    region(key = 25, upper = Dhi5, lower = Dlo5, left_index = Dorigin, right_index = bar_index, id = "db5", extend_right = false, fill_color = select(Dc5 == 2, color.rgb(255, 170, 60, 40), select(Dc5 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Dorigin1 = select(bar_index < Dk1, 0, bar_index - Dk1)
+segment(start_value = Dp1, end_value = Dp1, start_index = Dorigin1, end_index = bar_index, id = "o:d1", title = "Day node 1", color_slot = "strong", width = 1, visible = last && !na(Dp1), color = select(Dc1 == 2, strong_color, select(Dc1 == 1, medium_color, low_color)), text = Dt1)
+if last && show_core && !na(Dp1) {
+    region(key = 31, upper = Dhi1, lower = Dlo1, left_index = Dorigin1, right_index = bar_index, id = "o:db1", extend_right = false, fill_color = select(Dc1 == 2, color.rgb(255, 170, 60, 12), select(Dc1 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:db1", key = 31)
 }
-Hstart = select(bar_index - 90 < 0, 0, bar_index - 90)
-Horigin = select(bar_index - Hk < 0, 0, bar_index - Hk)
-segment(start_value = Hp1, end_value = Hp1, start_index = Horigin, end_index = bar_index, id = "o:h1", title = "Hour node 1", color_slot = "strong", width = 2, visible = last && !na(Hp1), color = select(Hc1 == 2, strong_color, select(Hc1 == 1, medium_color, low_color)), text = Ht1)
-if last && !na(Hp1) {
-    region(key = 31, upper = Hhi1, lower = Hlo1, left_index = Horigin, right_index = bar_index, id = "hb1", extend_right = false, fill_color = select(Hc1 == 2, color.rgb(255, 170, 60, 40), select(Hc1 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Dorigin2 = select(bar_index < Dk2, 0, bar_index - Dk2)
+segment(start_value = Dp2, end_value = Dp2, start_index = Dorigin2, end_index = bar_index, id = "o:d2", title = "Day node 2", color_slot = "strong", width = 1, visible = last && !na(Dp2), color = select(Dc2 == 2, strong_color, select(Dc2 == 1, medium_color, low_color)), text = Dt2)
+if last && show_core && !na(Dp2) {
+    region(key = 32, upper = Dhi2, lower = Dlo2, left_index = Dorigin2, right_index = bar_index, id = "o:db2", extend_right = false, fill_color = select(Dc2 == 2, color.rgb(255, 170, 60, 12), select(Dc2 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:db2", key = 32)
 }
-segment(start_value = Hp2, end_value = Hp2, start_index = Horigin, end_index = bar_index, id = "o:h2", title = "Hour node 2", color_slot = "strong", width = 2, visible = last && !na(Hp2), color = select(Hc2 == 2, strong_color, select(Hc2 == 1, medium_color, low_color)), text = Ht2)
-if last && !na(Hp2) {
-    region(key = 32, upper = Hhi2, lower = Hlo2, left_index = Horigin, right_index = bar_index, id = "hb2", extend_right = false, fill_color = select(Hc2 == 2, color.rgb(255, 170, 60, 40), select(Hc2 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Dorigin3 = select(bar_index < Dk3, 0, bar_index - Dk3)
+segment(start_value = Dp3, end_value = Dp3, start_index = Dorigin3, end_index = bar_index, id = "o:d3", title = "Day node 3", color_slot = "strong", width = 1, visible = last && !na(Dp3), color = select(Dc3 == 2, strong_color, select(Dc3 == 1, medium_color, low_color)), text = Dt3)
+if last && show_core && !na(Dp3) {
+    region(key = 33, upper = Dhi3, lower = Dlo3, left_index = Dorigin3, right_index = bar_index, id = "o:db3", extend_right = false, fill_color = select(Dc3 == 2, color.rgb(255, 170, 60, 12), select(Dc3 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:db3", key = 33)
 }
-segment(start_value = Hp3, end_value = Hp3, start_index = Horigin, end_index = bar_index, id = "o:h3", title = "Hour node 3", color_slot = "strong", width = 2, visible = last && !na(Hp3), color = select(Hc3 == 2, strong_color, select(Hc3 == 1, medium_color, low_color)), text = Ht3)
-if last && !na(Hp3) {
-    region(key = 33, upper = Hhi3, lower = Hlo3, left_index = Horigin, right_index = bar_index, id = "hb3", extend_right = false, fill_color = select(Hc3 == 2, color.rgb(255, 170, 60, 40), select(Hc3 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Dorigin4 = select(bar_index < Dk4, 0, bar_index - Dk4)
+segment(start_value = Dp4, end_value = Dp4, start_index = Dorigin4, end_index = bar_index, id = "o:d4", title = "Day node 4", color_slot = "strong", width = 1, visible = last && !na(Dp4), color = select(Dc4 == 2, strong_color, select(Dc4 == 1, medium_color, low_color)), text = Dt4)
+if last && show_core && !na(Dp4) {
+    region(key = 34, upper = Dhi4, lower = Dlo4, left_index = Dorigin4, right_index = bar_index, id = "o:db4", extend_right = false, fill_color = select(Dc4 == 2, color.rgb(255, 170, 60, 12), select(Dc4 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:db4", key = 34)
 }
-segment(start_value = Hp4, end_value = Hp4, start_index = Horigin, end_index = bar_index, id = "o:h4", title = "Hour node 4", color_slot = "strong", width = 2, visible = last && !na(Hp4), color = select(Hc4 == 2, strong_color, select(Hc4 == 1, medium_color, low_color)), text = Ht4)
-if last && !na(Hp4) {
-    region(key = 34, upper = Hhi4, lower = Hlo4, left_index = Horigin, right_index = bar_index, id = "hb4", extend_right = false, fill_color = select(Hc4 == 2, color.rgb(255, 170, 60, 40), select(Hc4 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Dorigin5 = select(bar_index < Dk5, 0, bar_index - Dk5)
+segment(start_value = Dp5, end_value = Dp5, start_index = Dorigin5, end_index = bar_index, id = "o:d5", title = "Day node 5", color_slot = "strong", width = 1, visible = last && !na(Dp5), color = select(Dc5 == 2, strong_color, select(Dc5 == 1, medium_color, low_color)), text = Dt5)
+if last && show_core && !na(Dp5) {
+    region(key = 35, upper = Dhi5, lower = Dlo5, left_index = Dorigin5, right_index = bar_index, id = "o:db5", extend_right = false, fill_color = select(Dc5 == 2, color.rgb(255, 170, 60, 12), select(Dc5 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:db5", key = 35)
 }
-segment(start_value = Hp5, end_value = Hp5, start_index = Horigin, end_index = bar_index, id = "o:h5", title = "Hour node 5", color_slot = "strong", width = 2, visible = last && !na(Hp5), color = select(Hc5 == 2, strong_color, select(Hc5 == 1, medium_color, low_color)), text = Ht5)
-if last && !na(Hp5) {
-    region(key = 35, upper = Hhi5, lower = Hlo5, left_index = Horigin, right_index = bar_index, id = "hb5", extend_right = false, fill_color = select(Hc5 == 2, color.rgb(255, 170, 60, 40), select(Hc5 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Horigin1 = select(bar_index < Hk1, 0, bar_index - Hk1)
+segment(start_value = Hp1, end_value = Hp1, start_index = Horigin1, end_index = bar_index, id = "o:h1", title = "Hour node 1", color_slot = "strong", width = 1, visible = last && !na(Hp1), color = select(Hc1 == 2, strong_color, select(Hc1 == 1, medium_color, low_color)), text = Ht1)
+if last && show_core && !na(Hp1) {
+    region(key = 41, upper = Hhi1, lower = Hlo1, left_index = Horigin1, right_index = bar_index, id = "o:hb1", extend_right = false, fill_color = select(Hc1 == 2, color.rgb(255, 170, 60, 12), select(Hc1 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:hb1", key = 41)
 }
-Fstart = select(bar_index - 90 < 0, 0, bar_index - 90)
-Forigin = select(bar_index - Fk < 0, 0, bar_index - Fk)
-segment(start_value = Fp1, end_value = Fp1, start_index = Forigin, end_index = bar_index, id = "o:f1", title = "4 hours node 1", color_slot = "strong", width = 2, visible = last && !na(Fp1), color = select(Fc1 == 2, strong_color, select(Fc1 == 1, medium_color, low_color)), text = Ft1)
-if last && !na(Fp1) {
-    region(key = 41, upper = Fhi1, lower = Flo1, left_index = Forigin, right_index = bar_index, id = "fb1", extend_right = false, fill_color = select(Fc1 == 2, color.rgb(255, 170, 60, 40), select(Fc1 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Horigin2 = select(bar_index < Hk2, 0, bar_index - Hk2)
+segment(start_value = Hp2, end_value = Hp2, start_index = Horigin2, end_index = bar_index, id = "o:h2", title = "Hour node 2", color_slot = "strong", width = 1, visible = last && !na(Hp2), color = select(Hc2 == 2, strong_color, select(Hc2 == 1, medium_color, low_color)), text = Ht2)
+if last && show_core && !na(Hp2) {
+    region(key = 42, upper = Hhi2, lower = Hlo2, left_index = Horigin2, right_index = bar_index, id = "o:hb2", extend_right = false, fill_color = select(Hc2 == 2, color.rgb(255, 170, 60, 12), select(Hc2 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:hb2", key = 42)
 }
-segment(start_value = Fp2, end_value = Fp2, start_index = Forigin, end_index = bar_index, id = "o:f2", title = "4 hours node 2", color_slot = "strong", width = 2, visible = last && !na(Fp2), color = select(Fc2 == 2, strong_color, select(Fc2 == 1, medium_color, low_color)), text = Ft2)
-if last && !na(Fp2) {
-    region(key = 42, upper = Fhi2, lower = Flo2, left_index = Forigin, right_index = bar_index, id = "fb2", extend_right = false, fill_color = select(Fc2 == 2, color.rgb(255, 170, 60, 40), select(Fc2 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Horigin3 = select(bar_index < Hk3, 0, bar_index - Hk3)
+segment(start_value = Hp3, end_value = Hp3, start_index = Horigin3, end_index = bar_index, id = "o:h3", title = "Hour node 3", color_slot = "strong", width = 1, visible = last && !na(Hp3), color = select(Hc3 == 2, strong_color, select(Hc3 == 1, medium_color, low_color)), text = Ht3)
+if last && show_core && !na(Hp3) {
+    region(key = 43, upper = Hhi3, lower = Hlo3, left_index = Horigin3, right_index = bar_index, id = "o:hb3", extend_right = false, fill_color = select(Hc3 == 2, color.rgb(255, 170, 60, 12), select(Hc3 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:hb3", key = 43)
 }
-segment(start_value = Fp3, end_value = Fp3, start_index = Forigin, end_index = bar_index, id = "o:f3", title = "4 hours node 3", color_slot = "strong", width = 2, visible = last && !na(Fp3), color = select(Fc3 == 2, strong_color, select(Fc3 == 1, medium_color, low_color)), text = Ft3)
-if last && !na(Fp3) {
-    region(key = 43, upper = Fhi3, lower = Flo3, left_index = Forigin, right_index = bar_index, id = "fb3", extend_right = false, fill_color = select(Fc3 == 2, color.rgb(255, 170, 60, 40), select(Fc3 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Horigin4 = select(bar_index < Hk4, 0, bar_index - Hk4)
+segment(start_value = Hp4, end_value = Hp4, start_index = Horigin4, end_index = bar_index, id = "o:h4", title = "Hour node 4", color_slot = "strong", width = 1, visible = last && !na(Hp4), color = select(Hc4 == 2, strong_color, select(Hc4 == 1, medium_color, low_color)), text = Ht4)
+if last && show_core && !na(Hp4) {
+    region(key = 44, upper = Hhi4, lower = Hlo4, left_index = Horigin4, right_index = bar_index, id = "o:hb4", extend_right = false, fill_color = select(Hc4 == 2, color.rgb(255, 170, 60, 12), select(Hc4 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:hb4", key = 44)
 }
-segment(start_value = Fp4, end_value = Fp4, start_index = Forigin, end_index = bar_index, id = "o:f4", title = "4 hours node 4", color_slot = "strong", width = 2, visible = last && !na(Fp4), color = select(Fc4 == 2, strong_color, select(Fc4 == 1, medium_color, low_color)), text = Ft4)
-if last && !na(Fp4) {
-    region(key = 44, upper = Fhi4, lower = Flo4, left_index = Forigin, right_index = bar_index, id = "fb4", extend_right = false, fill_color = select(Fc4 == 2, color.rgb(255, 170, 60, 40), select(Fc4 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Horigin5 = select(bar_index < Hk5, 0, bar_index - Hk5)
+segment(start_value = Hp5, end_value = Hp5, start_index = Horigin5, end_index = bar_index, id = "o:h5", title = "Hour node 5", color_slot = "strong", width = 1, visible = last && !na(Hp5), color = select(Hc5 == 2, strong_color, select(Hc5 == 1, medium_color, low_color)), text = Ht5)
+if last && show_core && !na(Hp5) {
+    region(key = 45, upper = Hhi5, lower = Hlo5, left_index = Horigin5, right_index = bar_index, id = "o:hb5", extend_right = false, fill_color = select(Hc5 == 2, color.rgb(255, 170, 60, 12), select(Hc5 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:hb5", key = 45)
 }
-segment(start_value = Fp5, end_value = Fp5, start_index = Forigin, end_index = bar_index, id = "o:f5", title = "4 hours node 5", color_slot = "strong", width = 2, visible = last && !na(Fp5), color = select(Fc5 == 2, strong_color, select(Fc5 == 1, medium_color, low_color)), text = Ft5)
-if last && !na(Fp5) {
-    region(key = 45, upper = Fhi5, lower = Flo5, left_index = Forigin, right_index = bar_index, id = "fb5", extend_right = false, fill_color = select(Fc5 == 2, color.rgb(255, 170, 60, 40), select(Fc5 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Forigin1 = select(bar_index < Fk1, 0, bar_index - Fk1)
+segment(start_value = Fp1, end_value = Fp1, start_index = Forigin1, end_index = bar_index, id = "o:f1", title = "4 hours node 1", color_slot = "strong", width = 1, visible = last && !na(Fp1), color = select(Fc1 == 2, strong_color, select(Fc1 == 1, medium_color, low_color)), text = Ft1)
+if last && show_core && !na(Fp1) {
+    region(key = 51, upper = Fhi1, lower = Flo1, left_index = Forigin1, right_index = bar_index, id = "o:fb1", extend_right = false, fill_color = select(Fc1 == 2, color.rgb(255, 170, 60, 12), select(Fc1 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:fb1", key = 51)
 }
-Sstart = select(bar_index - 90 < 0, 0, bar_index - 90)
-Sorigin = select(bar_index - Sk < 0, 0, bar_index - Sk)
-segment(start_value = Sp1, end_value = Sp1, start_index = Sorigin, end_index = bar_index, id = "o:s1", title = "Session node 1", color_slot = "strong", width = 2, visible = last && !na(Sp1), color = select(Sc1 == 2, strong_color, select(Sc1 == 1, medium_color, low_color)), text = St1)
-if last && !na(Sp1) {
-    region(key = 51, upper = Shi1, lower = Slo1, left_index = Sorigin, right_index = bar_index, id = "sb1", extend_right = false, fill_color = select(Sc1 == 2, color.rgb(255, 170, 60, 40), select(Sc1 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Forigin2 = select(bar_index < Fk2, 0, bar_index - Fk2)
+segment(start_value = Fp2, end_value = Fp2, start_index = Forigin2, end_index = bar_index, id = "o:f2", title = "4 hours node 2", color_slot = "strong", width = 1, visible = last && !na(Fp2), color = select(Fc2 == 2, strong_color, select(Fc2 == 1, medium_color, low_color)), text = Ft2)
+if last && show_core && !na(Fp2) {
+    region(key = 52, upper = Fhi2, lower = Flo2, left_index = Forigin2, right_index = bar_index, id = "o:fb2", extend_right = false, fill_color = select(Fc2 == 2, color.rgb(255, 170, 60, 12), select(Fc2 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:fb2", key = 52)
 }
-segment(start_value = Sp2, end_value = Sp2, start_index = Sorigin, end_index = bar_index, id = "o:s2", title = "Session node 2", color_slot = "strong", width = 2, visible = last && !na(Sp2), color = select(Sc2 == 2, strong_color, select(Sc2 == 1, medium_color, low_color)), text = St2)
-if last && !na(Sp2) {
-    region(key = 52, upper = Shi2, lower = Slo2, left_index = Sorigin, right_index = bar_index, id = "sb2", extend_right = false, fill_color = select(Sc2 == 2, color.rgb(255, 170, 60, 40), select(Sc2 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Forigin3 = select(bar_index < Fk3, 0, bar_index - Fk3)
+segment(start_value = Fp3, end_value = Fp3, start_index = Forigin3, end_index = bar_index, id = "o:f3", title = "4 hours node 3", color_slot = "strong", width = 1, visible = last && !na(Fp3), color = select(Fc3 == 2, strong_color, select(Fc3 == 1, medium_color, low_color)), text = Ft3)
+if last && show_core && !na(Fp3) {
+    region(key = 53, upper = Fhi3, lower = Flo3, left_index = Forigin3, right_index = bar_index, id = "o:fb3", extend_right = false, fill_color = select(Fc3 == 2, color.rgb(255, 170, 60, 12), select(Fc3 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:fb3", key = 53)
 }
-segment(start_value = Sp3, end_value = Sp3, start_index = Sorigin, end_index = bar_index, id = "o:s3", title = "Session node 3", color_slot = "strong", width = 2, visible = last && !na(Sp3), color = select(Sc3 == 2, strong_color, select(Sc3 == 1, medium_color, low_color)), text = St3)
-if last && !na(Sp3) {
-    region(key = 53, upper = Shi3, lower = Slo3, left_index = Sorigin, right_index = bar_index, id = "sb3", extend_right = false, fill_color = select(Sc3 == 2, color.rgb(255, 170, 60, 40), select(Sc3 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Forigin4 = select(bar_index < Fk4, 0, bar_index - Fk4)
+segment(start_value = Fp4, end_value = Fp4, start_index = Forigin4, end_index = bar_index, id = "o:f4", title = "4 hours node 4", color_slot = "strong", width = 1, visible = last && !na(Fp4), color = select(Fc4 == 2, strong_color, select(Fc4 == 1, medium_color, low_color)), text = Ft4)
+if last && show_core && !na(Fp4) {
+    region(key = 54, upper = Fhi4, lower = Flo4, left_index = Forigin4, right_index = bar_index, id = "o:fb4", extend_right = false, fill_color = select(Fc4 == 2, color.rgb(255, 170, 60, 12), select(Fc4 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:fb4", key = 54)
 }
-segment(start_value = Sp4, end_value = Sp4, start_index = Sorigin, end_index = bar_index, id = "o:s4", title = "Session node 4", color_slot = "strong", width = 2, visible = last && !na(Sp4), color = select(Sc4 == 2, strong_color, select(Sc4 == 1, medium_color, low_color)), text = St4)
-if last && !na(Sp4) {
-    region(key = 54, upper = Shi4, lower = Slo4, left_index = Sorigin, right_index = bar_index, id = "sb4", extend_right = false, fill_color = select(Sc4 == 2, color.rgb(255, 170, 60, 40), select(Sc4 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Forigin5 = select(bar_index < Fk5, 0, bar_index - Fk5)
+segment(start_value = Fp5, end_value = Fp5, start_index = Forigin5, end_index = bar_index, id = "o:f5", title = "4 hours node 5", color_slot = "strong", width = 1, visible = last && !na(Fp5), color = select(Fc5 == 2, strong_color, select(Fc5 == 1, medium_color, low_color)), text = Ft5)
+if last && show_core && !na(Fp5) {
+    region(key = 55, upper = Fhi5, lower = Flo5, left_index = Forigin5, right_index = bar_index, id = "o:fb5", extend_right = false, fill_color = select(Fc5 == 2, color.rgb(255, 170, 60, 12), select(Fc5 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:fb5", key = 55)
 }
-segment(start_value = Sp5, end_value = Sp5, start_index = Sorigin, end_index = bar_index, id = "o:s5", title = "Session node 5", color_slot = "strong", width = 2, visible = last && !na(Sp5), color = select(Sc5 == 2, strong_color, select(Sc5 == 1, medium_color, low_color)), text = St5)
-if last && !na(Sp5) {
-    region(key = 55, upper = Shi5, lower = Slo5, left_index = Sorigin, right_index = bar_index, id = "sb5", extend_right = false, fill_color = select(Sc5 == 2, color.rgb(255, 170, 60, 40), select(Sc5 == 1, color.rgb(230, 200, 120, 28), color.rgb(150, 150, 160, 20))), border_color = color.rgb(0, 0, 0, 0))
+Sorigin1 = select(bar_index < Sk1, 0, bar_index - Sk1)
+segment(start_value = Sp1, end_value = Sp1, start_index = Sorigin1, end_index = bar_index, id = "o:s1", title = "Session node 1", color_slot = "strong", width = 1, visible = last && !na(Sp1), color = select(Sc1 == 2, strong_color, select(Sc1 == 1, medium_color, low_color)), text = St1)
+if last && show_core && !na(Sp1) {
+    region(key = 61, upper = Shi1, lower = Slo1, left_index = Sorigin1, right_index = bar_index, id = "o:sb1", extend_right = false, fill_color = select(Sc1 == 2, color.rgb(255, 170, 60, 12), select(Sc1 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:sb1", key = 61)
 }
-segment(start_value = pp1, end_value = pp1, start_index = select(bar_index - pk1 < 0, 0, bar_index - pk1), end_index = bar_index, id = "poc1", title = "Bar POC 1", color_slot = "poc", width = 1, visible = last && !na(pp1), color = poc_color, text = "M5 POC")
-segment(start_value = pp2, end_value = pp2, start_index = select(bar_index - pk2 < 0, 0, bar_index - pk2), end_index = bar_index, id = "poc2", title = "Bar POC 2", color_slot = "poc", width = 1, visible = last && !na(pp2), color = poc_color, text = "M5 POC")
-segment(start_value = pp3, end_value = pp3, start_index = select(bar_index - pk3 < 0, 0, bar_index - pk3), end_index = bar_index, id = "poc3", title = "Bar POC 3", color_slot = "poc", width = 1, visible = last && !na(pp3), color = poc_color, text = "M5 POC")
-segment(start_value = pp4, end_value = pp4, start_index = select(bar_index - pk4 < 0, 0, bar_index - pk4), end_index = bar_index, id = "poc4", title = "Bar POC 4", color_slot = "poc", width = 1, visible = last && !na(pp4), color = poc_color, text = "M5 POC")
-segment(start_value = pp5, end_value = pp5, start_index = select(bar_index - pk5 < 0, 0, bar_index - pk5), end_index = bar_index, id = "poc5", title = "Bar POC 5", color_slot = "poc", width = 1, visible = last && !na(pp5), color = poc_color, text = "M5 POC")
-segment(start_value = pp6, end_value = pp6, start_index = select(bar_index - pk6 < 0, 0, bar_index - pk6), end_index = bar_index, id = "poc6", title = "Bar POC 6", color_slot = "poc", width = 1, visible = last && !na(pp6), color = poc_color, text = "M5 POC")
+Sorigin2 = select(bar_index < Sk2, 0, bar_index - Sk2)
+segment(start_value = Sp2, end_value = Sp2, start_index = Sorigin2, end_index = bar_index, id = "o:s2", title = "Session node 2", color_slot = "strong", width = 1, visible = last && !na(Sp2), color = select(Sc2 == 2, strong_color, select(Sc2 == 1, medium_color, low_color)), text = St2)
+if last && show_core && !na(Sp2) {
+    region(key = 62, upper = Shi2, lower = Slo2, left_index = Sorigin2, right_index = bar_index, id = "o:sb2", extend_right = false, fill_color = select(Sc2 == 2, color.rgb(255, 170, 60, 12), select(Sc2 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:sb2", key = 62)
+}
+Sorigin3 = select(bar_index < Sk3, 0, bar_index - Sk3)
+segment(start_value = Sp3, end_value = Sp3, start_index = Sorigin3, end_index = bar_index, id = "o:s3", title = "Session node 3", color_slot = "strong", width = 1, visible = last && !na(Sp3), color = select(Sc3 == 2, strong_color, select(Sc3 == 1, medium_color, low_color)), text = St3)
+if last && show_core && !na(Sp3) {
+    region(key = 63, upper = Shi3, lower = Slo3, left_index = Sorigin3, right_index = bar_index, id = "o:sb3", extend_right = false, fill_color = select(Sc3 == 2, color.rgb(255, 170, 60, 12), select(Sc3 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:sb3", key = 63)
+}
+Sorigin4 = select(bar_index < Sk4, 0, bar_index - Sk4)
+segment(start_value = Sp4, end_value = Sp4, start_index = Sorigin4, end_index = bar_index, id = "o:s4", title = "Session node 4", color_slot = "strong", width = 1, visible = last && !na(Sp4), color = select(Sc4 == 2, strong_color, select(Sc4 == 1, medium_color, low_color)), text = St4)
+if last && show_core && !na(Sp4) {
+    region(key = 64, upper = Shi4, lower = Slo4, left_index = Sorigin4, right_index = bar_index, id = "o:sb4", extend_right = false, fill_color = select(Sc4 == 2, color.rgb(255, 170, 60, 12), select(Sc4 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:sb4", key = 64)
+}
+Sorigin5 = select(bar_index < Sk5, 0, bar_index - Sk5)
+segment(start_value = Sp5, end_value = Sp5, start_index = Sorigin5, end_index = bar_index, id = "o:s5", title = "Session node 5", color_slot = "strong", width = 1, visible = last && !na(Sp5), color = select(Sc5 == 2, strong_color, select(Sc5 == 1, medium_color, low_color)), text = St5)
+if last && show_core && !na(Sp5) {
+    region(key = 65, upper = Shi5, lower = Slo5, left_index = Sorigin5, right_index = bar_index, id = "o:sb5", extend_right = false, fill_color = select(Sc5 == 2, color.rgb(255, 170, 60, 12), select(Sc5 == 1, color.rgb(230, 200, 120, 9), color.rgb(150, 150, 160, 7))), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:sb5", key = 65)
+}
 style("strong", title = "Node", role = "warning")
-style("poc", title = "Bar POC", role = "primary")
 style("low", title = "Note", role = "neutral")

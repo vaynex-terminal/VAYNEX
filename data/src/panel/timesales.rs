@@ -17,6 +17,8 @@ pub struct Config {
     #[serde(deserialize_with = "ok_or_default", default)]
     pub time_format: TimeFormat,
     pub trade_size_filter: f32,
+    #[serde(default)]
+    pub big_trade_highlight: BigTradeHighlight,
     #[serde(default = "default_buffer_filter")]
     pub trade_retention: Duration,
     #[serde(deserialize_with = "ok_or_default", default)]
@@ -29,8 +31,128 @@ impl Default for Config {
             ticker_display: TickerDisplay::default(),
             time_format: TimeFormat::default(),
             trade_size_filter: 0.0,
+            big_trade_highlight: BigTradeHighlight::default(),
             trade_retention: Duration::from_millis(TRADE_RETENTION_MS),
             stacked_bar: StackedBar::Compact(StackedBarRatio::default()).into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BigTradeHighlight {
+    pub enabled: bool,
+    pub threshold: BigTradeThreshold,
+    pub intensity: u8,
+}
+
+impl Default for BigTradeHighlight {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: BigTradeThreshold::Auto,
+            intensity: 70,
+        }
+    }
+}
+
+impl BigTradeHighlight {
+    /// Small trades keep a faint side tint. The selected threshold is the
+    /// midpoint of the color scale in fixed mode.
+    pub fn strength(self, notional: f32, recent_max: f32) -> f32 {
+        if !self.enabled {
+            return 0.0;
+        }
+        let notional = notional.max(0.0);
+        let strength = match self.threshold.notional() {
+            Some(midpoint) => {
+                let lower = Self::size_gradient(notional / midpoint);
+                let upper = ((notional - midpoint) / (midpoint * 7.0))
+                    .clamp(0.0, 1.0)
+                    .sqrt();
+                (lower + upper) * 0.5
+            }
+            None if recent_max > 0.0 => Self::size_gradient(notional / recent_max),
+            None => Self::size_gradient(0.0),
+        };
+        strength * f32::from(self.intensity.min(100)) / 100.0
+    }
+
+    fn size_gradient(size_fraction: f32) -> f32 {
+        // Keep small prints close to the pane background and reserve the vivid
+        // part of the gradient for progressively larger trades.
+        const STOPS: [(f32, f32); 8] = [
+            (0.0, 0.006),
+            (0.005, 0.009),
+            (0.025, 0.025),
+            (0.08, 0.09),
+            (0.20, 0.23),
+            (0.40, 0.47),
+            (0.70, 0.76),
+            (1.0, 1.0),
+        ];
+        for pair in STOPS.windows(2) {
+            let (left, left_tint) = pair[0];
+            let (right, right_tint) = pair[1];
+            if size_fraction <= right {
+                let fraction = (size_fraction - left) / (right - left);
+                return left_tint + fraction * (right_tint - left_tint);
+            }
+        }
+        1.0
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BigTradeThreshold {
+    #[default]
+    Auto,
+    OneHundred,
+    OneThousand,
+    FiveThousand,
+    TenThousand,
+    TwentyFiveThousand,
+    FiftyThousand,
+    OneHundredThousand,
+    TwoHundredFiftyThousand,
+    OneMillion,
+}
+
+impl BigTradeThreshold {
+    pub const ALL: [Self; 10] = [
+        Self::Auto,
+        Self::OneHundred,
+        Self::OneThousand,
+        Self::FiveThousand,
+        Self::TenThousand,
+        Self::TwentyFiveThousand,
+        Self::FiftyThousand,
+        Self::OneHundredThousand,
+        Self::TwoHundredFiftyThousand,
+        Self::OneMillion,
+    ];
+
+    fn notional(self) -> Option<f32> {
+        Some(match self {
+            Self::Auto => return None,
+            Self::OneHundred => 100.0,
+            Self::OneThousand => 1_000.0,
+            Self::FiveThousand => 5_000.0,
+            Self::TenThousand => 10_000.0,
+            Self::TwentyFiveThousand => 25_000.0,
+            Self::FiftyThousand => 50_000.0,
+            Self::OneHundredThousand => 100_000.0,
+            Self::TwoHundredFiftyThousand => 250_000.0,
+            Self::OneMillion => 1_000_000.0,
+        })
+    }
+}
+
+impl std::fmt::Display for BigTradeThreshold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.notional() {
+            Some(value) => write!(f, "${}", crate::util::abbr_large_numbers(f64::from(value))),
+            None => f.write_str("Auto"),
         }
     }
 }
@@ -174,6 +296,10 @@ impl TapeTrade {
         } else {
             self.qty
         }
+    }
+
+    pub fn notional(&self) -> Qty {
+        self.notional
     }
 
     pub fn passes_filter(&self, threshold: f32) -> bool {
@@ -321,5 +447,44 @@ impl HistAgg {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod big_trade_tests {
+    use super::*;
+
+    #[test]
+    fn trade_shading_covers_small_trades_and_brightens_with_size() {
+        let auto = BigTradeHighlight::default();
+        let smallest = auto.strength(1.0, 10_000.0);
+        assert!((0.0..0.006).contains(&smallest));
+        assert!(auto.strength(50.0, 10_000.0) < 0.01);
+        let shades = [50.0, 250.0, 800.0, 2_000.0, 4_000.0, 7_000.0, 10_000.0]
+            .map(|size| auto.strength(size, 10_000.0));
+        assert!(shades.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(shades[5] > 0.5);
+        assert!(smallest < auto.strength(100.0, 10_000.0));
+        assert!(auto.strength(5_000.0, 10_000.0) > auto.strength(1_500.0, 10_000.0));
+        assert_eq!(auto.strength(10_000.0, 10_000.0), 0.7);
+
+        let fixed = BigTradeHighlight {
+            threshold: BigTradeThreshold::TenThousand,
+            ..auto
+        };
+        let midpoint = fixed.strength(10_000.0, 20_000.0);
+        assert!((0.0..0.006).contains(&fixed.strength(1.0, 20_000.0)));
+        assert!(fixed.strength(1_000.0, 20_000.0) < midpoint);
+        assert!(midpoint < fixed.strength(80_000.0, 20_000.0));
+        assert_eq!(
+            fixed.strength(80_000.0, 100_000.0),
+            fixed.strength(80_000.0, 2_000_000.0)
+        );
+
+        let disabled = BigTradeHighlight {
+            enabled: false,
+            ..fixed
+        };
+        assert_eq!(disabled.strength(1_000_000.0, 1_000_000.0), 0.0);
     }
 }

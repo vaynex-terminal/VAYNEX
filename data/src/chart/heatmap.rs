@@ -28,6 +28,16 @@ pub struct Config {
     /// How executed trades are drawn over the book.
     #[serde(default)]
     pub trade_bubbles: TradeBubbles,
+    #[serde(default = "default_true")]
+    pub price_path: bool,
+    /// Current bid, ask and spread readout at the edge of the heatmap.
+    #[serde(default = "default_true")]
+    pub quote_guides: bool,
+    #[serde(default = "default_true")]
+    pub book_meters: bool,
+    /// Fit a new view to the recent Order Book until the standard window is ready.
+    #[serde(default = "default_true")]
+    pub fit_recent_book: bool,
     /// Bookmap's lower cutoff: resting sizes under this share (%) of the full-colour level stay
     /// dark, so thin noise does not fill the map.
     #[serde(default = "default_lower_cutoff_pct")]
@@ -198,6 +208,10 @@ impl Default for Config {
             color_scale: ColorScale::default(),
             upper_cutoff_pct: DEFAULT_UPPER_CUTOFF_PCT,
             trade_bubbles: TradeBubbles::default(),
+            price_path: true,
+            quote_guides: true,
+            book_meters: true,
+            fit_recent_book: true,
             lower_cutoff_pct: DEFAULT_LOWER_CUTOFF_PCT,
             contrast: DEFAULT_CONTRAST,
             trade_filter_auto: true,
@@ -346,12 +360,12 @@ pub struct HistoricalDepth {
     tick_size: PriceStep,
     min_order_qty: MinQtySize,
     last_snapshot_time: Option<UnixMs>,
+    best_quotes: BTreeMap<UnixMs, (Price, Price)>,
 }
 
 pub enum DepthSnapshotUpdate {
     Stale,
     Continuous,
-    Gap { start: UnixMs },
 }
 
 /// Saved heatmap history: the book's order runs and the trades per time column, so a heatmap
@@ -380,6 +394,12 @@ pub mod saved {
         fn u8(&mut self) -> Option<u8> {
             self.take::<1>().map(|b| b[0])
         }
+    }
+
+    pub fn last_snapshot(bytes: &[u8]) -> Option<UnixMs> {
+        let mut reader = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
+        reader.take::<16>()?;
+        reader.u64().filter(|time| *time > 0).map(UnixMs::new)
     }
 
     /// The order runs and trades as bytes.
@@ -417,6 +437,13 @@ pub mod saved {
                 out.extend_from_slice(&t.qty.units_i64_saturating().to_le_bytes());
                 out.push(u8::from(t.is_sell));
             }
+        }
+        // Optional trailer: older files end after the trades, and older readers ignore it.
+        out.extend_from_slice(&(depth.best_quotes.len() as u32).to_le_bytes());
+        for (time, (bid, ask)) in &depth.best_quotes {
+            out.extend_from_slice(&time.as_u64().to_le_bytes());
+            out.extend_from_slice(&bid.units.to_le_bytes());
+            out.extend_from_slice(&ask.units.to_le_bytes());
         }
         out
     }
@@ -466,6 +493,14 @@ pub mod saved {
             }
             trades.push((time, column));
         }
+        if !r.0.is_empty() {
+            for _ in 0..r.u32()? {
+                let time = UnixMs::new(r.u64()?);
+                let bid = Price { units: r.i64()? };
+                let ask = Price { units: r.i64()? };
+                depth.best_quotes.insert(time, (bid, ask));
+            }
+        }
         Some((depth, trades))
     }
 }
@@ -473,6 +508,100 @@ pub mod saved {
 #[cfg(test)]
 mod saved_tests {
     use super::*;
+
+    #[test]
+    fn recorder_history_keeps_the_older_cache_and_the_real_gap() {
+        let basis = Basis::Time(Timeframe::MS1000);
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
+        let min_qty = MinQtySize::from(0.001_f32);
+        let mut old = HistoricalDepth::new(min_qty, tick, basis);
+        let mut newer = HistoricalDepth::new(min_qty, tick, basis);
+        let mut book = Depth::default();
+        let bid = Price::from_f64(100.0);
+        let ask = Price::from_f64(101.0);
+        book.bids.insert(bid, Qty::from_units(42));
+        book.asks.insert(ask, Qty::from_units(25));
+
+        old.insert_latest_depth(&book, UnixMs::new(1_000));
+        newer.insert_latest_depth(&book, UnixMs::new(5_000));
+        newer.prepend_before(old, UnixMs::new(5_000));
+
+        assert_eq!(
+            newer.depth_at(UnixMs::new(1_000)).bids.get(&bid),
+            Some(&Qty::from_units(42))
+        );
+        assert!(newer.depth_at(UnixMs::new(3_000)).bids.is_empty());
+        assert_eq!(
+            newer.depth_at(UnixMs::new(5_000)).asks.get(&ask),
+            Some(&Qty::from_units(25))
+        );
+        assert_eq!(
+            newer.best_quotes(UnixMs::ZERO, UnixMs::new(6_000)).count(),
+            2
+        );
+    }
+
+    #[test]
+    fn recorder_bridge_keeps_live_depth_and_leaves_unsampled_buckets_empty() {
+        let basis = Basis::Time(Timeframe::MS1000);
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
+        let min_qty = MinQtySize::from(0.001_f32);
+        let mut history = HistoricalDepth::new(min_qty, tick, basis);
+        let mut recorded = HistoricalDepth::new(min_qty, tick, basis);
+        let bid = Price::from_f64(100.0);
+        let ask = Price::from_f64(101.0);
+        let mut book = Depth::default();
+        book.bids.insert(bid, Qty::from_units(42));
+        book.asks.insert(ask, Qty::from_units(25));
+        let t = UnixMs::new;
+        history.insert_latest_depth(&book, t(1_000));
+        recorded.insert_latest_depth(&book, t(2_000));
+        recorded.insert_latest_depth(&book, t(4_000));
+        recorded.insert_latest_depth(&book, t(5_000));
+        book.bids.insert(bid, Qty::from_units(90));
+        history.insert_latest_depth(&book, t(5_000));
+
+        assert!(history.bridge_book(recorded, t(2_000), t(5_000)));
+        assert_eq!(history.depth_at(t(1_000)).bids[&bid], Qty::from_units(42));
+        assert_eq!(history.depth_at(t(2_000)).bids[&bid], Qty::from_units(42));
+        assert!(history.depth_at(t(3_000)).bids.is_empty());
+        assert_eq!(history.depth_at(t(4_000)).bids[&bid], Qty::from_units(42));
+        assert_eq!(history.depth_at(t(5_000)).bids[&bid], Qty::from_units(90));
+        assert_eq!(history.best_quotes(t(0), t(5_000)).count(), 4);
+    }
+
+    #[test]
+    fn snapshot_gaps_keep_real_prices_without_carrying_liquidity() {
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
+        let basis = Basis::Time(Timeframe::MS1000);
+        let mut history = HistoricalDepth::new(MinQtySize::from(0.001_f32), tick, basis);
+        let bid = Price::from_f64(100.0);
+        let ask = Price::from_f64(101.0);
+        let mut book = Depth::default();
+        book.bids.insert(bid, Qty::from_units(42));
+        book.asks.insert(ask, Qty::from_units(25));
+        let t = UnixMs::new;
+        history.insert_latest_depth(&book, t(1_100));
+        history.insert_latest_depth(&book, t(5_100));
+
+        assert_eq!(history.depth_at(t(1_000)).bids.len(), 1);
+        assert!(history.depth_at(t(3_000)).bids.is_empty());
+        assert!(history.depth_at(t(3_000)).asks.is_empty());
+        assert_eq!(history.depth_at(t(5_000)).bids.len(), 1);
+        assert_eq!(history.recent_book_span_ms(300_000), 1_000);
+        history.insert_latest_depth(&book, t(6_100));
+        assert_eq!(history.recent_book_span_ms(300_000), 2_000);
+        assert_eq!(
+            history.best_quotes(t(0), t(5_000)).collect::<Vec<_>>(),
+            vec![(t(1_000), bid, ask), (t(5_000), bid, ask)],
+        );
+    }
 
     #[test]
     fn saved_history_round_trips() {
@@ -493,7 +622,18 @@ mod saved_tests {
                 is_bid: true,
             }],
         );
-        depth.last_snapshot_time = Some(UnixMs::new(1_200));
+        let time = UnixMs::new(1_200);
+        let bid = Price {
+            units: 3_870_000_000_000_01,
+        };
+        let ask = Price {
+            units: 3_870_000_000_000_02,
+        };
+        let mut snapshot = Depth::default();
+        snapshot.bids.insert(bid, Qty::from_units(42));
+        snapshot.asks.insert(ask, Qty::from_units(25));
+        depth.insert_latest_depth(&snapshot, time);
+        assert_eq!(depth.best_quotes(time, time).next(), Some((time, bid, ask)));
         let mut trades = crate::aggr::time::TimeSeries::<HeatmapDataPoint>::new(basis, tick);
         let trade = exchange::Trade {
             time: UnixMs::new(1_100),
@@ -510,6 +650,13 @@ mod saved_tests {
         assert_eq!(back.last_snapshot_time, depth.last_snapshot_time);
         assert_eq!(columns.len(), 1);
         assert_eq!(columns[0].1[0].qty, Qty::from_units(7));
+        assert_eq!(back.best_quotes(time, time).next(), Some((time, bid, ask)));
+        // Legacy files contain no book quotes after the trade columns.
+        let (old, columns) =
+            saved::decode(&bytes[..bytes.len() - 28], min_qty, tick, basis).unwrap();
+        assert_eq!(old.price_levels, depth.price_levels);
+        assert!(old.best_quotes(time, time).next().is_none());
+        assert_eq!(columns.len(), 1);
         // another time step or tick size: not this history
         assert!(saved::decode(&bytes, min_qty, PriceStep { units: 5 }, basis).is_none());
     }
@@ -526,12 +673,17 @@ impl HistoricalDepth {
             tick_size,
             min_order_qty,
             last_snapshot_time: None,
+            best_quotes: BTreeMap::new(),
         }
     }
 
     #[inline]
     pub fn aggr_time_ms(&self) -> u64 {
         self.aggr_time.to_milliseconds()
+    }
+
+    pub fn snapshot_time(&self) -> Option<UnixMs> {
+        self.last_snapshot_time
     }
 
     pub fn latest_time(&self) -> Option<UnixMs> {
@@ -547,27 +699,25 @@ impl HistoricalDepth {
         }
 
         let bucket = time.floor_to(self.aggr_time);
-        let gap_start = self
-            .latest_time()
-            .map(|previous| previous.saturating_add(self.aggr_time_ms()))
-            .filter(|start| *start < bucket);
+        // Take the actual quote before depth levels are rounded or liquidity-filtered.
+        let bid = depth.bids.iter().rev().find(|(_, qty)| **qty > Qty::ZERO);
+        let ask = depth.asks.iter().find(|(_, qty)| **qty > Qty::ZERO);
+        if let (Some((&bid, _)), Some((&ask, _))) = (bid, ask)
+            && bid <= ask
+        {
+            self.best_quotes.insert(bucket, (bid, ask));
+        } else {
+            self.best_quotes.remove(&bucket);
+        }
 
-        self.process_side(&depth.bids, bucket, true, gap_start.is_some());
-        self.process_side(&depth.asks, bucket, false, gap_start.is_some());
+        self.process_side(&depth.bids, bucket, true);
+        self.process_side(&depth.asks, bucket, false);
         self.last_snapshot_time = Some(time);
 
-        gap_start.map_or(DepthSnapshotUpdate::Continuous, |start| {
-            DepthSnapshotUpdate::Gap { start }
-        })
+        DepthSnapshotUpdate::Continuous
     }
 
-    fn process_side(
-        &mut self,
-        side: &BTreeMap<Price, Qty>,
-        time: UnixMs,
-        is_bid: bool,
-        has_snapshot_gap: bool,
-    ) {
+    fn process_side(&mut self, side: &BTreeMap<Price, Qty>, time: UnixMs, is_bid: bool) {
         let mut current_price = None;
         let mut current_qty = Qty::ZERO;
 
@@ -579,7 +729,7 @@ impl HistoricalDepth {
                 current_qty += *qty;
             } else {
                 if let Some(price) = current_price {
-                    self.update_price_level(time, price, current_qty, is_bid, has_snapshot_gap);
+                    self.update_price_level(time, price, current_qty, is_bid);
                 }
                 current_price = Some(rounded_price);
                 current_qty = *qty;
@@ -587,33 +737,17 @@ impl HistoricalDepth {
         }
 
         if let Some(price) = current_price {
-            self.update_price_level(time, price, current_qty, is_bid, has_snapshot_gap);
+            self.update_price_level(time, price, current_qty, is_bid);
         }
     }
 
-    fn update_price_level(
-        &mut self,
-        time: UnixMs,
-        price: Price,
-        qty: Qty,
-        is_bid: bool,
-        has_snapshot_gap: bool,
-    ) {
+    fn update_price_level(&mut self, time: UnixMs, price: Price, qty: Qty, is_bid: bool) {
         let aggr_time = self.aggr_time;
         let price_level = self.price_levels.entry(price).or_default();
 
         match price_level.last_mut() {
             Some(last_run) if last_run.is_bid == is_bid => {
                 if time > last_run.until_time {
-                    if has_snapshot_gap {
-                        if qty == last_run.qty {
-                            last_run.until_time = time.saturating_add(aggr_time.to_milliseconds());
-                            return;
-                        }
-
-                        last_run.until_time = time;
-                    }
-
                     price_level.push(OrderRun::new(time, aggr_time, qty, is_bid));
                     return;
                 }
@@ -661,17 +795,18 @@ impl HistoricalDepth {
             })
     }
 
-    pub fn latest_order_runs(
+    pub fn order_runs_at(
         &self,
         highest: Price,
         lowest: Price,
-        latest_timestamp: UnixMs,
+        time: UnixMs,
     ) -> impl Iterator<Item = (&Price, &OrderRun)> {
         self.price_levels
             .range(lowest..=highest)
             .filter_map(move |(price, runs)| {
-                runs.last()
-                    .filter(|run| run.until_time >= latest_timestamp)
+                let first = runs.partition_point(|run| run.until_time <= time);
+                runs.get(first)
+                    .filter(|run| run.start_time <= time && run.qty > Qty::ZERO)
                     .map(|run| (price, run))
             })
     }
@@ -797,7 +932,118 @@ impl HistoricalDepth {
         ControlFlow::Continue(())
     }
 
+    pub fn best_quotes(
+        &self,
+        from: UnixMs,
+        to: UnixMs,
+    ) -> impl DoubleEndedIterator<Item = (UnixMs, Price, Price)> + '_ {
+        self.best_quotes
+            .range(from..=to)
+            .map(|(&time, &(bid, ask))| (time, bid, ask))
+    }
+
+    /// Duration of the most recent run with recorded two-sided quotes.
+    pub fn recent_book_span_ms(&self, limit_ms: u64) -> u64 {
+        let Some(latest) = self.latest_time() else {
+            return 0;
+        };
+        let interval = self.aggr_time_ms();
+        let from = UnixMs::new(latest.as_u64().saturating_sub(limit_ms));
+        let mut next = latest.as_u64().saturating_add(interval);
+        let mut span = 0;
+        for (time, _, _) in self.best_quotes(from, latest).rev() {
+            if next.saturating_sub(time.as_u64()) > interval * 3 {
+                break;
+            }
+            next = time.as_u64();
+            span = latest
+                .as_u64()
+                .saturating_sub(next)
+                .saturating_add(interval);
+        }
+        span.min(limit_ms)
+    }
+
+    /// Fill the short handoff gap with real snapshots from the recorder, leaving live runs in place.
+    pub fn bridge_book(&mut self, recorded: Self, from: UnixMs, until: UnixMs) -> bool {
+        let quotes = recorded.best_quotes.range(from..until);
+        if quotes.clone().next().is_none() {
+            return false;
+        }
+        self.best_quotes
+            .extend(quotes.map(|(&time, &pair)| (time, pair)));
+        for (price, runs) in recorded.price_levels {
+            let first = runs.partition_point(|run| run.until_time <= from);
+            let replacements: Vec<_> = runs[first..]
+                .iter()
+                .take_while(|run| run.start_time < until)
+                .filter_map(|run| {
+                    let start_time = run.start_time.max(from);
+                    let until_time = run.until_time.min(until);
+                    (start_time < until_time).then_some(OrderRun {
+                        start_time,
+                        until_time,
+                        ..*run
+                    })
+                })
+                .collect();
+            if replacements.is_empty() {
+                continue;
+            }
+            let existing = self.price_levels.entry(price).or_default();
+            let first = existing.partition_point(|run| run.until_time <= from);
+            let last = first + existing[first..].partition_point(|run| run.start_time < until);
+            let left = existing
+                .get(first)
+                .filter(|run| run.start_time < from)
+                .map(|run| OrderRun {
+                    until_time: from,
+                    ..*run
+                });
+            let right = last
+                .checked_sub(1)
+                .and_then(|index| existing.get(index))
+                .filter(|run| run.start_time < until && run.until_time > until)
+                .map(|run| OrderRun {
+                    start_time: until,
+                    ..*run
+                });
+            existing.splice(
+                first..last,
+                left.into_iter().chain(replacements).chain(right),
+            );
+        }
+        true
+    }
+
+    /// Prepend the older portion of another recording without inventing depth through a gap.
+    pub fn prepend_before(&mut self, mut older: Self, boundary: UnixMs) {
+        drop(older.best_quotes.split_off(&boundary));
+        older.best_quotes.append(&mut self.best_quotes);
+        self.best_quotes = older.best_quotes;
+
+        for (price, mut old_runs) in older.price_levels {
+            old_runs.truncate(old_runs.partition_point(|run| run.start_time < boundary));
+            if let Some(last) = old_runs.last_mut() {
+                last.until_time = last.until_time.min(boundary);
+            }
+            if old_runs.is_empty() {
+                continue;
+            }
+            let newer = self.price_levels.entry(price).or_default();
+            // The newer file may include runs that started before its first recorded quote.
+            let overlap_end = newer.first().map_or(boundary, |run| run.start_time);
+            old_runs.truncate(old_runs.partition_point(|run| run.start_time < overlap_end));
+            if let Some(last) = old_runs.last_mut() {
+                last.until_time = last.until_time.min(overlap_end);
+            }
+            old_runs.append(newer);
+            *newer = old_runs;
+        }
+    }
+
     pub fn cleanup_old_price_levels(&mut self, oldest_time: UnixMs) {
+        self.best_quotes = self.best_quotes.split_off(&oldest_time);
         self.price_levels.iter_mut().for_each(|(_, runs)| {
             runs.retain(|run| run.until_time >= oldest_time);
         });

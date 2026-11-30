@@ -63,6 +63,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 fn main() {
+    if dashboard::bookmap_worker::handle_cli() {
+        return;
+    }
     logger::install_panic_hook();
     clock_sync::start();
     calendar_feed::start();
@@ -197,6 +200,7 @@ enum Message {
     RecorderTrades(exchange::adapter::StreamKind, Box<[exchange::Trade]>),
     /// Test hook: the symbol search opened with this query (VAYNEX_DEBUG_OPEN=search:US100).
     DebugSearch(String),
+    DebugCaptureBookmap(bool),
     /// Higher-time-frame bars for a symbol landed in `data::htf` (charts pick them up on tick).
     HtfLoaded,
     /// Chart tabs (each tab is a layout): switch, open a new one, close one.
@@ -217,6 +221,10 @@ enum Message {
 impl Flowsurface {
     fn new(boot: data::BootSettings) -> (Self, Task<Message>) {
         let saved_state = layout::load_saved_state();
+        dashboard::bookmap_worker::initialize(
+            saved_state.network.proxy.as_ref(),
+            saved_state.volume_size_unit,
+        );
 
         let (main_window_id, open_main_window) = {
             let (position, size) = saved_state.window();
@@ -534,6 +542,27 @@ impl Flowsurface {
                 }))
             })
             .unwrap_or_else(Task::none);
+        // A foreground-independent screenshot of the isolated QA workspace.
+        let debug_bookmap = if std::env::var_os("VAYNEX_DEBUG_BOOKMAP_CAPTURE").is_some()
+            && data::data_path(None)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("testdata-"))
+        {
+            Task::batch([
+                iced::window::resize(main_window_id, iced::Size::new(1920.0, 1080.0)),
+                Task::perform(
+                    tokio::time::sleep(std::time::Duration::from_secs(17)),
+                    |()| Message::DebugCaptureBookmap(false),
+                ),
+                Task::perform(
+                    tokio::time::sleep(std::time::Duration::from_secs(22)),
+                    |()| Message::DebugCaptureBookmap(true),
+                ),
+            ])
+        } else {
+            Task::none()
+        };
         let debug_open = Task::batch([
             debug_open,
             debug_indicators,
@@ -541,6 +570,7 @@ impl Flowsurface {
             debug_light,
             debug_switch,
             debug_tabs,
+            debug_bookmap,
         ]);
 
         (
@@ -1175,6 +1205,51 @@ impl Flowsurface {
                 if trade_recorder::needs_recording(stream.ticker_info().exchange()) {
                     trade_recorder::record(&stream.ticker_info(), &trades);
                 }
+            }
+            Message::DebugCaptureBookmap(settings) => {
+                let main = self.main_window.id;
+                let prepare = if settings {
+                    let dashboard = self.active_dashboard();
+                    let target = if std::env::var_os("VAYNEX_DEBUG_BOOKMAP_CAPTURE")
+                        .is_some_and(|value| value == "tape")
+                    {
+                        dashboard.first_tape_pane(main)
+                    } else {
+                        dashboard.target_pane(main)
+                    };
+                    target.map_or_else(Task::none, |(window, pane)| {
+                        Task::done(Message::Dashboard {
+                            layout_id: None,
+                            event: dashboard::Message::Pane(
+                                window,
+                                dashboard::pane::Message::ToggleInspector(
+                                    pane,
+                                    dashboard::pane::InspectorPage::PaneSettings,
+                                ),
+                            ),
+                        })
+                    })
+                } else {
+                    Task::none()
+                };
+                return prepare.chain(
+                    Task::perform(
+                        tokio::time::sleep(std::time::Duration::from_millis(900)),
+                        |()| (),
+                    )
+                    .then(move |()| iced::window::screenshot(main))
+                    .then(move |shot| {
+                        let path = data::data_path(Some(if settings {
+                            "bookmap-settings.png"
+                        } else {
+                            "bookmap.png"
+                        }));
+                        if let Err(error) = crate::chart_image::write_qa_snapshot(&shot, &path) {
+                            log::warn!("Bookmap QA screenshot failed: {error}");
+                        }
+                        Task::none()
+                    }),
+                );
             }
             Message::DebugSearch(query) => {
                 let task = self.open_symbol_search();

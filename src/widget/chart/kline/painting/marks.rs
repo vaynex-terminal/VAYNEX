@@ -23,6 +23,13 @@ use iced::{Point, Rectangle, Size};
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
+const LIVE_LEVEL_LEAD_BARS: f32 = 8.0;
+pub(in crate::widget::chart::kline) const ZONE_LABEL_GAP: f32 = 6.0;
+
+pub(in crate::widget::chart::kline) fn live_zone_endpoint(latest_x: f32, bar_spacing: f32) -> f32 {
+    latest_x + (LIVE_LEVEL_LEAD_BARS * bar_spacing.max(1.0)).clamp(30.0, 140.0)
+}
+
 const TABLE_TEXT_MIN_COLUMN_WIDTH_PX: f32 = 48.0;
 const TABLE_TEXT_MIN_ROW_HEIGHT_PX: f32 = 9.0;
 const TABLE_TEXT_MIN_SIZE_PX: f32 = 8.0;
@@ -984,6 +991,14 @@ impl MarkRenderer<'_> {
                     }
                 }
             };
+            let right_x = if !region.extend_right
+                && region.id.starts_with("o:")
+                && region.right_index.checked_add(1) == Some(point_count)
+            {
+                live_zone_endpoint(plot.x + scene.map_x_plot(0), scene.logical_bar_spacing())
+            } else {
+                right_x
+            };
             let Some(rect) = indicator_region_rect(
                 plot,
                 scene.map_x_plot(left_unit),
@@ -1266,19 +1281,25 @@ impl MarkRenderer<'_> {
             // A horizontal segment is a price level (PDH, REVERSE 0.25ADR, S/R ...): drawn as in
             // MT5 / Pine, no end dots, reaching 8 bars past the live bar when it ends there, its
             // label above the line at the right end, and its price tagged on the axis.
+            let live = segment.end_index + 1 >= series.point_count();
+            let has_formation_origin = segment.id.starts_with("o:");
             let is_level = segment.start_value == segment.end_value
-                && segment.start_index != segment.end_index;
+                && (segment.start_index != segment.end_index || (live && has_formation_origin));
             if is_level {
-                let live = segment.end_index + 1 >= series.point_count();
                 // a live level ends 8 bars past the live bar, as OI Zones' walls
-                let end_x = if live {
-                    end.x + 8.0 * scene.logical_bar_spacing()
+                let end_x = if live && has_formation_origin {
+                    live_zone_endpoint(
+                        scene.primary_plot().x + scene.map_x_plot(0),
+                        scene.logical_bar_spacing(),
+                    )
+                } else if live {
+                    end.x + LIVE_LEVEL_LEAD_BARS * scene.logical_bar_spacing()
                 } else {
                     end.x
                 };
                 // a live level starts at most 90 bars before the live bar, as OI Zones' walls; one
                 // whose id starts "o:" runs from where it formed (an HVN's period, an absorption bar)
-                let start = if live && !segment.id.starts_with("o:") {
+                let start = if live && !has_formation_origin {
                     Point::new(
                         start.x.max(end.x - 90.0 * scene.logical_bar_spacing()),
                         start.y,
@@ -1312,6 +1333,7 @@ impl MarkRenderer<'_> {
                         end_x,
                         text,
                         color,
+                        keep_zone_separate: has_formation_origin,
                     });
                     if live {
                         LEVEL_TAGS.with(|tags| {
@@ -2262,6 +2284,7 @@ struct LevelLabel {
     end_x: f32,
     text: String,
     color: iced::Color,
+    keep_zone_separate: bool,
 }
 
 /// Pine / TradingView placement: the label follows the line's end ("label_style_left") when the
@@ -2277,6 +2300,7 @@ fn paint_level_labels(_frame: &mut PaintInputs, _scene: &Scene, labels: Vec<Leve
                 end_x: label.end_x,
                 text: label.text,
                 color: label.color,
+                keep_zone_separate: label.keep_zone_separate,
             }))
     });
 }
@@ -2289,6 +2313,7 @@ pub struct LevelLabelOut {
     pub end_x: f32,
     pub text: String,
     pub color: iced::Color,
+    pub keep_zone_separate: bool,
 }
 
 thread_local! {
@@ -2337,7 +2362,11 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
     let mut merged: Vec<LevelLabelOut> = Vec::new();
     for label in labels {
         match merged.last_mut() {
-            Some(last) if (last.y - label.y).abs() < 0.5 => {
+            Some(last)
+                if (last.y - label.y).abs() < 0.5
+                    && !last.keep_zone_separate
+                    && !label.keep_zone_separate =>
+            {
                 let price = format!(" {:.2}", label.price);
                 let split = |text: &str| -> (String, String) {
                     match text.find(&price) {
@@ -2367,12 +2396,8 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
         }
     }
 
-    // 2. every label sits right after its line's end, in the chart's own coordinates, as OI
-    //    Zones' labels: line and label move together like a drawing, past the plot's edge the
-    //    label is cut off, and it never jumps elsewhere to stay in view (only stacked out of
-    //    another label's way).
-    //    Labels that would overlap are nudged down a little; only when a cluster is so tight
-    //    that a label would leave its line by more than a row does it join the label above.
+    // A zone label starts after its line endpoint in chart coordinates,
+    // the same way an OI label does. The plot clips it when it leaves the viewport.
     struct Placed {
         line_y: f32,
         center: f32,
@@ -2391,7 +2416,8 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
     for label in merged {
         let parts = vec![(label.text, label.color)];
         let width = text_w(&parts);
-        let x = label.end_x + 6.0;
+        let right = plot.x + plot.width;
+        let x = label.end_x + ZONE_LABEL_GAP;
         let mut center = label.y;
         // every label placed so far (not only the last: lines end at different x), lowest last
         let mut joined = false;
@@ -2403,7 +2429,11 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
             });
             let Some(i) = clash else { break };
             let nudged = placed[i].center + ROW_H;
-            if nudged - label.y > ROW_H * 1.5 {
+            if nudged - label.y > ROW_H * 1.5
+                && !label.keep_zone_separate
+                && placed[i].x + placed[i].width + width + (GAP.chars().count() as f32) * CHAR_W
+                    <= right
+            {
                 // too tight to keep apart: one row of coloured parts at the label above
                 let prev = &mut placed[i];
                 prev.parts.extend(parts.iter().cloned());

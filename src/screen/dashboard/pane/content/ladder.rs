@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const TEXT_SIZE: f32 = style::text_size::SMALL;
-const ROW_HEIGHT: f32 = 16.0;
+const ROW_HEIGHT: f32 = 18.0;
+const HEADER_HEIGHT: f32 = 42.0;
 
 // Total width ratios must sum to 1.0
 /// Uses half of the width for each side of the order quantity columns
@@ -285,6 +286,7 @@ impl canvas::Program<Message> for Ladder {
         let divider_color = style::split_ruler(theme).color;
 
         let orderbook_visual = self.cache.draw(renderer, bounds.size(), |frame| {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), palette.background.base.color);
             if let Some(grid) = self.build_price_grid() {
                 let layout = self.price_layout_for(bounds.width, &grid);
                 let cols = self.column_ranges(bounds.width, layout.price_px);
@@ -295,20 +297,60 @@ impl canvas::Program<Message> for Ladder {
                 let mut best_bid_y: Option<f32> = None;
                 let mut best_ask_y: Option<f32> = None;
 
-                // the top row is the column header: price rows start under it
-                for visible_row in visible_rows.iter().filter(|row| row.y >= ROW_HEIGHT) {
+                frame.fill_rectangle(
+                    Point::new(cols.price.0, HEADER_HEIGHT),
+                    Size::new(
+                        cols.price.1 - cols.price.0,
+                        (bounds.height - HEADER_HEIGHT).max(0.0),
+                    ),
+                    palette.background.weak.color.scale_alpha(0.45),
+                );
+
+                for (index, visible_row) in visible_rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.y >= HEADER_HEIGHT)
+                {
+                    if index % 2 == 0 {
+                        frame.fill_rectangle(
+                            Point::new(0.0, visible_row.y),
+                            Size::new(bounds.width, ROW_HEIGHT),
+                            palette.background.weak.color.scale_alpha(0.24),
+                        );
+                    }
+
                     match visible_row.row {
                         DomRow::Ask { price, .. }
                             if Some(price)
                                 == self.grouped_asks().first_key_value().map(|(p, _)| *p) =>
                         {
                             best_ask_y = Some(visible_row.y);
+                            frame.fill_rectangle(
+                                Point::new(0.0, visible_row.y),
+                                Size::new(bounds.width, ROW_HEIGHT),
+                                ask_color.scale_alpha(0.13),
+                            );
+                            frame.fill_rectangle(
+                                Point::new(cols.price.0 - 3.0, visible_row.y + 2.0),
+                                Size::new(2.0, ROW_HEIGHT - 4.0),
+                                ask_color,
+                            );
                         }
                         DomRow::Bid { price, .. }
                             if Some(price)
                                 == self.grouped_bids().last_key_value().map(|(p, _)| *p) =>
                         {
                             best_bid_y = Some(visible_row.y);
+                            frame.fill_rectangle(
+                                Point::new(0.0, visible_row.y),
+                                Size::new(bounds.width, ROW_HEIGHT),
+                                bid_color.scale_alpha(0.13),
+                            );
+                            frame.fill_rectangle(
+                                Point::new(cols.price.0 - 3.0, visible_row.y + 2.0),
+                                Size::new(2.0, ROW_HEIGHT - 4.0),
+                                bid_color,
+                            );
                         }
                         _ => {}
                     }
@@ -356,14 +398,19 @@ impl canvas::Program<Message> for Ladder {
                                 spread_row = Some((visible_row.y, visible_row.y + ROW_HEIGHT));
 
                                 let spread = spread.round_to_min_tick(min_ticksize);
-                                let content = format!("Spread: {}", spread.to_string(min_ticksize));
+                                let content = format!("Spread {}", spread.to_string(min_ticksize));
+                                frame.fill_rectangle(
+                                    Point::new(0.0, visible_row.y),
+                                    Size::new(bounds.width, ROW_HEIGHT),
+                                    palette.background.strong.color,
+                                );
                                 frame.fill_text(Text {
                                     content,
                                     position: Point::new(
                                         bounds.width / 2.0,
                                         visible_row.y + ROW_HEIGHT / 2.0,
                                     ),
-                                    color: palette.secondary.strong.color,
+                                    color: palette.background.strong.text,
                                     size: style::text_size::TINY.into(),
                                     font: style::MONO,
                                     align_x: Alignment::Center.into(),
@@ -384,13 +431,25 @@ impl canvas::Program<Message> for Ladder {
                     }
                 }
 
-                // column names on a band over the top row, so the five columns read at a glance
-                let header_h = ROW_HEIGHT;
+                let header_h = HEADER_HEIGHT;
                 frame.fill_rectangle(
                     Point::new(0.0, 0.0),
                     Size::new(bounds.width, header_h),
-                    palette.background.base.color,
+                    palette.background.weak.color,
                 );
+                frame.fill_text(Text {
+                    content: if bounds.width >= 220.0 {
+                        "Depth of market"
+                    } else {
+                        "Order book"
+                    }
+                    .to_owned(),
+                    position: Point::new(8.0, 10.0),
+                    color: palette.background.weak.text,
+                    size: 12.0.into(),
+                    align_y: Alignment::Center.into(),
+                    ..Default::default()
+                });
                 frame.fill_rectangle(
                     Point::new(0.0, header_h - 1.0),
                     Size::new(bounds.width, 1.0),
@@ -408,8 +467,8 @@ impl canvas::Program<Message> for Ladder {
                     }
                     frame.fill_text(Text {
                         content: name.to_string(),
-                        position: Point::new((x0 + x1) * 0.5, header_h * 0.5),
-                        color: color.scale_alpha(0.85),
+                        position: Point::new((x0 + x1) * 0.5, 30.0),
+                        color: color.scale_alpha(0.95),
                         size: style::text_size::TINY.into(),
                         font: style::MONO,
                         align_x: Alignment::Center.into(),
@@ -449,10 +508,10 @@ impl canvas::Program<Message> for Ladder {
                     let x = x.floor() + 0.5;
                     match gap {
                         Some((top, bottom)) => {
-                            if top > 0.0 {
+                            if top > HEADER_HEIGHT {
                                 frame.fill_rectangle(
-                                    Point::new(x, 0.0),
-                                    Size::new(1.0, top.max(0.0)),
+                                    Point::new(x, HEADER_HEIGHT),
+                                    Size::new(1.0, (top - HEADER_HEIGHT).max(0.0)),
                                     divider_color,
                                 );
                             }
@@ -466,8 +525,8 @@ impl canvas::Program<Message> for Ladder {
                         }
                         None => {
                             frame.fill_rectangle(
-                                Point::new(x, 0.0),
-                                Size::new(1.0, bounds.height),
+                                Point::new(x, HEADER_HEIGHT),
+                                Size::new(1.0, (bounds.height - HEADER_HEIGHT).max(0.0)),
                                 divider_color,
                             );
                         }
@@ -767,8 +826,8 @@ impl Ladder {
         };
 
         frame.fill_rectangle(
-            Point::new(bar_x, y),
-            Size::new(bar_width, height),
+            Point::new(bar_x, y + 2.0),
+            Size::new(bar_width, (height - 4.0).max(0.0)),
             iced::Color { a: alpha, ..color },
         );
     }

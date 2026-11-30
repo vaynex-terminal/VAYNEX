@@ -3042,6 +3042,7 @@ impl FootprintRenderer<'_> {
                 end_x,
                 text: format!("{tag} {price:.2} {:.1}x", level.times_average),
                 color,
+                keep_zone_separate: false,
             });
         }
     }
@@ -3284,6 +3285,7 @@ impl FootprintRenderer<'_> {
                 end_x,
                 text: format!("UA {} {price:.2}", if is_high { "HIGH" } else { "LOW" }),
                 color,
+                keep_zone_separate: false,
             });
         }
     }

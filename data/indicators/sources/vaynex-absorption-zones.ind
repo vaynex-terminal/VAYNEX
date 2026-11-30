@@ -1,15 +1,18 @@
 language(1)
-indicator("VAYNEX Absorption Zones", id = "core.vaynex-absorption-zones", max_bars_back = 3000, description = "Where heavy trading stopped price at a price that was also busy the day before: a bar (M15 by default; M1 / M5 / M30 / H1 / H4 in the settings) with at least 1.5 x the volume of the 20 before it but no more than 0.8 x their average range (absorption: much traded, price held), whose middle sits within 0.25 x H1 ATR of one of the three fullest high-volume nodes of the previous day's volume profile (M15 bars, $0.5 bins). Absorption bars count once, at their first genuine touch (price first went 0.6 ATR away, within 120 H1 bars of the bar), with the previous day's nodes of that touch. Measured on gold, four broker feeds (IUX, Pepperstone, IC Markets, Exness), minute bars 2023-2025, broker tick volume: price came back $5 (500 points) before it went $10 past the level on 77% of these zones (any level drawn at random 66%), before $15 past on 83% (random 75%), $5 before $5 past 58% (random 48%); the bounce before a $10 sweep was $14 at the median (random $10); better than random on every feed and in both 2023-24 and 2025, about one zone a week. Each time frame was measured on its own, the same way ($5 back before $10 past, random levels 66%): M1 69% (bounce $11.5 at the median, about 7 a week), M5 69% ($10.9, 1.3 a week), M15 77% ($14, one a fortnight - the only one well above random, on by default), M30 70% ($11.1), H1 70% ($7.3, five a year), H4 too few to measure. Drawn: the level, the zone it may sweep into ($10 past it, on the side price would come from), the break line at $15. Each zone says whether its first touch is still to come, is happening, or is done: bounced ($5 back: used, a second touch was not measured) or broken ($15 past). Past zones (20 days by default) are drawn faint from their absorption bar to their touch, with what happened, so their record can be checked on the chart. Not a signal: where gold turned more often than elsewhere. On bitcoin the same zones did NOT beat random levels; other markets were not measured - zones are drawn there without numbers or bands. The XAUUSD CFD chart's volume is Binance's XAUUSDT, not a broker's tick volume: with it, December 2025 - November 2026, 52 zones bounced $5 before $15 past on 60% against 59% for random levels (H1 bars) - no better than random so far, while broker tick volume on the same rule gave 79-81% against 71%. Use it on a broker (MT5) gold chart.")
+indicator("VAYNEX Absorption Zones", id = "core.vaynex-absorption-zones", max_bars_back = 3000, description = "Gold and Bitcoin absorption zones. A narrow high-volume bar near the previous day's profile node is a candidate for the first retest after price moves away. The source timeframe is selectable. Vol +% is the absorption bar volume above its previous 20 bars' mean. Optional Gold benchmark is the broker-feed first-touch result versus matched random levels, $5 back before $10 through. The benchmark is not a BTC or Binance gold statistic. BTC uses relative bins and ATR distances. A grey line marks a completed or expired retest.")
 display(view = "primary_overlay", layer_name = "Absorption")
 format(precision = "base_ticker_min_tick")
 use_m1 = input.bool(false, "M1 absorption bars", group = "Time frames", tooltip = "Measured on gold: 69% (random 66%), about 7 a week - barely above random.")
-use_m5 = input.bool(false, "M5 absorption bars", group = "Time frames", tooltip = "Measured on gold: 69% (random 66%), about 1.3 a week - barely above random.")
+use_m5 = input.bool(true, "M5 absorption bars", group = "Time frames", tooltip = "Measured on gold: 69% (random 66%), about 1.3 a week - barely above random.")
 use_m15 = input.bool(true, "M15 absorption bars", group = "Time frames", tooltip = "Measured on gold: 77% (random 66%), about one a fortnight - the best, on by default.")
 use_m30 = input.bool(false, "M30 absorption bars", group = "Time frames", tooltip = "Measured on gold: 70% (random 66%), about one in three weeks.")
-use_h1 = input.bool(false, "H1 absorption bars", group = "Time frames", tooltip = "Measured on gold: 70% (random 66%), about five a year.")
+use_h1 = input.bool(true, "H1 absorption bars", group = "Time frames", tooltip = "Measured on gold: 70% (random 66%), about five a year.")
 use_h4 = input.bool(false, "H4 absorption bars", group = "Time frames", tooltip = "Too few on gold to measure (one or two a year).")
-show_used = input.bool(true, "Show past zones (greyed)")
-show_bands = input.bool(true, "Sweep zone and break line")
+show_used = input.bool(true, "Show past zones (faint)")
+show_past_labels = input.bool(true, "Label latest past zone for each timeframe")
+show_strength = input.bool(true, "Show volume above average (%)")
+show_gold_benchmark = input.bool(false, "Show gold broker benchmark", tooltip = "Four broker feeds, first retest. Compares the reaction with matched random levels. Not measured on Binance gold volume or BTC in this study.")
+show_bands = input.bool(true, "Show sweep band and break line")
 hist_days = input.int(20, "Past zones (days back)", min = 0, max = 60, tooltip = "Zones whose first touch is done, drawn faint from the absorption bar to the touch with what happened (bounced / broken). 0 = none.")
 zone_color = input.color(color.rgb(90, 200, 255), "Zone", group = "Style")
 used_color = input.color(color.rgb(120, 120, 128), "Used / broken zone", group = "Style")
@@ -17,6 +20,7 @@ plot(na, id = "anchor", display = "none", pane = "main", layer = true)
 last = barstate.islast
 asset = instrument.asset()
 gold = asset == "gold"
+supported = gold || asset == "btc"
 z1 = na
 t1 = ""
 s1 = 0
@@ -37,6 +41,106 @@ t4 = ""
 s4 = 0
 d4 = 0
 zk4 = 0
+z5 = na
+t5 = ""
+s5 = 0
+d5 = 0
+zk5 = 0
+z6 = na
+t6 = ""
+s6 = 0
+d6 = 0
+zk6 = 0
+z7 = na
+t7 = ""
+s7 = 0
+d7 = 0
+zk7 = 0
+z8 = na
+t8 = ""
+s8 = 0
+d8 = 0
+zk8 = 0
+z9 = na
+t9 = ""
+s9 = 0
+d9 = 0
+zk9 = 0
+z10 = na
+t10 = ""
+s10 = 0
+d10 = 0
+zk10 = 0
+z11 = na
+t11 = ""
+s11 = 0
+d11 = 0
+zk11 = 0
+z12 = na
+t12 = ""
+s12 = 0
+d12 = 0
+zk12 = 0
+z13 = na
+t13 = ""
+s13 = 0
+d13 = 0
+zk13 = 0
+z14 = na
+t14 = ""
+s14 = 0
+d14 = 0
+zk14 = 0
+z15 = na
+t15 = ""
+s15 = 0
+d15 = 0
+zk15 = 0
+z16 = na
+t16 = ""
+s16 = 0
+d16 = 0
+zk16 = 0
+z17 = na
+t17 = ""
+s17 = 0
+d17 = 0
+zk17 = 0
+z18 = na
+t18 = ""
+s18 = 0
+d18 = 0
+zk18 = 0
+z19 = na
+t19 = ""
+s19 = 0
+d19 = 0
+zk19 = 0
+z20 = na
+t20 = ""
+s20 = 0
+d20 = 0
+zk20 = 0
+z21 = na
+t21 = ""
+s21 = 0
+d21 = 0
+zk21 = 0
+z22 = na
+t22 = ""
+s22 = 0
+d22 = 0
+zk22 = 0
+z23 = na
+t23 = ""
+s23 = 0
+d23 = 0
+zk23 = 0
+z24 = na
+t24 = ""
+s24 = 0
+d24 = 0
+zk24 = 0
 hp1 = na
 hs1 = 0
 he1 = 0
@@ -100,38 +204,42 @@ hok12 = false
 sweep_w = na
 break_w = na
 past_n = 0
-ready = last && !na(htf.value("D", "time", 1)) && !na(htf.value("M15", "volume", 60)) && !na(htf.value("H1", "high", 30))
+ready = last && supported && !na(htf.value("D", "time", 1)) && !na(htf.value("M15", "volume", 60)) && !na(htf.value("H1", "high", 120))
 if ready {
     atr = htf.mean("H1", "range", 1, 24)
     sweep_w := select(gold, 10.0, atr)
     break_w := select(gold, 15.0, 1.5 * atr)
-    bin = select(gold, 0.5, chart.close * 0.0002)
+    bin = select(gold, 0.5, htf.value("D", "close", 1) * 0.0002)
     back_need = select(gold, 5.0, 0.0)
     brk_need = select(gold, 15.0, 0.0)
     now_h = htf.value("H1", "time", 0)
     // past zones reach back hist_days; live ones need the last 120 H1 bars (five trading days)
     oldest = math.min(now_h - hist_days * 86400000.0, htf.value("H1", "time", 120))
-    found = 0
     hist = 0
+    enabled_count = select(use_m1, 1, 0) + select(use_m5, 1, 0) + select(use_m15, 1, 0) + select(use_m30, 1, 0) + select(use_h1, 1, 0) + select(use_h4, 1, 0)
+    live_limit = select(enabled_count == 1, 4, 2)
+    past_limit = select(enabled_count == 1, 12, 3)
     // the chosen time frames, M15 first (the best measured)
     for ti = 0 to 5 {
         tf = select(ti == 0, "M15", select(ti == 1, "M5", select(ti == 2, "M1", select(ti == 3, "M30", select(ti == 4, "H1", "H4")))))
         on = select(ti == 0, use_m15, select(ti == 1, use_m5, select(ti == 2, use_m1, select(ti == 3, use_m30, select(ti == 4, use_h1, use_h4)))))
-        tf_stat = select(ti == 0, "bounced $5 before $10 past 77% (random 66%), median bounce $14", select(ti == 1, "M5: bounced $5 before $10 past 69% (random 66%), median bounce $10.9", select(ti == 2, "M1: bounced $5 before $10 past 69% (random 66%), median bounce $11.5", select(ti == 3, "M30: bounced $5 before $10 past 70% (random 66%), median bounce $11.1", select(ti == 4, "H1: bounced $5 before $10 past 70% (random 66%), median bounce $7.3", "H4: too few to measure")))))
+        tf_stat = select(ti == 0, "77% vs 66%", select(ti == 1, "69% vs 66%", select(ti == 2, "69% vs 66%", select(ti == 3, "70% vs 66%", select(ti == 4, "70% vs 66%", "")))))
         scanning = on
+        tf_found = 0
+        tf_past = 0
         // the engine lists live zones first, then past ones, each newest first: stop at the first
         // zone that cannot be drawn (work budget)
         for i = 0 to 29 {
-            if scanning && (found < 4 || hist < 12) {
+            if scanning && (tf_found < live_limit || (show_used && tf_past < past_limit && hist < 12)) {
                 px = htf.azone(tf, i, "price", oldest, bin, back_need, brk_need)
                 if na(px) {
                     scanning := false
                 } else {
                     lv = htf.azone(tf, i, "live", oldest, bin, back_need, brk_need)
                     // a zone already drawn within 0.1 ATR stands for this one (M15 and newer first)
-                    dup = (!na(z1) && math.abs(px - z1) <= 0.1 * atr) || (!na(z2) && math.abs(px - z2) <= 0.1 * atr) || (!na(z3) && math.abs(px - z3) <= 0.1 * atr) || (!na(z4) && math.abs(px - z4) <= 0.1 * atr) || (!na(hp1) && math.abs(px - hp1) <= 0.1 * atr) || (!na(hp2) && math.abs(px - hp2) <= 0.1 * atr) || (!na(hp3) && math.abs(px - hp3) <= 0.1 * atr) || (!na(hp4) && math.abs(px - hp4) <= 0.1 * atr) || (!na(hp5) && math.abs(px - hp5) <= 0.1 * atr) || (!na(hp6) && math.abs(px - hp6) <= 0.1 * atr) || (!na(hp7) && math.abs(px - hp7) <= 0.1 * atr) || (!na(hp8) && math.abs(px - hp8) <= 0.1 * atr) || (!na(hp9) && math.abs(px - hp9) <= 0.1 * atr) || (!na(hp10) && math.abs(px - hp10) <= 0.1 * atr) || (!na(hp11) && math.abs(px - hp11) <= 0.1 * atr) || (!na(hp12) && math.abs(px - hp12) <= 0.1 * atr)
+                    dup = (ti == 0 && !na(z1) && math.abs(px - z1) <= 0.1 * atr) || (ti == 0 && !na(z2) && math.abs(px - z2) <= 0.1 * atr) || (ti == 0 && !na(z3) && math.abs(px - z3) <= 0.1 * atr) || (ti == 0 && !na(z4) && math.abs(px - z4) <= 0.1 * atr) || (ti == 1 && !na(z5) && math.abs(px - z5) <= 0.1 * atr) || (ti == 1 && !na(z6) && math.abs(px - z6) <= 0.1 * atr) || (ti == 1 && !na(z7) && math.abs(px - z7) <= 0.1 * atr) || (ti == 1 && !na(z8) && math.abs(px - z8) <= 0.1 * atr) || (ti == 2 && !na(z9) && math.abs(px - z9) <= 0.1 * atr) || (ti == 2 && !na(z10) && math.abs(px - z10) <= 0.1 * atr) || (ti == 2 && !na(z11) && math.abs(px - z11) <= 0.1 * atr) || (ti == 2 && !na(z12) && math.abs(px - z12) <= 0.1 * atr) || (ti == 3 && !na(z13) && math.abs(px - z13) <= 0.1 * atr) || (ti == 3 && !na(z14) && math.abs(px - z14) <= 0.1 * atr) || (ti == 3 && !na(z15) && math.abs(px - z15) <= 0.1 * atr) || (ti == 3 && !na(z16) && math.abs(px - z16) <= 0.1 * atr) || (ti == 4 && !na(z17) && math.abs(px - z17) <= 0.1 * atr) || (ti == 4 && !na(z18) && math.abs(px - z18) <= 0.1 * atr) || (ti == 4 && !na(z19) && math.abs(px - z19) <= 0.1 * atr) || (ti == 4 && !na(z20) && math.abs(px - z20) <= 0.1 * atr) || (ti == 5 && !na(z21) && math.abs(px - z21) <= 0.1 * atr) || (ti == 5 && !na(z22) && math.abs(px - z22) <= 0.1 * atr) || (ti == 5 && !na(z23) && math.abs(px - z23) <= 0.1 * atr) || (ti == 5 && !na(z24) && math.abs(px - z24) <= 0.1 * atr) || (!na(hp1) && math.abs(px - hp1) <= 0.1 * atr) || (!na(hp2) && math.abs(px - hp2) <= 0.1 * atr) || (!na(hp3) && math.abs(px - hp3) <= 0.1 * atr) || (!na(hp4) && math.abs(px - hp4) <= 0.1 * atr) || (!na(hp5) && math.abs(px - hp5) <= 0.1 * atr) || (!na(hp6) && math.abs(px - hp6) <= 0.1 * atr) || (!na(hp7) && math.abs(px - hp7) <= 0.1 * atr) || (!na(hp8) && math.abs(px - hp8) <= 0.1 * atr) || (!na(hp9) && math.abs(px - hp9) <= 0.1 * atr) || (!na(hp10) && math.abs(px - hp10) <= 0.1 * atr) || (!na(hp11) && math.abs(px - hp11) <= 0.1 * atr) || (!na(hp12) && math.abs(px - hp12) <= 0.1 * atr)
                     if lv == 1 {
-                        if found < 4 && !dup {
+                        if tf_found < live_limit && !dup {
                             st = htf.azone(tf, i, "status", oldest, bin, back_need, brk_need)
                             sv = htf.azone(tf, i, "side", oldest, bin, back_need, brk_need)
                             // bars back to the absorption bar: the zone's line starts there
@@ -173,42 +281,186 @@ if ready {
                             if kl + 1 <= 2999 && chart.time[kl + 1] > zl {
                                 kl := kl + 1
                             }
-                            sd = select(sv != 0, -sv, select(chart.close < px, 1, -1))
-                            // short, as the other levels' labels: the numbers are in the settings' tips
-                            label = select(st == 0, "Absorb " + tf + " · retest  ", "Absorb " + tf + " · retest now  ") + str.fixed(px, 2)
-                            found := found + 1
-                        if found == 1 {
+                            sd = -sv
+                            phase = select(st == 0, "Await retest", "Retest")
+                            ratio = htf.azone(tf, i, "volume_ratio", oldest, bin, back_need, brk_need)
+                            label = "ABS " + tf + " · " + phase + select(show_strength && !na(ratio), " · Vol +" + str.fixed((ratio - 1.0) * 100, 0) + "%", "")
+                            if gold && show_gold_benchmark && tf_stat != "" {
+                                label := label + " · Broker " + tf_stat
+                            }
+                            tf_found := tf_found + 1
+                        if ti * 4 + tf_found == 1 {
                             z1 := px
                             t1 := label
                             s1 := st
                             d1 := sd
                             zk1 := kl
                         }
-                        if found == 2 {
+                        if ti * 4 + tf_found == 2 {
                             z2 := px
                             t2 := label
                             s2 := st
                             d2 := sd
                             zk2 := kl
                         }
-                        if found == 3 {
+                        if ti * 4 + tf_found == 3 {
                             z3 := px
                             t3 := label
                             s3 := st
                             d3 := sd
                             zk3 := kl
                         }
-                        if found == 4 {
+                        if ti * 4 + tf_found == 4 {
                             z4 := px
                             t4 := label
                             s4 := st
                             d4 := sd
                             zk4 := kl
                         }
+                        if ti * 4 + tf_found == 5 {
+                            z5 := px
+                            t5 := label
+                            s5 := st
+                            d5 := sd
+                            zk5 := kl
+                        }
+                        if ti * 4 + tf_found == 6 {
+                            z6 := px
+                            t6 := label
+                            s6 := st
+                            d6 := sd
+                            zk6 := kl
+                        }
+                        if ti * 4 + tf_found == 7 {
+                            z7 := px
+                            t7 := label
+                            s7 := st
+                            d7 := sd
+                            zk7 := kl
+                        }
+                        if ti * 4 + tf_found == 8 {
+                            z8 := px
+                            t8 := label
+                            s8 := st
+                            d8 := sd
+                            zk8 := kl
+                        }
+                        if ti * 4 + tf_found == 9 {
+                            z9 := px
+                            t9 := label
+                            s9 := st
+                            d9 := sd
+                            zk9 := kl
+                        }
+                        if ti * 4 + tf_found == 10 {
+                            z10 := px
+                            t10 := label
+                            s10 := st
+                            d10 := sd
+                            zk10 := kl
+                        }
+                        if ti * 4 + tf_found == 11 {
+                            z11 := px
+                            t11 := label
+                            s11 := st
+                            d11 := sd
+                            zk11 := kl
+                        }
+                        if ti * 4 + tf_found == 12 {
+                            z12 := px
+                            t12 := label
+                            s12 := st
+                            d12 := sd
+                            zk12 := kl
+                        }
+                        if ti * 4 + tf_found == 13 {
+                            z13 := px
+                            t13 := label
+                            s13 := st
+                            d13 := sd
+                            zk13 := kl
+                        }
+                        if ti * 4 + tf_found == 14 {
+                            z14 := px
+                            t14 := label
+                            s14 := st
+                            d14 := sd
+                            zk14 := kl
+                        }
+                        if ti * 4 + tf_found == 15 {
+                            z15 := px
+                            t15 := label
+                            s15 := st
+                            d15 := sd
+                            zk15 := kl
+                        }
+                        if ti * 4 + tf_found == 16 {
+                            z16 := px
+                            t16 := label
+                            s16 := st
+                            d16 := sd
+                            zk16 := kl
+                        }
+                        if ti * 4 + tf_found == 17 {
+                            z17 := px
+                            t17 := label
+                            s17 := st
+                            d17 := sd
+                            zk17 := kl
+                        }
+                        if ti * 4 + tf_found == 18 {
+                            z18 := px
+                            t18 := label
+                            s18 := st
+                            d18 := sd
+                            zk18 := kl
+                        }
+                        if ti * 4 + tf_found == 19 {
+                            z19 := px
+                            t19 := label
+                            s19 := st
+                            d19 := sd
+                            zk19 := kl
+                        }
+                        if ti * 4 + tf_found == 20 {
+                            z20 := px
+                            t20 := label
+                            s20 := st
+                            d20 := sd
+                            zk20 := kl
+                        }
+                        if ti * 4 + tf_found == 21 {
+                            z21 := px
+                            t21 := label
+                            s21 := st
+                            d21 := sd
+                            zk21 := kl
+                        }
+                        if ti * 4 + tf_found == 22 {
+                            z22 := px
+                            t22 := label
+                            s22 := st
+                            d22 := sd
+                            zk22 := kl
+                        }
+                        if ti * 4 + tf_found == 23 {
+                            z23 := px
+                            t23 := label
+                            s23 := st
+                            d23 := sd
+                            zk23 := kl
+                        }
+                        if ti * 4 + tf_found == 24 {
+                            z24 := px
+                            t24 := label
+                            s24 := st
+                            d24 := sd
+                            zk24 := kl
+                        }
                         }
                     } else {
                         zt = htf.azone(tf, i, "time", oldest, bin, back_need, brk_need)
-                        if !show_used || hist >= 12 || zt < now_h - hist_days * 86400000.0 {
+                        if !show_used || tf_past >= past_limit || hist >= 12 || zt < now_h - hist_days * 86400000.0 {
                             scanning := false
                         } else if !dup {
                             tt = htf.azone(tf, i, "touch", oldest, bin, back_need, brk_need)
@@ -291,11 +543,10 @@ if ready {
                             // touched before the chart's first bar: not on this chart (zoomed-in time frame)
                             on_chart = kt < 2999 && bar_index - kt >= 1
                             what = select(st == 2, "bounced", select(st == 3, "broken", "no result in 48h"))
-                            // past zones carry no text (blue = bounced, grey = broken / no result)
-                            txt = ""
+                            txt = select(show_past_labels && tf_past == 0, "ABS " + tf + " · " + select(st == 2, "Used", select(st == 3, "Broken", "Expired")), "")
                             if on_chart {
                                 hist := hist + 1
-                            }
+                                tf_past := tf_past + 1
                         if hist == 1 {
                             hp1 := px
                             hs1 := select(bar_index - kz - 1 < 0, 0, bar_index - kz - 1)
@@ -380,6 +631,7 @@ if ready {
                             ht12 := txt
                             hok12 := st == 2
                         }
+                            }
                         }
                     }
                 }
@@ -388,46 +640,189 @@ if ready {
     }
     past_n := hist
 }
-start = select(bar_index > 90, bar_index - 90, 0)
 bands = show_bands && gold
 // nothing live: say so beside the name in the legend (the "status" segment is not drawn)
-segment(start_value = chart.close, end_value = chart.close, start_index = bar_index, end_index = bar_index, id = "status", title = "Status", color_slot = "edge", width = 1, visible = false, text = select(past_n > 0, "no zone waiting for its retest now · the lines are past zones (already retested)", "no zone waiting for its retest now"))
+segment(start_value = chart.close, end_value = chart.close, start_index = bar_index, end_index = bar_index, id = "status", title = "Status", color_slot = "edge", width = 1, visible = last && (!ready || !(use_m1 || use_m5 || use_m15 || use_m30 || use_h1 || use_h4) || na(z1) && na(z2) && na(z3) && na(z4) && na(z5) && na(z6) && na(z7) && na(z8) && na(z9) && na(z10) && na(z11) && na(z12) && na(z13) && na(z14) && na(z15) && na(z16) && na(z17) && na(z18) && na(z19) && na(z20) && na(z21) && na(z22) && na(z23) && na(z24)), text = select(!supported, "Available for Gold and BTC", select(!ready, "Loading source bars", select(past_n > 0, "No active retest · historical levels in view", "No active retest in selected timeframes"))))
 segment(start_value = z1, end_value = z1, start_index = select(bar_index - zk1 - 1 < 0, 0, bar_index - zk1 - 1), end_index = bar_index, id = "o:z1", title = "Zone 1", color_slot = "zone", width = 2, visible = last && !na(z1), color = zone_color, text = t1)
 segment(start_value = z2, end_value = z2, start_index = select(bar_index - zk2 - 1 < 0, 0, bar_index - zk2 - 1), end_index = bar_index, id = "o:z2", title = "Zone 2", color_slot = "zone", width = 2, visible = last && !na(z2), color = zone_color, text = t2)
 segment(start_value = z3, end_value = z3, start_index = select(bar_index - zk3 - 1 < 0, 0, bar_index - zk3 - 1), end_index = bar_index, id = "o:z3", title = "Zone 3", color_slot = "zone", width = 2, visible = last && !na(z3), color = zone_color, text = t3)
 segment(start_value = z4, end_value = z4, start_index = select(bar_index - zk4 - 1 < 0, 0, bar_index - zk4 - 1), end_index = bar_index, id = "o:z4", title = "Zone 4", color_slot = "zone", width = 2, visible = last && !na(z4), color = zone_color, text = t4)
-if last && bands && !na(z1) {
-    region(key = 11, upper = math.max(z1, z1 + d1 * sweep_w), lower = math.min(z1, z1 + d1 * sweep_w), left_index = select(bar_index - zk1 - 1 < 0, 0, bar_index - zk1 - 1), right_index = bar_index, id = "sw1", extend_right = false, fill_color = color.rgb(90, 200, 255, 26), border_color = color.rgb(90, 200, 255, 0))
+segment(start_value = z5, end_value = z5, start_index = select(bar_index - zk5 - 1 < 0, 0, bar_index - zk5 - 1), end_index = bar_index, id = "o:z5", title = "Zone 5", color_slot = "zone", width = 2, visible = last && !na(z5), color = zone_color, text = t5)
+segment(start_value = z6, end_value = z6, start_index = select(bar_index - zk6 - 1 < 0, 0, bar_index - zk6 - 1), end_index = bar_index, id = "o:z6", title = "Zone 6", color_slot = "zone", width = 2, visible = last && !na(z6), color = zone_color, text = t6)
+segment(start_value = z7, end_value = z7, start_index = select(bar_index - zk7 - 1 < 0, 0, bar_index - zk7 - 1), end_index = bar_index, id = "o:z7", title = "Zone 7", color_slot = "zone", width = 2, visible = last && !na(z7), color = zone_color, text = t7)
+segment(start_value = z8, end_value = z8, start_index = select(bar_index - zk8 - 1 < 0, 0, bar_index - zk8 - 1), end_index = bar_index, id = "o:z8", title = "Zone 8", color_slot = "zone", width = 2, visible = last && !na(z8), color = zone_color, text = t8)
+segment(start_value = z9, end_value = z9, start_index = select(bar_index - zk9 - 1 < 0, 0, bar_index - zk9 - 1), end_index = bar_index, id = "o:z9", title = "Zone 9", color_slot = "zone", width = 2, visible = last && !na(z9), color = zone_color, text = t9)
+segment(start_value = z10, end_value = z10, start_index = select(bar_index - zk10 - 1 < 0, 0, bar_index - zk10 - 1), end_index = bar_index, id = "o:z10", title = "Zone 10", color_slot = "zone", width = 2, visible = last && !na(z10), color = zone_color, text = t10)
+segment(start_value = z11, end_value = z11, start_index = select(bar_index - zk11 - 1 < 0, 0, bar_index - zk11 - 1), end_index = bar_index, id = "o:z11", title = "Zone 11", color_slot = "zone", width = 2, visible = last && !na(z11), color = zone_color, text = t11)
+segment(start_value = z12, end_value = z12, start_index = select(bar_index - zk12 - 1 < 0, 0, bar_index - zk12 - 1), end_index = bar_index, id = "o:z12", title = "Zone 12", color_slot = "zone", width = 2, visible = last && !na(z12), color = zone_color, text = t12)
+segment(start_value = z13, end_value = z13, start_index = select(bar_index - zk13 - 1 < 0, 0, bar_index - zk13 - 1), end_index = bar_index, id = "o:z13", title = "Zone 13", color_slot = "zone", width = 2, visible = last && !na(z13), color = zone_color, text = t13)
+segment(start_value = z14, end_value = z14, start_index = select(bar_index - zk14 - 1 < 0, 0, bar_index - zk14 - 1), end_index = bar_index, id = "o:z14", title = "Zone 14", color_slot = "zone", width = 2, visible = last && !na(z14), color = zone_color, text = t14)
+segment(start_value = z15, end_value = z15, start_index = select(bar_index - zk15 - 1 < 0, 0, bar_index - zk15 - 1), end_index = bar_index, id = "o:z15", title = "Zone 15", color_slot = "zone", width = 2, visible = last && !na(z15), color = zone_color, text = t15)
+segment(start_value = z16, end_value = z16, start_index = select(bar_index - zk16 - 1 < 0, 0, bar_index - zk16 - 1), end_index = bar_index, id = "o:z16", title = "Zone 16", color_slot = "zone", width = 2, visible = last && !na(z16), color = zone_color, text = t16)
+segment(start_value = z17, end_value = z17, start_index = select(bar_index - zk17 - 1 < 0, 0, bar_index - zk17 - 1), end_index = bar_index, id = "o:z17", title = "Zone 17", color_slot = "zone", width = 2, visible = last && !na(z17), color = zone_color, text = t17)
+segment(start_value = z18, end_value = z18, start_index = select(bar_index - zk18 - 1 < 0, 0, bar_index - zk18 - 1), end_index = bar_index, id = "o:z18", title = "Zone 18", color_slot = "zone", width = 2, visible = last && !na(z18), color = zone_color, text = t18)
+segment(start_value = z19, end_value = z19, start_index = select(bar_index - zk19 - 1 < 0, 0, bar_index - zk19 - 1), end_index = bar_index, id = "o:z19", title = "Zone 19", color_slot = "zone", width = 2, visible = last && !na(z19), color = zone_color, text = t19)
+segment(start_value = z20, end_value = z20, start_index = select(bar_index - zk20 - 1 < 0, 0, bar_index - zk20 - 1), end_index = bar_index, id = "o:z20", title = "Zone 20", color_slot = "zone", width = 2, visible = last && !na(z20), color = zone_color, text = t20)
+segment(start_value = z21, end_value = z21, start_index = select(bar_index - zk21 - 1 < 0, 0, bar_index - zk21 - 1), end_index = bar_index, id = "o:z21", title = "Zone 21", color_slot = "zone", width = 2, visible = last && !na(z21), color = zone_color, text = t21)
+segment(start_value = z22, end_value = z22, start_index = select(bar_index - zk22 - 1 < 0, 0, bar_index - zk22 - 1), end_index = bar_index, id = "o:z22", title = "Zone 22", color_slot = "zone", width = 2, visible = last && !na(z22), color = zone_color, text = t22)
+segment(start_value = z23, end_value = z23, start_index = select(bar_index - zk23 - 1 < 0, 0, bar_index - zk23 - 1), end_index = bar_index, id = "o:z23", title = "Zone 23", color_slot = "zone", width = 2, visible = last && !na(z23), color = zone_color, text = t23)
+segment(start_value = z24, end_value = z24, start_index = select(bar_index - zk24 - 1 < 0, 0, bar_index - zk24 - 1), end_index = bar_index, id = "o:z24", title = "Zone 24", color_slot = "zone", width = 2, visible = last && !na(z24), color = zone_color, text = t24)
+if last && bands && !na(z1) && d1 != 0 {
+    region(key = 101, upper = math.max(z1, z1 + d1 * sweep_w), lower = math.min(z1, z1 + d1 * sweep_w), left_index = select(bar_index - zk1 - 1 < 0, 0, bar_index - zk1 - 1), right_index = bar_index, id = "o:asw1", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw1", key = 101)
 }
-if last && bands && !na(z2) {
-    region(key = 12, upper = math.max(z2, z2 + d2 * sweep_w), lower = math.min(z2, z2 + d2 * sweep_w), left_index = select(bar_index - zk2 - 1 < 0, 0, bar_index - zk2 - 1), right_index = bar_index, id = "sw2", extend_right = false, fill_color = color.rgb(90, 200, 255, 26), border_color = color.rgb(90, 200, 255, 0))
+if last && bands && !na(z2) && d2 != 0 {
+    region(key = 102, upper = math.max(z2, z2 + d2 * sweep_w), lower = math.min(z2, z2 + d2 * sweep_w), left_index = select(bar_index - zk2 - 1 < 0, 0, bar_index - zk2 - 1), right_index = bar_index, id = "o:asw2", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw2", key = 102)
 }
-if last && bands && !na(z3) {
-    region(key = 13, upper = math.max(z3, z3 + d3 * sweep_w), lower = math.min(z3, z3 + d3 * sweep_w), left_index = select(bar_index - zk3 - 1 < 0, 0, bar_index - zk3 - 1), right_index = bar_index, id = "sw3", extend_right = false, fill_color = color.rgb(90, 200, 255, 26), border_color = color.rgb(90, 200, 255, 0))
+if last && bands && !na(z3) && d3 != 0 {
+    region(key = 103, upper = math.max(z3, z3 + d3 * sweep_w), lower = math.min(z3, z3 + d3 * sweep_w), left_index = select(bar_index - zk3 - 1 < 0, 0, bar_index - zk3 - 1), right_index = bar_index, id = "o:asw3", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw3", key = 103)
 }
-if last && bands && !na(z4) {
-    region(key = 14, upper = math.max(z4, z4 + d4 * sweep_w), lower = math.min(z4, z4 + d4 * sweep_w), left_index = select(bar_index - zk4 - 1 < 0, 0, bar_index - zk4 - 1), right_index = bar_index, id = "sw4", extend_right = false, fill_color = color.rgb(90, 200, 255, 26), border_color = color.rgb(90, 200, 255, 0))
+if last && bands && !na(z4) && d4 != 0 {
+    region(key = 104, upper = math.max(z4, z4 + d4 * sweep_w), lower = math.min(z4, z4 + d4 * sweep_w), left_index = select(bar_index - zk4 - 1 < 0, 0, bar_index - zk4 - 1), right_index = bar_index, id = "o:asw4", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw4", key = 104)
 }
-segment(start_value = z1 + d1 * sweep_w, end_value = z1 + d1 * sweep_w, start_index = start, end_index = bar_index, id = "se1", title = "Zone edge 1", color_slot = "edge", width = 1, visible = last && bands && !na(z1), text = "zone $10")
-segment(start_value = z2 + d2 * sweep_w, end_value = z2 + d2 * sweep_w, start_index = start, end_index = bar_index, id = "se2", title = "Zone edge 2", color_slot = "edge", width = 1, visible = last && bands && !na(z2), text = "zone $10")
-segment(start_value = z3 + d3 * sweep_w, end_value = z3 + d3 * sweep_w, start_index = start, end_index = bar_index, id = "se3", title = "Zone edge 3", color_slot = "edge", width = 1, visible = last && bands && !na(z3), text = "zone $10")
-segment(start_value = z4 + d4 * sweep_w, end_value = z4 + d4 * sweep_w, start_index = start, end_index = bar_index, id = "se4", title = "Zone edge 4", color_slot = "edge", width = 1, visible = last && bands && !na(z4), text = "zone $10")
-segment(start_value = z1 + d1 * break_w, end_value = z1 + d1 * break_w, start_index = start, end_index = bar_index, id = "bk1", title = "Break line 1", color_slot = "break", width = 1, visible = last && bands && !na(z1), text = "break $15")
-segment(start_value = z2 + d2 * break_w, end_value = z2 + d2 * break_w, start_index = start, end_index = bar_index, id = "bk2", title = "Break line 2", color_slot = "break", width = 1, visible = last && bands && !na(z2), text = "break $15")
-segment(start_value = z3 + d3 * break_w, end_value = z3 + d3 * break_w, start_index = start, end_index = bar_index, id = "bk3", title = "Break line 3", color_slot = "break", width = 1, visible = last && bands && !na(z3), text = "break $15")
-segment(start_value = z4 + d4 * break_w, end_value = z4 + d4 * break_w, start_index = start, end_index = bar_index, id = "bk4", title = "Break line 4", color_slot = "break", width = 1, visible = last && bands && !na(z4), text = "break $15")
-segment(start_value = hp1, end_value = hp1, start_index = hs1, end_index = he1, id = "h1", title = "Past zone 1", color_slot = "past", width = 2, visible = last && !na(hp1), color = select(hok1, color.rgb(90, 200, 255, 110), used_color), text = ht1)
-segment(start_value = hp2, end_value = hp2, start_index = hs2, end_index = he2, id = "h2", title = "Past zone 2", color_slot = "past", width = 2, visible = last && !na(hp2), color = select(hok2, color.rgb(90, 200, 255, 110), used_color), text = ht2)
-segment(start_value = hp3, end_value = hp3, start_index = hs3, end_index = he3, id = "h3", title = "Past zone 3", color_slot = "past", width = 2, visible = last && !na(hp3), color = select(hok3, color.rgb(90, 200, 255, 110), used_color), text = ht3)
-segment(start_value = hp4, end_value = hp4, start_index = hs4, end_index = he4, id = "h4", title = "Past zone 4", color_slot = "past", width = 2, visible = last && !na(hp4), color = select(hok4, color.rgb(90, 200, 255, 110), used_color), text = ht4)
-segment(start_value = hp5, end_value = hp5, start_index = hs5, end_index = he5, id = "h5", title = "Past zone 5", color_slot = "past", width = 2, visible = last && !na(hp5), color = select(hok5, color.rgb(90, 200, 255, 110), used_color), text = ht5)
-segment(start_value = hp6, end_value = hp6, start_index = hs6, end_index = he6, id = "h6", title = "Past zone 6", color_slot = "past", width = 2, visible = last && !na(hp6), color = select(hok6, color.rgb(90, 200, 255, 110), used_color), text = ht6)
-segment(start_value = hp7, end_value = hp7, start_index = hs7, end_index = he7, id = "h7", title = "Past zone 7", color_slot = "past", width = 2, visible = last && !na(hp7), color = select(hok7, color.rgb(90, 200, 255, 110), used_color), text = ht7)
-segment(start_value = hp8, end_value = hp8, start_index = hs8, end_index = he8, id = "h8", title = "Past zone 8", color_slot = "past", width = 2, visible = last && !na(hp8), color = select(hok8, color.rgb(90, 200, 255, 110), used_color), text = ht8)
-segment(start_value = hp9, end_value = hp9, start_index = hs9, end_index = he9, id = "h9", title = "Past zone 9", color_slot = "past", width = 2, visible = last && !na(hp9), color = select(hok9, color.rgb(90, 200, 255, 110), used_color), text = ht9)
-segment(start_value = hp10, end_value = hp10, start_index = hs10, end_index = he10, id = "h10", title = "Past zone 10", color_slot = "past", width = 2, visible = last && !na(hp10), color = select(hok10, color.rgb(90, 200, 255, 110), used_color), text = ht10)
-segment(start_value = hp11, end_value = hp11, start_index = hs11, end_index = he11, id = "h11", title = "Past zone 11", color_slot = "past", width = 2, visible = last && !na(hp11), color = select(hok11, color.rgb(90, 200, 255, 110), used_color), text = ht11)
-segment(start_value = hp12, end_value = hp12, start_index = hs12, end_index = he12, id = "h12", title = "Past zone 12", color_slot = "past", width = 2, visible = last && !na(hp12), color = select(hok12, color.rgb(90, 200, 255, 110), used_color), text = ht12)
+if last && bands && !na(z5) && d5 != 0 {
+    region(key = 105, upper = math.max(z5, z5 + d5 * sweep_w), lower = math.min(z5, z5 + d5 * sweep_w), left_index = select(bar_index - zk5 - 1 < 0, 0, bar_index - zk5 - 1), right_index = bar_index, id = "o:asw5", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw5", key = 105)
+}
+if last && bands && !na(z6) && d6 != 0 {
+    region(key = 106, upper = math.max(z6, z6 + d6 * sweep_w), lower = math.min(z6, z6 + d6 * sweep_w), left_index = select(bar_index - zk6 - 1 < 0, 0, bar_index - zk6 - 1), right_index = bar_index, id = "o:asw6", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw6", key = 106)
+}
+if last && bands && !na(z7) && d7 != 0 {
+    region(key = 107, upper = math.max(z7, z7 + d7 * sweep_w), lower = math.min(z7, z7 + d7 * sweep_w), left_index = select(bar_index - zk7 - 1 < 0, 0, bar_index - zk7 - 1), right_index = bar_index, id = "o:asw7", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw7", key = 107)
+}
+if last && bands && !na(z8) && d8 != 0 {
+    region(key = 108, upper = math.max(z8, z8 + d8 * sweep_w), lower = math.min(z8, z8 + d8 * sweep_w), left_index = select(bar_index - zk8 - 1 < 0, 0, bar_index - zk8 - 1), right_index = bar_index, id = "o:asw8", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw8", key = 108)
+}
+if last && bands && !na(z9) && d9 != 0 {
+    region(key = 109, upper = math.max(z9, z9 + d9 * sweep_w), lower = math.min(z9, z9 + d9 * sweep_w), left_index = select(bar_index - zk9 - 1 < 0, 0, bar_index - zk9 - 1), right_index = bar_index, id = "o:asw9", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw9", key = 109)
+}
+if last && bands && !na(z10) && d10 != 0 {
+    region(key = 110, upper = math.max(z10, z10 + d10 * sweep_w), lower = math.min(z10, z10 + d10 * sweep_w), left_index = select(bar_index - zk10 - 1 < 0, 0, bar_index - zk10 - 1), right_index = bar_index, id = "o:asw10", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw10", key = 110)
+}
+if last && bands && !na(z11) && d11 != 0 {
+    region(key = 111, upper = math.max(z11, z11 + d11 * sweep_w), lower = math.min(z11, z11 + d11 * sweep_w), left_index = select(bar_index - zk11 - 1 < 0, 0, bar_index - zk11 - 1), right_index = bar_index, id = "o:asw11", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw11", key = 111)
+}
+if last && bands && !na(z12) && d12 != 0 {
+    region(key = 112, upper = math.max(z12, z12 + d12 * sweep_w), lower = math.min(z12, z12 + d12 * sweep_w), left_index = select(bar_index - zk12 - 1 < 0, 0, bar_index - zk12 - 1), right_index = bar_index, id = "o:asw12", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw12", key = 112)
+}
+if last && bands && !na(z13) && d13 != 0 {
+    region(key = 113, upper = math.max(z13, z13 + d13 * sweep_w), lower = math.min(z13, z13 + d13 * sweep_w), left_index = select(bar_index - zk13 - 1 < 0, 0, bar_index - zk13 - 1), right_index = bar_index, id = "o:asw13", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw13", key = 113)
+}
+if last && bands && !na(z14) && d14 != 0 {
+    region(key = 114, upper = math.max(z14, z14 + d14 * sweep_w), lower = math.min(z14, z14 + d14 * sweep_w), left_index = select(bar_index - zk14 - 1 < 0, 0, bar_index - zk14 - 1), right_index = bar_index, id = "o:asw14", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw14", key = 114)
+}
+if last && bands && !na(z15) && d15 != 0 {
+    region(key = 115, upper = math.max(z15, z15 + d15 * sweep_w), lower = math.min(z15, z15 + d15 * sweep_w), left_index = select(bar_index - zk15 - 1 < 0, 0, bar_index - zk15 - 1), right_index = bar_index, id = "o:asw15", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw15", key = 115)
+}
+if last && bands && !na(z16) && d16 != 0 {
+    region(key = 116, upper = math.max(z16, z16 + d16 * sweep_w), lower = math.min(z16, z16 + d16 * sweep_w), left_index = select(bar_index - zk16 - 1 < 0, 0, bar_index - zk16 - 1), right_index = bar_index, id = "o:asw16", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw16", key = 116)
+}
+if last && bands && !na(z17) && d17 != 0 {
+    region(key = 117, upper = math.max(z17, z17 + d17 * sweep_w), lower = math.min(z17, z17 + d17 * sweep_w), left_index = select(bar_index - zk17 - 1 < 0, 0, bar_index - zk17 - 1), right_index = bar_index, id = "o:asw17", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw17", key = 117)
+}
+if last && bands && !na(z18) && d18 != 0 {
+    region(key = 118, upper = math.max(z18, z18 + d18 * sweep_w), lower = math.min(z18, z18 + d18 * sweep_w), left_index = select(bar_index - zk18 - 1 < 0, 0, bar_index - zk18 - 1), right_index = bar_index, id = "o:asw18", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw18", key = 118)
+}
+if last && bands && !na(z19) && d19 != 0 {
+    region(key = 119, upper = math.max(z19, z19 + d19 * sweep_w), lower = math.min(z19, z19 + d19 * sweep_w), left_index = select(bar_index - zk19 - 1 < 0, 0, bar_index - zk19 - 1), right_index = bar_index, id = "o:asw19", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw19", key = 119)
+}
+if last && bands && !na(z20) && d20 != 0 {
+    region(key = 120, upper = math.max(z20, z20 + d20 * sweep_w), lower = math.min(z20, z20 + d20 * sweep_w), left_index = select(bar_index - zk20 - 1 < 0, 0, bar_index - zk20 - 1), right_index = bar_index, id = "o:asw20", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw20", key = 120)
+}
+if last && bands && !na(z21) && d21 != 0 {
+    region(key = 121, upper = math.max(z21, z21 + d21 * sweep_w), lower = math.min(z21, z21 + d21 * sweep_w), left_index = select(bar_index - zk21 - 1 < 0, 0, bar_index - zk21 - 1), right_index = bar_index, id = "o:asw21", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw21", key = 121)
+}
+if last && bands && !na(z22) && d22 != 0 {
+    region(key = 122, upper = math.max(z22, z22 + d22 * sweep_w), lower = math.min(z22, z22 + d22 * sweep_w), left_index = select(bar_index - zk22 - 1 < 0, 0, bar_index - zk22 - 1), right_index = bar_index, id = "o:asw22", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw22", key = 122)
+}
+if last && bands && !na(z23) && d23 != 0 {
+    region(key = 123, upper = math.max(z23, z23 + d23 * sweep_w), lower = math.min(z23, z23 + d23 * sweep_w), left_index = select(bar_index - zk23 - 1 < 0, 0, bar_index - zk23 - 1), right_index = bar_index, id = "o:asw23", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw23", key = 123)
+}
+if last && bands && !na(z24) && d24 != 0 {
+    region(key = 124, upper = math.max(z24, z24 + d24 * sweep_w), lower = math.min(z24, z24 + d24 * sweep_w), left_index = select(bar_index - zk24 - 1 < 0, 0, bar_index - zk24 - 1), right_index = bar_index, id = "o:asw24", extend_right = false, fill_color = color.rgb(90, 200, 255, 13), border_color = color.rgb(90, 200, 255, 0))
+} else if last {
+    region_remove(id = "o:asw24", key = 124)
+}
+segment(start_value = z1 + d1 * break_w, end_value = z1 + d1 * break_w, start_index = select(bar_index - zk1 - 1 < 0, 0, bar_index - zk1 - 1), end_index = bar_index, id = "o:bk1", title = "Break line 1", color_slot = "break", width = 1, visible = last && bands && !na(z1) && d1 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z2 + d2 * break_w, end_value = z2 + d2 * break_w, start_index = select(bar_index - zk2 - 1 < 0, 0, bar_index - zk2 - 1), end_index = bar_index, id = "o:bk2", title = "Break line 2", color_slot = "break", width = 1, visible = last && bands && !na(z2) && d2 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z3 + d3 * break_w, end_value = z3 + d3 * break_w, start_index = select(bar_index - zk3 - 1 < 0, 0, bar_index - zk3 - 1), end_index = bar_index, id = "o:bk3", title = "Break line 3", color_slot = "break", width = 1, visible = last && bands && !na(z3) && d3 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z4 + d4 * break_w, end_value = z4 + d4 * break_w, start_index = select(bar_index - zk4 - 1 < 0, 0, bar_index - zk4 - 1), end_index = bar_index, id = "o:bk4", title = "Break line 4", color_slot = "break", width = 1, visible = last && bands && !na(z4) && d4 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z5 + d5 * break_w, end_value = z5 + d5 * break_w, start_index = select(bar_index - zk5 - 1 < 0, 0, bar_index - zk5 - 1), end_index = bar_index, id = "o:bk5", title = "Break line 5", color_slot = "break", width = 1, visible = last && bands && !na(z5) && d5 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z6 + d6 * break_w, end_value = z6 + d6 * break_w, start_index = select(bar_index - zk6 - 1 < 0, 0, bar_index - zk6 - 1), end_index = bar_index, id = "o:bk6", title = "Break line 6", color_slot = "break", width = 1, visible = last && bands && !na(z6) && d6 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z7 + d7 * break_w, end_value = z7 + d7 * break_w, start_index = select(bar_index - zk7 - 1 < 0, 0, bar_index - zk7 - 1), end_index = bar_index, id = "o:bk7", title = "Break line 7", color_slot = "break", width = 1, visible = last && bands && !na(z7) && d7 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z8 + d8 * break_w, end_value = z8 + d8 * break_w, start_index = select(bar_index - zk8 - 1 < 0, 0, bar_index - zk8 - 1), end_index = bar_index, id = "o:bk8", title = "Break line 8", color_slot = "break", width = 1, visible = last && bands && !na(z8) && d8 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z9 + d9 * break_w, end_value = z9 + d9 * break_w, start_index = select(bar_index - zk9 - 1 < 0, 0, bar_index - zk9 - 1), end_index = bar_index, id = "o:bk9", title = "Break line 9", color_slot = "break", width = 1, visible = last && bands && !na(z9) && d9 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z10 + d10 * break_w, end_value = z10 + d10 * break_w, start_index = select(bar_index - zk10 - 1 < 0, 0, bar_index - zk10 - 1), end_index = bar_index, id = "o:bk10", title = "Break line 10", color_slot = "break", width = 1, visible = last && bands && !na(z10) && d10 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z11 + d11 * break_w, end_value = z11 + d11 * break_w, start_index = select(bar_index - zk11 - 1 < 0, 0, bar_index - zk11 - 1), end_index = bar_index, id = "o:bk11", title = "Break line 11", color_slot = "break", width = 1, visible = last && bands && !na(z11) && d11 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z12 + d12 * break_w, end_value = z12 + d12 * break_w, start_index = select(bar_index - zk12 - 1 < 0, 0, bar_index - zk12 - 1), end_index = bar_index, id = "o:bk12", title = "Break line 12", color_slot = "break", width = 1, visible = last && bands && !na(z12) && d12 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z13 + d13 * break_w, end_value = z13 + d13 * break_w, start_index = select(bar_index - zk13 - 1 < 0, 0, bar_index - zk13 - 1), end_index = bar_index, id = "o:bk13", title = "Break line 13", color_slot = "break", width = 1, visible = last && bands && !na(z13) && d13 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z14 + d14 * break_w, end_value = z14 + d14 * break_w, start_index = select(bar_index - zk14 - 1 < 0, 0, bar_index - zk14 - 1), end_index = bar_index, id = "o:bk14", title = "Break line 14", color_slot = "break", width = 1, visible = last && bands && !na(z14) && d14 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z15 + d15 * break_w, end_value = z15 + d15 * break_w, start_index = select(bar_index - zk15 - 1 < 0, 0, bar_index - zk15 - 1), end_index = bar_index, id = "o:bk15", title = "Break line 15", color_slot = "break", width = 1, visible = last && bands && !na(z15) && d15 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z16 + d16 * break_w, end_value = z16 + d16 * break_w, start_index = select(bar_index - zk16 - 1 < 0, 0, bar_index - zk16 - 1), end_index = bar_index, id = "o:bk16", title = "Break line 16", color_slot = "break", width = 1, visible = last && bands && !na(z16) && d16 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z17 + d17 * break_w, end_value = z17 + d17 * break_w, start_index = select(bar_index - zk17 - 1 < 0, 0, bar_index - zk17 - 1), end_index = bar_index, id = "o:bk17", title = "Break line 17", color_slot = "break", width = 1, visible = last && bands && !na(z17) && d17 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z18 + d18 * break_w, end_value = z18 + d18 * break_w, start_index = select(bar_index - zk18 - 1 < 0, 0, bar_index - zk18 - 1), end_index = bar_index, id = "o:bk18", title = "Break line 18", color_slot = "break", width = 1, visible = last && bands && !na(z18) && d18 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z19 + d19 * break_w, end_value = z19 + d19 * break_w, start_index = select(bar_index - zk19 - 1 < 0, 0, bar_index - zk19 - 1), end_index = bar_index, id = "o:bk19", title = "Break line 19", color_slot = "break", width = 1, visible = last && bands && !na(z19) && d19 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z20 + d20 * break_w, end_value = z20 + d20 * break_w, start_index = select(bar_index - zk20 - 1 < 0, 0, bar_index - zk20 - 1), end_index = bar_index, id = "o:bk20", title = "Break line 20", color_slot = "break", width = 1, visible = last && bands && !na(z20) && d20 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z21 + d21 * break_w, end_value = z21 + d21 * break_w, start_index = select(bar_index - zk21 - 1 < 0, 0, bar_index - zk21 - 1), end_index = bar_index, id = "o:bk21", title = "Break line 21", color_slot = "break", width = 1, visible = last && bands && !na(z21) && d21 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z22 + d22 * break_w, end_value = z22 + d22 * break_w, start_index = select(bar_index - zk22 - 1 < 0, 0, bar_index - zk22 - 1), end_index = bar_index, id = "o:bk22", title = "Break line 22", color_slot = "break", width = 1, visible = last && bands && !na(z22) && d22 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z23 + d23 * break_w, end_value = z23 + d23 * break_w, start_index = select(bar_index - zk23 - 1 < 0, 0, bar_index - zk23 - 1), end_index = bar_index, id = "o:bk23", title = "Break line 23", color_slot = "break", width = 1, visible = last && bands && !na(z23) && d23 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = z24 + d24 * break_w, end_value = z24 + d24 * break_w, start_index = select(bar_index - zk24 - 1 < 0, 0, bar_index - zk24 - 1), end_index = bar_index, id = "o:bk24", title = "Break line 24", color_slot = "break", width = 1, visible = last && bands && !na(z24) && d24 != 0, color = color.rgb(255, 116, 120, 150), text = "")
+segment(start_value = hp1, end_value = hp1, start_index = hs1, end_index = he1, id = "h1", title = "Past zone 1", color_slot = "past", width = 1, visible = last && !na(hp1), color = select(hok1, color.rgb(90, 200, 255, 110), used_color), text = ht1)
+segment(start_value = hp2, end_value = hp2, start_index = hs2, end_index = he2, id = "h2", title = "Past zone 2", color_slot = "past", width = 1, visible = last && !na(hp2), color = select(hok2, color.rgb(90, 200, 255, 110), used_color), text = ht2)
+segment(start_value = hp3, end_value = hp3, start_index = hs3, end_index = he3, id = "h3", title = "Past zone 3", color_slot = "past", width = 1, visible = last && !na(hp3), color = select(hok3, color.rgb(90, 200, 255, 110), used_color), text = ht3)
+segment(start_value = hp4, end_value = hp4, start_index = hs4, end_index = he4, id = "h4", title = "Past zone 4", color_slot = "past", width = 1, visible = last && !na(hp4), color = select(hok4, color.rgb(90, 200, 255, 110), used_color), text = ht4)
+segment(start_value = hp5, end_value = hp5, start_index = hs5, end_index = he5, id = "h5", title = "Past zone 5", color_slot = "past", width = 1, visible = last && !na(hp5), color = select(hok5, color.rgb(90, 200, 255, 110), used_color), text = ht5)
+segment(start_value = hp6, end_value = hp6, start_index = hs6, end_index = he6, id = "h6", title = "Past zone 6", color_slot = "past", width = 1, visible = last && !na(hp6), color = select(hok6, color.rgb(90, 200, 255, 110), used_color), text = ht6)
+segment(start_value = hp7, end_value = hp7, start_index = hs7, end_index = he7, id = "h7", title = "Past zone 7", color_slot = "past", width = 1, visible = last && !na(hp7), color = select(hok7, color.rgb(90, 200, 255, 110), used_color), text = ht7)
+segment(start_value = hp8, end_value = hp8, start_index = hs8, end_index = he8, id = "h8", title = "Past zone 8", color_slot = "past", width = 1, visible = last && !na(hp8), color = select(hok8, color.rgb(90, 200, 255, 110), used_color), text = ht8)
+segment(start_value = hp9, end_value = hp9, start_index = hs9, end_index = he9, id = "h9", title = "Past zone 9", color_slot = "past", width = 1, visible = last && !na(hp9), color = select(hok9, color.rgb(90, 200, 255, 110), used_color), text = ht9)
+segment(start_value = hp10, end_value = hp10, start_index = hs10, end_index = he10, id = "h10", title = "Past zone 10", color_slot = "past", width = 1, visible = last && !na(hp10), color = select(hok10, color.rgb(90, 200, 255, 110), used_color), text = ht10)
+segment(start_value = hp11, end_value = hp11, start_index = hs11, end_index = he11, id = "h11", title = "Past zone 11", color_slot = "past", width = 1, visible = last && !na(hp11), color = select(hok11, color.rgb(90, 200, 255, 110), used_color), text = ht11)
+segment(start_value = hp12, end_value = hp12, start_index = hs12, end_index = he12, id = "h12", title = "Past zone 12", color_slot = "past", width = 1, visible = last && !na(hp12), color = select(hok12, color.rgb(90, 200, 255, 110), used_color), text = ht12)
 style("zone", title = "Absorption zone", role = "primary")
 style("edge", title = "Zone edge", role = "primary", shade = "soft")
 style("break", title = "Break line", role = "danger")

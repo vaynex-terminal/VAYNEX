@@ -5,6 +5,7 @@
     .\scripts\release.ps1 -Publish -NotesFile notes.md
 
   - Private installer (chart history packed in): target\installer\VAYNEX-Setup-<v>-private.exe
+    Its SHA-256 sidecar enables the local private updater in the installer folder beside VAYNEX.
     For your own PCs only; never uploaded (Yahoo / Dukascopy data may not be handed on).
   - Public installer (history downloaded on the user's PC): target\installer\VAYNEX-Setup-<v>.exe
     plus VAYNEX-Setup-<v>.exe.sha256, which VAYNEX's updater checks before installing.
@@ -49,8 +50,12 @@ if ($code -ne 0) { throw "public build failed" }
 if ($LASTEXITCODE -ne 0) { throw "public installer failed" }
 
 $setup = "target\installer\VAYNEX-Setup-$version.exe"
-$hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-Set-Content -Path "$setup.sha256" -Value "$hash  VAYNEX-Setup-$version.exe" -Encoding ascii -NoNewline
+$privateSetup = "target\installer\VAYNEX-Setup-$version-private.exe"
+foreach ($artifact in @($setup, $privateSetup)) {
+    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+    $name = Split-Path -Leaf $artifact
+    Set-Content -LiteralPath "$artifact.sha256" -Value "$hash  $name" -Encoding ascii -NoNewline
+}
 Write-Host "== built"
 Get-ChildItem target\installer\VAYNEX-Setup-$version* | Format-Table Name, Length, LastWriteTime
 

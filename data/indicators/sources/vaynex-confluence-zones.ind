@@ -1,14 +1,20 @@
 language(1)
-indicator("VAYNEX Confluence Zones", id = "core.vaynex-confluence-zones", max_bars_back = 3000, description = "Where a daily ADR level and a Fibonacci retracement of the H1 swing meet (within 0.25 x the H1 ATR): the one zone pairing that held up when measured, and only a little. Gold, four broker feeds (IUX, Pepperstone, IC Markets, Exness), H1 bars 2023-2025, first genuine touch (price had been 0.6 ATR away), counted from the bar after the touch: price came back 1 ATR from the level before an H1 close 0.5 ATR through it on 54% of these zones (53% in 2023-24, 55% in 2025, brokers 51-56%), against 50% for a level drawn at random and 50-52% for an ADR or a fib level alone; it ran 2 ATR back on 42% (random 36%). Stacking more level types did not help, and a fade traded at a level was not profitable on its own - this is where price turned a little more often than elsewhere, not a signal. ADR levels: today's open +- 0.5 / 1.0 x ADR(14) on the broker's days (Settings > Data). Fib: 0.382 / 0.5 / 0.618 / 0.786 of the latest confirmed H1 swing (pivots 10 bars each side). Beyond the zone (on the side price would sweep to), two bands and a line, measured on the same touches: price swept past these zones by 0.8 ATR at the median before coming back 1 ATR (within 48 H1 bars). Gold: came back 80% all told (any level 82%); sweep band to 0.75 ATR (got this far, 68% still came back), deep band to the break line at 1.5 ATR (past it under half came back: 2 ATR 43%, 3 ATR 27%). Bitcoin (Binance BTCUSDT, 2023-2025): the same zone turned 56% against 53% for a random level and no better than random in 2025 - weak on BTC; sweep band 0.75 ATR (70%), break line 2 ATR (49%). Other markets were not measured: zones without numbers or bands. Most of the time no ADR and fib level meet and nothing is drawn (a zone stood on about one check in four). The percentages are for the first touch of the day, after price had been 0.6 ATR away: each zone says whether that touch is still to come, is happening, or is done - turned (1 ATR back: used, a second touch was not measured) or broken (an H1 close 0.5 ATR through) - and used / broken zones are greyed.")
+indicator("VAYNEX Confluence Zones", id = "core.vaynex-confluence-zones", max_bars_back = 3000, description = "Daily ADR levels matched with retracements of confirmed M15, H1 or H4 swings. Fit % shows how close the two levels are within the selected ATR tolerance; it is a geometric comparison. The optional H1 benchmark uses the first genuine touch after price moved 0.6 ATR away, with the touch bar excluded: Gold broker feeds 54% versus 50% random and Binance BTC 56% versus 53% random during 2023-2025. BTC did not beat random in 2025. The H1 benchmark does not apply to M15 or H4. The optional sweep bands use the H1 measurements only. Lines begin when the daily level and confirmed swing are both available.")
 display(view = "primary_overlay", layer_name = "Confluence")
 format(precision = "base_ticker_min_tick")
-tol_atr = input.float(0.25, "Meet within (x H1 ATR)", min = 0.05, max = 1.0, step = 0.05)
-pivot = input.int(10, "Swing pivot bars (H1)", min = 3, max = 30)
+use_m15 = input.bool(true, "M15 confluence", group = "Time frames")
+use_h1 = input.bool(true, "H1 confluence", group = "Time frames")
+use_h4 = input.bool(false, "H4 confluence", group = "Time frames")
+show_fit = input.bool(true, "Show level fit (%)")
+tol_atr = input.float(0.25, "Meet within (x source ATR)", min = 0.05, max = 1.0, step = 0.05)
+pivot = input.int(10, "Swing pivot bars", min = 3, max = 30)
 show_far = input.bool(false, "Also the 1.0 ADR levels", tooltip = "Measured as part of the same test (ADR 0.5 and 1.0 together); the 0.5 levels carry most of the zones.")
-show_stats = input.bool(true, "Statistics in the label")
+show_stats = input.bool(true, "H1 benchmark vs random")
 show_used = input.bool(true, "Show used and broken zones (greyed)", tooltip = "A zone price already turned from or closed through today. The percentages were measured on the first touch only.")
 show_bands = input.bool(true, "Sweep bands and break line", tooltip = "Past the zone, on the side price would sweep to: the sweep band (to 0.75 x H1 ATR: swept this far, price still came back 68%), the deep band (to 1.5 ATR: 68% falling to 50%) and the break line at 1.5 ATR (past it, under half came back). Measured on these zones' first touches, 2023-2025.")
-zone_color = input.color(color.rgb(235, 190, 70), "Zone", group = "Style")
+m15_color = input.color(color.rgb(93, 219, 183), "M15 zone", group = "Style")
+h4_color = input.color(color.rgb(190, 147, 246), "H4 zone", group = "Style")
+zone_color = input.color(color.rgb(235, 190, 70), "H1 zone", group = "Style")
 used_color = input.color(color.rgb(120, 120, 128), "Used / broken zone", group = "Style")
 plot(na, id = "anchor", display = "none", pane = "main", layer = true)
 last = barstate.islast
@@ -17,152 +23,280 @@ last = barstate.islast
 asset = instrument.asset()
 measured = asset == "gold" || asset == "btc"
 brk_atr = select(asset == "btc", 2.0, 1.5)
-sweep_pct = select(asset == "btc", "70%", "68%")
-ready = last && !na(htf.value("D", "high", 14)) && !na(htf.value("H1", "high", 2 * pivot + 30))
 z1 = na
+zt1 = ""
+zs1 = 0
+zd1 = 0
+zo1 = 0
+za1 = na
+zb1 = na
 z2 = na
+zt2 = ""
+zs2 = 0
+zd2 = 0
+zo2 = 0
+za2 = na
+zb2 = na
 z3 = na
+zt3 = ""
+zs3 = 0
+zd3 = 0
+zo3 = 0
+za3 = na
+zb3 = na
 z4 = na
-t1 = ""
-t2 = ""
-t3 = ""
-t4 = ""
-s1 = 0
-s2 = 0
-s3 = 0
-s4 = 0
-d1 = 0
-d2 = 0
-d3 = 0
-d4 = 0
-a_v = na
-half = na
-if ready {
-    adr = htf.mean("D", "range", 1, 14)
-    day_open = htf.value("D", "open", 0)
-    atr = htf.mean("H1", "range", 1, 24)
-    tol = tol_atr * atr
-    half := tol / 2
-    a_v := atr
-    // today's H1 bars (the broker's day): a zone's first touch is looked for in them
-    day_start = htf.value("D", "time", 0)
-    n_h = 0
-    for i = 0 to 30 {
-        if !na(day_start) && htf.value("H1", "time", i) >= day_start {
-            n_h := i + 1
-        }
-    }
-    // the newest confirmed H1 pivot high and low
-    p_hi = na
-    p_hi_ago = -1
-    p_lo = na
-    p_lo_ago = -1
-    for i = pivot + 1 to 400 {
-        if p_hi_ago < 0 || p_lo_ago < 0 {
-            h = htf.value("H1", "high", i)
-            l = htf.value("H1", "low", i)
-            if !na(h) && !na(htf.value("H1", "high", i + pivot)) {
-                if p_hi_ago < 0 && h >= htf.highest("H1", "high", i - pivot, i + pivot) {
-                    p_hi := h
-                    p_hi_ago := i
+zt4 = ""
+zs4 = 0
+zd4 = 0
+zo4 = 0
+za4 = na
+zb4 = na
+z5 = na
+zt5 = ""
+zs5 = 0
+zd5 = 0
+zo5 = 0
+za5 = na
+zb5 = na
+z6 = na
+zt6 = ""
+zs6 = 0
+zd6 = 0
+zo6 = 0
+za6 = na
+zb6 = na
+z7 = na
+zt7 = ""
+zs7 = 0
+zd7 = 0
+zo7 = 0
+za7 = na
+zb7 = na
+z8 = na
+zt8 = ""
+zs8 = 0
+zd8 = 0
+zo8 = 0
+za8 = na
+zb8 = na
+z9 = na
+zt9 = ""
+zs9 = 0
+zd9 = 0
+zo9 = 0
+za9 = na
+zb9 = na
+z10 = na
+zt10 = ""
+zs10 = 0
+zd10 = 0
+zo10 = 0
+za10 = na
+zb10 = na
+z11 = na
+zt11 = ""
+zs11 = 0
+zd11 = 0
+zo11 = 0
+za11 = na
+zb11 = na
+z12 = na
+zt12 = ""
+zs12 = 0
+zd12 = 0
+zo12 = 0
+za12 = na
+zb12 = na
+if last && !na(htf.value("D", "high", 14)) {
+    for ti = 0 to 2 {
+        tf = select(ti == 0, "H1", select(ti == 1, "M15", "H4"))
+        on = select(ti == 0, use_h1, select(ti == 1, use_m15, use_h4))
+        if on && !na(htf.value(tf, "high", 2 * pivot + 30)) {
+            adr = htf.mean("D", "range", 1, 14)
+            day_open = htf.value("D", "open", 0)
+            atr = htf.mean(tf, "range", 1, 24)
+            tol = tol_atr * atr
+            day_start = htf.value("D", "time", 0)
+            p_hi_ago = htf.pivot_ago(tf, "high", pivot)
+            p_lo_ago = htf.pivot_ago(tf, "low", pivot)
+            p_hi = htf.value(tf, "high", p_hi_ago)
+            p_lo = htf.value(tf, "low", p_lo_ago)
+            if p_hi_ago > 0 && p_lo_ago > 0 && !na(adr) && !na(day_open) {
+                // the leg ended at the newer pivot: retracements run back from it
+                up_leg = p_hi_ago < p_lo_ago
+                span = p_hi - p_lo
+                last_pivot = select(p_hi_ago < p_lo_ago, p_hi_ago, p_lo_ago)
+                confirm_ago = select(last_pivot > pivot, last_pivot - pivot - 1, 0)
+                origin_t = math.max(day_start, htf.value(tf, "time", confirm_ago))
+                back = 0
+                if back + 2048 <= 2999 && chart.time[back + 2048] >= origin_t {
+                    back := back + 2048
                 }
-                if p_lo_ago < 0 && l <= htf.lowest("H1", "low", i - pivot, i + pivot) {
-                    p_lo := l
-                    p_lo_ago := i
+                if back + 1024 <= 2999 && chart.time[back + 1024] >= origin_t {
+                    back := back + 1024
                 }
-            }
-        }
-    }
-    if p_hi_ago > 0 && p_lo_ago > 0 && !na(adr) && !na(day_open) {
-        // the leg ended at the newer pivot: retracements run back from it
-        up_leg = p_hi_ago < p_lo_ago
-        span = p_hi - p_lo
-        found = 0
-        for a = 0 to 3 {
-            k = select(a == 0, 0.5, select(a == 1, -0.5, select(a == 2, 1.0, -1.0)))
-            if show_far || a < 2 {
-                lvl = day_open + k * adr
-                for f = 0 to 3 {
-                    r = select(f == 0, 0.382, select(f == 1, 0.5, select(f == 2, 0.618, 0.786)))
-                    fib = select(up_leg, p_hi - r * span, p_lo + r * span)
-                    if math.abs(lvl - fib) <= tol && found < 4 {
-                        found := found + 1
-                        mid = (lvl + fib) / 2
-                        // as measured: price 0.6 ATR away first, then the first bar through the
-                        // level is the touch; from the bar after it, 1 ATR back off = turned, an H1 close
-                        // 0.5 ATR through = broken (the forming hour's close is not final)
-                        st = 0
-                        away = false
-                        touched = false
-                        side = 0
-                        if n_h > 0 {
-                            for j = 0 to n_h - 1 {
-                                i = n_h - 1 - j
-                                if st < 2 {
-                                    c = htf.value("H1", "close", i)
-                                    h = htf.value("H1", "high", i)
-                                    l = htf.value("H1", "low", i)
-                                    if !away {
-                                        if math.abs(c - mid) >= 0.6 * atr {
-                                            away := true
-                                            side := select(c < mid, -1, 1)
-                                        }
-                                    } else {
-                                        if touched {
-                                            if side < 0 {
-                                                if i > 0 && c >= mid + 0.5 * atr {
-                                                    st := 3
-                                                } else if l <= mid - atr {
-                                                    st := 2
-                                                }
-                                            } else {
-                                                if i > 0 && c <= mid - 0.5 * atr {
-                                                    st := 3
-                                                } else if h >= mid + atr {
-                                                    st := 2
-                                                }
-                                            }
-                                        }
-                                        // the touch bar itself is not counted: from the next one on
-                                        if !touched && l <= mid && mid <= h {
-                                            touched := true
-                                            st := 1
-                                        }
-                                    }
+                if back + 512 <= 2999 && chart.time[back + 512] >= origin_t {
+                    back := back + 512
+                }
+                if back + 256 <= 2999 && chart.time[back + 256] >= origin_t {
+                    back := back + 256
+                }
+                if back + 128 <= 2999 && chart.time[back + 128] >= origin_t {
+                    back := back + 128
+                }
+                if back + 64 <= 2999 && chart.time[back + 64] >= origin_t {
+                    back := back + 64
+                }
+                if back + 32 <= 2999 && chart.time[back + 32] >= origin_t {
+                    back := back + 32
+                }
+                if back + 16 <= 2999 && chart.time[back + 16] >= origin_t {
+                    back := back + 16
+                }
+                if back + 8 <= 2999 && chart.time[back + 8] >= origin_t {
+                    back := back + 8
+                }
+                if back + 4 <= 2999 && chart.time[back + 4] >= origin_t {
+                    back := back + 4
+                }
+                if back + 2 <= 2999 && chart.time[back + 2] >= origin_t {
+                    back := back + 2
+                }
+                if back + 1 <= 2999 && chart.time[back + 1] >= origin_t {
+                    back := back + 1
+                }
+                origin = select(bar_index > back, bar_index - back, 0)
+                found = 0
+                for a = 0 to 3 {
+                    k = select(a == 0, 0.5, select(a == 1, -0.5, select(a == 2, 1.0, -1.0)))
+                    if show_far || a < 2 {
+                        lvl = day_open + k * adr
+                        for f = 0 to 3 {
+                            r = select(f == 0, 0.382, select(f == 1, 0.5, select(f == 2, 0.618, 0.786)))
+                            fib = select(up_leg, p_hi - r * span, p_lo + r * span)
+                            if math.abs(lvl - fib) <= tol && found < 4 {
+                                found := found + 1
+                                mid = (lvl + fib) / 2
+                                touch = htf.touch_close(tf, mid, origin_t, 0.6 * atr, atr, 0.5 * atr)
+                            side = math.floor(touch / 10)
+                            st = touch - 10 * side
+                            sd = select(side == 1, 1, select(side == 2, -1, select(chart.close < mid, 1, -1)))
+                            fit = 100 * math.max(0, 1 - math.abs(lvl - fib) / tol)
+                                phase = select(st == 0, "Await retest", select(st == 1, "Retest", select(st == 2, "Used", "Broken")))
+                                stat = select(show_stats && measured && tf == "H1", select(asset == "btc", " · 56% vs 53%", " · 54% vs 50%"), "")
+                                label = "CONF " + tf + " · " + phase + select(show_fit, " · Fit " + str.fixed(fit, 0) + "%", "") + stat
+                                if st >= 2 && !show_used {
+                                    label := ""
+                                }
+                                if ti * 4 + found == 1 && label != "" {
+                                    z1 := mid
+                                    zt1 := label
+                                    zs1 := st
+                                    zd1 := sd
+                                    zo1 := origin
+                                    za1 := atr
+                                    zb1 := tol / 2
+                                }
+                                if ti * 4 + found == 2 && label != "" {
+                                    z2 := mid
+                                    zt2 := label
+                                    zs2 := st
+                                    zd2 := sd
+                                    zo2 := origin
+                                    za2 := atr
+                                    zb2 := tol / 2
+                                }
+                                if ti * 4 + found == 3 && label != "" {
+                                    z3 := mid
+                                    zt3 := label
+                                    zs3 := st
+                                    zd3 := sd
+                                    zo3 := origin
+                                    za3 := atr
+                                    zb3 := tol / 2
+                                }
+                                if ti * 4 + found == 4 && label != "" {
+                                    z4 := mid
+                                    zt4 := label
+                                    zs4 := st
+                                    zd4 := sd
+                                    zo4 := origin
+                                    za4 := atr
+                                    zb4 := tol / 2
+                                }
+                                if ti * 4 + found == 5 && label != "" {
+                                    z5 := mid
+                                    zt5 := label
+                                    zs5 := st
+                                    zd5 := sd
+                                    zo5 := origin
+                                    za5 := atr
+                                    zb5 := tol / 2
+                                }
+                                if ti * 4 + found == 6 && label != "" {
+                                    z6 := mid
+                                    zt6 := label
+                                    zs6 := st
+                                    zd6 := sd
+                                    zo6 := origin
+                                    za6 := atr
+                                    zb6 := tol / 2
+                                }
+                                if ti * 4 + found == 7 && label != "" {
+                                    z7 := mid
+                                    zt7 := label
+                                    zs7 := st
+                                    zd7 := sd
+                                    zo7 := origin
+                                    za7 := atr
+                                    zb7 := tol / 2
+                                }
+                                if ti * 4 + found == 8 && label != "" {
+                                    z8 := mid
+                                    zt8 := label
+                                    zs8 := st
+                                    zd8 := sd
+                                    zo8 := origin
+                                    za8 := atr
+                                    zb8 := tol / 2
+                                }
+                                if ti * 4 + found == 9 && label != "" {
+                                    z9 := mid
+                                    zt9 := label
+                                    zs9 := st
+                                    zd9 := sd
+                                    zo9 := origin
+                                    za9 := atr
+                                    zb9 := tol / 2
+                                }
+                                if ti * 4 + found == 10 && label != "" {
+                                    z10 := mid
+                                    zt10 := label
+                                    zs10 := st
+                                    zd10 := sd
+                                    zo10 := origin
+                                    za10 := atr
+                                    zb10 := tol / 2
+                                }
+                                if ti * 4 + found == 11 && label != "" {
+                                    z11 := mid
+                                    zt11 := label
+                                    zs11 := st
+                                    zd11 := sd
+                                    zo11 := origin
+                                    za11 := atr
+                                    zb11 := tol / 2
+                                }
+                                if ti * 4 + found == 12 && label != "" {
+                                    z12 := mid
+                                    zt12 := label
+                                    zs12 := st
+                                    zd12 := sd
+                                    zo12 := origin
+                                    za12 := atr
+                                    zb12 := tol / 2
                                 }
                             }
-                        }
-                        // the side a sweep goes to: past the zone, away from where price came from
-                        sd = select(away, -side, select(chart.close < mid, 1, -1))
-                        name = "ADR " + select(k > 0, "+", "") + str.fixed(k, 1) + " · FIB " + str.fixed(r, 3) + "  " + str.fixed(mid, 2)
-                        stat = select(show_stats && measured, select(asset == "btc", " · BTC: turned 56%, ran 2 ATR 37% (random level 53% / 37%; 2025 no better than random)", " · turned 54%, ran 2 ATR 42% (random level 50% / 36%)"), select(show_stats, " · not measured on this market", ""))
-                        label = select(st == 0, "◆ " + name + "  · first touch to come" + stat, select(st == 1, "◆ " + name + "  · first touch now" + stat, select(st == 2, "◇ " + name + "  · turned today: used (a second touch was not measured)", "✕ " + name + "  · broken today (closed through)")))
-                        if st >= 2 && !show_used {
-                            label := ""
-                        }
-                        if found == 1 && label != "" {
-                            z1 := mid
-                            t1 := label
-                            s1 := st
-                            d1 := sd
-                        }
-                        if found == 2 && label != "" {
-                            z2 := mid
-                            t2 := label
-                            s2 := st
-                            d2 := sd
-                        }
-                        if found == 3 && label != "" {
-                            z3 := mid
-                            t3 := label
-                            s3 := st
-                            d3 := sd
-                        }
-                        if found == 4 && label != "" {
-                            z4 := mid
-                            t4 := label
-                            s4 := st
-                            d4 := sd
                         }
                     }
                 }
@@ -170,47 +304,109 @@ if ready {
         }
     }
 }
-start = select(bar_index > 120, bar_index - 120, 0)
-segment(start_value = z1, end_value = z1, start_index = start, end_index = bar_index, id = "z1", title = "Zone 1", color_slot = "zone", width = 2, visible = last && !na(z1), color = select(s1 >= 2, used_color, zone_color), text = t1)
-segment(start_value = z2, end_value = z2, start_index = start, end_index = bar_index, id = "z2", title = "Zone 2", color_slot = "zone", width = 2, visible = last && !na(z2), color = select(s2 >= 2, used_color, zone_color), text = t2)
-segment(start_value = z3, end_value = z3, start_index = start, end_index = bar_index, id = "z3", title = "Zone 3", color_slot = "zone", width = 2, visible = last && !na(z3), color = select(s3 >= 2, used_color, zone_color), text = t3)
-segment(start_value = z4, end_value = z4, start_index = start, end_index = bar_index, id = "z4", title = "Zone 4", color_slot = "zone", width = 2, visible = last && !na(z4), color = select(s4 >= 2, used_color, zone_color), text = t4)
+segment(start_value = z1, end_value = z1, start_index = zo1, end_index = bar_index, id = "o:conf1", title = "Confluence 1", color_slot = "zone", width = 1, visible = last && !na(z1), color = select(zs1 >= 2, used_color, zone_color), text = zt1)
 if last && !na(z1) {
-    region(key = 1, upper = z1 + half, lower = z1 - half, left_index = start, right_index = bar_index, id = "b1", extend_right = true, fill_color = select(s1 < 2, color.rgb(235, 190, 70, 40), color.rgb(120, 120, 128, 30)), border_color = select(s1 < 2, zone_color, used_color))
+    region(key = 1, upper = z1 + zb1, lower = z1 - zb1, left_index = zo1, right_index = bar_index, id = "o:cfb1", extend_right = false, fill_color = select(zs1 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb1", key = 1)
 }
+if last && show_bands && measured && !na(z1) && zs1 < 2 {
+    region(key = 21, upper = math.max(z1 + zd1 * zb1, z1 + zd1 * 0.75 * za1), lower = math.min(z1 + zd1 * zb1, z1 + zd1 * 0.75 * za1), left_index = zo1, right_index = bar_index, id = "o:cfs1", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
+    region(key = 31, upper = math.max(z1 + zd1 * 0.75 * za1, z1 + zd1 * brk_atr * za1), lower = math.min(z1 + zd1 * 0.75 * za1, z1 + zd1 * brk_atr * za1), left_index = zo1, right_index = bar_index, id = "o:cfd1", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfs1", key = 21)
+    region_remove(id = "o:cfd1", key = 31)
+}
+segment(start_value = z1 + zd1 * brk_atr * za1, end_value = z1 + zd1 * brk_atr * za1, start_index = zo1, end_index = bar_index, id = "o:cfk1", title = "H1 break range 1", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z1) && zs1 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z2, end_value = z2, start_index = zo2, end_index = bar_index, id = "o:conf2", title = "Confluence 2", color_slot = "zone", width = 1, visible = last && !na(z2), color = select(zs2 >= 2, used_color, zone_color), text = zt2)
 if last && !na(z2) {
-    region(key = 2, upper = z2 + half, lower = z2 - half, left_index = start, right_index = bar_index, id = "b2", extend_right = true, fill_color = select(s2 < 2, color.rgb(235, 190, 70, 40), color.rgb(120, 120, 128, 30)), border_color = select(s2 < 2, zone_color, used_color))
+    region(key = 2, upper = z2 + zb2, lower = z2 - zb2, left_index = zo2, right_index = bar_index, id = "o:cfb2", extend_right = false, fill_color = select(zs2 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb2", key = 2)
 }
+if last && show_bands && measured && !na(z2) && zs2 < 2 {
+    region(key = 22, upper = math.max(z2 + zd2 * zb2, z2 + zd2 * 0.75 * za2), lower = math.min(z2 + zd2 * zb2, z2 + zd2 * 0.75 * za2), left_index = zo2, right_index = bar_index, id = "o:cfs2", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
+    region(key = 32, upper = math.max(z2 + zd2 * 0.75 * za2, z2 + zd2 * brk_atr * za2), lower = math.min(z2 + zd2 * 0.75 * za2, z2 + zd2 * brk_atr * za2), left_index = zo2, right_index = bar_index, id = "o:cfd2", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfs2", key = 22)
+    region_remove(id = "o:cfd2", key = 32)
+}
+segment(start_value = z2 + zd2 * brk_atr * za2, end_value = z2 + zd2 * brk_atr * za2, start_index = zo2, end_index = bar_index, id = "o:cfk2", title = "H1 break range 2", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z2) && zs2 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z3, end_value = z3, start_index = zo3, end_index = bar_index, id = "o:conf3", title = "Confluence 3", color_slot = "zone", width = 1, visible = last && !na(z3), color = select(zs3 >= 2, used_color, zone_color), text = zt3)
 if last && !na(z3) {
-    region(key = 3, upper = z3 + half, lower = z3 - half, left_index = start, right_index = bar_index, id = "b3", extend_right = true, fill_color = select(s3 < 2, color.rgb(235, 190, 70, 40), color.rgb(120, 120, 128, 30)), border_color = select(s3 < 2, zone_color, used_color))
+    region(key = 3, upper = z3 + zb3, lower = z3 - zb3, left_index = zo3, right_index = bar_index, id = "o:cfb3", extend_right = false, fill_color = select(zs3 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb3", key = 3)
 }
+if last && show_bands && measured && !na(z3) && zs3 < 2 {
+    region(key = 23, upper = math.max(z3 + zd3 * zb3, z3 + zd3 * 0.75 * za3), lower = math.min(z3 + zd3 * zb3, z3 + zd3 * 0.75 * za3), left_index = zo3, right_index = bar_index, id = "o:cfs3", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
+    region(key = 33, upper = math.max(z3 + zd3 * 0.75 * za3, z3 + zd3 * brk_atr * za3), lower = math.min(z3 + zd3 * 0.75 * za3, z3 + zd3 * brk_atr * za3), left_index = zo3, right_index = bar_index, id = "o:cfd3", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfs3", key = 23)
+    region_remove(id = "o:cfd3", key = 33)
+}
+segment(start_value = z3 + zd3 * brk_atr * za3, end_value = z3 + zd3 * brk_atr * za3, start_index = zo3, end_index = bar_index, id = "o:cfk3", title = "H1 break range 3", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z3) && zs3 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z4, end_value = z4, start_index = zo4, end_index = bar_index, id = "o:conf4", title = "Confluence 4", color_slot = "zone", width = 1, visible = last && !na(z4), color = select(zs4 >= 2, used_color, zone_color), text = zt4)
 if last && !na(z4) {
-    region(key = 4, upper = z4 + half, lower = z4 - half, left_index = start, right_index = bar_index, id = "b4", extend_right = true, fill_color = select(s4 < 2, color.rgb(235, 190, 70, 40), color.rgb(120, 120, 128, 30)), border_color = select(s4 < 2, zone_color, used_color))
+    region(key = 4, upper = z4 + zb4, lower = z4 - zb4, left_index = zo4, right_index = bar_index, id = "o:cfb4", extend_right = false, fill_color = select(zs4 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb4", key = 4)
 }
-if last && show_bands && measured && !na(z1) && s1 < 2 {
-    region(key = 11, upper = math.max(z1 + d1 * half, z1 + d1 * 0.75 * a_v), lower = math.min(z1 + d1 * half, z1 + d1 * 0.75 * a_v), left_index = start, right_index = bar_index, id = "sw1", extend_right = true, fill_color = color.rgb(235, 190, 70, 22), border_color = color.rgb(235, 190, 70, 0))
-    region(key = 21, upper = math.max(z1 + d1 * 0.75 * a_v, z1 + d1 * brk_atr * a_v), lower = math.min(z1 + d1 * 0.75 * a_v, z1 + d1 * brk_atr * a_v), left_index = start, right_index = bar_index, id = "dp1", extend_right = true, fill_color = color.rgb(230, 120, 60, 18), border_color = color.rgb(230, 120, 60, 0))
+if last && show_bands && measured && !na(z4) && zs4 < 2 {
+    region(key = 24, upper = math.max(z4 + zd4 * zb4, z4 + zd4 * 0.75 * za4), lower = math.min(z4 + zd4 * zb4, z4 + zd4 * 0.75 * za4), left_index = zo4, right_index = bar_index, id = "o:cfs4", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
+    region(key = 34, upper = math.max(z4 + zd4 * 0.75 * za4, z4 + zd4 * brk_atr * za4), lower = math.min(z4 + zd4 * 0.75 * za4, z4 + zd4 * brk_atr * za4), left_index = zo4, right_index = bar_index, id = "o:cfd4", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfs4", key = 24)
+    region_remove(id = "o:cfd4", key = 34)
 }
-segment(start_value = z1 + d1 * 0.75 * a_v, end_value = z1 + d1 * 0.75 * a_v, start_index = start, end_index = bar_index, id = "se1", title = "Sweep band edge 1", color_slot = "sweep", width = 1, visible = last && show_bands && measured && !na(z1) && s1 < 2, text = "sweep to " + str.fixed(z1 + d1 * 0.75 * a_v, 2) + "  · " + sweep_pct + " still came back")
-segment(start_value = z1 + d1 * brk_atr * a_v, end_value = z1 + d1 * brk_atr * a_v, start_index = start, end_index = bar_index, id = "bk1", title = "Break line 1", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z1) && s1 < 2, text = "break " + str.fixed(z1 + d1 * brk_atr * a_v, 2) + "  · past it under half came back")
-if last && show_bands && measured && !na(z2) && s2 < 2 {
-    region(key = 12, upper = math.max(z2 + d2 * half, z2 + d2 * 0.75 * a_v), lower = math.min(z2 + d2 * half, z2 + d2 * 0.75 * a_v), left_index = start, right_index = bar_index, id = "sw2", extend_right = true, fill_color = color.rgb(235, 190, 70, 22), border_color = color.rgb(235, 190, 70, 0))
-    region(key = 22, upper = math.max(z2 + d2 * 0.75 * a_v, z2 + d2 * brk_atr * a_v), lower = math.min(z2 + d2 * 0.75 * a_v, z2 + d2 * brk_atr * a_v), left_index = start, right_index = bar_index, id = "dp2", extend_right = true, fill_color = color.rgb(230, 120, 60, 18), border_color = color.rgb(230, 120, 60, 0))
+segment(start_value = z4 + zd4 * brk_atr * za4, end_value = z4 + zd4 * brk_atr * za4, start_index = zo4, end_index = bar_index, id = "o:cfk4", title = "H1 break range 4", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z4) && zs4 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z5, end_value = z5, start_index = zo5, end_index = bar_index, id = "o:conf5", title = "Confluence 5", color_slot = "zone", width = 1, visible = last && !na(z5), color = select(zs5 >= 2, used_color, m15_color), text = zt5)
+if last && !na(z5) {
+    region(key = 5, upper = z5 + zb5, lower = z5 - zb5, left_index = zo5, right_index = bar_index, id = "o:cfb5", extend_right = false, fill_color = select(zs5 < 2, color.rgb(93, 219, 183, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb5", key = 5)
 }
-segment(start_value = z2 + d2 * 0.75 * a_v, end_value = z2 + d2 * 0.75 * a_v, start_index = start, end_index = bar_index, id = "se2", title = "Sweep band edge 2", color_slot = "sweep", width = 1, visible = last && show_bands && measured && !na(z2) && s2 < 2, text = "sweep to " + str.fixed(z2 + d2 * 0.75 * a_v, 2) + "  · " + sweep_pct + " still came back")
-segment(start_value = z2 + d2 * brk_atr * a_v, end_value = z2 + d2 * brk_atr * a_v, start_index = start, end_index = bar_index, id = "bk2", title = "Break line 2", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z2) && s2 < 2, text = "break " + str.fixed(z2 + d2 * brk_atr * a_v, 2) + "  · past it under half came back")
-if last && show_bands && measured && !na(z3) && s3 < 2 {
-    region(key = 13, upper = math.max(z3 + d3 * half, z3 + d3 * 0.75 * a_v), lower = math.min(z3 + d3 * half, z3 + d3 * 0.75 * a_v), left_index = start, right_index = bar_index, id = "sw3", extend_right = true, fill_color = color.rgb(235, 190, 70, 22), border_color = color.rgb(235, 190, 70, 0))
-    region(key = 23, upper = math.max(z3 + d3 * 0.75 * a_v, z3 + d3 * brk_atr * a_v), lower = math.min(z3 + d3 * 0.75 * a_v, z3 + d3 * brk_atr * a_v), left_index = start, right_index = bar_index, id = "dp3", extend_right = true, fill_color = color.rgb(230, 120, 60, 18), border_color = color.rgb(230, 120, 60, 0))
+segment(start_value = z6, end_value = z6, start_index = zo6, end_index = bar_index, id = "o:conf6", title = "Confluence 6", color_slot = "zone", width = 1, visible = last && !na(z6), color = select(zs6 >= 2, used_color, m15_color), text = zt6)
+if last && !na(z6) {
+    region(key = 6, upper = z6 + zb6, lower = z6 - zb6, left_index = zo6, right_index = bar_index, id = "o:cfb6", extend_right = false, fill_color = select(zs6 < 2, color.rgb(93, 219, 183, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb6", key = 6)
 }
-segment(start_value = z3 + d3 * 0.75 * a_v, end_value = z3 + d3 * 0.75 * a_v, start_index = start, end_index = bar_index, id = "se3", title = "Sweep band edge 3", color_slot = "sweep", width = 1, visible = last && show_bands && measured && !na(z3) && s3 < 2, text = "sweep to " + str.fixed(z3 + d3 * 0.75 * a_v, 2) + "  · " + sweep_pct + " still came back")
-segment(start_value = z3 + d3 * brk_atr * a_v, end_value = z3 + d3 * brk_atr * a_v, start_index = start, end_index = bar_index, id = "bk3", title = "Break line 3", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z3) && s3 < 2, text = "break " + str.fixed(z3 + d3 * brk_atr * a_v, 2) + "  · past it under half came back")
-if last && show_bands && measured && !na(z4) && s4 < 2 {
-    region(key = 14, upper = math.max(z4 + d4 * half, z4 + d4 * 0.75 * a_v), lower = math.min(z4 + d4 * half, z4 + d4 * 0.75 * a_v), left_index = start, right_index = bar_index, id = "sw4", extend_right = true, fill_color = color.rgb(235, 190, 70, 22), border_color = color.rgb(235, 190, 70, 0))
-    region(key = 24, upper = math.max(z4 + d4 * 0.75 * a_v, z4 + d4 * brk_atr * a_v), lower = math.min(z4 + d4 * 0.75 * a_v, z4 + d4 * brk_atr * a_v), left_index = start, right_index = bar_index, id = "dp4", extend_right = true, fill_color = color.rgb(230, 120, 60, 18), border_color = color.rgb(230, 120, 60, 0))
+segment(start_value = z7, end_value = z7, start_index = zo7, end_index = bar_index, id = "o:conf7", title = "Confluence 7", color_slot = "zone", width = 1, visible = last && !na(z7), color = select(zs7 >= 2, used_color, m15_color), text = zt7)
+if last && !na(z7) {
+    region(key = 7, upper = z7 + zb7, lower = z7 - zb7, left_index = zo7, right_index = bar_index, id = "o:cfb7", extend_right = false, fill_color = select(zs7 < 2, color.rgb(93, 219, 183, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb7", key = 7)
 }
-segment(start_value = z4 + d4 * 0.75 * a_v, end_value = z4 + d4 * 0.75 * a_v, start_index = start, end_index = bar_index, id = "se4", title = "Sweep band edge 4", color_slot = "sweep", width = 1, visible = last && show_bands && measured && !na(z4) && s4 < 2, text = "sweep to " + str.fixed(z4 + d4 * 0.75 * a_v, 2) + "  · " + sweep_pct + " still came back")
-segment(start_value = z4 + d4 * brk_atr * a_v, end_value = z4 + d4 * brk_atr * a_v, start_index = start, end_index = bar_index, id = "bk4", title = "Break line 4", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z4) && s4 < 2, text = "break " + str.fixed(z4 + d4 * brk_atr * a_v, 2) + "  · past it under half came back")
+segment(start_value = z8, end_value = z8, start_index = zo8, end_index = bar_index, id = "o:conf8", title = "Confluence 8", color_slot = "zone", width = 1, visible = last && !na(z8), color = select(zs8 >= 2, used_color, m15_color), text = zt8)
+if last && !na(z8) {
+    region(key = 8, upper = z8 + zb8, lower = z8 - zb8, left_index = zo8, right_index = bar_index, id = "o:cfb8", extend_right = false, fill_color = select(zs8 < 2, color.rgb(93, 219, 183, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb8", key = 8)
+}
+segment(start_value = z9, end_value = z9, start_index = zo9, end_index = bar_index, id = "o:conf9", title = "Confluence 9", color_slot = "zone", width = 1, visible = last && !na(z9), color = select(zs9 >= 2, used_color, h4_color), text = zt9)
+if last && !na(z9) {
+    region(key = 9, upper = z9 + zb9, lower = z9 - zb9, left_index = zo9, right_index = bar_index, id = "o:cfb9", extend_right = false, fill_color = select(zs9 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb9", key = 9)
+}
+segment(start_value = z10, end_value = z10, start_index = zo10, end_index = bar_index, id = "o:conf10", title = "Confluence 10", color_slot = "zone", width = 1, visible = last && !na(z10), color = select(zs10 >= 2, used_color, h4_color), text = zt10)
+if last && !na(z10) {
+    region(key = 10, upper = z10 + zb10, lower = z10 - zb10, left_index = zo10, right_index = bar_index, id = "o:cfb10", extend_right = false, fill_color = select(zs10 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb10", key = 10)
+}
+segment(start_value = z11, end_value = z11, start_index = zo11, end_index = bar_index, id = "o:conf11", title = "Confluence 11", color_slot = "zone", width = 1, visible = last && !na(z11), color = select(zs11 >= 2, used_color, h4_color), text = zt11)
+if last && !na(z11) {
+    region(key = 11, upper = z11 + zb11, lower = z11 - zb11, left_index = zo11, right_index = bar_index, id = "o:cfb11", extend_right = false, fill_color = select(zs11 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb11", key = 11)
+}
+segment(start_value = z12, end_value = z12, start_index = zo12, end_index = bar_index, id = "o:conf12", title = "Confluence 12", color_slot = "zone", width = 1, visible = last && !na(z12), color = select(zs12 >= 2, used_color, h4_color), text = zt12)
+if last && !na(z12) {
+    region(key = 12, upper = z12 + zb12, lower = z12 - zb12, left_index = zo12, right_index = bar_index, id = "o:cfb12", extend_right = false, fill_color = select(zs12 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb12", key = 12)
+}
 style("zone", title = "Confluence zone", role = "warning")
-style("sweep", title = "Sweep band edge", role = "warning", shade = "soft")
-style("break", title = "Break line", role = "danger")
+style("break", title = "H1 break range", role = "danger")

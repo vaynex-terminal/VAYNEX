@@ -14,6 +14,7 @@ use crate::widget::chart::heatmap::{
 use super::super::BackgroundJob;
 use crate::screen::dashboard::pane::ChartAction as Action;
 use crate::screen::dashboard::pane::settings::HeatmapIndicatorMessage;
+use crate::screen::dashboard::recorder::HistoryCache;
 use data::aggr::time::TimeSeries;
 use data::chart::heatmap::indicators::{
     DepthDistance, DepthReplayResult, DepthSource, HeatmapIndicator, HeatmapIndicatorConfig,
@@ -44,12 +45,21 @@ const VOLUME_PROFILE_WIDTH_PCT: f32 = 0.10;
 
 // Depth profile width in pixels fixed
 const DEPTH_PROFILE_WIDTH_PX: f32 = 160.0;
+const OPEN_BOOK_WINDOW_MS: u64 = 5 * 60_000;
+const MIN_OPEN_BOOK_WINDOW_MS: u64 = 30_000;
 
 pub type Message = heatmap_widget::Message;
 
 #[derive(Debug, Clone)]
 pub enum BackgroundMessage {
-    ReplayCompleted { job_id: u64 },
+    ReplayCompleted {
+        job_id: u64,
+    },
+    TradesBackfilled {
+        ticker: TickerInfo,
+        until: UnixMs,
+        trades: Vec<Trade>,
+    },
 }
 
 pub enum HeatmapContent {
@@ -77,6 +87,13 @@ impl HeatmapContent {
             *self = Self::Parked(chart.indicator_config().clone());
         }
     }
+}
+
+struct StartupBookGap {
+    from: UnixMs,
+    until: UnixMs,
+    next_check: Instant,
+    deadline: Instant,
 }
 
 pub struct HeatmapShader {
@@ -110,13 +127,13 @@ pub struct HeatmapShader {
     depth_distance_input: String,
     replay: BackgroundJob<HeatmapReplay, HistoricalDepth, DepthReplayResult>,
     replay_requested: Option<HeatmapReplay>,
-    /// When the history was last written to disk (see `data::chart::heatmap::saved`).
-    last_saved: Option<Instant>,
+    cache: HistoryCache,
+    backfill_until: Option<UnixMs>,
+    backfill_queued: bool,
+    fit_open_window: bool,
+    last_open_window_fit_ms: Option<u64>,
+    startup_book_gap: Option<StartupBookGap>,
 }
-
-/// Saved history older than this is not restored (the gap would read as a quiet market).
-const SAVED_MAX_AGE_MS: u64 = 6 * 3_600_000;
-const SAVE_EVERY: Duration = Duration::from_secs(60);
 
 impl HeatmapShader {
     pub fn new(
@@ -167,86 +184,40 @@ impl HeatmapShader {
             rebuild_policy: view::RebuildPolicy::Idle,
             anchor: view::Anchor::default(),
             config: config.unwrap_or_default(),
-            last_saved: None,
+            cache: HistoryCache::new(ticker_info, basis, step),
+            backfill_until: None,
+            backfill_queued: false,
+            fit_open_window: true,
+            last_open_window_fit_ms: None,
+            startup_book_gap: None,
         };
         shader.restore_saved();
+        crate::screen::dashboard::bookmap_worker::register(ticker_info, basis, step);
         shader
     }
 
-    /// File holding this market's heatmap history at this time step and tick size.
-    fn saved_path(&self) -> std::path::PathBuf {
-        let name = format!(
-            "{:?}_{}_{}ms_{}.bin",
-            self.ticker_info.ticker.exchange,
-            self.ticker_info.ticker,
-            self.depth_history.aggr_time_ms(),
-            self.step.units,
-        )
-        .replace(
-            |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
-            "_",
-        );
-        data::data_path(Some("heatmap")).join(name)
-    }
-
-    /// Continues from the history saved by an earlier session, when it is recent.
     fn restore_saved(&mut self) {
-        let Ok(bytes) = std::fs::read(self.saved_path()) else {
+        let Some(history) = self.cache.load(self.ticker_info, self.basis, self.step) else {
             return;
         };
-        let Some((depth, trades)) = data::chart::heatmap::saved::decode(
-            &bytes,
-            self.ticker_info.min_qty,
-            self.step,
-            self.basis,
-        ) else {
-            return;
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        if depth
-            .latest_time()
-            .is_none_or(|t| now.saturating_sub(t.as_u64()) > SAVED_MAX_AGE_MS)
-        {
-            return;
-        }
-        let aggr = depth.aggr_time;
-        let mut series = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
-        for (time, column) in &trades {
-            series.ingest_trades_bucket(*time, column, self.step);
-            self.indicators.ingest_trades(column, aggr);
-        }
-        if self.seed_history(depth, series) {
+        if self.seed_history(history.depth, history.trades) {
             log::info!(
-                "heatmap: continued saved history of {}",
+                "Bookmap loaded local history for {}",
                 self.ticker_info.ticker
             );
         }
     }
 
-    /// Writes the history every minute (encoded here, written on a worker thread).
-    fn save_if_due(&mut self) {
-        if self.last_saved.is_some_and(|t| t.elapsed() < SAVE_EVERY)
-            || self.depth_history.is_empty()
-        {
-            return;
-        }
-        self.last_saved = Some(Instant::now());
-        let bytes = data::chart::heatmap::saved::encode(&self.depth_history, &self.trades);
-        let path = self.saved_path();
-        std::thread::spawn(move || {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        });
-    }
-
     pub fn update(&mut self, message: Message) {
+        if matches!(
+            message,
+            Message::PanDeltaPx(_)
+                | Message::ZoomAt { .. }
+                | Message::ScrolledAxisX { .. }
+                | Message::DragZoomAxisXKeepAnchor { .. }
+        ) {
+            self.fit_open_window = false;
+        }
         match message {
             Message::IndicatorYRangeChanged { kind, range } => {
                 self.indicator_panels[kind].set_range(range);
@@ -371,6 +342,8 @@ impl HeatmapShader {
                         .camera
                         .reset_to_live_edge(size.width, false, false);
                     self.scene.set_default_column_width();
+                    self.fit_open_window = true;
+                    self.last_open_window_fit_ms = None;
                     self.canvas_invalidation.mark_axis_x_motion();
 
                     let resumed = self.try_resume_if_x0_visible();
@@ -406,11 +379,30 @@ impl HeatmapShader {
         timezone: data::UserTimezone,
         pixel_ratio: crate::window::PixelRatio,
     ) -> iced::Element<'_, Message> {
+        let is_live = self
+            .clock
+            .estimate_now_ms(Instant::now())
+            .is_some_and(|now| {
+                self.depth_history
+                    .snapshot_time()
+                    .is_some_and(|last| now.saturating_sub(last.as_u64()) <= 10_000)
+            });
+        let quotes = self.depth_history.latest_time().and_then(|time| {
+            self.depth_history
+                .best_quotes(time, time)
+                .next()
+                .map(|(_, bid, ask)| (bid, ask))
+        });
+        let recent_book_ms = self.depth_history.recent_book_span_ms(OPEN_BOOK_WINDOW_MS);
+        let header = self.bookmap_header(quotes, is_live, recent_book_ms);
         if self.base_price.is_none() {
-            return iced::widget::center(
-                iced::widget::text("Waiting for data...").size(crate::style::text_size::TITLE),
+            let waiting = iced::widget::center(
+                iced::widget::text("Waiting for the first Order Book update")
+                    .size(crate::style::text_size::BODY),
             )
-            .into();
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill);
+            return iced::widget::column![header, waiting].into();
         }
 
         let render_latest_time = self.anchor.render_latest_time();
@@ -470,6 +462,17 @@ impl HeatmapShader {
             tooltip_cache: &self.canvas_caches.overlay,
             scale_labels_cache: &self.canvas_caches.scale_labels,
             geometry: overlay_geometry,
+            quote_history: self.config.price_path.then_some(&self.depth_history),
+            live_quotes: if self.config.quote_guides && is_live && !is_paused {
+                quotes
+            } else {
+                None
+            },
+            book_meters: self.config.book_meters,
+            time: x_axis.time,
+            viewing_cache: matches!(self.clock, view::ExchangeClock::Uninit),
+            historical_trades: &self.trades.datapoints,
+            trade_history_until: self.backfill_until,
             is_paused,
             volume_strip_max_qty: self.instances.volume_strip_scale_max_qty,
             depth_profile_max_qty: self.instances.depth_profile_scale_max_qty,
@@ -484,19 +487,24 @@ impl HeatmapShader {
                 let latest = self
                     .trades
                     .datapoints
-                    .keys()
+                    .range(..=UnixMs::new(render_latest_time))
                     .next_back()
-                    .map(|t| t.as_u64());
+                    .map(|(t, _)| t.as_u64());
                 latest.map(|latest| {
                     self.trades
                         .datapoints
-                        .range(exchange::UnixMs::new(latest.saturating_sub(60_000))..)
+                        .range(UnixMs::new(latest.saturating_sub(60_000))..=UnixMs::new(latest))
                         .fold((0.0, 0.0), |(b, s), (_, p)| {
                             (b + p.buy_sell.0.to_f64(), s + p.buy_sell.1.to_f64())
                         })
                 })
             },
             volume_profile_max_qty: self.instances.volume_profile_scale_max_qty,
+            volume_profile_poc_y: self.instances.volume_profile_poc_y,
+            volume_profile_label: match self.indicators.config().volume_profile {
+                Some(data::chart::heatmap::ProfileKind::VisibleRange) => "Traded volume",
+                _ => "Recent volume",
+            },
         };
 
         let chart = HeatmapShaderWidget::new(
@@ -511,7 +519,183 @@ impl HeatmapShader {
         )
         .with_y_axis_gutter(self.y_axis_gutter);
 
-        iced::widget::container(chart).padding(1).into()
+        iced::widget::column![header, iced::widget::container(chart).padding(1)]
+            .height(iced::Length::Fill)
+            .into()
+    }
+
+    fn bookmap_header(
+        &self,
+        quotes: Option<(Price, Price)>,
+        is_live: bool,
+        recent_book_ms: u64,
+    ) -> iced::Element<'_, Message> {
+        use iced::widget::{column, container, responsive, row, text};
+        use iced::{Alignment, Color, Length};
+        let muted = crate::style::text_color::muted;
+        let precision = self.ticker_info.min_ticksize;
+        let has_history = !self.depth_history.is_empty();
+        let status = if is_live {
+            "LIVE"
+        } else if has_history {
+            "CACHED"
+        } else {
+            "CONNECTING"
+        };
+        let status_color = if is_live {
+            Color::from_rgb8(84, 208, 177)
+        } else {
+            Color::from_rgb8(221, 181, 107)
+        };
+        let recent = match (recent_book_ms, has_history) {
+            (0, true) => "Available".to_owned(),
+            (0, false) => "Waiting for book".to_owned(),
+            (span, _) => data::util::format_duration_ms(span),
+        };
+        let show_quotes = self.config.quote_guides;
+        container(responsive(move |size| {
+            let field = |label: &'static str, value: String, color: Color| {
+                container(
+                    column![
+                        text(label).size(10).style(muted),
+                        text(value).size(13).font(crate::style::MONO).color(color),
+                    ]
+                    .spacing(2),
+                )
+                .width(Length::Fill)
+            };
+            let price = |price: Option<Price>| {
+                price.map_or_else(|| "—".to_owned(), |p| p.to_string(precision))
+            };
+            let state = field("ORDER BOOK", status.to_owned(), status_color);
+            let coverage = field(
+                "RECENT DEPTH",
+                recent.clone(),
+                Color::from_rgb8(145, 180, 224),
+            );
+            let mut fields = row![state].align_y(Alignment::Center).spacing(8);
+            if show_quotes && size.width >= 265.0 {
+                fields = fields
+                    .push(field(
+                        "BEST BID",
+                        price(quotes.map(|pair| pair.0)),
+                        Color::from_rgb8(84, 208, 177),
+                    ))
+                    .push(field(
+                        "BEST ASK",
+                        price(quotes.map(|pair| pair.1)),
+                        Color::from_rgb8(248, 136, 127),
+                    ));
+                if size.width >= 325.0 {
+                    fields = fields.push(field(
+                        "SPREAD",
+                        price(quotes.map(|(bid, ask)| ask.saturating_sub(bid))),
+                        Color::from_rgb8(204, 204, 241),
+                    ));
+                }
+            }
+            fields.push(coverage).into()
+        }))
+        .width(Length::Fill)
+        .height(44)
+        .padding([5, 9])
+        .style(crate::style::inspector_control)
+        .into()
+    }
+
+    fn schedule_startup_book_gap(&mut self, latest: UnixMs, until: UnixMs) {
+        let from = latest.saturating_add(self.depth_history.aggr_time_ms());
+        if self.startup_book_gap.is_none()
+            && from < until
+            && until.as_u64().saturating_sub(from.as_u64()) <= 45_000
+        {
+            let now = Instant::now();
+            self.startup_book_gap = Some(StartupBookGap {
+                from,
+                until,
+                next_check: now,
+                deadline: now + Duration::from_secs(30),
+            });
+        }
+    }
+
+    fn bridge_startup_book(&mut self, now: Instant) {
+        let Some(gap) = self.startup_book_gap.as_mut() else {
+            return;
+        };
+        if now >= gap.deadline {
+            self.startup_book_gap = None;
+            return;
+        }
+        if now < gap.next_check {
+            return;
+        }
+        gap.next_check = now + Duration::from_secs(2);
+        let from = gap.from;
+        let until = gap.until;
+        let Some(history) =
+            self.cache
+                .load_worker_until(self.ticker_info, self.basis, self.step, until)
+        else {
+            return;
+        };
+        self.startup_book_gap = None;
+        if self.depth_history.bridge_book(history.depth, from, until) {
+            for (time, trades) in history.trades.datapoints.range(from..until) {
+                self.trades
+                    .datapoints
+                    .entry(*time)
+                    .or_insert_with(|| HeatmapDataPoint {
+                        grouped_trades: trades.grouped_trades.clone(),
+                        buy_sell: trades.buy_sell,
+                    });
+            }
+            self.indicators.restore_cvd(&self.trades);
+            self.canvas_invalidation.mark_all();
+            self.rebuild_policy = self
+                .rebuild_policy
+                .request_rebuild_from_historical()
+                .promote_to_immediate();
+            log::info!(
+                "Bookmap joined recorder depth to the live view for {}",
+                self.ticker_info.ticker
+            );
+        }
+    }
+
+    fn fit_recent_book(&mut self, width: f32) {
+        if !self.config.fit_recent_book || !self.fit_open_window || self.anchor.is_paused() {
+            return;
+        }
+        let span = self.depth_history.recent_book_span_ms(OPEN_BOOK_WINDOW_MS);
+        if span == 0 {
+            return;
+        }
+        let window = span
+            .saturating_add(5_000)
+            .clamp(MIN_OPEN_BOOK_WINDOW_MS, OPEN_BOOK_WINDOW_MS);
+        if self
+            .last_open_window_fit_ms
+            .is_some_and(|previous| window.abs_diff(previous) < 10_000)
+        {
+            return;
+        }
+        let camera = &self.scene.camera;
+        let edge_x = camera.world_to_screen_x(0.0, width);
+        if edge_x < 40.0 {
+            return;
+        }
+        let column_px = camera.world_to_screen_x(self.scene.cell.width_world(), width) - edge_x;
+        let target_px = edge_x * self.depth_history.aggr_time_ms() as f32 / window as f32;
+        if !column_px.is_finite() || column_px <= 0.0 {
+            return;
+        }
+        self.scene
+            .zoom_column_world_keep_screen_anchor(target_px / column_px, edge_x, width);
+        self.last_open_window_fit_ms = Some(window);
+        self.fit_open_window = window < OPEN_BOOK_WINDOW_MS;
+        self.canvas_invalidation.mark_axis_x_motion();
+        self.rebuild_policy = self.rebuild_policy.promote_to_immediate();
     }
 
     pub fn update_theme(&mut self, theme: &iced_core::Theme) {
@@ -536,6 +720,8 @@ impl HeatmapShader {
             return Some(Action::RequestPalette);
         }
         let viewport_size = self.viewport_size_px()?;
+        self.bridge_startup_book(now_i);
+        self.fit_recent_book(viewport_size.width);
 
         if let Some(exchange_now_ms) = self.clock.estimate_now_ms(now_i) {
             let aggr_time = self.depth_history.aggr_time_ms();
@@ -550,27 +736,38 @@ impl HeatmapShader {
 
             self.auto_update_anchor(state_change);
 
-            if let Some(w) = self.compute_view_window(viewport_size) {
-                self.invalidate_with_view_window(now_i, aggr_time, &w);
-            }
-
             if !self.anchor.is_paused() {
                 self.canvas_invalidation.mark_axis_x();
                 self.canvas_invalidation.mark_overlay_tooltip();
             }
         }
 
+        if let Some(w) = self.compute_view_window(viewport_size) {
+            self.invalidate_with_view_window(now_i, self.depth_history.aggr_time_ms(), &w);
+        }
         self.canvas_invalidation.apply(&self.canvas_caches);
         None
     }
 
     pub fn insert_depth(&mut self, depth: &Depth, update_t: UnixMs) {
-        self.save_if_due();
-        let gap_start = match self.depth_history.insert_latest_depth(depth, update_t) {
-            DepthSnapshotUpdate::Stale => return,
-            DepthSnapshotUpdate::Continuous => None,
-            DepthSnapshotUpdate::Gap { start } => Some(start),
-        };
+        let last_cached = self.depth_history.latest_time();
+        if matches!(
+            self.depth_history.insert_latest_depth(depth, update_t),
+            DepthSnapshotUpdate::Stale
+        ) {
+            return;
+        }
+        let was_cached = matches!(self.clock, view::ExchangeClock::Uninit);
+        if was_cached && self.backfill_until.is_none() {
+            let until = update_t.floor_to(self.depth_history.aggr_time);
+            self.backfill_until = Some(until);
+            if let Some(last_cached) = last_cached {
+                self.schedule_startup_book_gap(last_cached, until);
+            }
+        }
+        if was_cached {
+            self.canvas_invalidation.mark_overlay_scale_labels();
+        }
 
         self.indicators.ingest(
             HeatmapPanel::Spread,
@@ -605,17 +802,6 @@ impl HeatmapShader {
 
         self.depth_grid.ensure_layout(aggr_time);
         if self.indicator_config().depth {
-            if let Some(time) = gap_start {
-                let stored_depth = self.depth_history.depth_at(time);
-                self.indicators.ingest(
-                    HeatmapPanel::Depth,
-                    &stored_depth,
-                    time,
-                    aggr_interval,
-                    DepthSource::Reconstructed,
-                    self.step,
-                );
-            }
             self.indicators.ingest(
                 HeatmapPanel::Depth,
                 depth,
@@ -644,25 +830,83 @@ impl HeatmapShader {
             self.refresh_y_axis_gutter();
             self.canvas_invalidation.mark_axis_y();
         }
+        self.cache.save(&self.depth_history, &self.trades, false);
     }
 
-    /// Starts an empty heatmap from book and trades recorded in the background; the next
-    /// live depth update anchors price and clock and redraws everything from history.
+    /// Show disk history immediately and adopt a newer snapshot from the background recorder.
     pub fn seed_history(
         &mut self,
-        depth_history: HistoricalDepth,
-        trades: TimeSeries<HeatmapDataPoint>,
+        mut depth_history: HistoricalDepth,
+        mut trades: TimeSeries<HeatmapDataPoint>,
     ) -> bool {
-        if !self.depth_history.is_empty() || depth_history.is_empty() {
+        let Some(latest) = depth_history.latest_time() else {
+            return false;
+        };
+        if depth_history.is_empty()
+            || depth_history.snapshot_time() < self.depth_history.snapshot_time()
+        {
             return false;
         }
+        let aggr_time = depth_history.aggr_time_ms();
+        let mid = depth_history.depth_at(latest).mid_price();
+        if self.base_price.is_none()
+            && let Some(mid) = mid
+        {
+            self.anchor
+                .apply_mid_price(mid.round_to_step(self.step), &mut self.base_price);
+        }
+        if matches!(self.clock, view::ExchangeClock::Uninit) {
+            self.anchor
+                .set_scroll_ref_bucket_if_zero((latest.as_u64() / aggr_time) as i64);
+            self.anchor.update_live_timing(latest.as_u64(), 0.0);
+        }
+
+        // The candle recorder may only have a few seconds newer than the disk cache.
+        // Keep the cached history before its first observation instead of replacing it.
+        let first_quote = depth_history.best_quotes(UnixMs::ZERO, latest).next();
+        if let Some((boundary, _, _)) = first_quote {
+            if let Some(previous) = self.depth_history.latest_time() {
+                self.schedule_startup_book_gap(previous, boundary);
+            }
+            let older = std::mem::replace(
+                &mut self.depth_history,
+                HistoricalDepth::new(self.ticker_info.min_qty, self.step, self.basis),
+            );
+            depth_history.prepend_before(older, boundary);
+            let older_trades = &mut self.trades.datapoints;
+            drop(older_trades.split_off(&boundary));
+            older_trades.append(&mut trades.datapoints);
+            std::mem::swap(&mut trades.datapoints, older_trades);
+        }
+
+        self.indicators.restore_cvd(&trades);
         self.depth_history = depth_history;
+        // The candle recorder can inherit the older cache, placing the handoff gap
+        // inside the incoming history instead of at its first quote.
+        let from = UnixMs::new(latest.as_u64().saturating_sub(45_000));
+        let interval = self.depth_history.aggr_time_ms();
+        let mut next = latest;
+        let gap = self
+            .depth_history
+            .best_quotes(from, latest)
+            .rev()
+            .find_map(|(time, _, _)| {
+                let until = std::mem::replace(&mut next, time);
+                (until.as_u64().saturating_sub(time.as_u64()) > interval * 3)
+                    .then_some((time, until))
+            });
+        if let Some((last_quote, next_quote)) = gap {
+            self.schedule_startup_book_gap(last_quote, next_quote);
+        }
         self.trades = trades;
+        self.depth_grid.ensure_layout(aggr_time);
+        self.depth_grid.force_full_upload();
+        self.refresh_y_axis_gutter();
+        self.canvas_invalidation.mark_all();
         self.rebuild_policy = self
             .rebuild_policy
             .request_rebuild_from_historical()
             .promote_to_immediate();
-        self.depth_grid.force_full_upload();
         true
     }
 
@@ -744,6 +988,89 @@ impl HeatmapShader {
         self.canvas_invalidation.mark_all();
     }
 
+    pub fn trade_backfill(
+        &mut self,
+        handles: &exchange::adapter::AdapterHandles,
+    ) -> Option<iced::Task<BackgroundMessage>> {
+        let until = self.backfill_until?;
+        let ticker = self.ticker_info;
+        if self.backfill_queued
+            || exchange::adapter::aggtrades::source_info(ticker)
+                .exchange()
+                .venue()
+                != exchange::adapter::Venue::Binance
+        {
+            return None;
+        }
+
+        self.backfill_queued = true;
+        let interval = self.depth_history.aggr_time_ms();
+        let window_ms = self.viewport_size_px().map_or(360_000, |viewport| {
+            let left = self.scene.camera.screen_to_world_x(0.0, viewport.width);
+            (((-left / self.scene.cell.width_world()) * interval as f32) as u64)
+                .clamp(120_000, 600_000)
+        });
+        let from = until.as_u64().saturating_sub(window_ms);
+
+        // A warm switch already has virtually a screen of trade data.
+        let expected = window_ms / interval;
+        let have = self
+            .trades
+            .datapoints
+            .range(UnixMs::new(from)..until)
+            .count() as u64;
+        if have * 10 >= expected * 9 {
+            return None;
+        }
+
+        let handles = handles.clone();
+        let fetch = matches!(
+            crate::connector::fetcher::trade_fetch_mode(),
+            crate::connector::fetcher::TradeFetchMode::Exchange,
+        );
+        Some(iced::Task::perform(
+            async move {
+                crate::connector::fetcher::bookmap_recent_trades(
+                    &handles,
+                    ticker,
+                    from,
+                    until.as_u64(),
+                    fetch,
+                )
+                .await
+            },
+            move |trades| BackgroundMessage::TradesBackfilled {
+                ticker,
+                until,
+                trades,
+            },
+        ))
+    }
+
+    fn install_trade_backfill(&mut self, until: UnixMs, trades: Vec<Trade>) {
+        let interval = self.depth_history.aggr_time;
+        let mut filled = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
+        let cutoff = self.history_cutoff().unwrap_or(UnixMs::ZERO);
+        for trade in trades {
+            let bucket = trade.time.floor_to(interval);
+            if bucket < until && bucket >= cutoff && !self.trades.datapoints.contains_key(&bucket) {
+                filled.ingest_trades_bucket(bucket, std::slice::from_ref(&trade), self.step);
+            }
+        }
+        if filled.datapoints.is_empty() {
+            return;
+        }
+        log::info!(
+            "Bookmap backfilled {} trade columns for {}",
+            filled.datapoints.len(),
+            self.ticker_info.ticker
+        );
+        self.trades.datapoints.append(&mut filled.datapoints);
+        self.indicators.restore_cvd(&self.trades);
+        self.try_rebuild_instances();
+        self.canvas_invalidation.mark_all();
+    }
+
     pub fn rebuild_indicators(&mut self) -> Option<iced::Task<BackgroundMessage>> {
         if let Some(job_id) = self.replay.pending_job() {
             self.complete_replay(job_id);
@@ -771,6 +1098,15 @@ impl HeatmapShader {
     pub fn update_background(&mut self, message: BackgroundMessage) {
         match message {
             BackgroundMessage::ReplayCompleted { job_id } => self.complete_replay(job_id),
+            BackgroundMessage::TradesBackfilled {
+                ticker,
+                until,
+                trades,
+            } => {
+                if ticker == self.ticker_info && self.backfill_until == Some(until) {
+                    self.install_trade_backfill(until, trades);
+                }
+            }
         }
     }
 
@@ -868,13 +1204,7 @@ impl HeatmapShader {
         let keep = self.trades.datapoints.split_off(&cutoff);
         self.trades.datapoints = keep;
 
-        // Prune HistoricalDepth to match the oldest remaining trade bucket (if any),
-        // otherwise prune by cutoff directly
-        if let Some(oldest_time) = self.trades.datapoints.keys().next().copied() {
-            self.depth_history.cleanup_old_price_levels(oldest_time);
-        } else {
-            self.depth_history.cleanup_old_price_levels(cutoff);
-        }
+        self.depth_history.cleanup_old_price_levels(cutoff);
     }
 
     fn compute_view_window(&self, viewport_size: iced::Size) -> Option<ViewWindow> {
@@ -917,6 +1247,11 @@ impl HeatmapShader {
             Some(time) => time,
             None => return,
         };
+        let latest_time = if self.anchor.is_paused() {
+            self.anchor.effective_render_latest_time(latest_time)
+        } else {
+            latest_time
+        };
         let base_price = match self.anchor.effective_base_price(self.base_price) {
             Some(price) => price,
             None => return,
@@ -940,7 +1275,7 @@ impl HeatmapShader {
 
         let latest_depth = self
             .depth_history
-            .latest_order_runs(
+            .order_runs_at(
                 effective_window.highest,
                 effective_window.lowest,
                 UnixMs::new(latest_time),

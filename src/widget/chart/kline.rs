@@ -3743,6 +3743,7 @@ impl KlineWidget<'_> {
                                 hi
                             ),
                             color,
+                            keep_zone_separate: false,
                         });
                     }
                 }
@@ -3871,6 +3872,7 @@ impl KlineWidget<'_> {
                             end_x: x_end,
                             text: format!("CRITICAL {:.2} · {} turns", zone.price, zone.touches),
                             color,
+                            keep_zone_separate: false,
                         });
                     }
                     if show_tags {
@@ -4908,6 +4910,7 @@ impl KlineWidget<'_> {
                         end_x: x_end,
                         text: format!("◆ UNTOUCHED {name} {ago}{unit} ago {price:.2}"),
                         color,
+                        keep_zone_separate: false,
                     });
                     tags.push((*price, color));
                 }
@@ -5198,6 +5201,7 @@ impl KlineWidget<'_> {
                         end_x: x_end,
                         text: block.label(),
                         color,
+                        keep_zone_separate: false,
                     });
                 }
                 if show_tags && block.rank >= 2 {
@@ -5726,6 +5730,7 @@ impl KlineWidget<'_> {
                                 end_x: right_edge.min(x_newest.max(x1 + 60.0)),
                                 text: format!("{name} {}", if is_high { "HIGH" } else { "LOW" }),
                                 color,
+                                keep_zone_separate: false,
                             });
                         }
                     }
@@ -6438,8 +6443,9 @@ impl KlineWidget<'_> {
             let latest = plot.x + scene.map_x_plot(0);
             let spacing = scene.logical_bar_spacing().max(1.0);
             // the end 8 bars on, but never far off when zoomed in (a wide footprint bar)
-            let (x0, x1) = (latest - 90.0 * spacing, latest + (8.0 * spacing).clamp(30.0, 140.0));
-            let label_left = x1 + 6.0;
+            let x0 = latest - 90.0 * spacing;
+            let x1 = painting::marks::live_zone_endpoint(latest, spacing);
+            let label_left = x1 + painting::marks::ZONE_LABEL_GAP;
             let label_at = |frame: &mut painting::PaintInputs, y: f32, content: String, color: iced::Color, size: f32| {
                 let width = content.chars().count() as f32 * size * 0.6;
                 // only stacked out of each other's way, never moved sideways

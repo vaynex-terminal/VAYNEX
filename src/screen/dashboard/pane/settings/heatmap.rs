@@ -123,22 +123,23 @@ pub fn heatmap_shader_cfg_view<'a>(
     let size_filters = column![auto_row, trade_size_slider, order_size_slider].spacing(8);
 
     let liquidity_colors = {
-        let scale_radios = heatmap::ColorScale::ALL
-            .iter()
-            .fold(row![].spacing(16), |r, scale| {
-                r.push(radio(
-                    scale.to_string(),
-                    *scale,
-                    Some(cfg.color_scale),
-                    move |value| Message::VisualConfigChanged {
-                        config: VisualConfig::Heatmap(heatmap::Config {
-                            color_scale: value,
-                            ..cfg
-                        }),
-                        sync_all: false,
-                    },
-                ))
-            });
+        let scale_radios =
+            heatmap::ColorScale::ALL
+                .iter()
+                .fold(column![].spacing(6), |r, scale| {
+                    r.push(radio(
+                        scale.to_string(),
+                        *scale,
+                        Some(cfg.color_scale),
+                        move |value| Message::VisualConfigChanged {
+                            config: VisualConfig::Heatmap(heatmap::Config {
+                                color_scale: value,
+                                ..cfg
+                            }),
+                            sync_all: false,
+                        },
+                    ))
+                });
 
         let cutoff_slider = classic_slider_row(
             Some(text("Full colour at")),
@@ -195,22 +196,35 @@ pub fn heatmap_shader_cfg_view<'a>(
             |value| format!("{value:.1}"),
             Some(0.1),
         );
-        let presets = heatmap::ContrastPreset::ALL
-            .iter()
-            .fold(row![].spacing(6), |r, preset| {
-                let selected = heatmap::ContrastPreset::of(&cfg) == Some(*preset);
-                r.push(
-                    button(text(preset.to_string()).size(11.5))
-                        .padding([3, 8])
-                        .style(move |theme, status| {
-                            style::button::transparent(theme, status, selected)
-                        })
-                        .on_press(Message::VisualConfigChanged {
-                            config: VisualConfig::Heatmap(preset.apply(cfg)),
-                            sync_all: false,
-                        }),
-                )
-            });
+        let preset_button = |preset: heatmap::ContrastPreset| {
+            let selected = heatmap::ContrastPreset::of(&cfg) == Some(preset);
+            button(
+                text(preset.to_string())
+                    .size(11.5)
+                    .align_x(iced::Alignment::Center)
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([5, 4])
+            .style(move |theme, status| style::button::transparent(theme, status, selected))
+            .on_press(Message::VisualConfigChanged {
+                config: VisualConfig::Heatmap(preset.apply(cfg)),
+                sync_all: false,
+            })
+        };
+        let presets = column![
+            row![
+                preset_button(heatmap::ContrastPreset::ThinBook),
+                preset_button(heatmap::ContrastPreset::Balanced)
+            ]
+            .spacing(4),
+            row![
+                preset_button(heatmap::ContrastPreset::WallsOnly),
+                preset_button(heatmap::ContrastPreset::FullDetail)
+            ]
+            .spacing(4),
+        ]
+        .spacing(4);
         let presets = tooltip(
             column![text("Contrast presets").size(11.5), presets].spacing(4),
             Some(
@@ -277,7 +291,7 @@ pub fn heatmap_shader_cfg_view<'a>(
         let bubble_radios =
             heatmap::TradeBubbles::ALL
                 .iter()
-                .fold(row![].spacing(16), |r, style| {
+                .fold(column![].spacing(6), |r, style| {
                     r.push(radio(
                         style.to_string(),
                         *style,
@@ -298,7 +312,7 @@ pub fn heatmap_shader_cfg_view<'a>(
             ),
             TooltipPosition::Top,
         );
-        let mut col = column![bubble_row, checkbox_row];
+        let mut col = column![bubble_row, checkbox_row,];
         if let Some(slider) = circle_scaling_slider {
             col = col.push(container(slider).padding(8));
         }
@@ -324,9 +338,9 @@ pub fn heatmap_shader_cfg_view<'a>(
                 .padding([0, 8]),
         );
         if cfg.bubble_values {
-            let unit = row![
+            let unit = column![
                 radio(
-                    "Quote $",
+                    "Quote value",
                     true,
                     Some(cfg.bubble_value_quote),
                     move |value| Message::VisualConfigChanged {
@@ -350,7 +364,7 @@ pub fn heatmap_shader_cfg_view<'a>(
                     }
                 ),
             ]
-            .spacing(16);
+            .spacing(6);
             let min_slider = classic_slider_row(
                 Some(text("Label from")),
                 3.0..=25.0,
@@ -371,6 +385,34 @@ pub fn heatmap_shader_cfg_view<'a>(
             .width(Length::Fill)
             .style(style::inspector_control)
     };
+
+    let right_edge = column![
+        checkbox(cfg.fit_recent_book).label("Fit recent book on open").on_toggle(move |value| Message::VisualConfigChanged {
+            config: VisualConfig::Heatmap(heatmap::Config { fit_recent_book: value, ..cfg }),
+            sync_all: false,
+        }),
+        tooltip(
+            checkbox(cfg.price_path).label("Price path").on_toggle(move |value| Message::VisualConfigChanged {
+                config: VisualConfig::Heatmap(heatmap::Config { price_path: value, ..cfg }),
+                sync_all: false,
+            }),
+            Some("Shows how price moved over time. When the spread is too narrow, Bid and Ask share a midpoint line."),
+            TooltipPosition::Top,
+        ),
+        tooltip(
+            checkbox(cfg.quote_guides).label("Bid / Ask and spread").on_toggle(move |value| Message::VisualConfigChanged {
+                config: VisualConfig::Heatmap(heatmap::Config { quote_guides: value, ..cfg }),
+                sync_all: false,
+            }),
+            Some("Exact best Bid and Ask, with short guides beside the current order book."),
+            TooltipPosition::Top,
+        ),
+        checkbox(cfg.book_meters).label("Book and trade balance").on_toggle(move |value| Message::VisualConfigChanged {
+            config: VisualConfig::Heatmap(heatmap::Config { book_meters: value, ..cfg }),
+            sync_all: false,
+        }),
+    ]
+    .spacing(8);
 
     let mut indicator_controls = column![].spacing(8);
     let input_width = Length::Fixed(80.0);
@@ -486,9 +528,10 @@ pub fn heatmap_shader_cfg_view<'a>(
     }
 
     let mut content = InspectorContent::new(vec![
-        InspectorSection::titled("Liquidity colours", liquidity_colors).with_modal_container(),
-        InspectorSection::titled("Size filter", size_filters).with_modal_container(),
-        InspectorSection::titled("Trade visualization", trade_viz_column).with_modal_container(),
+        InspectorSection::titled("Liquidity", liquidity_colors).with_modal_container(),
+        InspectorSection::titled("Price and book", right_edge).with_modal_container(),
+        InspectorSection::titled("Trade bubbles", trade_viz_column).with_modal_container(),
+        InspectorSection::titled("Size filters", size_filters).with_modal_container(),
         InspectorSection::titled("Indicators", indicator_controls).with_modal_container(),
     ]);
     content.set_footer(row![
@@ -524,7 +567,7 @@ fn volume_profile_controls<'a>(
     let on_change = |kind| Message::HeatmapIndicator(HeatmapIndicatorMessage::VolumeProfile(kind));
     let mut controls = column![
         radio(
-            "Visible range",
+            "Visible range (CVP)",
             ProfileKind::VisibleRange,
             Some(kind),
             on_change

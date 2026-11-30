@@ -1,3 +1,4 @@
+pub(crate) mod bookmap_worker;
 pub mod dock;
 pub mod pane;
 mod recorder;
@@ -685,6 +686,15 @@ impl Dashboard {
                 .or_else(|| self.panes.iter().next())
                 .map(|(pane, _)| (main_window, *pane))
         })
+    }
+
+    pub(crate) fn first_tape_pane(
+        &self,
+        main_window: window::Id,
+    ) -> Option<(window::Id, pane_grid::Pane)> {
+        self.iter_all_panes(main_window)
+            .find(|(_, _, state)| matches!(state.content, pane::Content::TimeAndSales(_)))
+            .map(|(window, pane, _)| (window, pane))
     }
 
     pub fn pane_state(
@@ -1594,38 +1604,50 @@ impl Dashboard {
         self.sync_depth_recorder(main_window);
         let mut tasks = vec![];
 
-        let mut tick_state =
-            |window: window::Id, pane_id: pane_grid::Pane, state: &mut pane::State| {
-                let (action, indicator_task) = state.tick(now, pane_id);
-                match action {
-                    Some(pane::Action::Chart(action)) => match action {
-                        pane::ChartAction::RequestFetch(reqs) => {
-                            tasks.push(state.request_fetch(data_sources, reqs).map(Message::from));
-                        }
-                        pane::ChartAction::RequestPalette => {
-                            tasks.push(Task::done(Message::RequestPalette));
-                        }
-                    },
-                    Some(pane::Action::ResolveStreams(streams)) => {
-                        tasks.push(Task::done(Message::ResolveStreams(
-                            state.unique_id(),
-                            streams,
-                        )));
+        let mut tick_state = |window: window::Id,
+                              pane_id: pane_grid::Pane,
+                              state: &mut pane::State| {
+            let (action, indicator_task) = state.tick(now, pane_id);
+            if let pane::Content::ShaderHeatmap(pane::HeatmapContent::Active(chart)) =
+                &mut state.content
+                && let Some(task) = chart.trade_backfill(&data_sources.exchange)
+            {
+                tasks.push(task.map(move |message| {
+                    Message::Pane(
+                        window,
+                        pane::Message::PaneEvent(pane_id, pane::Event::HeatmapBackground(message)),
+                    )
+                }));
+            }
+            match action {
+                Some(pane::Action::Chart(action)) => match action {
+                    pane::ChartAction::RequestFetch(reqs) => {
+                        tasks.push(state.request_fetch(data_sources, reqs).map(Message::from));
                     }
-                    Some(pane::Action::ResolveContent) => match state.stream_pair_kind() {
-                        Some(StreamPairKind::MultiSource(tickers)) => {
-                            state.set_content_and_streams(tickers, state.content.kind());
-                        }
-                        Some(StreamPairKind::SingleSource(ticker)) => {
-                            state.set_content_and_streams(vec![ticker], state.content.kind());
-                        }
-                        None => {}
-                    },
-                    None => {}
+                    pane::ChartAction::RequestPalette => {
+                        tasks.push(Task::done(Message::RequestPalette));
+                    }
+                },
+                Some(pane::Action::ResolveStreams(streams)) => {
+                    tasks.push(Task::done(Message::ResolveStreams(
+                        state.unique_id(),
+                        streams,
+                    )));
                 }
+                Some(pane::Action::ResolveContent) => match state.stream_pair_kind() {
+                    Some(StreamPairKind::MultiSource(tickers)) => {
+                        state.set_content_and_streams(tickers, state.content.kind());
+                    }
+                    Some(StreamPairKind::SingleSource(ticker)) => {
+                        state.set_content_and_streams(vec![ticker], state.content.kind());
+                    }
+                    None => {}
+                },
+                None => {}
+            }
 
-                tasks.push(indicator_task.map(move |message| Message::Pane(window, message)));
-            };
+            tasks.push(indicator_task.map(move |message| Message::Pane(window, message)));
+        };
 
         // tick only the maximized pane if there is any, otherwise tick all panes
         let maximized_pane = self.panes.maximized();
@@ -2012,6 +2034,9 @@ impl Dashboard {
             } else if waiting && wanted.is_none() {
                 return;
             }
+        }
+        if let Some(mut previous) = self.depth_recorder.take() {
+            previous.flush();
         }
         self.depth_recorder = wanted.and_then(recorder::DepthRecorder::new);
         if let Some(recorder) = &self.depth_recorder {

@@ -1,4 +1,5 @@
-//! Updates from GitHub Releases (`vaynex-terminal/VAYNEX`): the app asks for the latest release
+//! Public updates from GitHub Releases and private updates from a local installer folder.
+//! The public app asks for the latest release
 //! a little after it starts and every few hours, shows "Update" on the top bar when a newer
 //! version is out, and on "Update now" downloads the installer, checks its SHA-256 against the
 //! `.sha256` file published with it, starts it silently and closes; the installer puts the new
@@ -23,6 +24,7 @@ pub struct Release {
     pub installer: String,
     pub installer_name: String,
     pub checksum: Option<String>,
+    local: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -193,7 +195,11 @@ impl State {
                     return Effect::None;
                 }
                 self.busy = true;
-                self.status = format!("Downloading {}…", release.installer_name);
+                self.status = if release.local.is_some() {
+                    format!("Verifying {}…", release.installer_name)
+                } else {
+                    format!("Downloading {}…", release.installer_name)
+                };
                 Effect::Task(Task::perform(download(release), Message::Downloaded))
             }
             Message::Downloaded(result) => {
@@ -239,7 +245,7 @@ impl State {
                     button(text("Skip this version").size(12)).padding([5, 10]).style(iced::widget::button::secondary).on_press(Message::Skip),
                     space::horizontal(),
                     button(text("Later").size(12)).padding([5, 12]).style(iced::widget::button::secondary).on_press(Message::Close),
-                    button(text(if self.busy { "Downloading…" } else { "Update now" }).size(12.5))
+                    button(text(if self.busy { "Preparing…" } else { "Update now" }).size(12.5))
                         .padding([5, 14])
                         .style(iced::widget::button::success)
                         .on_press_maybe((!self.busy).then_some(Message::Install)),
@@ -269,7 +275,14 @@ impl State {
     /// The Updates part of Settings.
     pub fn settings_section(&self) -> Element<'_, Message> {
         column![
-            text(format!("VAYNEX {CURRENT}")).size(12),
+            text(if cfg!(feature = "private") {
+                format!(
+                    "VAYNEX {CURRENT} · Private updates from the installer folder beside the app"
+                )
+            } else {
+                format!("VAYNEX {CURRENT} · Public updates from GitHub")
+            })
+            .size(12),
             checkbox(auto_enabled())
                 .label("Check for updates automatically")
                 .on_toggle(Message::Auto)
@@ -305,6 +318,14 @@ fn client() -> Result<reqwest::Client, String> {
 
 /// The latest release if it is newer than this one.
 pub async fn fetch_latest() -> Result<Option<Release>, String> {
+    if cfg!(feature = "private") {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let folder = executable
+            .parent()
+            .ok_or("cannot locate the installation folder")?
+            .join("installer");
+        return latest_private_installer(&folder, CURRENT);
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let reply = client()?
         .get(url)
@@ -322,26 +343,75 @@ pub async fn fetch_latest() -> Result<Option<Release>, String> {
     Ok(parse_release(&json).filter(|r| is_newer(&r.version, CURRENT)))
 }
 
+fn private_version(name: &str) -> Option<&str> {
+    let version = name
+        .strip_prefix("VAYNEX-Setup-")?
+        .strip_suffix("-private.exe")?;
+    numeric_release_version(version).then_some(version)
+}
+
+fn numeric_release_version(version: &str) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            part.parse::<u64>().is_ok() && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn latest_private_installer(
+    folder: &std::path::Path,
+    current: &str,
+) -> Result<Option<Release>, String> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    Ok(entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let version = private_version(&name)?;
+            let checksum = folder.join(format!("{name}.sha256"));
+            if !is_newer(version, current)
+                || !entry.file_type().ok()?.is_file()
+                || !checksum.is_file()
+            {
+                return None;
+            }
+            Some(Release {
+                version: version.to_owned(),
+                notes: "Private installer from the installation folder.".to_owned(),
+                page: String::new(),
+                installer: String::new(),
+                installer_name: name,
+                checksum: None,
+                local: Some(entry.path()),
+            })
+        })
+        .max_by_key(|release| version_key(&release.version)))
+}
+
 pub fn parse_release(json: &serde_json::Value) -> Option<Release> {
     let tag = json.get("tag_name")?.as_str()?;
-    let assets = json.get("assets")?.as_array()?;
-    let asset = |pred: &dyn Fn(&str) -> bool| {
-        assets.iter().find_map(|a| {
-            let name = a.get("name")?.as_str()?;
-            let url = a.get("browser_download_url")?.as_str()?;
-            pred(name).then(|| (name.to_owned(), url.to_owned()))
-        })
-    };
-    let (installer_name, installer) =
-        asset(&|n: &str| n.starts_with("VAYNEX-Setup") && n.ends_with(".exe"))?;
-    let checksum = asset(&|n: &str| n.ends_with(".sha256")).map(|(_, url)| url);
-    let trusted =
-        |url: &str| url.starts_with(&format!("https://github.com/{REPO}/releases/download/"));
-    if !trusted(&installer) || checksum.as_deref().is_some_and(|c| !trusted(c)) {
+    let version = tag.trim_start_matches(['v', 'V']);
+    if !numeric_release_version(version) {
         return None;
     }
+    let assets = json.get("assets")?.as_array()?;
+    let asset = |name: &str| {
+        let url = format!("https://github.com/{REPO}/releases/download/{tag}/{name}");
+        assets.iter().find_map(|asset| {
+            (asset.get("name")?.as_str()? == name
+                && asset.get("browser_download_url")?.as_str()? == url)
+                .then(|| url.clone())
+        })
+    };
+    let installer_name = format!("VAYNEX-Setup-{version}.exe");
+    let installer = asset(&installer_name)?;
+    let checksum = Some(asset(&format!("{installer_name}.sha256"))?);
     Some(Release {
-        version: tag.trim_start_matches(['v', 'V']).to_owned(),
+        version: version.to_owned(),
         notes: json
             .get("body")
             .and_then(|b| b.as_str())
@@ -355,11 +425,18 @@ pub fn parse_release(json: &serde_json::Value) -> Option<Release> {
         installer,
         installer_name,
         checksum,
+        local: None,
     })
 }
 
-/// The installer, checked against its published SHA-256, saved in the data folder.
+/// Verify either channel against its SHA-256 sidecar and stage the exact verified bytes.
 async fn download(release: Release) -> Result<PathBuf, String> {
+    if let Some(path) = release.local {
+        let expected = std::fs::read_to_string(path.with_extension("exe.sha256"))
+            .map_err(|error| error.to_string())?;
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        return save_verified_installer(&release.installer_name, &expected, &bytes);
+    }
     let client = client()?;
     let Some(checksum_url) = release.checksum.clone() else {
         return Err("the release has no .sha256 file to check the installer against".to_owned());
@@ -372,11 +449,6 @@ async fn download(release: Release) -> Result<PathBuf, String> {
         .text()
         .await
         .map_err(|e| e.to_string())?;
-    let expected = expected
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
     let bytes = client
         .get(&release.installer)
         .send()
@@ -385,7 +457,16 @@ async fn download(release: Release) -> Result<PathBuf, String> {
         .bytes()
         .await
         .map_err(|e| e.to_string())?;
-    let actual = sha256_hex(&bytes);
+    save_verified_installer(&release.installer_name, &expected, &bytes)
+}
+
+fn save_verified_installer(name: &str, checksum: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let expected = checksum
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let actual = sha256_hex(bytes);
     if expected.len() != 64 || actual != expected {
         return Err(
             "the downloaded installer does not match its SHA-256: not installed".to_owned(),
@@ -393,8 +474,8 @@ async fn download(release: Release) -> Result<PathBuf, String> {
     }
     let dir = marker("updates");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(&release.installer_name);
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -525,5 +606,16 @@ mod tests {
         bad["assets"][0]["browser_download_url"] =
             serde_json::json!("https://example.com/VAYNEX-Setup-9.9.9.exe");
         assert!(parse_release(&bad).is_none());
+        let mut private = json.clone();
+        private["assets"][0]["name"] = serde_json::json!("VAYNEX-Setup-9.9.9-private.exe");
+        assert!(parse_release(&private).is_none());
+        let mut missing_hash = json;
+        missing_hash["assets"].as_array_mut().unwrap().pop();
+        assert!(parse_release(&missing_hash).is_none());
+        assert_eq!(
+            private_version("VAYNEX-Setup-9.9.9-private.exe"),
+            Some("9.9.9")
+        );
+        assert_eq!(private_version("VAYNEX-Setup-9.9.9.exe"), None);
     }
 }

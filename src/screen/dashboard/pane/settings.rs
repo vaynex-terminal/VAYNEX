@@ -24,6 +24,7 @@ pub enum HeatmapIndicatorMessage {
 #[derive(Debug, Clone)]
 pub enum Message {
     HeatmapIndicator(HeatmapIndicatorMessage),
+    TapeSizeFilterEdited(String),
     VisualConfigChanged {
         config: VisualConfig,
         sync_all: bool,

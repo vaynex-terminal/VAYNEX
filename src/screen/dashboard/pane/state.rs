@@ -1141,6 +1141,11 @@ impl State {
                     chart.update_indicator_settings(message);
                 }
             }
+            settings::Message::TapeSizeFilterEdited(input) => {
+                if let Content::TimeAndSales(Some(panel)) = &mut self.content {
+                    panel.size_filter_input = input;
+                }
+            }
             settings::Message::VisualConfigChanged { .. } => {}
         }
 
@@ -1371,11 +1376,14 @@ impl State {
                         .unwrap_or_else(|| column![].into())
                 }),
             ])
-            .width(if self.kline_chart().is_some() {
-                264
-            } else {
-                240
-            })
+            .width(
+                if self.kline_chart().is_some() || self.content.kind() == ContentKind::ShaderHeatmap
+                {
+                    264
+                } else {
+                    240
+                },
+            )
             .height(Length::Fill)
             .padding([4, 8])
             .style(style::chart_sidebar_container)

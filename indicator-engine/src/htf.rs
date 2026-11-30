@@ -230,6 +230,7 @@ pub fn hvn_peaks(bars: &[HtfBar], from: i64, to: i64, bin: f64) -> Vec<f64> {
 pub struct VolumeNode {
     pub price: f64,
     pub strength: f64,
+    pub volume_share: f64,
     pub low: f64,
     pub high: f64,
 }
@@ -269,6 +270,7 @@ pub fn hvn_nodes(bars: &[HtfBar], from: i64, to: i64, bin: f64) -> Vec<VolumeNod
             *cell += share;
         }
     }
+    let total_volume: f64 = hist.iter().sum();
     // numpy convolve(.., ones(3) / 3, "same"): the edges see a zero beyond
     let sm: Vec<f64> = (0..size)
         .map(|i| {
@@ -308,6 +310,7 @@ pub fn hvn_nodes(bars: &[HtfBar], from: i64, to: i64, bin: f64) -> Vec<VolumeNod
             VolumeNode {
                 price: price(i),
                 strength: sm[i] / median,
+                volume_share: hist[a..=b].iter().sum::<f64>() / total_volume,
                 low: price(a) - bin / 2.0,
                 high: price(b) + bin / 2.0,
             }

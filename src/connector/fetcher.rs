@@ -1002,6 +1002,55 @@ async fn archive_day(
     }
 }
 
+/// Recent executions for the live heatmap, kept separate from order-book snapshots.
+pub(crate) async fn bookmap_recent_trades(
+    handles: &AdapterHandles,
+    ticker: TickerInfo,
+    from: u64,
+    until: u64,
+    fetch: bool,
+) -> Vec<Trade> {
+    use exchange::adapter::aggtrades::{self, AggFrom, PAGE_LIMIT};
+    let source = aggtrades::source_info(ticker).ticker;
+    let mut raw = crate::trade_recorder::agg::load(&source, from, until);
+    if fetch {
+        // Share the existing proxy-aware Binance adapter and its rate limiter.
+        // Start near the right edge, and bound work for fast symbols.
+        let edge = handles
+            .fetch_agg_trades(ticker, AggFrom::Time(until.saturating_sub(5_000)))
+            .await;
+        if let Ok(edge) = edge {
+            let mut high = edge
+                .iter()
+                .find(|trade| trade.time >= until)
+                .map(|trade| trade.id)
+                .or_else(|| edge.last().map(|trade| trade.id.saturating_add(1)))
+                .unwrap_or(0);
+            raw.extend(edge);
+            for _ in 0..16 {
+                if high == 0 {
+                    break;
+                }
+                let low = high.saturating_sub(PAGE_LIMIT as u64);
+                let Ok(page) = handles.fetch_agg_trades(ticker, AggFrom::Id(low)).await else {
+                    break;
+                };
+                let Some(first) = page.first() else { break };
+                let finished = low == 0 || first.time <= from;
+                raw.extend(page.into_iter().filter(|trade| trade.id < high));
+                if finished {
+                    break;
+                }
+                high = low;
+            }
+        }
+    }
+    raw.retain(|trade| (from..until).contains(&trade.time));
+    raw.sort_unstable_by_key(|trade| trade.id);
+    raw.dedup_by_key(|trade| trade.id);
+    aggtrades::to_trades(ticker, &raw)
+}
+
 /// Trade pages from `cursor` up to the trade `stop_id` (else the time `stop_time`), kept and
 /// sent (those from `shown_from` on). Returns where it stopped, the trades and pages fetched,
 /// and whether any were sent.

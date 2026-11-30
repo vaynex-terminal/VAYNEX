@@ -332,7 +332,6 @@ impl GridRing {
         let bucket: i64 = (rounded_t_ms / self.aggr_time_ms) as i64;
         let w = self.tex_w as i64;
         let x: u32 = (bucket.rem_euclid(w)) as u32;
-        let prev_bucket_opt = self.last_bucket;
 
         if let Some(prev) = self.last_bucket
             && bucket < prev
@@ -341,7 +340,7 @@ impl GridRing {
             return;
         }
 
-        self.advance_and_fill_columns(bucket);
+        self.advance_to_bucket(bucket);
 
         self.clear_column(x);
         self.scatter_side(
@@ -368,13 +367,6 @@ impl GridRing {
             size_in_quote_ccy,
             order_size_filter,
         );
-
-        if let Some(prev_bucket) = prev_bucket_opt {
-            let jump = bucket - prev_bucket;
-            if jump > 1 && jump <= self.tex_w as i64 {
-                self.retain_current_presence_in_carried_gap(prev_bucket, bucket, x);
-            }
-        }
     }
 
     fn price_delta_y_bins(&self, price: Price, anchor: Price, step_units: i64) -> i64 {
@@ -653,145 +645,6 @@ impl GridRing {
         self.extract_column_impl(x, false)
     }
 
-    fn copy_column(&mut self, from_x: u32, to_x: u32) {
-        if from_x == to_x {
-            return;
-        }
-        let w = self.tex_w as usize;
-        let from = from_x as usize;
-        let to = to_x as usize;
-
-        for y in 0..(self.tex_h as usize) {
-            let from_idx = y * w + from;
-            let to_idx = y * w + to;
-            self.bid[to_idx] = self.bid[from_idx];
-            self.ask[to_idx] = self.ask[from_idx];
-        }
-
-        if from < self.col_max_bid.len() && to < self.col_max_bid.len() {
-            self.col_max_bid[to] = self.col_max_bid[from];
-        }
-        if from < self.col_max_ask.len() && to < self.col_max_ask.len() {
-            self.col_max_ask[to] = self.col_max_ask[from];
-        }
-
-        // copy y-block maxima
-        let blocks = self.y_block_count();
-        for by in 0..blocks {
-            let fi = self.block_idx(from_x, by);
-            let ti = self.block_idx(to_x, by);
-            if fi < self.block_max_bid.len() && ti < self.block_max_bid.len() {
-                self.block_max_bid[ti] = self.block_max_bid[fi];
-                self.block_max_ask[ti] = self.block_max_ask[fi];
-            }
-        }
-
-        self.mark_dirty(to_x);
-    }
-
-    fn recompute_column_stats(&mut self, x: u32) {
-        let w = self.tex_w as usize;
-        let h = self.tex_h as usize;
-        let x_usize = x as usize;
-
-        if w == 0 || h == 0 || x_usize >= w {
-            return;
-        }
-
-        let mut col_max_bid = 0u32;
-        let mut col_max_ask = 0u32;
-
-        if x_usize < self.col_max_bid.len() {
-            self.col_max_bid[x_usize] = 0;
-        }
-        if x_usize < self.col_max_ask.len() {
-            self.col_max_ask[x_usize] = 0;
-        }
-
-        let blocks = self.y_block_count();
-        for by in 0..blocks {
-            let i = self.block_idx(x, by);
-            if i < self.block_max_bid.len() {
-                self.block_max_bid[i] = 0;
-                self.block_max_ask[i] = 0;
-            }
-        }
-
-        for y in 0..h {
-            let idx = y * w + x_usize;
-            let bid_v = self.bid[idx];
-            let ask_v = self.ask[idx];
-
-            col_max_bid = col_max_bid.max(bid_v);
-            col_max_ask = col_max_ask.max(ask_v);
-
-            let by = (y as u32) / Y_MAX_BLOCK_HEIGHT_BINS;
-            let bidx = self.block_idx(x, by);
-            if bidx < self.block_max_bid.len() {
-                self.block_max_bid[bidx] = self.block_max_bid[bidx].max(bid_v);
-                self.block_max_ask[bidx] = self.block_max_ask[bidx].max(ask_v);
-            }
-        }
-
-        if x_usize < self.col_max_bid.len() {
-            self.col_max_bid[x_usize] = col_max_bid;
-        }
-        if x_usize < self.col_max_ask.len() {
-            self.col_max_ask[x_usize] = col_max_ask;
-        }
-    }
-
-    /// Carries only if the presence in the new column matches the current column, otherwise clears it.
-    fn retain_current_presence_in_carried_gap(
-        &mut self,
-        prev_bucket: i64,
-        new_bucket: i64,
-        current_x: u32,
-    ) {
-        if new_bucket <= prev_bucket + 1 || self.tex_w == 0 || self.tex_h == 0 {
-            return;
-        }
-
-        let w = self.tex_w as usize;
-        let h = self.tex_h as usize;
-        let current_x_usize = current_x as usize;
-
-        let mut current_has_bid = vec![false; h];
-        let mut current_has_ask = vec![false; h];
-
-        for y in 0..h {
-            let row = y * w;
-            current_has_bid[y] = self.bid[row + current_x_usize] > 0;
-            current_has_ask[y] = self.ask[row + current_x_usize] > 0;
-        }
-
-        for b in (prev_bucket + 1)..new_bucket {
-            let x = (b.rem_euclid(self.tex_w as i64)) as u32;
-            let x_usize = x as usize;
-            let mut changed = false;
-
-            for y in 0..h {
-                let row = y * w;
-                let idx = row + x_usize;
-
-                if !current_has_bid[y] && self.bid[idx] != 0 {
-                    self.bid[idx] = 0;
-                    changed = true;
-                }
-
-                if !current_has_ask[y] && self.ask[idx] != 0 {
-                    self.ask[idx] = 0;
-                    changed = true;
-                }
-            }
-
-            if changed {
-                self.recompute_column_stats(x);
-                self.mark_dirty(x);
-            }
-        }
-    }
-
     fn clear_column(&mut self, x: u32) {
         let w = self.tex_w as usize;
         let x_usize = x as usize;
@@ -853,41 +706,18 @@ impl GridRing {
         out
     }
 
-    fn advance_and_fill_columns(&mut self, new_bucket: i64) {
-        let Some(prev) = self.last_bucket else {
-            self.clear_column((new_bucket.rem_euclid(self.tex_w as i64)) as u32);
-            self.last_bucket = Some(new_bucket);
-            return;
-        };
-
-        if new_bucket <= prev {
-            return;
+    fn advance_to_bucket(&mut self, bucket: i64) {
+        if let Some(previous) = self.last_bucket {
+            let step = bucket - previous;
+            if step >= i64::from(self.tex_w) {
+                self.clear_all();
+            } else {
+                for missing in (previous + 1)..bucket {
+                    self.clear_column(self.ring_x_for_bucket(missing));
+                }
+            }
         }
-
-        let jump = new_bucket - prev;
-        let w = self.tex_w as i64;
-        let max_steps = self.tex_w as i64;
-
-        if jump > max_steps {
-            self.clear_all();
-            self.last_bucket = Some(new_bucket);
-            return;
-        }
-
-        // Missing buckets between two observed updates are carried forward from the
-        // previous observation.
-        // TODO: Stream-level stall/disconnect should be handled above
-        // this layer and force a state reset when continuity is not trustworthy.
-        let mut from_x = (prev.rem_euclid(w)) as u32;
-
-        let end_excl = new_bucket; // IMPORTANT: exclude new_bucket itself
-        for b in (prev + 1)..end_excl {
-            let to_x = (b.rem_euclid(w)) as u32;
-            self.copy_column(from_x, to_x);
-            from_x = to_x;
-        }
-
-        self.last_bucket = Some(new_bucket);
+        self.last_bucket = Some(bucket);
     }
 
     /// Build a renderer upload from the ring's dirty flags.

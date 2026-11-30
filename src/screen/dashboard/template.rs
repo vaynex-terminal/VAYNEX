@@ -219,7 +219,7 @@ impl Template {
             // to a strip on anything narrower than a full HD window
             Template::Bookmap => split(
                 Axis::Vertical,
-                0.66,
+                0.69,
                 p(View::Heatmap),
                 split(Axis::Horizontal, 0.58, p(View::Dom), p(View::Trades)),
             ),

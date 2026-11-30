@@ -55,6 +55,24 @@ pub fn save(
     Ok(path)
 }
 
+pub(crate) fn write_qa_snapshot(
+    shot: &iced::window::Screenshot,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(
+        std::io::BufWriter::new(file),
+        shot.size.width,
+        shot.size.height,
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(&shot.rgba)
+        .map_err(|e| e.to_string())
+}
+
 fn pictures_dir() -> PathBuf {
     std::env::var_os("USERPROFILE").map_or_else(
         || PathBuf::from("."),

@@ -487,6 +487,29 @@ impl IntrinsicRegistry {
             eval_htf_mean,
         );
         registry.register(
+            "htf.pivot_ago",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "side",
+                        ty: Type::simple(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "radius",
+                        ty: Type::series(ValueType::Int),
+                    },
+                ],
+                Type::series(ValueType::Int),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_pivot_ago,
+        );
+        registry.register(
             "htf.highest",
             signature(
                 vec![
@@ -663,6 +686,41 @@ impl IntrinsicRegistry {
             eval_htf_touch,
         );
         registry.register(
+            "htf.touch_close",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "level",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "since_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "away",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "back",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "break_dist",
+                        ty: Type::series(ValueType::Float),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_touch_close,
+        );
+        registry.register(
             "htf.barpoc",
             signature(
                 vec![
@@ -693,41 +751,49 @@ impl IntrinsicRegistry {
             IntrinsicEffects::PURE,
             eval_htf_barpoc,
         );
-        registry.register(
-            "htf.hvn_node",
-            signature(
-                vec![
-                    ArgumentSignature {
-                        name: "timeframe",
-                        ty: Type::series(ValueType::String),
-                    },
-                    ArgumentSignature {
-                        name: "from_time",
-                        ty: Type::series(ValueType::Float),
-                    },
-                    ArgumentSignature {
-                        name: "to_time",
-                        ty: Type::series(ValueType::Float),
-                    },
-                    ArgumentSignature {
-                        name: "bin",
-                        ty: Type::series(ValueType::Float),
-                    },
-                    ArgumentSignature {
-                        name: "rank",
-                        ty: Type::series(ValueType::Int),
-                    },
-                    ArgumentSignature {
-                        name: "field",
-                        ty: Type::simple(ValueType::String),
-                    },
-                ],
-                Type::series(ValueType::Float),
-                false,
+        for (name, evaluate) in [
+            ("htf.hvn_node", eval_htf_hvn_node as IntrinsicEvaluator),
+            (
+                "htf.hvn_node_pct",
+                eval_htf_hvn_node_pct as IntrinsicEvaluator,
             ),
-            IntrinsicEffects::PURE,
-            eval_htf_hvn_node,
-        );
+        ] {
+            registry.register(
+                name,
+                signature(
+                    vec![
+                        ArgumentSignature {
+                            name: "timeframe",
+                            ty: Type::series(ValueType::String),
+                        },
+                        ArgumentSignature {
+                            name: "from_time",
+                            ty: Type::series(ValueType::Float),
+                        },
+                        ArgumentSignature {
+                            name: "to_time",
+                            ty: Type::series(ValueType::Float),
+                        },
+                        ArgumentSignature {
+                            name: "bin",
+                            ty: Type::series(ValueType::Float),
+                        },
+                        ArgumentSignature {
+                            name: "rank",
+                            ty: Type::series(ValueType::Int),
+                        },
+                        ArgumentSignature {
+                            name: "field",
+                            ty: Type::simple(ValueType::String),
+                        },
+                    ],
+                    Type::series(ValueType::Float),
+                    false,
+                ),
+                IntrinsicEffects::PURE,
+                evaluate,
+            );
+        }
         registry.register(
             "htf.hvn",
             signature(
@@ -1779,6 +1845,19 @@ fn eval_htf_azone(
         "status" => Value::Int(i64::from(zone.status)),
         "side" => Value::Int(i64::from(zone.side)),
         "live" => Value::Int(i64::from(zone.live)),
+        "volume_ratio" => abs_bars
+            .binary_search_by_key(&zone.time, |bar| bar.time)
+            .ok()
+            .filter(|&index| index >= 20)
+            .and_then(|index| {
+                let mean = abs_bars[index - 20..index]
+                    .iter()
+                    .map(|bar| bar.volume)
+                    .sum::<f64>()
+                    / 20.0;
+                (mean > 0.0).then(|| Value::Float(abs_bars[index].volume / mean))
+            })
+            .unwrap_or(Value::Na),
         _ => Value::Na,
     })
 }
@@ -1825,6 +1904,65 @@ fn eval_htf_touch(
     Ok(Value::Float(
         f64::from(status) + 10.0 * f64::from(side_code),
     ))
+}
+
+/// The Confluence variant uses a closed bar's close for its break threshold.
+fn eval_htf_touch_close(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(level), Some(since), Some(away), Some(back), Some(brk)) =
+        (num(1), num(2), num(3), num(4), num(5))
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Na);
+    };
+    context.charge(150)?;
+    let Some(containing) = bars
+        .partition_point(|bar| bar.time <= context.bar_time)
+        .checked_sub(1)
+    else {
+        return Ok(Value::Float(0.0));
+    };
+    let first = bars[..=containing].partition_point(|bar| bar.time < since as i64);
+    let first = first.max((containing + 1).saturating_sub(126));
+    let mut status = 0;
+    let mut side = 0;
+    for (index, bar) in bars[first..=containing].iter().enumerate() {
+        if side == 0 {
+            if (bar.close - level).abs() >= away {
+                side = if bar.close < level { 1 } else { 2 };
+            }
+            continue;
+        }
+        if status == 0 {
+            if bar.low <= level && level <= bar.high {
+                status = 1;
+            }
+            continue;
+        }
+        let (past, bounce) = if side == 1 {
+            (bar.close - level, level - bar.low)
+        } else {
+            (level - bar.close, bar.high - level)
+        };
+        if first + index < containing && past >= brk {
+            status = 3;
+            break;
+        }
+        if bounce >= back {
+            status = 2;
+            break;
+        }
+    }
+    Ok(Value::Float(f64::from(status + 10 * side)))
 }
 
 /// htf.barpoc(tf, sub_tf, oldest_time, rank, field): the rank-th newest heavy tf bar's POC
@@ -1887,6 +2025,23 @@ fn eval_htf_hvn_node(
     _site: CallSiteId,
     args: &[Value],
 ) -> Result<Value, IntrinsicError> {
+    eval_hvn_node(context, args, false)
+}
+
+/// Fractional bin size anchored to the last closed bar in the profile period.
+fn eval_htf_hvn_node_pct(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    eval_hvn_node(context, args, true)
+}
+
+fn eval_hvn_node(
+    context: &mut IntrinsicEvalContext<'_>,
+    args: &[Value],
+    relative: bool,
+) -> Result<Value, IntrinsicError> {
     let Some(Value::String(tf)) = args.first() else {
         return Ok(Value::Na);
     };
@@ -1910,6 +2065,17 @@ fn eval_htf_hvn_node(
     }
     let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
         return Ok(Value::Na);
+    };
+    let bin = if relative {
+        let Some(last) = bars[..bars.partition_point(|bar| bar.time < to as i64)]
+            .last()
+            .filter(|bar| bar.time >= from as i64)
+        else {
+            return Ok(Value::Na);
+        };
+        bin * last.close
+    } else {
+        bin
     };
     // a period's nodes are worked out once; the fields and ranks after that are lookups
     type Key = (u64, u64, i64, i64, u64, usize, i64);
@@ -1953,9 +2119,25 @@ fn eval_htf_hvn_node(
     let Some(node) = nodes.get(rank) else {
         return Ok(Value::Na);
     };
+    if field == "time" {
+        let row = (node.price / bin).floor();
+        let start = bars.partition_point(|bar| bar.time < from as i64);
+        let end = bars.partition_point(|bar| bar.time < to as i64);
+        if start >= end {
+            return Ok(Value::Na);
+        }
+        for bar in &bars[start..end] {
+            context.charge(1)?;
+            if (bar.low / bin).floor() <= row && row <= (bar.high / bin).floor() {
+                return Ok(Value::Float(bar.time as f64));
+            }
+        }
+        return Ok(Value::Na);
+    }
     Ok(Value::Float(match field.as_str() {
         "price" => node.price,
         "strength" => node.strength,
+        "volume_share" => node.volume_share,
         "low" => node.low,
         "high" => node.high,
         _ => return Ok(Value::Na),
@@ -2028,6 +2210,46 @@ fn eval_htf_mean(
     args: &[Value],
 ) -> Result<Value, IntrinsicError> {
     eval_htf_stat(context, args, |v| v.iter().sum::<f64>() / v.len() as f64)
+}
+
+/// Most recent pivot confirmed by closed source bars. The containing bar is
+/// excluded from its confirmation window.
+fn eval_htf_pivot_ago(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let [Value::String(tf), Value::String(side), radius] = args else {
+        return Ok(Value::Int(-1));
+    };
+    let Some(radius) = radius.as_int().filter(|radius| (1..=30).contains(radius)) else {
+        return Ok(Value::Int(-1));
+    };
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Int(-1));
+    };
+    let Some(containing) = bars
+        .partition_point(|bar| bar.time <= context.bar_time)
+        .checked_sub(1)
+    else {
+        return Ok(Value::Int(-1));
+    };
+    let radius = radius as usize;
+    for ago in radius + 1..=400.min(containing.saturating_sub(radius)) {
+        context.charge(1 + 2 * radius)?;
+        let index = containing - ago;
+        let pivot = &bars[index];
+        let neighbors = &bars[index - radius..=index + radius];
+        let found = match side.as_str() {
+            "high" => neighbors.iter().all(|bar| pivot.high >= bar.high),
+            "low" => neighbors.iter().all(|bar| pivot.low <= bar.low),
+            _ => return Ok(Value::Int(-1)),
+        };
+        if found {
+            return Ok(Value::Int(ago as i64));
+        }
+    }
+    Ok(Value::Int(-1))
 }
 
 fn eval_htf_highest(

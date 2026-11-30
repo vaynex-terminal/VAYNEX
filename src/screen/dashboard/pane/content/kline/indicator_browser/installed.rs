@@ -205,8 +205,8 @@ impl Category {
         let id = indicator.id();
         let name = id.rsplit('.').next().unwrap_or(id);
         match name {
-            // its zones beat random levels on gold only (not on bitcoin, not measured elsewhere)
-            "vaynex-absorption-zones" => &[Self::Gold],
+            // Both markets have zones; the displayed volume comparison is market-specific.
+            "vaynex-absorption-zones" => &[Self::Gold, Self::Bitcoin],
             _ => &[],
         }
     }

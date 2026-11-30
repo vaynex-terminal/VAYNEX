@@ -646,7 +646,7 @@ impl Content {
                 )
             }
             Self::TimeAndSales(Some(panel)) => Some(
-                timesales_cfg_view(panel.config)
+                timesales_cfg_view(panel.config, &panel.size_filter_input)
                     .map(move |message| settings_message(pane, message)),
             ),
             Self::Ladder(Some(panel)) => Some(

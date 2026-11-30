@@ -96,6 +96,7 @@ pub struct InstanceBuilder {
     pub depth_profile_rows: Vec<(f32, Qty, bool)>,
     pub volume_strip_scale_max_qty: Option<Qty>,
     pub volume_profile_scale_max_qty: Option<Qty>,
+    pub volume_profile_poc_y: Option<f32>,
     /// The trade bubbles just built, for their value labels in the overlay.
     pub bubble_marks: Vec<BubbleMark>,
 }
@@ -149,6 +150,7 @@ impl InstanceBuilder {
         self.depth_profile_rows.clear();
         self.volume_strip_scale_max_qty = None;
         self.volume_profile_scale_max_qty = None;
+        self.volume_profile_poc_y = None;
 
         let (circles, marks) = self.build_circles(
             w,
@@ -299,6 +301,9 @@ impl InstanceBuilder {
 
             if total.is_zero() {
                 continue;
+            }
+            if total == max_total && self.volume_profile_poc_y.is_none() {
+                self.volume_profile_poc_y = Some(y_world);
             }
 
             let buy_qty_f32 = buy_qty.to_f32_lossy();

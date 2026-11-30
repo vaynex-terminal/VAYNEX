@@ -614,6 +614,26 @@ impl HeatmapIndicators {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    pub fn restore_cvd(&mut self, trades: &crate::aggr::time::TimeSeries<super::HeatmapDataPoint>) {
+        self.cvd = 0.0;
+        self.cvd_last_trade = UnixMs::new(0);
+        self.samples[HeatmapPanel::Cvd].clear();
+        if self.config.cvd {
+            for (&time, point) in &trades.datapoints {
+                self.cvd += point.buy_sell.0.to_f64() - point.buy_sell.1.to_f64();
+                self.cvd_last_trade = time;
+                self.samples[HeatmapPanel::Cvd].insert(
+                    time,
+                    Sample {
+                        timestamp: time,
+                        value: Some(IndicatorValue::Cvd(self.cvd)),
+                    },
+                );
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// Trades into the CVD panel: the running buy - sell quantity, one sample per time bucket.
     pub fn ingest_trades(&mut self, trades: &[exchange::Trade], interval: Timeframe) {
         if !self.config.cvd || trades.is_empty() {
