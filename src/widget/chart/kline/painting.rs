@@ -31,11 +31,16 @@ pub(super) enum CanvasLayer {
     Overlay,
     /// The plot-clipped rectangle used to select saved drawings.
     SelectionMarquee,
+    /// Active replay entry prices above chart text and indicator legends.
+    ReplayEntries,
 }
 
 impl CanvasLayer {
     pub(super) fn is_interaction(self) -> bool {
-        matches!(self, Self::Overlay | Self::SelectionMarquee)
+        matches!(
+            self,
+            Self::Overlay | Self::SelectionMarquee | Self::ReplayEntries
+        )
     }
 }
 

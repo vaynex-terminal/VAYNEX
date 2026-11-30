@@ -242,6 +242,78 @@ impl FootprintTextMode {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FootprintBarExtent {
+    top: f32,
+    bottom: f32,
+}
+
+impl FootprintBarExtent {
+    fn include_row(&mut self, center: f32, row_height: f32, text_mode: FootprintTextMode) {
+        let half = (row_height * 0.5).max(text_mode.size().unwrap_or_default());
+        self.top = self.top.min(center - half);
+        self.bottom = self.bottom.max(center + half);
+    }
+
+    fn summary_box(
+        self,
+        x: f32,
+        size: Size,
+        plot: Rectangle,
+        cells_bottom: f32,
+        legend: &[Rectangle],
+    ) -> Option<Rectangle> {
+        const CLEARANCE: f32 = 4.0;
+        let left = x - size.width * 0.5;
+        if left < plot.x || left + size.width > plot.x + plot.width {
+            return None;
+        }
+        [self.top - size.height - CLEARANCE, self.bottom + CLEARANCE]
+            .into_iter()
+            .map(|y| Rectangle {
+                x: left,
+                y,
+                width: size.width,
+                height: size.height,
+            })
+            .find(|rect| {
+                rect.y >= plot.y
+                    && rect.y + rect.height <= cells_bottom
+                    && !legend.iter().any(|row| row.intersects(rect))
+            })
+    }
+
+    fn paint_compact_delta(
+        self,
+        frame: &mut PaintInputs,
+        x: f32,
+        width: f32,
+        delta: f64,
+        color: iced::Color,
+        plot: Rectangle,
+        cells_bottom: f32,
+        legend: &[Rectangle],
+    ) {
+        let Some((text, size)) = compact_delta_label(delta, width) else {
+            return;
+        };
+        let label = Size::new(text.len() as f32 * size * 0.6, size + 2.0);
+        let Some(rect) = self.summary_box(x, label, plot, cells_bottom, legend) else {
+            return;
+        };
+        frame.fill_text(canvas::Text {
+            content: text,
+            position: Point::new(x, rect.y + rect.height * 0.5),
+            color,
+            size: size.into(),
+            align_x: iced::Alignment::Center.into(),
+            align_y: iced::Alignment::Center.into(),
+            font: style::MONO,
+            ..Default::default()
+        });
+    }
+}
+
 struct FootprintImbalance<'a> {
     footprint: &'a KlineTrades,
     price: Price,
@@ -249,6 +321,88 @@ struct FootprintImbalance<'a> {
     threshold_percent: usize,
     ignore_zeros: bool,
     color: iced::Color,
+}
+
+#[cfg(test)]
+mod footprint_summary_tests {
+    use super::*;
+
+    #[test]
+    fn summary_clears_tall_merged_rows_and_text_taller_than_raw_rows() {
+        let plot = Rectangle::new(Point::ORIGIN, Size::new(500.0, 400.0));
+        let size = Size::new(36.0, 24.0);
+        for (row_height, text_size) in [(3.0, 11.0), (27.0, 8.0)] {
+            let mut extent = FootprintBarExtent {
+                top: 102.0,
+                bottom: 160.0,
+            };
+            extent.include_row(100.0, row_height, FootprintTextMode::FixedSize(text_size));
+            let rect = extent.summary_box(80.0, size, plot, 340.0, &[]).unwrap();
+            assert_eq!(
+                rect.y + rect.height + 4.0,
+                100.0 - (row_height * 0.5).max(text_size)
+            );
+        }
+    }
+
+    #[test]
+    fn summary_uses_clear_space_below_or_skips_when_both_sides_are_blocked() {
+        let plot = Rectangle::new(Point::ORIGIN, Size::new(500.0, 400.0));
+        let legend = [Rectangle::new(Point::ORIGIN, Size::new(230.0, 58.0))];
+        let extent = FootprintBarExtent {
+            top: 68.0,
+            bottom: 210.0,
+        };
+        let size = Size::new(36.0, 24.0);
+        assert_eq!(
+            extent
+                .summary_box(80.0, size, plot, 340.0, &legend)
+                .unwrap()
+                .y,
+            214.0
+        );
+        assert_eq!(
+            extent
+                .summary_box(300.0, size, plot, 340.0, &legend)
+                .unwrap()
+                .y,
+            40.0
+        );
+        assert!(
+            extent
+                .summary_box(80.0, size, plot, 230.0, &legend)
+                .is_none()
+        );
+        assert!(
+            extent
+                .summary_box(8.0, size, plot, 340.0, &legend)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn compact_delta_keeps_short_and_long_values_at_the_same_zoom() {
+        assert_eq!(compact_delta_label(912_000.0, 19.0).unwrap().0, "912k");
+        assert_eq!(compact_delta_label(-3_570_000.0, 19.0).unwrap().0, "-3.6m");
+        assert_eq!(compact_delta_label(-822_000.0, 17.0).unwrap().0, "-.8m");
+        assert!(compact_delta_label(912_000.0, 16.0).is_none());
+        assert!(compact_delta_label(-3_570_000.0, 16.0).is_none());
+        for width in [17., 19., 22., 24., 32.] {
+            for value in [
+                0.,
+                36.,
+                -24.,
+                2_490.,
+                -898_000.,
+                1_230_000.,
+                -3_570_000.,
+                -24_000_000.,
+            ] {
+                let (text, size) = compact_delta_label(value, width).unwrap();
+                assert!(text.len() as f32 * size * 0.6 <= width - 0.9);
+            }
+        }
+    }
 }
 
 impl<'a> FootprintImbalance<'a> {
@@ -1381,6 +1535,47 @@ fn short_qty(q: f64) -> String {
     }
 }
 
+fn compact_delta_label(delta: f64, width: f32) -> Option<(String, f32)> {
+    if width < 17.0 || !delta.is_finite() {
+        return None;
+    }
+    let capacity = ((width - 1.0) / (6.0 * 0.6)).floor() as usize;
+    let sign = if delta < 0.0 { "-" } else { "" };
+    let magnitude = delta.abs();
+    let full = format!("{sign}{}", short_qty(magnitude));
+    let fitted = |text: String| {
+        let size = ((width - 1.0) / (text.len().max(3) as f32 * 0.6)).clamp(6.0, 8.0);
+        (text, size)
+    };
+    if full.len() <= capacity {
+        return Some(fitted(full));
+    }
+    let units = [(1., ""), (1e3, "k"), (1e6, "m"), (1e9, "b"), (1e12, "t")];
+    let first = units
+        .partition_point(|(divisor, _)| *divisor <= magnitude)
+        .saturating_sub(1);
+    for (divisor, suffix) in units.into_iter().skip(first) {
+        let scaled = magnitude / divisor;
+        for decimals in (0..=2).rev() {
+            let digits = format!("{scaled:.decimals$}");
+            let digits = if decimals > 0 {
+                digits.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                &digits
+            };
+            if digits == "0" {
+                continue;
+            }
+            let normalized = digits.strip_prefix("0.").map_or(digits, |_| &digits[1..]);
+            let text = format!("{sign}{normalized}{suffix}");
+            if text.len() <= capacity {
+                return Some(fitted(text));
+            }
+        }
+    }
+    None
+}
+
 fn draw_footprint_candle(
     frame: &mut PaintInputs,
     layout: FootprintColumnLayout,
@@ -2103,6 +2298,8 @@ impl FootprintRenderer<'_> {
         // labels only where they fit: about 4 characters per bar (smaller type on narrow bars)
         let label_size = if spacing < 27.0 { 8.0_f32 } else { 9.5_f32 };
         let show_labels = spacing >= 4.0 * label_size * 0.6 + 4.0;
+        let legend = super::chrome::footprint_summary_legend_rects(scene);
+        let cells_bottom = primary_plot.y + primary_plot.height - stats_band_px(self.footprint);
         frame.with_clip(primary_plot, |frame| {
             scene.for_each_bar(self.series, |series_index, _, _, x_unit, point| {
                 if series_index != 0 || !in_view(x_unit) {
@@ -2220,15 +2417,24 @@ impl FootprintRenderer<'_> {
                     mark("EX", low_y, true, buy);
                 }
                 // above the high (under the volume box): the same for buyers
-                let label_h = if show_labels {
-                    label_size * 2.0 + 8.0
-                } else {
-                    2.0
-                };
-                let high_y = yh - label_h;
+                let high_y = yh - 2.0;
                 if reads.exhaustion && read.exhaustion_high {
                     mark("EX", high_y, false, sell);
                 }
+                let extent = FootprintBarExtent {
+                    top: yh
+                        - if reads.exhaustion && read.exhaustion_high {
+                            12.0
+                        } else {
+                            0.0
+                        },
+                    bottom: yl
+                        + if reads.exhaustion && read.exhaustion_low {
+                            12.0
+                        } else {
+                            0.0
+                        },
+                };
                 let diverges = reads.divergence
                     && footprint_reads::delta_divergence(
                         k.open.to_f64(),
@@ -2238,30 +2444,6 @@ impl FootprintRenderer<'_> {
                         0.1,
                     );
 
-                if !show_labels {
-                    // narrower bars: the delta alone, small, over the high (Exocharts style)
-                    if spacing >= 17.0 {
-                        let text = if delta >= 0.0 {
-                            short_qty(delta)
-                        } else {
-                            format!("-{}", short_qty(-delta))
-                        };
-                        let size = (spacing / (text.chars().count().max(3) as f32 * 0.6)).min(8.0);
-                        if size >= 6.0 {
-                            frame.fill_text(canvas::Text {
-                                content: text,
-                                position: Point::new(x, yh - 3.0),
-                                color: if delta >= 0.0 { buy } else { sell },
-                                size: size.into(),
-                                align_x: iced::Alignment::Center.into(),
-                                align_y: iced::Alignment::End.into(),
-                                font: style::MONO,
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    return;
-                }
                 let vol_text = short_qty(volume);
                 let delta_text = if delta >= 0.0 {
                     short_qty(delta)
@@ -2269,9 +2451,27 @@ impl FootprintRenderer<'_> {
                     format!("-{}", short_qty(-delta))
                 };
                 let chars = vol_text.chars().count().max(delta_text.chars().count()) as f32;
-                let w = (chars * label_size * 0.6 + 4.0).min(spacing - 2.0);
+                let w = chars * label_size * 0.6 + 4.0;
                 let h = label_size * 2.0 + 4.0;
-                let box_top = yh - 4.0 - h;
+                let rect = (show_labels && w <= spacing - 2.0)
+                    .then(|| {
+                        extent.summary_box(x, Size::new(w, h), primary_plot, cells_bottom, &legend)
+                    })
+                    .flatten();
+                let Some(rect) = rect else {
+                    extent.paint_compact_delta(
+                        frame,
+                        x,
+                        spacing,
+                        delta,
+                        if delta >= 0.0 { buy } else { sell },
+                        primary_plot,
+                        cells_bottom,
+                        &legend,
+                    );
+                    return;
+                };
+                let box_top = rect.y;
                 // amber outline: the bar closed against its own delta
                 let frame_color = if diverges {
                     iced::Color::from_rgb8(255, 176, 32)
@@ -2533,6 +2733,7 @@ impl FootprintRenderer<'_> {
         );
         let draw_candlesticks = self.candlestick.visible
             && matches!(scene.primary.mark, MarkKind::Candle | MarkKind::Bar(_));
+        let legend = super::chrome::footprint_summary_legend_rects(scene);
 
         frame.with_clip(primary_plot, |frame| {
             scene.for_each_bar(
@@ -2565,6 +2766,10 @@ impl FootprintRenderer<'_> {
                         series_anchor,
                     );
                     let footprint = point.footprint;
+                    let mut extent = FootprintBarExtent {
+                        top: y_high,
+                        bottom: y_low,
+                    };
                     let x_center = scene.map_x_plot(x_unit);
                     let mut layout = FootprintColumnLayout::new(
                         x_center,
@@ -2601,6 +2806,7 @@ impl FootprintRenderer<'_> {
                             ) {
                                 continue;
                             }
+                            extent.include_row(y, cell_height, text_mode);
                             draw_footprint_cluster_row(
                                 frame,
                                 self.footprint.cluster_kind,
@@ -2646,6 +2852,7 @@ impl FootprintRenderer<'_> {
                             ) {
                                 continue;
                             }
+                            extent.include_row(y, row_height, text_mode);
                             draw_footprint_cluster_row(
                                 frame,
                                 self.footprint.cluster_kind,
@@ -2870,9 +3077,19 @@ impl FootprintRenderer<'_> {
                         let chars = vol_text.chars().count().max(delta_text.chars().count()) as f32;
                         let w = chars * size * 0.6 + 6.0;
                         let h = size * 2.0 + 4.0;
-                        let box_top = top - 3.0 - h;
-                        if box_top > primary_plot.y {
-                            let bx = x_center - w * 0.5;
+                        extent.top = extent.top.min(top);
+                        extent.bottom = extent.bottom.max(bottom);
+                        if w <= footprint_width
+                            && let Some(rect) = extent.summary_box(
+                                x_center,
+                                Size::new(w, h),
+                                primary_plot,
+                                cells_bottom,
+                                &legend,
+                            )
+                        {
+                            let box_top = rect.y;
+                            let bx = rect.x;
                             frame.fill_rectangle(
                                 Point::new(bx, box_top),
                                 Size::new(w, h),
@@ -2912,6 +3129,21 @@ impl FootprintRenderer<'_> {
                                     ..Default::default()
                                 });
                             }
+                        } else {
+                            extent.paint_compact_delta(
+                                frame,
+                                x_center,
+                                footprint_width,
+                                delta,
+                                if delta >= 0.0 {
+                                    palette.success.base.color
+                                } else {
+                                    palette.danger.base.color
+                                },
+                                primary_plot,
+                                cells_bottom,
+                                &legend,
+                            );
                         }
                     }
 

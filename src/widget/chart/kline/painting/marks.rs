@@ -1218,6 +1218,12 @@ impl MarkRenderer<'_> {
             );
         }
         let mut level_labels: Vec<LevelLabel> = Vec::new();
+        let show_zone_price = self.indicators.indicator_kind(value_id).is_some_and(|id| {
+            matches!(
+                id.as_str(),
+                "core.vaynex-confluence-zones" | "core.vaynex-absorption-zones"
+            )
+        });
         for segment in segments {
             let Some(start_value) = segment.start_value.filter(|value| value.is_finite()) else {
                 continue;
@@ -1326,7 +1332,13 @@ impl MarkRenderer<'_> {
                         font: style::MONO,
                         ..Default::default()
                     });
-                } else if let Some(text) = segment.text.filter(|text| !text.is_empty()) {
+                } else if let Some(mut text) = segment.text.filter(|text| !text.is_empty()) {
+                    if show_zone_price {
+                        text = format!(
+                            "{} · {text}",
+                            scene.format_primary_price(start_value as f32)
+                        );
+                    }
                     level_labels.push(LevelLabel {
                         price: start_value,
                         y: end.y,

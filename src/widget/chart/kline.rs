@@ -103,7 +103,7 @@ pub const MIN_FULL_CACHE_REFRESH_INTERVAL: Duration = Duration::from_micros(33_3
 ///
 /// Keep plot, widget, and legend passes separate because `iced_wgpu` renders
 /// quads before meshes and text within each renderer layer.
-const PAINT_ORDER: [PaintStep; 14] = [
+const PAINT_ORDER: [PaintStep; 15] = [
     PaintStep::Canvas(CanvasLayer::PlotUnderlay),
     PaintStep::Canvas(CanvasLayer::StudyUnderlay),
     PaintStep::Canvas(CanvasLayer::SeriesPlots),
@@ -116,6 +116,7 @@ const PAINT_ORDER: [PaintStep; 14] = [
     PaintStep::AxisBadges,
     PaintStep::StudyChrome,
     PaintStep::Legends,
+    PaintStep::Canvas(CanvasLayer::ReplayEntries),
     PaintStep::ChartSeparators,
     PaintStep::PanelControls,
 ];
@@ -911,6 +912,9 @@ impl<'a> KlineWidget<'a> {
                     {
                         drawing::fill_marquee_rectangle(&mut inputs, rect, palette);
                     }
+                }
+                CanvasLayer::ReplayEntries => {
+                    self.paint_replay_entries(&mut inputs, scene, palette);
                 }
             }
             state.layers[layer].prepare(ResolvedLayer {
@@ -6088,24 +6092,40 @@ impl KlineWidget<'_> {
             .copied()
             .flatten();
         let height = TEXT_SIZE + 4.0;
-        // first come first served: OI walls and alerts before indicator levels; a tag that
-        // would cover one already drawn is left out (its line and label still show)
-        let mut drawn: Vec<f32> = Vec::new();
-        for tag in tags {
-            let y = scene.map_primary_plot_with_anchor_f32(tag.price as f32, anchor);
-            if y < plot.y + height * 0.5 || y > plot.y + plot.height - height * 0.5 {
+        let map_price = |price| scene.map_primary_plot_with_anchor_f32(price, anchor);
+        let last_price_height = if matches!(self.basis, Basis::Time(_)) {
+            TEXT_SIZE * 2.0 + 4.0
+        } else {
+            TEXT_SIZE + 6.0
+        };
+        let last_price_badge = self.series.first().and_then(|series| {
+            let last = series.latest_point()?;
+            let top = (map_price(last.kline.close.to_f32_lossy()) - last_price_height * 0.5).clamp(
+                plot.y,
+                (plot.y + plot.height - last_price_height).max(plot.y),
+            );
+            Some((top + last_price_height * 0.5, last_price_height))
+        });
+        let levels: Vec<f32> = tags.iter().map(|tag| map_price(tag.price as f32)).collect();
+        let centers = level_tag_centers(&levels, plot.y, plot.height, height, last_price_badge);
+        for ((tag, level_y), center) in tags.into_iter().zip(levels).zip(centers) {
+            let Some(y) = center else {
                 continue;
-            }
-            if drawn.iter().any(|other| (other - y).abs() < height - 1.0) {
-                continue;
-            }
-            drawn.push(y);
+            };
             let content = scene.format_primary_cursor_label(tag.price as f32);
             let rect = scene.layout.y_axis_badge_bounds(
                 y - height * 0.5,
                 height,
                 content.chars().count() as f32 * CHAR_W,
             );
+            if (y - level_y).abs() > f32::EPSILON {
+                frame.stroke(
+                    &canvas::Path::line(Point::new(rect.x - 9.0, level_y), Point::new(rect.x, y)),
+                    canvas::Stroke::default()
+                        .with_width(1.0)
+                        .with_color(tag.color),
+                );
+            }
             frame.fill_rectangle(rect.position(), rect.size(), tag.color);
             frame.fill_text(canvas::Text {
                 content,
@@ -6119,6 +6139,55 @@ impl KlineWidget<'_> {
             });
         }
     }
+}
+
+/// Keep exact positions first, then move crowded badges a short distance into empty rows.
+fn level_tag_centers(
+    levels: &[f32],
+    top: f32,
+    plot_height: f32,
+    height: f32,
+    last_price_badge: Option<(f32, f32)>,
+) -> Vec<Option<f32>> {
+    let min = top + height * 0.5;
+    let max = top + plot_height - height * 0.5;
+    let free = |y: f32, centers: &[Option<f32>]| {
+        (min..=max).contains(&y)
+            && last_price_badge.is_none_or(|(last, h)| (last - y).abs() >= (h + height) * 0.5)
+            && centers
+                .iter()
+                .flatten()
+                .all(|other| (other - y).abs() >= height)
+    };
+    let mut centers = vec![None; levels.len()];
+    let mut deferred = Vec::new();
+    for (i, &y) in levels.iter().enumerate() {
+        if !(top..=top + plot_height).contains(&y)
+            || levels[..i].iter().any(|earlier| (y - earlier).abs() < 0.05)
+        {
+            continue;
+        }
+        if free(y, &centers) {
+            centers[i] = Some(y);
+        } else {
+            deferred.push((i, y));
+        }
+    }
+    for (i, y) in deferred {
+        centers[i] = [-1.0, 1.0, -2.0, 2.0]
+            .into_iter()
+            .map(|offset| y + offset * height)
+            .find(|candidate| free(*candidate, &centers));
+    }
+    centers
+}
+
+#[cfg(test)]
+#[test]
+fn price_badges_make_space_for_nearby_zones_and_live_price() {
+    let levels = [30.0, 33.0, 92.0, 30.0, 121.0];
+    let centers = level_tag_centers(&levels, 0.0, 120.0, 14.0, Some((96.0, 24.0)));
+    assert_eq!(centers, [Some(30.0), Some(47.0), Some(64.0), None, None]);
 }
 
 impl KlineWidget<'_> {

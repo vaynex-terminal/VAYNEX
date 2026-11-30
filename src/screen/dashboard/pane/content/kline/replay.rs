@@ -6,10 +6,11 @@
 //! journal and the statistics, and a session can be saved and resumed. The bars are fed to the
 //! chart as history, so every indicator sees only what was known then.
 
+use chrono::{Datelike, Months, NaiveDate};
 use exchange::Kline;
 use iced::widget::{
-    button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, text,
-    text_input,
+    button, canvas, checkbox, column, container, mouse_area, pick_list, row, scrollable, slider,
+    text, text_input,
 };
 use iced::{Alignment, Element, Length};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,9 @@ pub enum Message {
     DateInput(String),
     /// Start the replay at the typed date.
     GoTo,
+    ToggleCalendar,
+    CalendarMonth(NaiveDate),
+    CalendarDay(u64),
     /// The timeline is being dragged (bar index).
     Scrub(f32),
     /// The timeline was let go: the chart moves to it.
@@ -267,6 +271,7 @@ pub struct Replay {
     /// The next order number.
     next_id: u32,
     pub date_text: String,
+    calendar_month: Option<NaiveDate>,
     /// The chart's symbol and time frame (the journal's lines).
     pub label: String,
     /// The trades the chart held when the replay started, by time: fed bar by bar, so the
@@ -304,6 +309,7 @@ pub fn lot_units(symbol: &str) -> f64 {
 }
 
 const SPEEDS: [&str; 7] = ["0.5x", "1x", "2x", "3x", "5x", "10x", "20x"];
+pub(super) const WARMUP_BARS: usize = 20;
 const RISKS: [&str; 7] = ["0.25%", "0.5%", "1%", "1.5%", "2%", "3%", "5%"];
 const RRS: [&str; 8] = ["0.5R", "1R", "1.5R", "2R", "2.5R", "3R", "4R", "5R"];
 const MODES: [&str; 2] = ["CFD (lots)", "Futures"];
@@ -416,6 +422,22 @@ pub fn parse_date(text: &str) -> Option<u64> {
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
         })?;
     u64::try_from(at.and_utc().timestamp_millis()).ok()
+}
+
+fn utc_day(ms: u64) -> Option<NaiveDate> {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?).map(|time| time.date_naive())
+}
+
+fn month_start(day: NaiveDate) -> NaiveDate {
+    day.with_day(1).expect("every month has a first day")
+}
+
+fn first_bar_on_day(playable: &[Kline], day: NaiveDate) -> Option<u64> {
+    let midnight = day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis();
+    let start = u64::try_from(midnight).ok()?;
+    let index = playable.partition_point(|bar| bar.time.as_u64() < start);
+    let at = playable.get(index)?.time.as_u64();
+    (utc_day(at) == Some(day)).then_some(at)
 }
 
 fn pct(s: &str) -> f64 {
@@ -585,6 +607,7 @@ impl Replay {
             pending: Vec::new(),
             next_id: 1,
             date_text: String::new(),
+            calendar_month: None,
             label: String::new(),
             trades: Vec::new(),
             trade_next: 0,
@@ -822,6 +845,10 @@ impl Replay {
 
     pub fn current(&self) -> Option<&Kline> {
         self.full.get(self.pos)
+    }
+
+    pub(super) fn first_playable_index(&self) -> usize {
+        WARMUP_BARS.min(self.full.len().saturating_sub(1))
     }
 
     pub fn at_end(&self) -> bool {
@@ -1470,6 +1497,16 @@ impl Replay {
                 self.save_accounts();
             }
             Message::DateInput(s) => self.date_text.clone_from(s),
+            Message::ToggleCalendar => {
+                self.calendar_month = if self.calendar_month.is_some() {
+                    None
+                } else {
+                    self.current()
+                        .and_then(|bar| utc_day(bar.time.as_u64()))
+                        .map(month_start)
+                };
+            }
+            Message::CalendarMonth(month) => self.calendar_month = Some(*month),
             Message::SaveSession => self.save_session(),
             Message::AccountPick(name) => self.switch_account(name),
             Message::NewAccountName(name) => self.new_account_name.clone_from(name),
@@ -1494,6 +1531,129 @@ impl Replay {
             Message::LoadSession(name) => self.load_session(name),
             _ => {}
         }
+    }
+
+    fn calendar_view(&self, month: NaiveDate) -> Option<Element<'_, Message>> {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let playable = self.full.get(self.first_playable_index()..)?;
+        let earliest = month_start(utc_day(playable.first()?.time.as_u64())?);
+        let latest = month_start(utc_day(playable.last()?.time.as_u64())?);
+        let month = month.clamp(earliest, latest);
+        let previous = month
+            .checked_sub_months(Months::new(1))
+            .filter(|day| *day >= earliest);
+        let next = month
+            .checked_add_months(Months::new(1))
+            .filter(|day| *day <= latest);
+        let first_month = if month.year() == earliest.year() {
+            earliest.month()
+        } else {
+            1
+        };
+        let last_month = if month.year() == latest.year() {
+            latest.month()
+        } else {
+            12
+        };
+        let month_choices = MONTHS[(first_month - 1) as usize..last_month as usize].to_vec();
+        let year_choices: Vec<_> = (earliest.year()..=latest.year()).rev().collect();
+        let header = row![
+            button(text("<")).on_press_maybe(previous.map(Message::CalendarMonth)),
+            pick_list(
+                month_choices,
+                Some(MONTHS[month.month0() as usize]),
+                move |label| {
+                    let index = MONTHS.iter().position(|name| *name == label).unwrap_or(0);
+                    Message::CalendarMonth(month.with_month(index as u32 + 1).unwrap_or(month))
+                }
+            ),
+            pick_list(year_choices, Some(month.year()), move |year| {
+                let target = month
+                    .with_year(year)
+                    .unwrap_or(month)
+                    .clamp(earliest, latest);
+                Message::CalendarMonth(target)
+            }),
+            button(text(">")).on_press_maybe(next.map(Message::CalendarMonth)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let weekdays = row(
+            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(|day| {
+                text(day)
+                    .size(11)
+                    .color(DIM)
+                    .width(34)
+                    .align_x(Alignment::Center)
+                    .into()
+            }),
+        )
+        .spacing(3);
+        let mut grid = column![header, weekdays].spacing(4);
+        let selected = self.current().and_then(|bar| utc_day(bar.time.as_u64()));
+        let offset = i64::from(month.weekday().num_days_from_monday());
+        for week in 0..6 {
+            let mut cells = row![].spacing(3);
+            for weekday in 0..7 {
+                let days = week * 7 + weekday - offset;
+                let day = month.checked_add_signed(chrono::Duration::days(days))?;
+                if day.month() != month.month() {
+                    cells = cells.push(iced::widget::space::horizontal().width(34));
+                    continue;
+                }
+                let action = first_bar_on_day(playable, day).map(Message::CalendarDay);
+                cells = cells.push(
+                    button(
+                        text(day.day())
+                            .size(12)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center),
+                    )
+                    .width(34)
+                    .padding([4, 0])
+                    .style(if selected == Some(day) {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
+                    .on_press_maybe(action),
+                );
+            }
+            grid = grid.push(cells);
+        }
+        let calendar = container(
+            grid.push(
+                text("UTC · Select a day with loaded bars")
+                    .size(11)
+                    .color(DIM),
+            ),
+        )
+        .padding(8)
+        .style(crate::style::chart_modal);
+
+        Some(
+            mouse_area(calendar)
+                .on_scroll(move |delta| {
+                    let y = match delta {
+                        iced::mouse::ScrollDelta::Lines { y, .. }
+                        | iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+                    };
+                    Message::CalendarMonth(
+                        if y > 0.0 {
+                            previous
+                        } else if y < 0.0 {
+                            next
+                        } else {
+                            None
+                        }
+                        .unwrap_or(month),
+                    )
+                })
+                .into(),
+        )
     }
 
     /// The bar under the chart: playback, the timeline, the account, the panels.
@@ -1588,6 +1748,14 @@ impl Replay {
         .wrap()
         .vertical_spacing(4);
         let tools = row![
+            icon(
+                if self.calendar_month.is_some() {
+                    "Close calendar"
+                } else {
+                    "Calendar"
+                },
+                Message::ToggleCalendar
+            ),
             text_input("jump to YYYY-MM-DD hh:mm", &self.date_text)
                 .on_input(Message::DateInput)
                 .on_submit(Message::GoTo)
@@ -1595,7 +1763,7 @@ impl Replay {
                 .width(170),
             icon("Go", Message::GoTo),
             icon("Random", Message::Random),
-            iced::widget::space::horizontal(),
+            iced::widget::space::horizontal().width(12),
             tab("Trade", Panel::Trade),
             tab("Account", Panel::Account),
             tab("History", Panel::History),
@@ -1607,10 +1775,17 @@ impl Replay {
                 .on_press(Message::Exit),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
-        let last = self.full.len().saturating_sub(1).max(1) as f32;
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(4);
+        let first = self.first_playable_index();
+        let last = self.full.len().saturating_sub(1).max(first + 1) as f32;
+        let first_label = self.full.get(first).map_or_else(String::new, |bar| {
+            format!("From {} UTC", time_text(bar.time.as_u64()))
+        });
         let timeline = row![
-            slider(0.0..=last, shown as f32, Message::Scrub)
+            text(first_label).size(11).color(DIM),
+            slider(first as f32..=last, shown as f32, Message::Scrub)
                 .on_release(Message::ScrubDone)
                 .step(1.0)
                 .width(Length::Fill),
@@ -1618,15 +1793,21 @@ impl Replay {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
+        let mut replay_bar = column![];
+        if let Some(calendar) = self
+            .calendar_month
+            .and_then(|month| self.calendar_view(month))
+        {
+            replay_bar = replay_bar.push(calendar);
+        }
         container(
-            column![
-                controls,
-                timeline,
-                tools,
-                text(self.note.clone()).size(12).color(DIM)
-            ]
-            .spacing(4)
-            .width(Length::Fill),
+            replay_bar
+                .push(controls)
+                .push(timeline)
+                .push(tools)
+                .push(text(self.note.clone()).size(12).color(DIM))
+                .spacing(4)
+                .width(Length::Fill),
         )
         .padding([6, 10])
         .style(crate::style::chart_modal)
@@ -2796,6 +2977,33 @@ mod tests {
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[1].r + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn calendar_selects_first_loaded_bar_and_skips_missing_days() {
+        let friday = parse_date("2024-02-23 17:00").unwrap();
+        let monday = parse_date("2024-02-26 01:30").unwrap();
+        let leap_day = parse_date("2024-02-29").unwrap();
+        let bars = [friday, monday, monday + 60_000, leap_day]
+            .map(|time| bar(time, 10.0, 11.0, 9.0, 10.0));
+
+        assert_eq!(
+            first_bar_on_day(&bars, utc_day(friday).unwrap()),
+            Some(friday)
+        );
+        assert_eq!(first_bar_on_day(&bars[1..], utc_day(friday).unwrap()), None,);
+        assert_eq!(
+            first_bar_on_day(&bars, NaiveDate::from_ymd_opt(2024, 2, 24).unwrap()),
+            None,
+        );
+        assert_eq!(
+            first_bar_on_day(&bars, utc_day(monday).unwrap()),
+            Some(monday)
+        );
+        assert_eq!(
+            first_bar_on_day(&bars, utc_day(leap_day).unwrap()),
+            Some(leap_day)
+        );
     }
 
     #[test]

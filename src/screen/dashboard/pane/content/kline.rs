@@ -906,19 +906,35 @@ impl KlineChart {
                     replay::Message::StepTen => self.replay_step(10),
                     replay::Message::Back => self.replay_step(-1),
                     replay::Message::Random => self.replay_start(None),
-                    replay::Message::GoTo => {
-                        let typed = self
-                            .replay
-                            .as_ref()
-                            .map(|r| r.date_text.clone())
-                            .unwrap_or_default();
-                        match replay::parse_date(&typed) {
+                    replay::Message::GoTo | replay::Message::CalendarDay(_) => {
+                        let (typed, date) = match message {
+                            replay::Message::CalendarDay(ms) => (
+                                chrono::DateTime::from_timestamp_millis(ms as i64)
+                                    .map_or_else(String::new, |time| {
+                                        time.format("%Y-%m-%d").to_string()
+                                    }),
+                                Some(ms),
+                            ),
+                            _ => {
+                                let typed = self
+                                    .replay
+                                    .as_ref()
+                                    .map(|r| r.date_text.clone())
+                                    .unwrap_or_default();
+                                let date = replay::parse_date(&typed);
+                                (typed, date)
+                            }
+                        };
+                        match date {
                             Some(ms) => {
                                 self.replay_start(Some(UnixMs::new(ms)));
                                 if let Some(r) = self.replay.as_mut() {
                                     r.date_text = typed;
-                                    if r.full.first().is_some_and(|k| k.time.as_u64() > ms) {
-                                        r.set_note("That date is before the loaded bars: started at the earliest. Scroll the chart back to load more, then Go again.");
+                                    if r.full
+                                        .get(r.first_playable_index())
+                                        .is_some_and(|k| k.time.as_u64() > ms)
+                                    {
+                                        r.set_note("Started at the earliest playable bar. For older history, exit Replay, scroll left to load it, then start Replay again.");
                                     }
                                 }
                             }
@@ -932,7 +948,7 @@ impl KlineChart {
                         }
                     }
                     replay::Message::Exit => self.replay_exit(),
-                    replay::Message::ToStart => self.replay_seek(20),
+                    replay::Message::ToStart => self.replay_seek(replay::WARMUP_BARS),
                     replay::Message::PositionTool(long) => {
                         let tool = if long {
                             data::chart::kline::DrawingTool::LongPosition
@@ -2524,13 +2540,20 @@ impl KlineChart {
             replay.trade_next = 0;
         }
         if let Some(last) = bars.last() {
-            self.replay_feed_trades(last.time.as_u64() + timeframe.to_milliseconds());
+            self.replay_feed_trades(self.replay_bar_end(timeframe, last.time), false);
         }
         self.render_invalidation.invalidate();
     }
 
     /// The replay's trades up to `until` (ms, exclusive) into the chart's footprint.
-    fn replay_feed_trades(&mut self, until: u64) {
+    fn replay_bar_end(&self, timeframe: exchange::Timeframe, key: UnixMs) -> u64 {
+        timeframe.bucket_open_in(
+            timeframe.next_bucket_start(key.as_u64()),
+            self.data.base_ticker().exchange().trading_day(),
+        )
+    }
+
+    fn replay_feed_trades(&mut self, until: u64, incremental: bool) {
         let Some(replay) = self.replay.as_mut() else {
             return;
         };
@@ -2540,16 +2563,28 @@ impl KlineChart {
             return;
         }
         replay.trade_next = end;
-        let chunk: Vec<exchange::Trade> = replay.trades[start..end].to_vec();
+        let trades = std::mem::take(&mut replay.trades);
+        let chunk = &trades[start..end];
         let ticker_info = self.data.base_ticker();
         self.replay_feeding = true;
-        self.apply_data(DataUpdate::HistoricalTrades {
-            ticker_info,
-            trades: &chunk,
-            is_batches_done: true,
-            req_id: None,
-        });
+        if incremental {
+            self.apply_data(DataUpdate::LiveTrades {
+                ticker_info: &ticker_info,
+                trades: chunk,
+            });
+        } else {
+            self.apply_data(DataUpdate::HistoricalTrades {
+                ticker_info,
+                trades: chunk,
+                is_batches_done: true,
+                req_id: None,
+            });
+        }
         self.replay_feeding = false;
+        self.replay
+            .as_mut()
+            .expect("replay feeds its own trades")
+            .trades = trades;
     }
 
     /// Starts Bar Replay at the bar at `at` (else a random bar in the loaded history).
@@ -2591,7 +2626,7 @@ impl KlineChart {
                 lo + seed % (hi - lo)
             }
         }
-        .max(20)
+        .max(replay::WARMUP_BARS)
         .min(full.len() - 1);
         let shown = full[..=pos].to_vec();
         let contract = replay::lot_units(&self.data.base_ticker().ticker.to_string());
@@ -2599,6 +2634,8 @@ impl KlineChart {
         replay.label = format!("{} {}", self.data.base_ticker().ticker, self.basis);
         replay.trades = trades;
         self.replay = Some(replay);
+        // Live requests are discarded during Replay. Their pending inputs must not block studies.
+        self.fetch.reset_for_basis_change();
         self.replay_show(&shown);
     }
 
@@ -2611,36 +2648,59 @@ impl KlineChart {
             return;
         };
         if n < 0 {
-            let pos = replay.pos.saturating_sub(n.unsigned_abs() as usize).max(20);
+            let pos = replay
+                .pos
+                .saturating_sub(n.unsigned_abs() as usize)
+                .max(replay.first_playable_index());
             replay.pos = pos;
             let shown = replay.full[..=pos].to_vec();
             self.replay_show(&shown);
             return;
         }
-        let ticker_info = self.data.base_ticker();
-        for _ in 0..n {
-            let Some(replay) = self.replay.as_mut() else {
-                return;
-            };
-            if replay.at_end() {
-                break;
-            }
+        let start = replay.pos;
+        let target = start
+            .saturating_add(n as usize)
+            .min(replay.full.len().saturating_sub(1));
+        if target == start {
+            return;
+        }
+        let started = Instant::now();
+        // All intermediate prices still run through the order simulator in chronological order.
+        while replay.pos < target {
             replay.pos += 1;
-            let bar = [replay.full[replay.pos]];
             replay.on_bar();
-            self.replay_feeding = true;
+        }
+        let last = replay.full[target];
+        let ticker_info = self.data.base_ticker();
+        let incremental = target == start + 1;
+        self.replay_feeding = true;
+        if incremental {
+            // Commit the previous candle with its footprint already present. The new candle's
+            // trades update its preview without invalidating committed indicator frames.
+            self.apply_data(DataUpdate::LiveKline {
+                timeframe,
+                ticker_info: &ticker_info,
+                kline: &last,
+            });
+        } else {
+            let bars = replay.full[start + 1..=target].to_vec();
             self.apply_data(DataUpdate::HistoricalKlines {
                 req_id: None,
                 timeframe,
                 ticker_info,
-                klines: &bar,
+                klines: &bars,
                 is_batches_done: true,
                 has_data: true,
             });
-            self.replay_feeding = false;
-            self.replay_feed_trades(bar[0].time.as_u64() + timeframe.to_milliseconds());
         }
+        self.replay_feeding = false;
+        self.replay_feed_trades(self.replay_bar_end(timeframe, last.time), incremental);
         self.render_invalidation.invalidate();
+        log::debug!(
+            "replay: advanced {} bars ({timeframe}, incremental={incremental}) in {:.2} ms",
+            target - start,
+            started.elapsed().as_secs_f64() * 1000.0,
+        );
     }
 
     /// Moves the replay to bar `target` (forward: bar by bar, so orders fill and close on the
@@ -2650,7 +2710,7 @@ impl KlineChart {
             return;
         };
         let target = target.clamp(
-            20.min(replay.full.len().saturating_sub(1)),
+            replay.first_playable_index(),
             replay.full.len().saturating_sub(1),
         );
         let pos = replay.pos;

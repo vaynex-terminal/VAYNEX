@@ -668,13 +668,21 @@ impl Scene {
             }
         }
 
+        self.format_quantized_primary_price(quantized)
+    }
+
+    pub(super) fn format_primary_price(&self, raw_value: f32) -> String {
+        self.format_quantized_primary_price(self.quantized_primary_value(raw_value))
+    }
+
+    fn format_quantized_primary_price(&self, value: f32) -> String {
         if let Some(decimals) = self.primary.value_decimals {
-            format!("{quantized:.decimals$}")
+            format!("{value:.decimals$}")
         } else if let Some(step) = self.primary.value_step {
             let fallback_decimals = Self::decimals_for_step(step);
-            format!("{quantized:.fallback_decimals$}")
+            format!("{value:.fallback_decimals$}")
         } else {
-            format_value(quantized, self.primary_format_step(0.01))
+            format_value(value, self.primary_format_step(0.01))
         }
     }
 

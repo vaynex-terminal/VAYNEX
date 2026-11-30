@@ -14,7 +14,7 @@ use super::{KlineWidget, Scene, goldflow_profiles, money_label};
 use crate::style;
 use data::chart::Basis;
 use iced::widget::canvas;
-use iced::{Color, Point, Size};
+use iced::{Color, Point, Rectangle, Size};
 
 pub const EXPECTED_MOVE: &str = "core.vaynex-expected-move";
 pub const GEX_PROFILE: &str = "core.vaynex-gex-profile";
@@ -1126,12 +1126,14 @@ impl KlineWidget<'_> {
                             .with_width(1.0),
                     );
                 }
-                frame.stroke(
-                    &canvas::Path::line(Point::new(x0, y_e), Point::new(x0 + w, y_e)),
-                    canvas::Stroke::default()
-                        .with_color(Color::from_rgb8(200, 200, 210).scale_alpha(0.8))
-                        .with_width(1.0),
-                );
+                if !open {
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(x0, y_e), Point::new(x0 + w, y_e)),
+                        canvas::Stroke::default()
+                            .with_color(Color::from_rgb8(200, 200, 210).scale_alpha(0.8))
+                            .with_width(1.0),
+                    );
+                }
                 // the entry: an arrow with L / S under (over) the bar
                 let side_c = if t.long { long_c } else { short_c };
                 let xe = x0 + spacing * 0.5;
@@ -1188,23 +1190,7 @@ impl KlineWidget<'_> {
                             );
                         }
                     }
-                    None => {
-                        let c = if t.pnl >= 0.0 { green } else { red };
-                        frame.fill_text(canvas::Text {
-                            content: format!(
-                                "{} {:+.2} ({:+.2}R)",
-                                if t.long { "LONG" } else { "SHORT" },
-                                t.pnl,
-                                t.r
-                            ),
-                            position: Point::new(x0 + w + 4.0, y_e),
-                            color: c,
-                            size: 11.0.into(),
-                            align_y: iced::Alignment::Center.into(),
-                            font: crate::style::MONO,
-                            ..Default::default()
-                        });
-                    }
+                    None => {}
                 }
             }
             for (buy, price, text) in &marks.pending {
@@ -1236,6 +1222,80 @@ impl KlineWidget<'_> {
                         font: crate::style::MONO,
                         ..Default::default()
                     });
+                }
+            }
+        });
+    }
+
+    pub(super) fn paint_replay_entries(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &iced::theme::palette::Extended,
+    ) {
+        let Some(marks) = super::sync::replay_marks() else {
+            return;
+        };
+        let Some(series) = self.coordinates().series.first() else {
+            return;
+        };
+        if series.ticker_info.ticker.to_string() != marks.symbol {
+            return;
+        }
+        self.drawing_view(scene)
+            .fill_replay_draft_entries(frame, palette);
+        let plot = *scene.primary_plot();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let half_bar = scene.logical_bar_spacing().max(2.0) * 0.5;
+        let mut captions = Vec::new();
+        frame.with_clip(plot, |frame| {
+            for trade in marks
+                .trades
+                .iter()
+                .rev()
+                .filter(|trade| trade.closed.is_none())
+            {
+                let Some(opened_x) = Self::x_of_time(scene, trade.opened) else {
+                    continue;
+                };
+                let y = scene.map_primary_plot_with_anchor_f32(trade.entry as f32, anchor);
+                let start = (opened_x - half_bar).max(plot.x);
+                let end = (Self::x_of_time(scene, marks.now).unwrap_or(opened_x) + half_bar)
+                    .max(opened_x + 24.0)
+                    .min(plot.x + plot.width);
+                if start >= end || !(plot.y..=plot.y + plot.height).contains(&y) {
+                    continue;
+                }
+
+                let ink = palette.background.base.text;
+                super::drawing::replay_entry_rule(frame, start, end, y, ink);
+                let side = if trade.long { "LONG" } else { "SHORT" };
+                let price = scene.format_primary_price(trade.entry as f32);
+                let content = format!("{side} {price}  {:+.2} ({:+.2}R)", trade.pnl, trade.r);
+                let width = content.len() as f32 * 6.4 + 8.0;
+                let x = (end + 5.0).min(plot.x + plot.width - width);
+                if x < plot.x {
+                    continue;
+                }
+                let base = if x >= end + 3.0 { y - 7.0 } else { y - 17.0 };
+                let rect = [base, y + 3.0, y - 33.0, y + 19.0]
+                    .into_iter()
+                    .map(|top| Rectangle::new(Point::new(x, top), Size::new(width, 14.0)))
+                    .find(|rect| {
+                        rect.y >= plot.y
+                            && rect.y + rect.height <= plot.y + plot.height
+                            && captions
+                                .iter()
+                                .all(|other: &Rectangle| !other.intersects(rect))
+                    });
+                if let Some(rect) = rect {
+                    super::drawing::paint_replay_caption(frame, rect, content, ink, palette);
+                    captions.push(rect);
                 }
             }
         });

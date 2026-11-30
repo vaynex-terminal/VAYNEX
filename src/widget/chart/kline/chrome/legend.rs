@@ -2307,6 +2307,38 @@ pub struct IndicatorHeaderValue<'a> {
     pub color_slot: &'a str,
 }
 
+pub(in crate::widget::chart::kline) fn footprint_summary_legend_rects(
+    scene: &Scene,
+) -> Vec<Rectangle> {
+    let mut bounds = Vec::new();
+    let chrome = &scene.chrome;
+    if let Some(legend) = &chrome.ticker_legend {
+        bounds.push(legend.bg);
+    }
+    if let Some(legend) = &chrome.footprint_legend {
+        bounds.push(legend.row.row_rect);
+    }
+    if let Some(legend) = &chrome.indicator_legend {
+        bounds.extend(
+            legend
+                .rows
+                .iter()
+                .filter(|row| row.primary_overlay)
+                .map(|row| row.controls.row_rect),
+        );
+    }
+    if let Some(legend) = &chrome.study_legend {
+        bounds.push(legend.category.row_rect);
+        bounds.extend(legend.rows.iter().map(|row| row.controls.row_rect));
+    }
+    let origin = scene.layout.regions.plot.position();
+    for rect in &mut bounds {
+        rect.x += origin.x;
+        rect.y += origin.y;
+    }
+    bounds
+}
+
 /// "Footprint · Bid x Ask" and, when asked for, where its trades come from.
 fn footprint_label(kind: ClusterKind, source: Option<&str>) -> String {
     match source {

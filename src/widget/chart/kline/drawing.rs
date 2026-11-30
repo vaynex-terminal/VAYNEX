@@ -20,6 +20,51 @@ use iced::theme::palette::Extended;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, Size};
 
+pub(super) fn replay_entry_rule(
+    frame: &mut PaintInputs,
+    left: f32,
+    right: f32,
+    y: f32,
+    color: iced::Color,
+) {
+    frame.stroke(
+        &canvas::Path::line(Point::new(left, y), Point::new(right, y)),
+        canvas::Stroke {
+            line_dash: canvas::LineDash {
+                segments: &[5.0, 3.0],
+                offset: 0,
+            },
+            ..Default::default()
+        }
+        .with_color(color.scale_alpha(0.95))
+        .with_width(1.5),
+    );
+}
+
+pub(super) fn paint_replay_caption(
+    frame: &mut PaintInputs,
+    rect: Rectangle,
+    content: String,
+    color: iced::Color,
+    palette: &Extended,
+) {
+    frame.fill_rectangle(
+        rect.position(),
+        rect.size(),
+        palette.background.base.color.scale_alpha(0.90),
+    );
+    frame.fill_text(canvas::Text {
+        content,
+        position: Point::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5),
+        color,
+        size: 10.5.into(),
+        align_x: iced::Alignment::Center.into(),
+        align_y: iced::Alignment::Center.into(),
+        font: style::MONO,
+        ..Default::default()
+    });
+}
+
 const LEVELS_MIN_WIDTH_PX: f32 = 120.0;
 const DRAWING_HIT_TOLERANCE_PX: f32 = 7.0;
 const DRAWING_HANDLE_RADIUS_PX: f32 = 4.0;
@@ -709,7 +754,6 @@ impl DrawingView<'_> {
                 let risk = (price_a - stop_price).abs();
                 let reward = (target_price - price_a).abs();
                 let rr = if risk > 1e-12 { reward / risk } else { 0.0 };
-                let _ = long;
                 let profit = palette.success.base.color;
                 let loss = palette.danger.base.color;
                 let band = |frame: &mut PaintInputs, y1: f32, y2: f32, color: iced::Color| {
@@ -722,7 +766,9 @@ impl DrawingView<'_> {
                 };
                 band(frame, entry_y, target_y, profit);
                 band(frame, entry_y, stop_y, loss);
-                for (y, color) in [(entry_y, line_color), (target_y, profit), (stop_y, loss)] {
+                let replaying = super::sync::replay_account().is_some();
+                let lines = [(entry_y, line_color), (target_y, profit), (stop_y, loss)];
+                for &(y, color) in &lines[usize::from(replaying)..] {
                     frame.stroke(
                         &canvas::Path::line(Point::new(left, y), Point::new(right, y)),
                         canvas::Stroke::default().with_color(color).with_width(1.0),
@@ -736,75 +782,7 @@ impl DrawingView<'_> {
                     }
                 };
                 let mid = (left + right) / 2.0;
-                if let Some(account) = super::sync::replay_account() {
-                    // Bar Replay: the box speaks in the practice account's money
-                    let units = match account.lots {
-                        Some(lots) => lots * account.contract,
-                        None if risk > 1e-12 => account.balance * account.risk_pct / 100.0 / risk,
-                        None => 0.0,
-                    };
-                    let (loss_cash, win_cash) = (units * risk, units * reward);
-                    let of_balance = |cash: f64| {
-                        if account.balance > 0.0 {
-                            cash / account.balance * 100.0
-                        } else {
-                            0.0
-                        }
-                    };
-                    let chip =
-                        |frame: &mut PaintInputs, content: String, y: f32, color: iced::Color| {
-                            let w = content.chars().count() as f32 * 6.3 + 14.0;
-                            let rect = canvas::Path::rounded_rectangle(
-                                Point::new(mid - w / 2.0, y - 8.0),
-                                Size::new(w, 16.0),
-                                4.0.into(),
-                            );
-                            frame.fill(&rect, color);
-                            frame.fill_text(canvas::Text {
-                                content,
-                                position: Point::new(mid, y),
-                                color: iced::Color::WHITE,
-                                size: 10.5.into(),
-                                align_x: iced::Alignment::Center.into(),
-                                align_y: iced::Alignment::Center.into(),
-                                font: crate::style::MONO,
-                                ..Default::default()
-                            });
-                        };
-                    chip(
-                        frame,
-                        format!(
-                            "TP {} · {} · +${:.2} · +{:.2}%",
-                            fmt(target_price),
-                            fmt(reward),
-                            win_cash,
-                            of_balance(win_cash)
-                        ),
-                        target_y + if target_y < entry_y { -10.0 } else { 10.0 },
-                        profit,
-                    );
-                    chip(
-                        frame,
-                        format!(
-                            "SL {} · {} · -${:.2} · -{:.2}%",
-                            fmt(stop_price),
-                            fmt(risk),
-                            loss_cash,
-                            of_balance(loss_cash)
-                        ),
-                        stop_y + if stop_y > entry_y { 10.0 } else { -10.0 },
-                        loss,
-                    );
-                    chip(
-                        frame,
-                        format!(
-                            "{} · RR {rr:.2} | Qty {:.2} lot · Risk ${loss_cash:.2}",
-                            if long { "LONG" } else { "SHORT" },
-                            units / account.contract.max(1e-9)
-                        ),
-                        entry_y,
-                        iced::Color::from_rgba8(40, 44, 56, 0.92),
-                    );
+                if replaying {
                     // the Place order button beside the box
                     let bottom = entry_y.max(stop_y).max(target_y);
                     let button = Rectangle::new(
@@ -1309,6 +1287,136 @@ impl DrawingView<'_> {
                 self.snapshot.selected_drawings.contains(&drawing.id),
                 pixels,
             );
+        }
+    }
+
+    pub(super) fn fill_replay_draft_entries(&self, frame: &mut PaintInputs, palette: &Extended) {
+        let Some(account) = super::sync::replay_account() else {
+            return;
+        };
+        let preview = self
+            .snapshot
+            .drawing_draft
+            .map(|draft| draft.preview_object());
+        for object in self
+            .snapshot
+            .entities
+            .iter()
+            .filter(|drawing| drawing.visible)
+            .map(|drawing| &drawing.object)
+            .chain(preview.as_ref())
+        {
+            let DrawingObject::Levels {
+                start,
+                end,
+                kind,
+                target,
+                ..
+            } = *object
+            else {
+                continue;
+            };
+            if !matches!(kind, LevelsKind::Long | LevelsKind::Short) {
+                continue;
+            }
+            let Some(a) = self.anchor_to_overlay_point(start) else {
+                continue;
+            };
+            let Some(b) = self.anchor_to_overlay_point(end) else {
+                continue;
+            };
+            let target_unit = kind.position_target(start.y_unit, end.y_unit, target);
+            let Some(t) = self.anchor_to_overlay_point(DrawingAnchor {
+                y_unit: target_unit,
+                ..start
+            }) else {
+                continue;
+            };
+            let Some(panel) = self.context.coordinates.panel_index_for_id(start.panel_id) else {
+                continue;
+            };
+            let Some(bounds) = self.panel_plot_bounds_in_overlay(panel) else {
+                continue;
+            };
+            let left = a.x.min(b.x);
+            let right = a.x.max(b.x).max(left + LEVELS_MIN_WIDTH_PX);
+            if right <= bounds.x || left >= bounds.x + bounds.width {
+                continue;
+            }
+            let mid = ((left + right) * 0.5).clamp(bounds.x, bounds.x + bounds.width);
+            let scale = self.context.coordinates.panel_value_scale(panel);
+            let entry = scale.unit_to_value(start.y_unit);
+            let stop = scale.unit_to_value(end.y_unit);
+            let target = scale.unit_to_value(target_unit);
+            let risk = (entry - stop).abs();
+            let reward = (target - entry).abs();
+            let rr = if risk > 1e-12 { reward / risk } else { 0.0 };
+            let units = account.lots.map_or_else(
+                || {
+                    if risk > 1e-12 {
+                        account.balance * account.risk_pct / 100.0 / risk
+                    } else {
+                        0.0
+                    }
+                },
+                |lots| lots * account.contract,
+            );
+            let side = if kind == LevelsKind::Long {
+                "LONG"
+            } else {
+                "SHORT"
+            };
+            let price = |value| self.context.scene.format_primary_price(value as f32);
+            let ink = palette.background.base.text;
+            frame.with_clip(bounds, |frame| {
+                replay_entry_rule(
+                    frame,
+                    left.max(bounds.x),
+                    right.min(bounds.x + bounds.width),
+                    a.y,
+                    ink,
+                );
+                let captions = [
+                    (
+                        a.y - 10.0,
+                        format!("{side} {} · R:R {rr:.2}", price(entry)),
+                        ink,
+                    ),
+                    (
+                        t.y + if t.y < a.y { -10.0 } else { 10.0 },
+                        format!("TP {} · +${:.2}", price(target), units * reward),
+                        palette.success.base.color,
+                    ),
+                    (
+                        b.y + if b.y > a.y { 10.0 } else { -10.0 },
+                        format!("SL {} · -${:.2}", price(stop), units * risk),
+                        palette.danger.base.color,
+                    ),
+                ];
+                let mut occupied = Vec::new();
+                for (y, content, color) in captions {
+                    let width = content.chars().count() as f32 * 6.4 + 8.0;
+                    if width > bounds.width {
+                        continue;
+                    }
+                    let x = (mid - width * 0.5).clamp(bounds.x, bounds.x + bounds.width - width);
+                    let box_at = |center| {
+                        Rectangle::new(Point::new(x, center - 7.0), Size::new(width, 14.0))
+                    };
+                    let candidates = [y, y - 16.0, y + 16.0, y - 32.0, y + 32.0];
+                    if let Some(rect) = candidates.into_iter().map(box_at).find(|rect| {
+                        rect.y >= bounds.y
+                            && rect.y + rect.height <= bounds.y + bounds.height
+                            && (a.y < rect.y || a.y > rect.y + rect.height)
+                            && occupied
+                                .iter()
+                                .all(|other: &Rectangle| !other.intersects(rect))
+                    }) {
+                        paint_replay_caption(frame, rect, content, color, palette);
+                        occupied.push(rect);
+                    }
+                }
+            });
         }
     }
 
