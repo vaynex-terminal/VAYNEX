@@ -167,6 +167,16 @@ impl HistoryCache {
         trades: &TimeSeries<HeatmapDataPoint>,
         force: bool,
     ) {
+        self.save_with_policy(depth, trades, force, false);
+    }
+
+    fn save_with_policy(
+        &mut self,
+        depth: &HistoricalDepth,
+        trades: &TimeSeries<HeatmapDataPoint>,
+        force: bool,
+        synchronous: bool,
+    ) {
         use data::chart::heatmap::saved;
         if depth.is_empty()
             || (!force
@@ -179,7 +189,7 @@ impl HistoryCache {
         self.last_save = Some(Instant::now());
         let bytes = saved::encode(depth, trades);
         let path = self.path.clone();
-        std::thread::spawn(move || {
+        let write = move || {
             // Recorder-to-chart handoff can queue writes in either order. Keep the newer book.
             static WRITE_LOCK: Mutex<()> = Mutex::new(());
             let Ok(_guard) = WRITE_LOCK.lock() else {
@@ -203,7 +213,12 @@ impl HistoryCache {
             if let Err(error) = result {
                 log::warn!("Bookmap history write failed: {error}");
             }
-        });
+        };
+        if synchronous {
+            write();
+        } else {
+            std::thread::spawn(write);
+        }
     }
 }
 
@@ -399,6 +414,13 @@ impl DepthRecorder {
     pub fn flush(&mut self) {
         if self.updates > 0 {
             self.cache.save(&self.depth, &self.trades, true);
+        }
+    }
+
+    pub(super) fn flush_for_worker(&mut self) {
+        if self.updates > 0 {
+            self.cache
+                .save_with_policy(&self.depth, &self.trades, true, true);
         }
     }
 

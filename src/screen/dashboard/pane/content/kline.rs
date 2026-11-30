@@ -396,47 +396,47 @@ impl KlineChart {
         chart
     }
 
-    /// An empty time chart paints from its candles on disk at once; the bars since then are
-    /// fetched next (`cache_topup`).
+    /// Merge shared and disk candles even when a short per-tab prefetch already exists.
     fn paint_from_disk_cache(&mut self) {
         let Basis::Time(timeframe) = self.basis else {
             return;
         };
-        let base = self.data.base_ticker();
-        if self.data.base_series().is_some_and(|s| !s.is_empty()) {
-            return;
-        }
         let started = Instant::now();
-        let Some(klines) = crate::kline_cache::load(&base, timeframe) else {
+        let base = self.data.base_ticker();
+        let Some(mut klines) = crate::kline_cache::load(&base, timeframe) else {
             return;
         };
-        let last = klines.last().map(|k| k.time);
-        let last_closed_needed = UnixMs::now()
-            .floor_to(timeframe)
-            .offset_by_timeframe(timeframe, -1);
-        self.cache_gap_since = last
-            .is_some_and(|time| time < last_closed_needed)
-            .then(Instant::now);
-        self.apply_data(DataUpdate::HistoricalKlines {
-            req_id: None,
-            timeframe,
-            ticker_info: base,
-            klines: &klines,
-            is_batches_done: true,
-            has_data: true,
-        });
-        // the cache only paints at once: its last 1000 bars are fetched again (one request), so a
-        // bar saved wrong or incomplete by an earlier run is put right, not kept for ever
-        self.cache_topup = klines
-            .get(klines.len().saturating_sub(1000))
-            .map(|k| k.time)
-            .or(last);
-        log::info!(
-            "perf: chart {} {timeframe}: {} bars from the disk cache in {} ms",
-            base.ticker,
-            klines.len(),
-            started.elapsed().as_millis()
-        );
+        if let Some(series) = self.data.base_series() {
+            klines.retain(|bar| series.time_index_range(bar.time, bar.time).is_empty());
+        }
+        if !klines.is_empty() {
+            self.apply_data(DataUpdate::HistoricalKlines {
+                req_id: None,
+                timeframe,
+                ticker_info: base,
+                klines: &klines,
+                is_batches_done: true,
+                has_data: true,
+            });
+            log::info!(
+                "perf: chart {} {timeframe}: {} bars merged from shared cache in {} ms",
+                base.ticker,
+                klines.len(),
+                started.elapsed().as_millis()
+            );
+        }
+        if let Some(last) = self
+            .data
+            .base_series()
+            .and_then(|series| series.latest_point())
+            .map(|point| point.kline.time)
+        {
+            let last_needed = UnixMs::now()
+                .floor_to_in(timeframe, base.exchange().trading_day())
+                .offset_by_timeframe(timeframe, -1);
+            self.cache_gap_since = (last < last_needed).then(Instant::now);
+            self.cache_topup = Some(last.offset_by_timeframe(timeframe, -3));
+        }
     }
 
     /// Keeps the shown time frame's candles on disk (at most every few seconds).
@@ -3115,6 +3115,15 @@ impl KlineChart {
             return;
         }
 
+        if self.replay.is_none()
+            && let DataUpdate::LiveKline {
+                timeframe,
+                ticker_info,
+                kline,
+            } = update
+        {
+            crate::kline_cache::remember_live(ticker_info, timeframe, *kline);
+        }
         let trade_data_enabled = self.trade_data_enabled();
         let fetched_base_klines = matches!(
             update,
@@ -3122,7 +3131,7 @@ impl KlineChart {
                 if ticker_info == self.data.base_ticker()
         );
         let source = match update {
-            DataUpdate::HistoricalKlines { req_id: None, .. } => "disk cache",
+            DataUpdate::HistoricalKlines { req_id: None, .. } => "shared cache",
             DataUpdate::HistoricalKlines { .. } => "fetched",
             _ => "live",
         };

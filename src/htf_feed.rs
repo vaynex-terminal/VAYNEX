@@ -4,7 +4,7 @@
 
 use exchange::adapter::AdapterHandles;
 use exchange::{TickerInfo, Timeframe, UnixMs};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -199,28 +199,80 @@ fn last_fetch() -> &'static Mutex<HashMap<u64, Instant>> {
     LAST.get_or_init(Default::default)
 }
 
-/// True (and marks it as started) when this symbol's bars are missing or older than REFRESH.
-pub fn claim_due(info: &TickerInfo, now: Instant) -> bool {
-    let key = data::htf_key(info);
-    let Ok(mut last) = last_fetch().lock() else {
-        return false;
-    };
-    // a script asked for more history of a time frame: fetch again now
-    let asked = data::htf::take_pending(key);
-    match last.get(&key) {
-        Some(at) if !asked && now.duration_since(*at) < REFRESH => false,
-        _ => {
-            last.insert(key, now);
-            true
+fn active_fetches() -> &'static Mutex<HashSet<u64>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+    ACTIVE.get_or_init(Default::default)
+}
+
+pub struct FetchClaim(u64);
+
+impl Drop for FetchClaim {
+    fn drop(&mut self) {
+        if let Ok(mut active) = active_fetches().lock() {
+            active.remove(&self.0);
         }
     }
 }
 
+/// Claims one network refresh per symbol. Script requests remain pending during a refresh.
+pub fn claim_due(info: &TickerInfo, now: Instant) -> Option<FetchClaim> {
+    let key = data::htf_key(info);
+    let mut active = active_fetches().lock().ok()?;
+    if active.contains(&key) {
+        return None;
+    }
+    let mut last = last_fetch().lock().ok()?;
+    let asked = data::htf::take_pending(key);
+    if last
+        .get(&key)
+        .is_some_and(|at| !asked && now.duration_since(*at) < REFRESH)
+    {
+        return None;
+    }
+    last.insert(key, now);
+    active.insert(key);
+    Some(FetchClaim(key))
+}
+
 /// Fetch every time frame and store it; failures leave the previous bars in place.
-pub async fn fetch(handles: AdapterHandles, info: TickerInfo) {
+pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim) {
     let key = data::htf_key(&info);
     let now = UnixMs::now().as_u64();
     let cfd = exchange::adapter::convert::is_convert(&info.ticker);
+    // The chart's disk calendar is exchange-aligned. Seed the raw calendar first,
+    // then run the same broker-day conversion used for freshly fetched bars.
+    let mut seeded_calendar = false;
+    for timeframe in TIMEFRAMES {
+        let tf_ms = timeframe.to_milliseconds();
+        if data::htf::bars(key, tf_ms).is_some() {
+            continue;
+        }
+        let Some(candles) = crate::kline_cache::load(&info, timeframe) else {
+            continue;
+        };
+        let bars = candles
+            .into_iter()
+            .map(|k| data::htf::HtfBar {
+                time: k.time.as_u64() as i64,
+                open: k.open.to_f64(),
+                high: k.high.to_f64(),
+                low: k.low.to_f64(),
+                close: k.close.to_f64(),
+                volume: k.volume.total().to_f64(),
+            })
+            .collect();
+        if cfd && matches!(timeframe, Timeframe::D1 | Timeframe::W1) {
+            if let Ok(mut raw) = raw_calendar().lock() {
+                raw.entry((key, tf_ms)).or_insert(bars);
+                seeded_calendar |= timeframe == Timeframe::D1;
+            }
+        } else {
+            data::htf::set_bars(key, tf_ms, bars);
+        }
+    }
+    if seeded_calendar {
+        store_broker_calendar(key, now);
+    }
     for timeframe in TIMEFRAMES {
         let tf_ms = timeframe.to_milliseconds();
         let bars = if timeframe == Timeframe::D1 {

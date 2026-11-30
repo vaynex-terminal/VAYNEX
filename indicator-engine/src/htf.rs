@@ -318,6 +318,227 @@ pub fn hvn_nodes(bars: &[HtfBar], from: i64, to: i64, bin: f64) -> Vec<VolumeNod
         .collect()
 }
 
+/// Value-area edges for an already completed profile range.
+fn value_area(bars: &[HtfBar], bin: f64) -> Option<(f64, f64, f64)> {
+    let low = bars.iter().map(|b| b.low).reduce(f64::min)?;
+    let high = bars.iter().map(|b| b.high).reduce(f64::max)?;
+    if !bin.is_finite() || bin <= 0.0 || !(high > low) {
+        return None;
+    }
+    let base = (low / bin).floor() as i64;
+    let size = ((high / bin).floor() as i64).checked_sub(base)? + 1;
+    if !(3..=1024).contains(&size) {
+        return None;
+    }
+    let mut volume = vec![0.0; size as usize];
+    for bar in bars {
+        if bar.high < bar.low || !bar.volume.is_finite() || bar.volume <= 0.0 {
+            continue;
+        }
+        let first = ((bar.low / bin).floor() as i64 - base) as usize;
+        let last = ((bar.high / bin).floor() as i64 - base) as usize;
+        let per_row = bar.volume / (last - first + 1) as f64;
+        for row in volume.get_mut(first..=last)? {
+            *row += per_row;
+        }
+    }
+    let peak = (0..volume.len())
+        .rev()
+        .max_by(|a, b| volume[*a].total_cmp(&volume[*b]))?;
+    let target = volume.iter().sum::<f64>() * 0.7;
+    if target <= 0.0 {
+        return None;
+    }
+    let mut lower = peak;
+    let mut upper = peak;
+    let mut included = volume[peak];
+    while included < target && (lower > 0 || upper + 1 < volume.len()) {
+        let below = lower.checked_sub(1).map_or(-1.0, |i| volume[i]);
+        let above = volume.get(upper + 1).copied().unwrap_or(-1.0);
+        if above >= below {
+            upper += 1;
+            included += above;
+        } else {
+            lower -= 1;
+            included += below;
+        }
+    }
+    let price = |i: usize| (base as f64 + i as f64 + 0.5) * bin;
+    Some((price(lower), price(upper), price(peak)))
+}
+
+fn complete_profile_bars(bars: &[HtfBar], from: i64, to: i64, step: i64) -> Option<&[HtfBar]> {
+    let first = bars.partition_point(|bar| bar.time < from);
+    let last = bars.partition_point(|bar| bar.time < to);
+    let slice = &bars[first..last];
+    let count = usize::try_from((to - from) / step).ok()?;
+    (to > from
+        && to - from == count as i64 * step
+        && slice.len() == count
+        && slice
+            .iter()
+            .enumerate()
+            .all(|(i, bar)| bar.time == from + i as i64 * step))
+    .then_some(slice)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProfileReaction {
+    pub price: f64,
+    pub origin: i64,
+    pub touched: bool,
+}
+
+/// Wait for separation before the first touch. A breakout retest first has to trade
+/// at the level from below, then close far enough above it, then touch again.
+fn reaction_at(
+    bars: &[HtfBar],
+    level: f64,
+    away: f64,
+    breakout: bool,
+    origin: i64,
+) -> Option<ProfileReaction> {
+    let mut side = 0;
+    let mut first_touch = false;
+    let mut broken_at = None;
+    for bar in bars {
+        if side == 0 {
+            if (bar.close - level).abs() >= away {
+                side = if bar.close > level { 1 } else { -1 };
+            }
+            continue;
+        }
+        let touches = bar.low <= level && level <= bar.high;
+        if !first_touch {
+            if touches {
+                if (breakout && side > 0) || (!breakout && side < 0) {
+                    return None;
+                }
+                if !breakout {
+                    return Some(ProfileReaction {
+                        price: level,
+                        origin,
+                        touched: true,
+                    });
+                }
+                first_touch = true;
+            } else if (bar.close - level) * f64::from(side) < 0.0 {
+                side = 0;
+            }
+            continue;
+        }
+        if let Some(broken) = broken_at {
+            if touches {
+                return Some(ProfileReaction {
+                    price: level,
+                    origin: broken,
+                    touched: true,
+                });
+            }
+            if bar.close < level {
+                broken_at = None;
+            }
+        } else if bar.close - level >= away {
+            broken_at = Some(bar.time);
+        }
+    }
+    let origin = if breakout { broken_at? } else { origin };
+    Some(ProfileReaction {
+        price: level,
+        origin,
+        touched: false,
+    })
+}
+
+pub(crate) fn profile_reaction(key: u64, time: i64, kind: &str) -> Option<ProfileReaction> {
+    let gold = kind == "gold";
+    let breakout = kind == "btc_vah";
+    if !gold && !breakout && kind != "btc_val" {
+        return None;
+    }
+    let (profile_span, step, floor) = if gold {
+        (3_600_000, 60_000, 0.1)
+    } else {
+        (21_600_000, 300_000, 5.0)
+    };
+    let origin = time.div_euclid(profile_span) * profile_span;
+    let fine = bars(key, step as u64)?;
+    let prior = complete_profile_bars(&fine, origin.checked_sub(profile_span)?, origin, step)?;
+    let bin_for = |samples: &[HtfBar]| {
+        let high = samples.iter().map(|b| b.high).reduce(f64::max)?;
+        let low = samples.iter().map(|b| b.low).reduce(f64::min)?;
+        Some(((high - low) / 60.0).max(floor))
+    };
+    let bin = bin_for(prior)?;
+    let (val, vah, _) = value_area(prior, bin)?;
+    if gold {
+        let source = bars(key, 300_000)?;
+        let end = source.partition_point(|bar| bar.time < origin);
+        const RADIUS: usize = 10;
+        let latest = end.checked_sub(RADIUS + 1)?;
+        let earliest = RADIUS.max(end.saturating_sub(400));
+        let find = |high: bool| {
+            (earliest..=latest).rev().find(|&i| {
+                source[i - RADIUS..=i + RADIUS].iter().all(|b| {
+                    if high {
+                        source[i].high >= b.high
+                    } else {
+                        source[i].low <= b.low
+                    }
+                })
+            })
+        };
+        let (a, b) = (find(false)?, find(true)?);
+        if a == b {
+            return None;
+        }
+        let swing = complete_profile_bars(
+            &fine,
+            source[a.min(b)].time,
+            source[a.max(b)].time + 300_000,
+            step,
+        )?;
+        let swing_bin = bin_for(swing)?;
+        let (swing_low, swing_high, poc) = value_area(swing, swing_bin)?;
+        let mean = |bars: &[HtfBar]| bars.iter().map(|b| b.high - b.low).sum::<f64>() / 24.0;
+        let tol = bin.max(0.2 * mean(source.get(end.checked_sub(24)?..end)?));
+        if ![swing_low, swing_high, poc]
+            .iter()
+            .any(|price| (vah - price).abs() <= tol)
+            && !hvn_nodes(swing, i64::MIN, i64::MAX, swing_bin)
+                .first()
+                .is_some_and(|n| (vah - n.price).abs() <= tol)
+        {
+            return None;
+        }
+    }
+    let hourly = bars(key, 3_600_000)?;
+    let end = hourly.partition_point(|bar| bar.time < origin);
+    let recent_hours = hourly.get(end.checked_sub(24)?..end)?;
+    let away = 0.6
+        * recent_hours
+            .iter()
+            .map(|bar| bar.high - bar.low)
+            .sum::<f64>()
+        / 24.0;
+    if away <= 0.0 {
+        return None;
+    }
+    let from = fine.partition_point(|bar| bar.time < origin);
+    let closed = time.div_euclid(step) * step;
+    let to = fine.partition_point(|bar| bar.time < closed);
+    let observed = fine.get(from..to)?;
+    if observed
+        .iter()
+        .enumerate()
+        .any(|(i, bar)| bar.time != origin + i as i64 * step)
+    {
+        return None;
+    }
+    let level = if gold || breakout { vah } else { val };
+    reaction_at(observed, level, away, breakout, origin)
+}
+
 /// Absorption bars (much traded, price held), newest first: closed bars before the one containing
 /// `time`, opening at or after `oldest`, with volume >= 1.5 x the mean of the 20 bars before and a range
 /// <= 0.8 x the mean range of the 14 bars ending with it. (open time, middle of the bar).

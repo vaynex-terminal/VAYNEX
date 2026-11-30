@@ -745,8 +745,11 @@ fn map_events(inner: BoxStream<'static, Event>, want_source: bool) -> BoxStream<
 /// chart continues with Dukascopy's spot gold bid, which already sits on the CFD price level
 /// (the live offset is calibrated against a spot bid too); from that bar on, every price is
 /// Binance's. A failed download leaves the gap to be asked for again later.
-async fn earlier_history(source: &[Kline], timeframe: Timeframe, from: u64, to: u64) -> Vec<Kline> {
-    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to);
+fn earlier_history_end(source: &[Kline], end: UnixMs) -> UnixMs {
+    source.first().map_or(end, |bar| bar.time.min(end))
+}
+
+async fn earlier_history(timeframe: Timeframe, from: u64, until: u64) -> Vec<Kline> {
     // only before the listing: a later hole in Binance's bars is not refilled
     let until = until.min(LISTED_BY_MS);
     if until <= from {
@@ -769,19 +772,14 @@ async fn earlier_history(source: &[Kline], timeframe: Timeframe, from: u64, to: 
 /// days, as Binance draws them). Their volume is the feed's own, not Binance's.
 async fn listed_late_history(
     ticker: &Ticker,
-    source: &[Kline],
     timeframe: Timeframe,
     from: u64,
-    to: u64,
+    until: u64,
 ) -> Vec<Kline> {
     let Some((inst, listed, yahoo)) = super::dukascopy::earlier_market(ticker) else {
-        return coin_earlier_history(ticker, source, timeframe, from, to).await;
+        return coin_earlier_history(ticker, timeframe, from, until).await;
     };
-    let until = source
-        .first()
-        .map_or(to, |k| k.time.as_u64())
-        .min(to)
-        .min(listed);
+    let until = until.min(listed);
     if until <= from {
         return Vec::new();
     }
@@ -833,15 +831,13 @@ async fn listed_late_history(
 /// and before those Yahoo's days (D / W / M). Never holds the perpetual's own bars back long.
 async fn coin_earlier_history(
     ticker: &Ticker,
-    source: &[Kline],
     timeframe: Timeframe,
     from: u64,
-    to: u64,
+    until: u64,
 ) -> Vec<Kline> {
     let Some((spot, yahoo)) = super::spot_backfill::coin_of(ticker) else {
-        return forex_earlier_history(ticker, source, timeframe, from, to).await;
+        return forex_earlier_history(ticker, timeframe, from, until).await;
     };
-    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to);
     if until <= from {
         return Vec::new();
     }
@@ -876,10 +872,9 @@ async fn coin_earlier_history(
 /// days from Yahoo (D / W / M; most pairs from 2003, the majors packed into the program).
 async fn forex_earlier_history(
     ticker: &Ticker,
-    source: &[Kline],
     timeframe: Timeframe,
     from: u64,
-    to: u64,
+    until: u64,
 ) -> Vec<Kline> {
     let Some(pair) = super::spot_backfill::forex_of(ticker) else {
         return Vec::new();
@@ -887,7 +882,6 @@ async fn forex_earlier_history(
     if !matches!(timeframe, Timeframe::D1 | Timeframe::W1 | Timeframe::MN1) {
         return Vec::new();
     }
-    let until = source.first().map_or(to, |k| k.time.as_u64()).min(to);
     if until <= from {
         return Vec::new();
     }
@@ -1008,50 +1002,38 @@ impl AdapterHandles {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<Kline>, AdapterError> {
-        if !is_convert(&ticker_info.ticker) {
-            let source = self
-                .fetch_klines_inner(ticker_info, timeframe, range)
-                .await?;
-            if let Some((from, to)) = range {
-                let mut out = listed_late_history(
-                    &ticker_info.ticker,
-                    &source,
-                    timeframe,
-                    from.as_u64(),
-                    to.as_u64().saturating_add(1),
-                )
-                .await;
-                if !out.is_empty() {
-                    out.extend(source);
-                    return Ok(out);
-                }
-            }
-            return Ok(source);
+        let converted = is_convert(&ticker_info.ticker);
+        if converted {
+            calibrate_if_closed().await;
         }
-        calibrate_if_closed().await;
         let by = offset_units(&ticker_info);
-        let source = self
-            .fetch_klines_inner(to_source(ticker_info), timeframe, range)
+        let primary_ticker = if converted {
+            to_source(ticker_info)
+        } else {
+            ticker_info
+        };
+        let mut source = self
+            .fetch_klines_inner(primary_ticker, timeframe, range)
             .await?;
-        let mut out = match range {
+        let mut earlier = match range {
             Some((from, to)) => {
-                earlier_history(
-                    &source,
-                    timeframe,
-                    from.as_u64(),
-                    to.as_u64().saturating_add(1),
-                )
-                .await
+                let until = earlier_history_end(&source, to.saturating_add(1));
+                self.fetch_earlier_klines(ticker_info, timeframe, from, until)
+                    .await
             }
             None => Vec::new(),
         };
-        out.extend(
-            source
-                .into_iter()
-                .filter(|k| !bar_closed(k.time.as_u64(), timeframe))
-                .map(|k| shift_kline(k, by, timeframe)),
-        );
-        Ok(out)
+        if converted {
+            source.retain(|k| !bar_closed(k.time.as_u64(), timeframe));
+            for k in &mut source {
+                *k = shift_kline(*k, by, timeframe);
+            }
+        }
+        if earlier.is_empty() {
+            return Ok(source);
+        }
+        earlier.extend(source);
+        Ok(earlier)
     }
 
     pub async fn fetch_klines_page(
@@ -1061,44 +1043,67 @@ impl AdapterHandles {
         from: UnixMs,
         to: UnixMs,
     ) -> Result<KlinePage, AdapterError> {
-        if !is_convert(&ticker_info.ticker) {
-            let mut page = self
-                .fetch_klines_page_inner(ticker_info, timeframe, from, to)
-                .await?;
-            let earlier = listed_late_history(
-                &ticker_info.ticker,
-                &page.data,
-                timeframe,
-                from.as_u64(),
-                page.next_from.as_u64(),
-            )
-            .await;
-            if !earlier.is_empty() {
-                page.data.splice(0..0, earlier);
-            }
-            return Ok(page);
-        }
-        calibrate_if_closed().await;
-        let by = offset_units(&ticker_info);
-        let mut page = self
-            .fetch_klines_page_inner(to_source(ticker_info), timeframe, from, to)
+        let (mut page, earlier_until) = self
+            .fetch_primary_klines_page(ticker_info, timeframe, from, to)
             .await?;
-        let earlier = earlier_history(
-            &page.data,
-            timeframe,
-            from.as_u64(),
-            page.next_from.as_u64(),
-        )
-        .await;
-        page.data
-            .retain(|k| !bar_closed(k.time.as_u64(), timeframe));
-        for k in &mut page.data {
-            *k = shift_kline(*k, by, timeframe);
-        }
-        if !earlier.is_empty() {
-            page.data.splice(0..0, earlier);
-        }
+        let earlier = self
+            .fetch_earlier_klines(ticker_info, timeframe, from, earlier_until)
+            .await;
+        page.data.splice(0..0, earlier);
         Ok(page)
+    }
+
+    /// Fetch the primary bars without waiting for older history from a secondary feed.
+    /// The second value bounds that history exclusively, before any market-hours filtering.
+    pub async fn fetch_primary_klines_page(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        from: UnixMs,
+        to: UnixMs,
+    ) -> Result<(KlinePage, UnixMs), AdapterError> {
+        let converted = is_convert(&ticker_info.ticker);
+        if converted {
+            calibrate_if_closed().await;
+        }
+        let by = offset_units(&ticker_info);
+        let primary_ticker = if converted {
+            to_source(ticker_info)
+        } else {
+            ticker_info
+        };
+        let mut page = self
+            .fetch_klines_page_inner(primary_ticker, timeframe, from, to)
+            .await?;
+        let earlier_until = earlier_history_end(&page.data, page.next_from);
+        if converted {
+            page.data
+                .retain(|k| !bar_closed(k.time.as_u64(), timeframe));
+            for k in &mut page.data {
+                *k = shift_kline(*k, by, timeframe);
+            }
+        }
+        Ok((page, earlier_until))
+    }
+
+    /// Fill the part of a chart interval that precedes the primary market's history.
+    pub async fn fetch_earlier_klines(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        from: UnixMs,
+        until: UnixMs,
+    ) -> Vec<Kline> {
+        if until <= from {
+            return Vec::new();
+        }
+        let from = from.as_u64();
+        let until = until.as_u64();
+        if is_convert(&ticker_info.ticker) {
+            earlier_history(timeframe, from, until).await
+        } else {
+            listed_late_history(&ticker_info.ticker, timeframe, from, until).await
+        }
     }
 
     pub async fn fetch_open_interest(

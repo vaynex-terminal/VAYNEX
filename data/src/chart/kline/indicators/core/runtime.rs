@@ -293,10 +293,11 @@ impl IndicatorHost {
         frames: &[IndicatorFrame],
         mut control: impl FnMut() -> ControlFlow<()>,
     ) -> ControlFlow<()> {
+        let order = self.execution_order.clone();
         for chunk in frames.chunks(64) {
             for frame in chunk {
                 control()?;
-                for id in self.execution_order.clone() {
+                for &id in &order {
                     control()?;
                     self.evaluate_entry(id, frame, false);
                 }

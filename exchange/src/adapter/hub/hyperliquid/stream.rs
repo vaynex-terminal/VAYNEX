@@ -352,25 +352,36 @@ impl WsAdapter for DepthAdapter {
     }
 
     async fn connect(&mut self) -> Result<WsTransport, String> {
-        let snapshot = self
-            .handle
-            .fetch_depth_snapshot(self.ticker_info.ticker)
+        self.pending_snapshot_emit_ms = None;
+        let mut reference_price = self
+            .local_depth_cache
+            .depth
+            .bids
+            .last_key_value()
+            .map(|(price, _)| price.to_f64());
+
+        // L2 WebSocket updates are full snapshots. REST only supplies a reference
+        // price for grouped subscriptions and can be queued behind the HTTP rate limiter.
+        if self.user_multiplier > 1
+            && reference_price.is_none()
+            && let Ok(Ok(snapshot)) = tokio::time::timeout(
+                Duration::from_millis(750),
+                self.handle.fetch_depth_snapshot(self.ticker_info.ticker),
+            )
             .await
-            .map_err(|e| format!("Failed to fetch depth snapshot: {e}"))?;
+            && let Some(best_bid) = snapshot.bids.first().filter(|_| !snapshot.asks.is_empty())
+        {
+            reference_price = Some(best_bid.price);
+            self.pending_snapshot_emit_ms = Some(snapshot.time.as_u64());
+            self.local_depth_cache.update_with_qty_norm(
+                DepthUpdate::Snapshot(snapshot),
+                self.ticker_info.min_ticksize,
+                Some(self.qty_norm),
+            );
+        }
 
-        let Some(best_bid_price) = snapshot.bids.first().map(|o| o.price) else {
-            return Err("Depth snapshot missing bids".to_string());
-        };
-
-        let depth_cfg = config_from_multiplier(best_bid_price, self.user_multiplier);
-        let snapshot_time_ms = snapshot.time.as_u64();
-
-        self.local_depth_cache.update_with_qty_norm(
-            DepthUpdate::Snapshot(snapshot),
-            self.ticker_info.min_ticksize,
-            Some(self.qty_norm),
-        );
-        self.pending_snapshot_emit_ms = Some(snapshot_time_ms);
+        let depth_cfg =
+            config_from_multiplier(reference_price.unwrap_or(0.0), self.user_multiplier);
 
         let mut websocket = connect_websocket(WS_DOMAIN, "/ws", self.proxy_cfg.as_ref())
             .await

@@ -1,10 +1,17 @@
 language(1)
-indicator("VAYNEX Confluence Zones", id = "core.vaynex-confluence-zones", max_bars_back = 3000, description = "Daily ADR levels matched with retracements of confirmed M15, H1 or H4 swings. Fit % shows how close the two levels are within the selected ATR tolerance; it is a geometric comparison. The optional H1 benchmark uses the first genuine touch after price moved 0.6 ATR away, with the touch bar excluded: Gold broker feeds 54% versus 50% random and Binance BTC 56% versus 53% random during 2023-2025. BTC did not beat random in 2025. The H1 benchmark does not apply to M15 or H4. The optional sweep bands use the H1 measurements only. Lines begin when the daily level and confirmed swing are both available.")
+indicator("VAYNEX Confluence Zones", id = "core.vaynex-confluence-zones", max_bars_back = 3000, description = "Profile setups show gold M5 VAH aligned with a confirmed swing volume profile and BTC M30 VAL / VAH retests, using closed price bars and volume profiles from the current chart feed. Historical research used broker tick volume for gold. The source setting can show profile setups and/or the original ADR–Fibonacci levels. Daily ADR levels matched with retracements of confirmed M5, M15, H1, H4 or D swings. Multi-timeframe groups the best match per source around the same ADR level and shows the number of contributing time frames. Per timeframe shows the Fibonacci ratio and swing size in price points and average bar ranges. Fit % shows how close the two levels are within the selected ATR tolerance; it is a geometric comparison. The optional H1 benchmark uses the first genuine touch after price moved 0.6 ATR away, with the touch bar excluded: Gold broker feeds 54% versus 50% random and Binance BTC 56% versus 53% random during 2023-2025. BTC did not beat random in 2025. The H1 benchmark does not apply to M15 or H4. The optional sweep bands use the H1 measurements only. Lines begin when the daily level and confirmed swing are both available.")
 display(view = "primary_overlay", layer_name = "Confluence")
 format(precision = "base_ticker_min_tick")
+view_mode = input.string("Multi-timeframe", "Display mode", options = ["Multi-timeframe", "Per timeframe"], group = "Time frames", tooltip = "Multi-timeframe combines confirmed Fibonacci matches for the same daily ADR level. Per timeframe draws each source separately.")
+source_view = input.string("All enabled", "Per-timeframe source", options = ["All enabled", "M5", "M15", "H1", "H4", "D"], group = "Time frames")
+use_m5 = input.bool(false, "M5 confluence", group = "Time frames")
 use_m15 = input.bool(true, "M15 confluence", group = "Time frames")
 use_h1 = input.bool(true, "H1 confluence", group = "Time frames")
-use_h4 = input.bool(false, "H4 confluence", group = "Time frames")
+use_h4 = input.bool(true, "H4 confluence", group = "Time frames")
+use_d1 = input.bool(false, "D confluence", group = "Time frames")
+setup_source = input.string("Profile + ADR / Fib", "Confluence source", options = ["Profile + ADR / Fib", "Profile", "ADR / Fib"], group = "Time frames")
+show_swing = input.bool(true, "Show Fibonacci and swing size", tooltip = "In Per timeframe, shows retracement %, size in price points, and how many average source-bar ranges the swing covers.")
+show_scan = input.bool(false, "Show swing scan in chart legend", tooltip = "Lists the confirmed swing size and number of ADR matches for every selected timeframe, including timeframes without a drawable zone.")
 show_fit = input.bool(true, "Show level fit (%)")
 tol_atr = input.float(0.25, "Meet within (x source ATR)", min = 0.05, max = 1.0, step = 0.05)
 pivot = input.int(10, "Swing pivot bars", min = 3, max = 30)
@@ -30,6 +37,7 @@ zd1 = 0
 zo1 = 0
 za1 = na
 zb1 = na
+zh1 = false
 z2 = na
 zt2 = ""
 zs2 = 0
@@ -37,6 +45,7 @@ zd2 = 0
 zo2 = 0
 za2 = na
 zb2 = na
+zh2 = false
 z3 = na
 zt3 = ""
 zs3 = 0
@@ -44,6 +53,7 @@ zd3 = 0
 zo3 = 0
 za3 = na
 zb3 = na
+zh3 = false
 z4 = na
 zt4 = ""
 zs4 = 0
@@ -51,6 +61,7 @@ zd4 = 0
 zo4 = 0
 za4 = na
 zb4 = na
+zh4 = false
 z5 = na
 zt5 = ""
 zs5 = 0
@@ -107,26 +118,118 @@ zd12 = 0
 zo12 = 0
 za12 = na
 zb12 = na
-if last && !na(htf.value("D", "high", 14)) {
-    for ti = 0 to 2 {
-        tf = select(ti == 0, "H1", select(ti == 1, "M15", "H4"))
-        on = select(ti == 0, use_h1, select(ti == 1, use_m15, use_h4))
+z13 = na
+zt13 = ""
+zs13 = 0
+zd13 = 0
+zo13 = 0
+za13 = na
+zb13 = na
+z14 = na
+zt14 = ""
+zs14 = 0
+zd14 = 0
+zo14 = 0
+za14 = na
+zb14 = na
+z15 = na
+zt15 = ""
+zs15 = 0
+zd15 = 0
+zo15 = 0
+za15 = na
+zb15 = na
+z16 = na
+zt16 = ""
+zs16 = 0
+zd16 = 0
+zo16 = 0
+za16 = na
+zb16 = na
+z17 = na
+zt17 = ""
+zs17 = 0
+zd17 = 0
+zo17 = 0
+za17 = na
+zb17 = na
+z18 = na
+zt18 = ""
+zs18 = 0
+zd18 = 0
+zo18 = 0
+za18 = na
+zb18 = na
+z19 = na
+zt19 = ""
+zs19 = 0
+zd19 = 0
+zo19 = 0
+za19 = na
+zb19 = na
+z20 = na
+zt20 = ""
+zs20 = 0
+zd20 = 0
+zo20 = 0
+za20 = na
+zb20 = na
+mn1 = 0
+mpx1 = na
+matr1 = na
+mtol1 = na
+midx1 = 0
+mtime1 = 0
+mtf1 = ""
+mtxt1 = ""
+mn2 = 0
+mpx2 = na
+matr2 = na
+mtol2 = na
+midx2 = 0
+mtime2 = 0
+mtf2 = ""
+mtxt2 = ""
+mn3 = 0
+mpx3 = na
+matr3 = na
+mtol3 = na
+midx3 = 0
+mtime3 = 0
+mtf3 = ""
+mtxt3 = ""
+mn4 = 0
+mpx4 = na
+matr4 = na
+mtol4 = na
+midx4 = 0
+mtime4 = 0
+mtf4 = ""
+mtxt4 = ""
+multi = view_mode == "Multi-timeframe"
+scan = ""
+total_matches = 0
+if last && setup_source != "Profile" && !na(htf.value("D", "high", 14)) {
+    adr = htf.mean("D", "range", 1, 14)
+    day_open = htf.value("D", "open", 0)
+    day_start = htf.value("D", "time", 0)
+    for ti = 0 to 4 {
+        tf = select(ti == 0, "H1", select(ti == 1, "M15", select(ti == 2, "H4", select(ti == 3, "M5", "D"))))
+        enabled = select(ti == 0, use_h1, select(ti == 1, use_m15, select(ti == 2, use_h4, select(ti == 3, use_m5, use_d1))))
+        on = select(multi || source_view == "All enabled", enabled, source_view == tf)
+        scan_item = "No confirmed swing"
         if on && !na(htf.value(tf, "high", 2 * pivot + 30)) {
-            adr = htf.mean("D", "range", 1, 14)
-            day_open = htf.value("D", "open", 0)
             atr = htf.mean(tf, "range", 1, 24)
             tol = tol_atr * atr
-            day_start = htf.value("D", "time", 0)
             p_hi_ago = htf.pivot_ago(tf, "high", pivot)
             p_lo_ago = htf.pivot_ago(tf, "low", pivot)
             p_hi = htf.value(tf, "high", p_hi_ago)
             p_lo = htf.value(tf, "low", p_lo_ago)
-            if p_hi_ago > 0 && p_lo_ago > 0 && !na(adr) && !na(day_open) {
-                // the leg ended at the newer pivot: retracements run back from it
+            if p_hi_ago > 0 && p_lo_ago > 0 && p_hi_ago != p_lo_ago && p_hi > p_lo && tol > 0 && !na(adr) && !na(day_open) {
                 up_leg = p_hi_ago < p_lo_ago
                 span = p_hi - p_lo
-                last_pivot = select(p_hi_ago < p_lo_ago, p_hi_ago, p_lo_ago)
-                confirm_ago = select(last_pivot > pivot, last_pivot - pivot - 1, 0)
+                recent = select(p_hi_ago < p_lo_ago, p_hi_ago, p_lo_ago)
+                confirm_ago = select(recent > pivot, recent - pivot - 1, 0)
                 origin_t = math.max(day_start, htf.value(tf, "time", confirm_ago))
                 back = 0
                 if back + 2048 <= 2999 && chart.time[back + 2048] >= origin_t {
@@ -166,141 +269,346 @@ if last && !na(htf.value("D", "high", 14)) {
                     back := back + 1
                 }
                 origin = select(bar_index > back, bar_index - back, 0)
-                found = 0
+                matches_tf = 0
                 for a = 0 to 3 {
-                    k = select(a == 0, 0.5, select(a == 1, -0.5, select(a == 2, 1.0, -1.0)))
                     if show_far || a < 2 {
+                        k = select(a == 0, 0.5, select(a == 1, -0.5, select(a == 2, 1.0, -1.0)))
                         lvl = day_open + k * adr
+                        best = tol * 2
+                        best_r = 0.0
+                        best_fib = na
                         for f = 0 to 3 {
                             r = select(f == 0, 0.382, select(f == 1, 0.5, select(f == 2, 0.618, 0.786)))
                             fib = select(up_leg, p_hi - r * span, p_lo + r * span)
-                            if math.abs(lvl - fib) <= tol && found < 4 {
-                                found := found + 1
-                                mid = (lvl + fib) / 2
+                            gap = math.abs(lvl - fib)
+                            if gap <= tol && gap < best {
+                                best := gap
+                                best_r := r
+                                best_fib := fib
+                            }
+                        }
+                        if !na(best_fib) {
+                            matches_tf := matches_tf + 1
+                            total_matches := total_matches + 1
+                            mid = (lvl + best_fib) / 2
+                            fit = 100 * math.max(0, 1 - best / tol)
+                            if multi {
+                                if a + 1 == 1 {
+                                    if mn1 == 0 {
+                                        mpx1 := mid
+                                        matr1 := atr
+                                        mtol1 := tol
+                                        mtf1 := tf
+                                    }
+                                    mn1 := mn1 + 1
+                                    midx1 := select(midx1 > origin, midx1, origin)
+                                    mtime1 := math.max(mtime1, origin_t)
+                                    mtxt1 := mtxt1 + select(mtxt1 == "", "", "+") + tf + select(show_fit, " " + str.fixed(fit, 0) + "%", "")
+                                }
+                                if a + 1 == 2 {
+                                    if mn2 == 0 {
+                                        mpx2 := mid
+                                        matr2 := atr
+                                        mtol2 := tol
+                                        mtf2 := tf
+                                    }
+                                    mn2 := mn2 + 1
+                                    midx2 := select(midx2 > origin, midx2, origin)
+                                    mtime2 := math.max(mtime2, origin_t)
+                                    mtxt2 := mtxt2 + select(mtxt2 == "", "", "+") + tf + select(show_fit, " " + str.fixed(fit, 0) + "%", "")
+                                }
+                                if a + 1 == 3 {
+                                    if mn3 == 0 {
+                                        mpx3 := mid
+                                        matr3 := atr
+                                        mtol3 := tol
+                                        mtf3 := tf
+                                    }
+                                    mn3 := mn3 + 1
+                                    midx3 := select(midx3 > origin, midx3, origin)
+                                    mtime3 := math.max(mtime3, origin_t)
+                                    mtxt3 := mtxt3 + select(mtxt3 == "", "", "+") + tf + select(show_fit, " " + str.fixed(fit, 0) + "%", "")
+                                }
+                                if a + 1 == 4 {
+                                    if mn4 == 0 {
+                                        mpx4 := mid
+                                        matr4 := atr
+                                        mtol4 := tol
+                                        mtf4 := tf
+                                    }
+                                    mn4 := mn4 + 1
+                                    midx4 := select(midx4 > origin, midx4, origin)
+                                    mtime4 := math.max(mtime4, origin_t)
+                                    mtxt4 := mtxt4 + select(mtxt4 == "", "", "+") + tf + select(show_fit, " " + str.fixed(fit, 0) + "%", "")
+                                }
+                            } else {
                                 touch = htf.touch_close(tf, mid, origin_t, 0.6 * atr, atr, 0.5 * atr)
-                            side = math.floor(touch / 10)
-                            st = touch - 10 * side
-                            sd = select(side == 1, 1, select(side == 2, -1, select(chart.close < mid, 1, -1)))
-                            fit = 100 * math.max(0, 1 - math.abs(lvl - fib) / tol)
+                                side = math.floor(touch / 10)
+                                st = touch - 10 * side
+                                sd = select(side == 1, 1, select(side == 2, -1, select(chart.close < mid, 1, -1)))
                                 phase = select(st == 0, "Await retest", select(st == 1, "Retest", select(st == 2, "Used", "Broken")))
-                                stat = select(show_stats && measured && tf == "H1", select(asset == "btc", " · 56% vs 53%", " · 54% vs 50%"), "")
-                                label = "CONF " + tf + " · " + phase + select(show_fit, " · Fit " + str.fixed(fit, 0) + "%", "") + stat
-                                if st >= 2 && !show_used {
-                                    label := ""
-                                }
-                                if ti * 4 + found == 1 && label != "" {
-                                    z1 := mid
-                                    zt1 := label
-                                    zs1 := st
-                                    zd1 := sd
-                                    zo1 := origin
-                                    za1 := atr
-                                    zb1 := tol / 2
-                                }
-                                if ti * 4 + found == 2 && label != "" {
-                                    z2 := mid
-                                    zt2 := label
-                                    zs2 := st
-                                    zd2 := sd
-                                    zo2 := origin
-                                    za2 := atr
-                                    zb2 := tol / 2
-                                }
-                                if ti * 4 + found == 3 && label != "" {
-                                    z3 := mid
-                                    zt3 := label
-                                    zs3 := st
-                                    zd3 := sd
-                                    zo3 := origin
-                                    za3 := atr
-                                    zb3 := tol / 2
-                                }
-                                if ti * 4 + found == 4 && label != "" {
-                                    z4 := mid
-                                    zt4 := label
-                                    zs4 := st
-                                    zd4 := sd
-                                    zo4 := origin
-                                    za4 := atr
-                                    zb4 := tol / 2
-                                }
-                                if ti * 4 + found == 5 && label != "" {
-                                    z5 := mid
-                                    zt5 := label
-                                    zs5 := st
-                                    zd5 := sd
-                                    zo5 := origin
-                                    za5 := atr
-                                    zb5 := tol / 2
-                                }
-                                if ti * 4 + found == 6 && label != "" {
-                                    z6 := mid
-                                    zt6 := label
-                                    zs6 := st
-                                    zd6 := sd
-                                    zo6 := origin
-                                    za6 := atr
-                                    zb6 := tol / 2
-                                }
-                                if ti * 4 + found == 7 && label != "" {
-                                    z7 := mid
-                                    zt7 := label
-                                    zs7 := st
-                                    zd7 := sd
-                                    zo7 := origin
-                                    za7 := atr
-                                    zb7 := tol / 2
-                                }
-                                if ti * 4 + found == 8 && label != "" {
-                                    z8 := mid
-                                    zt8 := label
-                                    zs8 := st
-                                    zd8 := sd
-                                    zo8 := origin
-                                    za8 := atr
-                                    zb8 := tol / 2
-                                }
-                                if ti * 4 + found == 9 && label != "" {
-                                    z9 := mid
-                                    zt9 := label
-                                    zs9 := st
-                                    zd9 := sd
-                                    zo9 := origin
-                                    za9 := atr
-                                    zb9 := tol / 2
-                                }
-                                if ti * 4 + found == 10 && label != "" {
-                                    z10 := mid
-                                    zt10 := label
-                                    zs10 := st
-                                    zd10 := sd
-                                    zo10 := origin
-                                    za10 := atr
-                                    zb10 := tol / 2
-                                }
-                                if ti * 4 + found == 11 && label != "" {
-                                    z11 := mid
-                                    zt11 := label
-                                    zs11 := st
-                                    zd11 := sd
-                                    zo11 := origin
-                                    za11 := atr
-                                    zb11 := tol / 2
-                                }
-                                if ti * 4 + found == 12 && label != "" {
-                                    z12 := mid
-                                    zt12 := label
-                                    zs12 := st
-                                    zd12 := sd
-                                    zo12 := origin
-                                    za12 := atr
-                                    zb12 := tol / 2
+                                stat = select(show_stats && measured && tf == "H1", select(asset == "btc", " · H1 56% vs 53%", " · H1 54% vs 50%"), "")
+                                size = select(show_swing, " · Fib " + str.fixed(best_r * 100, 1) + "% · Swing " + str.fixed(span, 2) + " (" + str.fixed(span / atr, 1) + "x)", "")
+                                label = "CONF " + tf + " · " + phase + select(show_fit, " · Fit " + str.fixed(fit, 0) + "%", "") + size + stat
+                                if st < 2 || show_used {
+                                    if ti * 4 + a + 1 == 1 {
+                                        z1 := mid
+                                        zt1 := label
+                                        zs1 := st
+                                        zd1 := sd
+                                        zo1 := origin
+                                        za1 := atr
+                                        zb1 := tol / 2
+                                        zh1 := true
+                                    }
+                                    if ti * 4 + a + 1 == 2 {
+                                        z2 := mid
+                                        zt2 := label
+                                        zs2 := st
+                                        zd2 := sd
+                                        zo2 := origin
+                                        za2 := atr
+                                        zb2 := tol / 2
+                                        zh2 := true
+                                    }
+                                    if ti * 4 + a + 1 == 3 {
+                                        z3 := mid
+                                        zt3 := label
+                                        zs3 := st
+                                        zd3 := sd
+                                        zo3 := origin
+                                        za3 := atr
+                                        zb3 := tol / 2
+                                        zh3 := true
+                                    }
+                                    if ti * 4 + a + 1 == 4 {
+                                        z4 := mid
+                                        zt4 := label
+                                        zs4 := st
+                                        zd4 := sd
+                                        zo4 := origin
+                                        za4 := atr
+                                        zb4 := tol / 2
+                                        zh4 := true
+                                    }
+                                    if ti * 4 + a + 1 == 5 {
+                                        z5 := mid
+                                        zt5 := label
+                                        zs5 := st
+                                        zd5 := sd
+                                        zo5 := origin
+                                        za5 := atr
+                                        zb5 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 6 {
+                                        z6 := mid
+                                        zt6 := label
+                                        zs6 := st
+                                        zd6 := sd
+                                        zo6 := origin
+                                        za6 := atr
+                                        zb6 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 7 {
+                                        z7 := mid
+                                        zt7 := label
+                                        zs7 := st
+                                        zd7 := sd
+                                        zo7 := origin
+                                        za7 := atr
+                                        zb7 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 8 {
+                                        z8 := mid
+                                        zt8 := label
+                                        zs8 := st
+                                        zd8 := sd
+                                        zo8 := origin
+                                        za8 := atr
+                                        zb8 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 9 {
+                                        z9 := mid
+                                        zt9 := label
+                                        zs9 := st
+                                        zd9 := sd
+                                        zo9 := origin
+                                        za9 := atr
+                                        zb9 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 10 {
+                                        z10 := mid
+                                        zt10 := label
+                                        zs10 := st
+                                        zd10 := sd
+                                        zo10 := origin
+                                        za10 := atr
+                                        zb10 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 11 {
+                                        z11 := mid
+                                        zt11 := label
+                                        zs11 := st
+                                        zd11 := sd
+                                        zo11 := origin
+                                        za11 := atr
+                                        zb11 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 12 {
+                                        z12 := mid
+                                        zt12 := label
+                                        zs12 := st
+                                        zd12 := sd
+                                        zo12 := origin
+                                        za12 := atr
+                                        zb12 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 13 {
+                                        z13 := mid
+                                        zt13 := label
+                                        zs13 := st
+                                        zd13 := sd
+                                        zo13 := origin
+                                        za13 := atr
+                                        zb13 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 14 {
+                                        z14 := mid
+                                        zt14 := label
+                                        zs14 := st
+                                        zd14 := sd
+                                        zo14 := origin
+                                        za14 := atr
+                                        zb14 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 15 {
+                                        z15 := mid
+                                        zt15 := label
+                                        zs15 := st
+                                        zd15 := sd
+                                        zo15 := origin
+                                        za15 := atr
+                                        zb15 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 16 {
+                                        z16 := mid
+                                        zt16 := label
+                                        zs16 := st
+                                        zd16 := sd
+                                        zo16 := origin
+                                        za16 := atr
+                                        zb16 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 17 {
+                                        z17 := mid
+                                        zt17 := label
+                                        zs17 := st
+                                        zd17 := sd
+                                        zo17 := origin
+                                        za17 := atr
+                                        zb17 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 18 {
+                                        z18 := mid
+                                        zt18 := label
+                                        zs18 := st
+                                        zd18 := sd
+                                        zo18 := origin
+                                        za18 := atr
+                                        zb18 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 19 {
+                                        z19 := mid
+                                        zt19 := label
+                                        zs19 := st
+                                        zd19 := sd
+                                        zo19 := origin
+                                        za19 := atr
+                                        zb19 := tol / 2
+                                    }
+                                    if ti * 4 + a + 1 == 20 {
+                                        z20 := mid
+                                        zt20 := label
+                                        zs20 := st
+                                        zd20 := sd
+                                        zo20 := origin
+                                        za20 := atr
+                                        zb20 := tol / 2
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                scan_item := str.fixed(span, 2) + " pts, " + str.fixed(span / atr, 1) + "x · " + str.fixed(matches_tf, 0) + " match"
             }
+        }
+        if on {
+            scan := scan + select(scan == "", "", " | ") + tf + " " + scan_item
+        }
+    }
+    if multi && mn1 > 0 {
+        touch = htf.touch_close(mtf1, mpx1, mtime1, 0.6 * matr1, matr1, 0.5 * matr1)
+        side = math.floor(touch / 10)
+        st = touch - 10 * side
+        if st < 2 || show_used {
+            phase = select(st == 0, "Await retest", select(st == 1, "Retest", select(st == 2, "Used", "Broken")))
+            z1 := mpx1
+            zt1 := "CONF " + str.fixed(mn1, 0) + " TF · " + select(show_fit, "Fit ", "") + mtxt1 + " · " + phase
+            zs1 := st
+            zd1 := select(side == 1, 1, select(side == 2, -1, select(chart.close < mpx1, 1, -1)))
+            zo1 := midx1
+            za1 := matr1
+            zb1 := mtol1 / 2
+            zh1 := mn1 == 1 && mtf1 == "H1"
+        }
+    }
+    if multi && mn2 > 0 {
+        touch = htf.touch_close(mtf2, mpx2, mtime2, 0.6 * matr2, matr2, 0.5 * matr2)
+        side = math.floor(touch / 10)
+        st = touch - 10 * side
+        if st < 2 || show_used {
+            phase = select(st == 0, "Await retest", select(st == 1, "Retest", select(st == 2, "Used", "Broken")))
+            z2 := mpx2
+            zt2 := "CONF " + str.fixed(mn2, 0) + " TF · " + select(show_fit, "Fit ", "") + mtxt2 + " · " + phase
+            zs2 := st
+            zd2 := select(side == 1, 1, select(side == 2, -1, select(chart.close < mpx2, 1, -1)))
+            zo2 := midx2
+            za2 := matr2
+            zb2 := mtol2 / 2
+            zh2 := mn2 == 1 && mtf2 == "H1"
+        }
+    }
+    if multi && mn3 > 0 {
+        touch = htf.touch_close(mtf3, mpx3, mtime3, 0.6 * matr3, matr3, 0.5 * matr3)
+        side = math.floor(touch / 10)
+        st = touch - 10 * side
+        if st < 2 || show_used {
+            phase = select(st == 0, "Await retest", select(st == 1, "Retest", select(st == 2, "Used", "Broken")))
+            z3 := mpx3
+            zt3 := "CONF " + str.fixed(mn3, 0) + " TF · " + select(show_fit, "Fit ", "") + mtxt3 + " · " + phase
+            zs3 := st
+            zd3 := select(side == 1, 1, select(side == 2, -1, select(chart.close < mpx3, 1, -1)))
+            zo3 := midx3
+            za3 := matr3
+            zb3 := mtol3 / 2
+            zh3 := mn3 == 1 && mtf3 == "H1"
+        }
+    }
+    if multi && mn4 > 0 {
+        touch = htf.touch_close(mtf4, mpx4, mtime4, 0.6 * matr4, matr4, 0.5 * matr4)
+        side = math.floor(touch / 10)
+        st = touch - 10 * side
+        if st < 2 || show_used {
+            phase = select(st == 0, "Await retest", select(st == 1, "Retest", select(st == 2, "Used", "Broken")))
+            z4 := mpx4
+            zt4 := "CONF " + str.fixed(mn4, 0) + " TF · " + select(show_fit, "Fit ", "") + mtxt4 + " · " + phase
+            zs4 := st
+            zd4 := select(side == 1, 1, select(side == 2, -1, select(chart.close < mpx4, 1, -1)))
+            zo4 := midx4
+            za4 := matr4
+            zb4 := mtol4 / 2
+            zh4 := mn4 == 1 && mtf4 == "H1"
         }
     }
 }
@@ -310,56 +618,56 @@ if last && !na(z1) {
 } else if last {
     region_remove(id = "o:cfb1", key = 1)
 }
-if last && show_bands && measured && !na(z1) && zs1 < 2 {
+if last && show_bands && measured && zh1 && !na(z1) && zs1 < 2 {
     region(key = 21, upper = math.max(z1 + zd1 * zb1, z1 + zd1 * 0.75 * za1), lower = math.min(z1 + zd1 * zb1, z1 + zd1 * 0.75 * za1), left_index = zo1, right_index = bar_index, id = "o:cfs1", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
     region(key = 31, upper = math.max(z1 + zd1 * 0.75 * za1, z1 + zd1 * brk_atr * za1), lower = math.min(z1 + zd1 * 0.75 * za1, z1 + zd1 * brk_atr * za1), left_index = zo1, right_index = bar_index, id = "o:cfd1", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfs1", key = 21)
     region_remove(id = "o:cfd1", key = 31)
 }
-segment(start_value = z1 + zd1 * brk_atr * za1, end_value = z1 + zd1 * brk_atr * za1, start_index = zo1, end_index = bar_index, id = "o:cfk1", title = "H1 break range 1", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z1) && zs1 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z1 + zd1 * brk_atr * za1, end_value = z1 + zd1 * brk_atr * za1, start_index = zo1, end_index = bar_index, id = "o:cfk1", title = "H1 break range 1", color_slot = "break", width = 1, visible = last && show_bands && measured && zh1 && !na(z1) && zs1 < 2, color = color.rgb(230, 120, 60, 110), text = "")
 segment(start_value = z2, end_value = z2, start_index = zo2, end_index = bar_index, id = "o:conf2", title = "Confluence 2", color_slot = "zone", width = 1, visible = last && !na(z2), color = select(zs2 >= 2, used_color, zone_color), text = zt2)
 if last && !na(z2) {
     region(key = 2, upper = z2 + zb2, lower = z2 - zb2, left_index = zo2, right_index = bar_index, id = "o:cfb2", extend_right = false, fill_color = select(zs2 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfb2", key = 2)
 }
-if last && show_bands && measured && !na(z2) && zs2 < 2 {
+if last && show_bands && measured && zh2 && !na(z2) && zs2 < 2 {
     region(key = 22, upper = math.max(z2 + zd2 * zb2, z2 + zd2 * 0.75 * za2), lower = math.min(z2 + zd2 * zb2, z2 + zd2 * 0.75 * za2), left_index = zo2, right_index = bar_index, id = "o:cfs2", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
     region(key = 32, upper = math.max(z2 + zd2 * 0.75 * za2, z2 + zd2 * brk_atr * za2), lower = math.min(z2 + zd2 * 0.75 * za2, z2 + zd2 * brk_atr * za2), left_index = zo2, right_index = bar_index, id = "o:cfd2", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfs2", key = 22)
     region_remove(id = "o:cfd2", key = 32)
 }
-segment(start_value = z2 + zd2 * brk_atr * za2, end_value = z2 + zd2 * brk_atr * za2, start_index = zo2, end_index = bar_index, id = "o:cfk2", title = "H1 break range 2", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z2) && zs2 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z2 + zd2 * brk_atr * za2, end_value = z2 + zd2 * brk_atr * za2, start_index = zo2, end_index = bar_index, id = "o:cfk2", title = "H1 break range 2", color_slot = "break", width = 1, visible = last && show_bands && measured && zh2 && !na(z2) && zs2 < 2, color = color.rgb(230, 120, 60, 110), text = "")
 segment(start_value = z3, end_value = z3, start_index = zo3, end_index = bar_index, id = "o:conf3", title = "Confluence 3", color_slot = "zone", width = 1, visible = last && !na(z3), color = select(zs3 >= 2, used_color, zone_color), text = zt3)
 if last && !na(z3) {
     region(key = 3, upper = z3 + zb3, lower = z3 - zb3, left_index = zo3, right_index = bar_index, id = "o:cfb3", extend_right = false, fill_color = select(zs3 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfb3", key = 3)
 }
-if last && show_bands && measured && !na(z3) && zs3 < 2 {
+if last && show_bands && measured && zh3 && !na(z3) && zs3 < 2 {
     region(key = 23, upper = math.max(z3 + zd3 * zb3, z3 + zd3 * 0.75 * za3), lower = math.min(z3 + zd3 * zb3, z3 + zd3 * 0.75 * za3), left_index = zo3, right_index = bar_index, id = "o:cfs3", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
     region(key = 33, upper = math.max(z3 + zd3 * 0.75 * za3, z3 + zd3 * brk_atr * za3), lower = math.min(z3 + zd3 * 0.75 * za3, z3 + zd3 * brk_atr * za3), left_index = zo3, right_index = bar_index, id = "o:cfd3", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfs3", key = 23)
     region_remove(id = "o:cfd3", key = 33)
 }
-segment(start_value = z3 + zd3 * brk_atr * za3, end_value = z3 + zd3 * brk_atr * za3, start_index = zo3, end_index = bar_index, id = "o:cfk3", title = "H1 break range 3", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z3) && zs3 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z3 + zd3 * brk_atr * za3, end_value = z3 + zd3 * brk_atr * za3, start_index = zo3, end_index = bar_index, id = "o:cfk3", title = "H1 break range 3", color_slot = "break", width = 1, visible = last && show_bands && measured && zh3 && !na(z3) && zs3 < 2, color = color.rgb(230, 120, 60, 110), text = "")
 segment(start_value = z4, end_value = z4, start_index = zo4, end_index = bar_index, id = "o:conf4", title = "Confluence 4", color_slot = "zone", width = 1, visible = last && !na(z4), color = select(zs4 >= 2, used_color, zone_color), text = zt4)
 if last && !na(z4) {
     region(key = 4, upper = z4 + zb4, lower = z4 - zb4, left_index = zo4, right_index = bar_index, id = "o:cfb4", extend_right = false, fill_color = select(zs4 < 2, color.rgb(235, 190, 70, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfb4", key = 4)
 }
-if last && show_bands && measured && !na(z4) && zs4 < 2 {
+if last && show_bands && measured && zh4 && !na(z4) && zs4 < 2 {
     region(key = 24, upper = math.max(z4 + zd4 * zb4, z4 + zd4 * 0.75 * za4), lower = math.min(z4 + zd4 * zb4, z4 + zd4 * 0.75 * za4), left_index = zo4, right_index = bar_index, id = "o:cfs4", extend_right = false, fill_color = color.rgb(235, 190, 70, 12), border_color = color.rgb(0, 0, 0, 0))
     region(key = 34, upper = math.max(z4 + zd4 * 0.75 * za4, z4 + zd4 * brk_atr * za4), lower = math.min(z4 + zd4 * 0.75 * za4, z4 + zd4 * brk_atr * za4), left_index = zo4, right_index = bar_index, id = "o:cfd4", extend_right = false, fill_color = color.rgb(230, 120, 60, 9), border_color = color.rgb(0, 0, 0, 0))
 } else if last {
     region_remove(id = "o:cfs4", key = 24)
     region_remove(id = "o:cfd4", key = 34)
 }
-segment(start_value = z4 + zd4 * brk_atr * za4, end_value = z4 + zd4 * brk_atr * za4, start_index = zo4, end_index = bar_index, id = "o:cfk4", title = "H1 break range 4", color_slot = "break", width = 1, visible = last && show_bands && measured && !na(z4) && zs4 < 2, color = color.rgb(230, 120, 60, 110), text = "")
+segment(start_value = z4 + zd4 * brk_atr * za4, end_value = z4 + zd4 * brk_atr * za4, start_index = zo4, end_index = bar_index, id = "o:cfk4", title = "H1 break range 4", color_slot = "break", width = 1, visible = last && show_bands && measured && zh4 && !na(z4) && zs4 < 2, color = color.rgb(230, 120, 60, 110), text = "")
 segment(start_value = z5, end_value = z5, start_index = zo5, end_index = bar_index, id = "o:conf5", title = "Confluence 5", color_slot = "zone", width = 1, visible = last && !na(z5), color = select(zs5 >= 2, used_color, m15_color), text = zt5)
 if last && !na(z5) {
     region(key = 5, upper = z5 + zb5, lower = z5 - zb5, left_index = zo5, right_index = bar_index, id = "o:cfb5", extend_right = false, fill_color = select(zs5 < 2, color.rgb(93, 219, 183, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
@@ -408,5 +716,169 @@ if last && !na(z12) {
 } else if last {
     region_remove(id = "o:cfb12", key = 12)
 }
+segment(start_value = z13, end_value = z13, start_index = zo13, end_index = bar_index, id = "o:conf13", title = "Confluence 13", color_slot = "zone", width = 1, visible = last && !na(z13), color = select(zs13 >= 2, used_color, h4_color), text = zt13)
+if last && !na(z13) {
+    region(key = 13, upper = z13 + zb13, lower = z13 - zb13, left_index = zo13, right_index = bar_index, id = "o:cfb13", extend_right = false, fill_color = select(zs13 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb13", key = 13)
+}
+segment(start_value = z14, end_value = z14, start_index = zo14, end_index = bar_index, id = "o:conf14", title = "Confluence 14", color_slot = "zone", width = 1, visible = last && !na(z14), color = select(zs14 >= 2, used_color, h4_color), text = zt14)
+if last && !na(z14) {
+    region(key = 14, upper = z14 + zb14, lower = z14 - zb14, left_index = zo14, right_index = bar_index, id = "o:cfb14", extend_right = false, fill_color = select(zs14 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb14", key = 14)
+}
+segment(start_value = z15, end_value = z15, start_index = zo15, end_index = bar_index, id = "o:conf15", title = "Confluence 15", color_slot = "zone", width = 1, visible = last && !na(z15), color = select(zs15 >= 2, used_color, h4_color), text = zt15)
+if last && !na(z15) {
+    region(key = 15, upper = z15 + zb15, lower = z15 - zb15, left_index = zo15, right_index = bar_index, id = "o:cfb15", extend_right = false, fill_color = select(zs15 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb15", key = 15)
+}
+segment(start_value = z16, end_value = z16, start_index = zo16, end_index = bar_index, id = "o:conf16", title = "Confluence 16", color_slot = "zone", width = 1, visible = last && !na(z16), color = select(zs16 >= 2, used_color, h4_color), text = zt16)
+if last && !na(z16) {
+    region(key = 16, upper = z16 + zb16, lower = z16 - zb16, left_index = zo16, right_index = bar_index, id = "o:cfb16", extend_right = false, fill_color = select(zs16 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb16", key = 16)
+}
+segment(start_value = z17, end_value = z17, start_index = zo17, end_index = bar_index, id = "o:conf17", title = "Confluence 17", color_slot = "zone", width = 1, visible = last && !na(z17), color = select(zs17 >= 2, used_color, h4_color), text = zt17)
+if last && !na(z17) {
+    region(key = 17, upper = z17 + zb17, lower = z17 - zb17, left_index = zo17, right_index = bar_index, id = "o:cfb17", extend_right = false, fill_color = select(zs17 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb17", key = 17)
+}
+segment(start_value = z18, end_value = z18, start_index = zo18, end_index = bar_index, id = "o:conf18", title = "Confluence 18", color_slot = "zone", width = 1, visible = last && !na(z18), color = select(zs18 >= 2, used_color, h4_color), text = zt18)
+if last && !na(z18) {
+    region(key = 18, upper = z18 + zb18, lower = z18 - zb18, left_index = zo18, right_index = bar_index, id = "o:cfb18", extend_right = false, fill_color = select(zs18 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb18", key = 18)
+}
+segment(start_value = z19, end_value = z19, start_index = zo19, end_index = bar_index, id = "o:conf19", title = "Confluence 19", color_slot = "zone", width = 1, visible = last && !na(z19), color = select(zs19 >= 2, used_color, h4_color), text = zt19)
+if last && !na(z19) {
+    region(key = 19, upper = z19 + zb19, lower = z19 - zb19, left_index = zo19, right_index = bar_index, id = "o:cfb19", extend_right = false, fill_color = select(zs19 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb19", key = 19)
+}
+segment(start_value = z20, end_value = z20, start_index = zo20, end_index = bar_index, id = "o:conf20", title = "Confluence 20", color_slot = "zone", width = 1, visible = last && !na(z20), color = select(zs20 >= 2, used_color, h4_color), text = zt20)
+if last && !na(z20) {
+    region(key = 20, upper = z20 + zb20, lower = z20 - zb20, left_index = zo20, right_index = bar_index, id = "o:cfb20", extend_right = false, fill_color = select(zs20 < 2, color.rgb(190, 147, 246, 19), color.rgb(120, 120, 128, 9)), border_color = color.rgb(0, 0, 0, 0))
+} else if last {
+    region_remove(id = "o:cfb20", key = 20)
+}
+p_g = na
+t_g = na
+used_g = false
+i_g = 0
+if last && setup_source != "ADR / Fib" && asset == "gold" {
+    p_g := htf.profile_reaction("gold", "price")
+    if !na(p_g) {
+        t_g := htf.profile_reaction("gold", "time")
+        used_g := htf.profile_reaction("gold", "touched") > 0
+        back_g = 0
+        if chart.time[back_g + 128] >= t_g {
+            back_g := back_g + 128
+        }
+        if chart.time[back_g + 64] >= t_g {
+            back_g := back_g + 64
+        }
+        if chart.time[back_g + 32] >= t_g {
+            back_g := back_g + 32
+        }
+        if chart.time[back_g + 16] >= t_g {
+            back_g := back_g + 16
+        }
+        if chart.time[back_g + 8] >= t_g {
+            back_g := back_g + 8
+        }
+        if chart.time[back_g + 4] >= t_g {
+            back_g := back_g + 4
+        }
+        if chart.time[back_g + 2] >= t_g {
+            back_g := back_g + 2
+        }
+        if chart.time[back_g + 1] >= t_g {
+            back_g := back_g + 1
+        }
+        i_g := select(bar_index > back_g, bar_index - back_g, 0)
+    }
+}
+segment(start_value = p_g, end_value = p_g, start_index = i_g, end_index = bar_index, id = "o:profile-g", title = "M5 VAH · Swing profile", color_slot = "profile", width = 2, visible = last && !na(p_g) && (show_used || !used_g), color = select(used_g, used_color, color.rgb(93, 219, 183)), text = "M5 VAH · Swing profile · " + select(used_g, "Touched", "Await touch"))
+p_l = na
+t_l = na
+used_l = false
+i_l = 0
+if last && setup_source != "ADR / Fib" && asset == "btc" {
+    p_l := htf.profile_reaction("btc_val", "price")
+    if !na(p_l) {
+        t_l := htf.profile_reaction("btc_val", "time")
+        used_l := htf.profile_reaction("btc_val", "touched") > 0
+        back_l = 0
+        if chart.time[back_l + 128] >= t_l {
+            back_l := back_l + 128
+        }
+        if chart.time[back_l + 64] >= t_l {
+            back_l := back_l + 64
+        }
+        if chart.time[back_l + 32] >= t_l {
+            back_l := back_l + 32
+        }
+        if chart.time[back_l + 16] >= t_l {
+            back_l := back_l + 16
+        }
+        if chart.time[back_l + 8] >= t_l {
+            back_l := back_l + 8
+        }
+        if chart.time[back_l + 4] >= t_l {
+            back_l := back_l + 4
+        }
+        if chart.time[back_l + 2] >= t_l {
+            back_l := back_l + 2
+        }
+        if chart.time[back_l + 1] >= t_l {
+            back_l := back_l + 1
+        }
+        i_l := select(bar_index > back_l, bar_index - back_l, 0)
+    }
+}
+segment(start_value = p_l, end_value = p_l, start_index = i_l, end_index = bar_index, id = "o:profile-l", title = "M30 VAL · From inside", color_slot = "profile", width = 2, visible = last && !na(p_l) && (show_used || !used_l), color = select(used_l, used_color, color.rgb(110, 191, 249)), text = "M30 VAL · From inside · " + select(used_l, "Touched", "Await touch"))
+p_h = na
+t_h = na
+used_h = false
+i_h = 0
+if last && setup_source != "ADR / Fib" && asset == "btc" {
+    p_h := htf.profile_reaction("btc_vah", "price")
+    if !na(p_h) {
+        t_h := htf.profile_reaction("btc_vah", "time")
+        used_h := htf.profile_reaction("btc_vah", "touched") > 0
+        back_h = 0
+        if chart.time[back_h + 128] >= t_h {
+            back_h := back_h + 128
+        }
+        if chart.time[back_h + 64] >= t_h {
+            back_h := back_h + 64
+        }
+        if chart.time[back_h + 32] >= t_h {
+            back_h := back_h + 32
+        }
+        if chart.time[back_h + 16] >= t_h {
+            back_h := back_h + 16
+        }
+        if chart.time[back_h + 8] >= t_h {
+            back_h := back_h + 8
+        }
+        if chart.time[back_h + 4] >= t_h {
+            back_h := back_h + 4
+        }
+        if chart.time[back_h + 2] >= t_h {
+            back_h := back_h + 2
+        }
+        if chart.time[back_h + 1] >= t_h {
+            back_h := back_h + 1
+        }
+        i_h := select(bar_index > back_h, bar_index - back_h, 0)
+    }
+}
+segment(start_value = p_h, end_value = p_h, start_index = i_h, end_index = bar_index, id = "o:profile-h", title = "M30 VAH · Break retest", color_slot = "profile", width = 2, visible = last && !na(p_h) && (show_used || !used_h), color = select(used_h, used_color, color.rgb(235, 190, 70)), text = "M30 VAH · Break retest · " + select(used_h, "Touched", "Await touch"))
+style("profile", title = "Value area setups", role = "secondary")
+segment(start_value = chart.close, end_value = chart.close, start_index = bar_index, end_index = bar_index, id = "status", title = "Swing scan", color_slot = "zone", width = 1, visible = last && setup_source != "Profile" && (show_scan || (total_matches == 0 && na(p_g) && na(p_l) && na(p_h))), text = select(show_scan && scan != "", scan, select(na(htf.value("D", "high", 14)), "Waiting for daily ADR data", "No matching ADR / Fibonacci levels")))
 style("zone", title = "Confluence zone", role = "warning")
 style("break", title = "H1 break range", role = "danger")

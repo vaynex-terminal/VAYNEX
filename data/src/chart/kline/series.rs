@@ -1308,7 +1308,11 @@ impl KlineSeries {
         latest: UnixMs,
     ) -> Option<(UnixMs, UnixMs)> {
         match &self.data {
-            PlotData::TimeBased(series) => series.missing_kline_range(earliest, latest),
+            PlotData::TimeBased(series) => series.missing_kline_range(earliest, latest, |time| {
+                !exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
+                    || series.interval.is_calendar()
+                    || !exchange::adapter::convert::cfd_closed(time.as_u64())
+            }),
             PlotData::TickBased(_) => None,
         }
     }
@@ -1692,6 +1696,26 @@ impl KlineSeries {
         if let Some(cache) = &mut self.visible_profile_cache {
             cache.insert_buckets(series, newborn);
         }
+    }
+
+    /// The latest recorded executions for a time-based bar, from all sorted chunks.
+    pub fn recent_trades_for_bar(&self, bar: UnixMs, limit: usize) -> Vec<Trade> {
+        let PlotData::TimeBased(series) = &self.data else {
+            return Vec::new();
+        };
+        let store = &self.raw_trades;
+        let mut recent = Vec::new();
+        for run in &self.raw_trade_runs {
+            let start = store.partition_point_time(run.clone(), |time| series.bar_time(time) < bar);
+            let end =
+                store.partition_point_time(start..run.end, |time| series.bar_time(time) <= bar);
+            recent.extend(store.range_iter(end.saturating_sub(limit).max(start)..end));
+            recent.sort_by_key(|trade| trade.time);
+            if recent.len() > limit {
+                recent.drain(..recent.len() - limit);
+            }
+        }
+        recent
     }
 
     /// Rebuilds the big-trade cache for `threshold`, or drops it when no study needs it.

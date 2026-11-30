@@ -174,6 +174,8 @@ struct State {
     sync_seen: u64,
     /// Zoom to area: the box being dragged (widget coordinates, start and end).
     zoom_box: Option<(Point, Point)>,
+    footprint_pin: Option<footprint::FootprintPin>,
+    footprint_hints: Vec<footprint::BehaviorHint>,
     /// The Order Flow summary panel's size button, where it was last painted.
     order_flow_button: Option<iced::Rectangle>,
     /// The Order Flow summary panel, where it was last painted.
@@ -192,6 +194,8 @@ impl Default for State {
             legends: None,
             interaction: UserInteraction::default(),
             zoom_box: None,
+            footprint_pin: None,
+            footprint_hints: Vec::new(),
             study_objects: StudyStates::default(),
             drawing: WidgetDrawingState::default(),
             y_axis_gutter_width: Y_AXIS_GUTTER,
@@ -757,6 +761,9 @@ impl<'a> KlineWidget<'a> {
                         self.paint_oi_walls(&mut inputs, scene, palette);
                     }
                     painting::marks::LEVEL_TAGS.with(|tags| tags.borrow_mut().clear());
+                    if layer == CanvasLayer::PriceBars {
+                        footprint::BEHAVIOR_HINTS.with(|hints| hints.borrow_mut().clear());
+                    }
                     self.plot_renderer().paint(
                         &mut inputs,
                         scene,
@@ -766,6 +773,10 @@ impl<'a> KlineWidget<'a> {
                         pixels,
                         layer,
                     );
+                    if layer == CanvasLayer::PriceBars {
+                        state.footprint_hints = footprint::BEHAVIOR_HINTS
+                            .with(|hints| std::mem::take(&mut *hints.borrow_mut()));
+                    }
                     state.indicator_level_tags.extend(
                         painting::marks::LEVEL_TAGS
                             .with(|tags| std::mem::take(&mut *tags.borrow_mut())),
@@ -863,13 +874,25 @@ impl<'a> KlineWidget<'a> {
                 CanvasLayer::SelectionMarquee => {
                     // mouse-overs above everything: text painted in the Overlay layer (level
                     // labels) would print through them there, text being drawn after shapes
-                    if self.trade_data_enabled {
+                    if self.trade_data_enabled
+                        && self.footprint.visible
+                        && (state.footprint_pin.is_some()
+                            || !footprint::paint_behavior_hint(
+                                &mut inputs,
+                                scene,
+                                &state.footprint_hints,
+                            ))
+                    {
                         footprint::FootprintRenderer {
                             series: self.series,
                             candlestick: &self.candlestick,
                             footprint: &self.footprint,
                         }
-                        .fill_footprint_hover(&mut inputs, scene);
+                        .fill_footprint_hover(
+                            &mut inputs,
+                            scene,
+                            state.footprint_pin.as_ref(),
+                        );
                     }
                     if self
                         .instances_shown()
@@ -1184,6 +1207,34 @@ impl<'a> KlineWidget<'a> {
         let layer_context = scene
             .as_ref()
             .map(|scene| self.layer_context(scene, position, state.interaction.modifiers()));
+
+        if matches!(
+            outcome,
+            ReleasedGesture::Pressed {
+                action: PressAction::Ordinary,
+                click: interaction::ClickOutcome::Confirmed,
+            }
+        ) && self.trade_data_enabled
+            && state.interaction.modifiers().is_empty()
+            && let Some(scene) = scene.as_ref()
+            && let Some(pin) = (footprint::FootprintRenderer {
+                series: self.series,
+                candlestick: &self.candlestick,
+                footprint: &self.footprint,
+            })
+            .pin_footprint(scene)
+        {
+            state.footprint_pin = if state
+                .footprint_pin
+                .as_ref()
+                .is_some_and(|old| old.same_selection(&pin))
+            {
+                None
+            } else {
+                Some(pin)
+            };
+            state.scheduler.request(RenderRequest::Interaction);
+        }
 
         if selection == SelectionDisposition::Clear
             && let Some(context) = layer_context
@@ -2209,6 +2260,14 @@ where
                     mouse::Cursor::Unavailable => state.pointer_inside,
                     _ => cursor.land().is_over(layout.bounds()),
                 };
+
+                if pointer_here
+                    && matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape))
+                    && state.footprint_pin.take().is_some()
+                {
+                    shell.capture_event();
+                    return;
+                }
 
                 if self.should_capture_escape
                     && cursor.is_over(layout.bounds())

@@ -1416,6 +1416,42 @@ impl DrawingView<'_> {
             None => format!("{bars}b"),
         };
 
+        let volume = if matches!(measure, DrawingMeasure::Committed(_))
+            && self
+                .context
+                .scene
+                .layout
+                .panel(panel_index)
+                .is_some_and(|panel| panel.kind == KlinePanelKind::PrimaryChart)
+            && let Some(series) = self.context.coordinates.series.first()
+            && series.basis().is_time()
+            && let Some((a, b)) = self
+                .drawing_timestamp(state.start.x)
+                .zip(self.drawing_timestamp(state.end.x))
+        {
+            let (first, last) = (a.min(b), a.max(b));
+            let mut sum = None::<exchange::Volume>;
+            series.for_each_point_in_range(
+                series.time_index_range(first, last),
+                Some((first, last)),
+                |p| {
+                    sum = Some(sum.map_or(p.kline.volume, |total| total.combined(p.kline.volume)));
+                },
+            );
+            sum.map(|volume| {
+                let short = data::util::abbr_large_numbers;
+                let total = short(volume.total().to_f64());
+                match volume {
+                    exchange::Volume::BuySell(buy, sell) => {
+                        format!("Vol {total} · Δ {}", short((buy - sell).to_f64()))
+                    }
+                    exchange::Volume::TotalOnly(_) => format!("Vol {total}"),
+                }
+            })
+        } else {
+            None
+        };
+
         let (_, stroke_width_phys) = pixels.quantized_stroke_width(1.25);
         let start = pixels.snap_point_for_stroke(start_point, stroke_width_phys);
         let end = pixels.snap_point_for_stroke(end_point, stroke_width_phys);
@@ -1447,6 +1483,7 @@ impl DrawingView<'_> {
                 color,
                 &text1,
                 &text2,
+                volume.as_deref(),
                 start,
                 end,
             );
@@ -1461,6 +1498,7 @@ impl DrawingView<'_> {
         color: iced::Color,
         text1: &str,
         text2: &str,
+        volume: Option<&str>,
         start: Point,
         end: Point,
     ) {
@@ -1468,8 +1506,13 @@ impl DrawingView<'_> {
         let mid_y = (start.y + end.y) / 2.0;
 
         let text_width = |text: &str| text.chars().count() as f32 * TEXT_SIZE * 0.6 + 16.0;
-        let bubble_width = text_width(text1).max(text_width(text2));
-        let bubble_height = TEXT_SIZE * 2.0 + 8.0;
+        let lines = [Some(text1), Some(text2), volume];
+        let bubble_width = lines
+            .iter()
+            .flatten()
+            .map(|line| text_width(line))
+            .fold(0.0, f32::max);
+        let bubble_height = TEXT_SIZE * lines.iter().flatten().count() as f32 + 8.0;
 
         let bubble_x = (mid_x - bubble_width / 2.0).clamp(
             bounds.x + 4.0,
@@ -1491,7 +1534,7 @@ impl DrawingView<'_> {
             canvas::Stroke::default().with_color(color).with_width(1.0),
         );
 
-        for (index, line) in [text1, text2].into_iter().enumerate() {
+        for (index, line) in lines.into_iter().flatten().enumerate() {
             frame.fill_text(canvas::Text {
                 content: line.to_string(),
                 position: Point::new(

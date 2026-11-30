@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 const WORKER_ARG: &str = "--bookmap-recorder";
@@ -22,6 +22,8 @@ const POLL: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Control {
     generation: u128,
+    #[serde(default)]
+    owner_pid: u32,
     size_unit: SizeUnit,
     proxy: Option<Proxy>,
 }
@@ -34,6 +36,7 @@ struct Profile {
 }
 
 static GUI_CONTROL: OnceLock<Control> = OnceLock::new();
+static CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 fn root() -> PathBuf {
     data::data_path(Some("bookmap-recorder"))
@@ -71,6 +74,7 @@ pub(crate) fn initialize(proxy: Option<&Proxy>, size_unit: SizeUnit) {
     };
     let control = Control {
         generation,
+        owner_pid: std::process::id(),
         size_unit,
         proxy: proxy.cloned().map(Proxy::without_auth),
     };
@@ -139,6 +143,14 @@ fn start() -> io::Result<()> {
     let Some(control) = GUI_CONTROL.get() else {
         return Ok(());
     };
+    let mut child = CHILD
+        .lock()
+        .map_err(|_| io::Error::other("worker state lock poisoned"))?;
+    if let Some(running) = child.as_mut()
+        && running.try_wait()?.is_none()
+    {
+        return Ok(());
+    }
     let root = root();
     fs::create_dir_all(&root)?;
     let control_path = root.join(CONTROL);
@@ -170,7 +182,7 @@ fn start() -> io::Result<()> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    command.spawn()?;
+    *child = Some(command.stdin(Stdio::piped()).spawn()?);
     Ok(())
 }
 
@@ -194,7 +206,30 @@ pub(crate) fn handle_cli() -> bool {
     }
 }
 
+/// Closing the pipe also stops the recorder if the GUI crashes or is terminated.
+pub(crate) fn shutdown() {
+    if let Ok(mut child) = CHILD.lock()
+        && let Some(mut child) = child.take()
+    {
+        drop(child.stdin.take());
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn run(root: &Path, generation: u128) -> io::Result<()> {
+    let (owner_closed, owner_pipe) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        let _ = owner_closed.send(());
+    });
+    let mut owner_pipe = owner_pipe;
     let lock = lock(root)?;
     let control_path = root.join(CONTROL);
     let mut wait = 0;
@@ -239,8 +274,13 @@ fn run(root: &Path, generation: u128) -> io::Result<()> {
             ],
             control.proxy.as_ref(),
         );
+        let (stop, stopping) = tokio::sync::watch::channel(false);
         let mut active: BTreeMap<PathBuf, (Profile, tokio::task::JoinHandle<()>)> = BTreeMap::new();
-        while read::<Control>(&control_path).as_ref() == Some(&control) {
+        while matches!(
+            owner_pipe.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) && read::<Control>(&control_path).as_ref() == Some(&control)
+        {
             let wanted = profiles(root);
             active.retain(|path, (profile, job)| {
                 let keep = !job.is_finished() && wanted.get(path) == Some(profile);
@@ -257,23 +297,40 @@ fn run(root: &Path, generation: u128) -> io::Result<()> {
                     exchange::adapter::convert::start();
                 }
                 let handles = handles.clone();
+                let mut stopping = stopping.clone();
                 let job = tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(index as u64 * 250)).await;
-                    watch(handles, profile).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(index as u64 * 250)) => {},
+                        _ = stopping.changed() => return,
+                    }
+                    watch(handles, profile, &mut stopping).await;
+                    if !*stopping.borrow() {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+                            _ = stopping.changed() => {},
+                        }
+                    }
                 });
                 active.insert(path, (profile, job));
             }
-            tokio::time::sleep(POLL).await;
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {},
+                _ = &mut owner_pipe => break,
+            }
         }
-        for (_, job) in active.values() {
-            job.abort();
+        let _ = stop.send(true);
+        for (_, job) in active.into_values() {
+            let _ = job.await;
         }
         Ok(())
     })
 }
 
-async fn watch(handles: AdapterHandles, profile: Profile) {
+async fn watch(
+    handles: AdapterHandles,
+    profile: Profile,
+    stopping: &mut tokio::sync::watch::Receiver<bool>,
+) {
     let ticker = profile.ticker;
     let step = PriceStep {
         units: profile.step_units,
@@ -296,6 +353,8 @@ async fn watch(handles: AdapterHandles, profile: Profile) {
     let mut trades_open = true;
     while depth_open || trades_open {
         tokio::select! {
+            biased;
+            _ = stopping.changed() => break,
             event = depth.next(), if depth_open => match event {
                 Some(Event::DepthReceived(_, time, depth)) => recorder.record_depth(&depth, time),
                 None => depth_open = false,
@@ -312,7 +371,7 @@ async fn watch(handles: AdapterHandles, profile: Profile) {
             break;
         }
     }
-    recorder.flush();
+    recorder.flush_for_worker();
 }
 
 #[cfg(test)]

@@ -176,6 +176,7 @@ impl TimeSeries<KlineDataPoint> {
         &self,
         earliest: UnixMs,
         latest: UnixMs,
+        expected: impl Fn(UnixMs) -> bool,
     ) -> Option<(UnixMs, UnixMs)> {
         if self.datapoints.is_empty() {
             return None;
@@ -222,7 +223,7 @@ impl TimeSeries<KlineDataPoint> {
             if time >= check_latest {
                 break;
             }
-            if !self.datapoints.contains_key(&time) {
+            if !self.datapoints.contains_key(&time) && expected(time) {
                 first_missing.get_or_insert(time);
                 last_missing = Some(time);
             }
@@ -325,21 +326,31 @@ impl TimeSeries<KlineDataPoint> {
             return None;
         }
 
-        self.find_trade_gap()
+        let now = UnixMs::now();
+        let (oldest, newest) = self.timerange();
+        let newest_open = self
+            .interval
+            .bucket_open_in(newest.as_u64(), self.trading_day);
+        let newest_close = self.interval.bucket_close_in(newest_open, self.trading_day);
+        let newest_is_forming = now.as_u64() < newest_close;
+        self.find_trade_gap(newest_is_forming.then_some(newest))
             .and_then(|(last_t_before_gap, mut first_t_after_gap)| {
-                let (data_earliest, data_latest) = self.timerange();
                 if last_t_before_gap.is_none() && first_t_after_gap.is_none() {
-                    // no bar has trades yet: wait for the live ones (they anchor the backfill),
-                    // unless the newest bar is already closed (a closed market, the weekend):
-                    // then nothing live comes, so the bars on screen fill up to its end
-                    let newest_end = self.interval.next_bucket_start(data_latest.as_u64());
-                    if newest_end > UnixMs::now().as_u64() {
-                        return None;
-                    }
-                    first_t_after_gap = Some(UnixMs::new(newest_end));
+                    // Closed candles can load before the first streaming trade arrives.
+                    // Keep the still-forming candle out until a live trade anchors it.
+                    let end = if newest_is_forming {
+                        newest_open
+                    } else {
+                        newest_close
+                    };
+                    first_t_after_gap = Some(UnixMs::new(end));
                 }
 
-                let gap_start = last_t_before_gap.map_or(data_earliest, |t| t.saturating_add(1));
+                let oldest_open = self
+                    .interval
+                    .bucket_open_in(oldest.as_u64(), self.trading_day);
+                let gap_start =
+                    last_t_before_gap.map_or(UnixMs::new(oldest_open), |t| t.saturating_add(1));
 
                 // Trades of a bar start where it opens (before its key on New-York-day venues).
                 let bar = self.bar_time(gap_start.max(visible_earliest));
@@ -350,14 +361,10 @@ impl TimeSeries<KlineDataPoint> {
                 let fetch_to = match first_t_after_gap {
                     Some(t) => t.saturating_sub(1),
                     None => {
-                        // the newest bar already closed (a closed market, the weekend): no live
-                        // trade will fill it, so its own trades are fetched too; else it stays
-                        // the "newest empty bar" for ever and nothing before it loads
-                        let newest_end = self.interval.next_bucket_start(data_latest.as_u64());
-                        if newest_end <= UnixMs::now().as_u64() {
-                            UnixMs::new(newest_end.saturating_sub(1))
+                        if newest_is_forming {
+                            UnixMs::new(newest_open.saturating_sub(1)).min(visible_latest)
                         } else {
-                            data_latest.min(visible_latest)
+                            UnixMs::new(newest_close.saturating_sub(1))
                         }
                     }
                 };
@@ -376,12 +383,12 @@ impl TimeSeries<KlineDataPoint> {
             })
     }
 
-    fn find_trade_gap(&self) -> Option<(Option<UnixMs>, Option<UnixMs>)> {
+    fn find_trade_gap(&self, forming: Option<UnixMs>) -> Option<(Option<UnixMs>, Option<UnixMs>)> {
         let empty_kline_time = self
             .datapoints
             .iter()
             .rev()
-            .find(|(_, dp)| dp.footprint.trades.is_empty())
+            .find(|(time, dp)| Some(**time) != forming && dp.footprint.trades.is_empty())
             .map(|(&time, _)| time);
 
         if let Some(target_time) = empty_kline_time {
@@ -445,6 +452,30 @@ mod trading_day_tests {
     use crate::chart::kline::bar::KlineDataPoint;
     use exchange::unit::{MinTicksize, PriceStep};
     use exchange::{Timeframe, TradingDay, UnixMs};
+
+    #[test]
+    fn footprint_backfills_closed_bars_before_the_first_live_trade() {
+        let frame = Timeframe::H1;
+        let tick = MinTicksize::new(-2);
+        let forming = UnixMs::now().floor_to(frame);
+        let oldest = forming.offset_by_timeframe(frame, -2);
+        let candles = [oldest, forming.offset_by_timeframe(frame, -1), forming].map(|time| {
+            exchange::Kline::new(
+                time,
+                100.0,
+                100.0,
+                100.0,
+                100.0,
+                exchange::Volume::TotalOnly(exchange::unit::Qty::from_f64(1.0)),
+                tick,
+            )
+        });
+        let series = TimeSeries::<KlineDataPoint>::new(frame, PriceStep::from(tick), &candles);
+        assert_eq!(
+            series.suggest_trade_fetch_range(oldest, forming),
+            Some((oldest, forming.saturating_sub(1))),
+        );
+    }
 
     #[test]
     fn broker_trades_after_new_york_close_join_the_next_daily_bar() {

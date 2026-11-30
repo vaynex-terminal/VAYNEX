@@ -721,6 +721,25 @@ impl IntrinsicRegistry {
             eval_htf_touch_close,
         );
         registry.register(
+            "htf.profile_reaction",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "kind",
+                        ty: Type::simple(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "field",
+                        ty: Type::simple(ValueType::String),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_profile_reaction,
+        );
+        registry.register(
             "htf.barpoc",
             signature(
                 vec![
@@ -1968,6 +1987,27 @@ fn eval_htf_touch_close(
 /// htf.barpoc(tf, sub_tf, oldest_time, rank, field): the rank-th newest heavy tf bar's POC
 /// (crate::htf::heavy_bar_pocs: volume >= 2 x the 20 before, the fullest sub_tf bar's middle);
 /// field "price" / "time"; na when there is none.
+fn eval_profile_reaction(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let [Value::String(kind), Value::String(field)] = args else {
+        return Ok(Value::Na);
+    };
+    context.charge(15_000)?;
+    let Some(zone) = crate::htf::profile_reaction(context.instrument_key, context.bar_time, kind)
+    else {
+        return Ok(Value::Na);
+    };
+    Ok(match field.as_str() {
+        "price" => Value::Float(zone.price),
+        "time" => Value::Float(zone.origin as f64),
+        "touched" => Value::Float(if zone.touched { 1.0 } else { 0.0 }),
+        _ => Value::Na,
+    })
+}
+
 fn eval_htf_barpoc(
     context: &mut IntrinsicEvalContext<'_>,
     _site: CallSiteId,

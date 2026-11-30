@@ -995,8 +995,18 @@ impl IndicatorState {
                     self.rebuild_reason(*id)
                         .is_some_and(|reason| !reason.allows_partial_recalculation())
                 });
+                let can_use_cached_candles = group.iter().any(|id| {
+                    self.rebuild_reason(*id) == Some(IndicatorRebuildReason::BasisChanged)
+                }) && data
+                    .base_series()
+                    .is_some_and(|series| series.point_count() >= 2);
                 if waits_for_complete_inputs
-                    && self.has_pending_inputs(&calculation_ids, data, fetch)
+                    && self.has_pending_inputs(
+                        &calculation_ids,
+                        data,
+                        fetch,
+                        can_use_cached_candles,
+                    )
                 {
                     return None;
                 }
@@ -1146,9 +1156,17 @@ impl IndicatorState {
         ids: &[IndicatorInstanceId],
         data: &KlineData,
         fetch: &FetchCoordinator,
+        can_use_cached_candles: bool,
     ) -> bool {
-        ids.iter()
-            .any(|id| self.has_pending_input(*id, data, fetch))
+        ids.iter().any(|id| {
+            fetch.pending_requests().any(|(ticker, range)| {
+                // Basis changes may render from the new basis cache while its candles top up.
+                // Trade and open-interest dependencies retain their existing readiness checks.
+                !(can_use_cached_candles
+                    && matches!(range, data::chart::kline::FetchRange::Kline(..)))
+                    && self.request_blocks(*id, ticker, range, data)
+            })
+        })
     }
 
     pub(super) fn pending_input_ids(

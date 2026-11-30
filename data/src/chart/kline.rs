@@ -610,15 +610,22 @@ pub enum FootprintCandleBody {
     Auto,
     /// Always filled (lightly over the cells, so their numbers stay readable).
     Solid,
-    /// Always an outline (the ATAS look).
+    /// Always an outline across the cluster.
     Outline,
+    /// A slim OHLC candle between the Bid and Ask columns.
+    Center,
+    Left,
+    Right,
 }
 
 impl FootprintCandleBody {
-    pub const ALL: [FootprintCandleBody; 3] = [
+    pub const ALL: [FootprintCandleBody; 6] = [
         FootprintCandleBody::Auto,
         FootprintCandleBody::Solid,
         FootprintCandleBody::Outline,
+        FootprintCandleBody::Center,
+        FootprintCandleBody::Left,
+        FootprintCandleBody::Right,
     ];
 }
 
@@ -628,6 +635,9 @@ impl std::fmt::Display for FootprintCandleBody {
             FootprintCandleBody::Auto => "Auto (solid without cells)",
             FootprintCandleBody::Solid => "Solid",
             FootprintCandleBody::Outline => "Outline",
+            FootprintCandleBody::Center => "Center candle",
+            FootprintCandleBody::Left => "Left candle",
+            FootprintCandleBody::Right => "Right candle",
         })
     }
 }

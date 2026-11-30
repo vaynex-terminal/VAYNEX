@@ -547,7 +547,14 @@ pub fn request_fetch(
                     }
                 };
                 let (task, handle) = Task::sip(
-                    fetch_klines_paged(handles, ticker_info, timeframe, from, to),
+                    fetch_klines_paged(
+                        handles,
+                        ticker_info,
+                        timeframe,
+                        from,
+                        to,
+                        include_forming && matches!(fetch, FetchRange::Kline(..)),
+                    ),
                     move |batch| FetchUpdate::Data {
                         pane_id: pane_uid,
                         stream: StreamKind::Kline {
@@ -835,27 +842,87 @@ pub fn open_interest_fetch_task(
     task
 }
 
+type CandlePageKey = (TickerInfo, Timeframe, UnixMs, UnixMs);
+type SharedCandlePage = std::sync::Arc<tokio::sync::OnceCell<(KlinePage, UnixMs)>>;
+type CandleRequests = FxHashMap<CandlePageKey, (std::time::Instant, SharedCandlePage)>;
+
+async fn shared_primary_page(
+    handles: &AdapterHandles,
+    ticker: TickerInfo,
+    timeframe: Timeframe,
+    from: UnixMs,
+    end: UnixMs,
+) -> Result<(KlinePage, UnixMs), AdapterError> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static PAGES: OnceLock<Mutex<CandleRequests>> = OnceLock::new();
+    let key = (ticker, timeframe, from, end);
+    let now = Instant::now();
+    let page = {
+        let mut pages = PAGES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pages.retain(|_, (created, slot)| {
+            slot.get().is_none() && Arc::strong_count(slot) > 1
+                || now.duration_since(*created) < Duration::from_secs(4)
+        });
+        Arc::clone(
+            &pages
+                .entry(key)
+                .or_insert_with(|| (now, SharedCandlePage::default()))
+                .1,
+        )
+    };
+    page.get_or_try_init(|| async {
+        let (result, earlier_until) = handles
+            .fetch_primary_klines_page(ticker, timeframe, from, end)
+            .await?;
+        crate::kline_cache::remember_page(&ticker, timeframe, &result.data);
+        Ok((result, earlier_until))
+    })
+    .await
+    .cloned()
+}
+
 fn fetch_klines_paged(
     handles: AdapterHandles,
     ticker_info: TickerInfo,
     timeframe: Timeframe,
     from_time: UnixMs,
     to_time: UnixMs,
+    refresh_live_edge: bool,
 ) -> impl Straw<bool, Vec<Kline>, AdapterError> {
     sipper(async move |mut progress| {
-        let mut cursor = from_time;
+        // A stale cache may need several provider pages. Refresh its live edge before
+        // filling the middle so opening the chart doesn't leave it behind the market.
+        let split =
+            if refresh_live_edge && from_time < to_time.offset_by_timeframe(timeframe, -1000) {
+                to_time.offset_by_timeframe(timeframe, -500).max(from_time)
+            } else {
+                from_time
+            };
         let mut had_data = false;
-
-        while cursor < to_time {
-            let page = handles
-                .fetch_klines_page(ticker_info, timeframe, cursor, to_time)
-                .await?;
-            let next_cursor = advance_kline_page(cursor, to_time, &page)?;
-            if !page.data.is_empty() {
-                had_data = true;
-                progress.send(page.data).await;
+        for (mut cursor, end) in [(split, to_time), (from_time, split)] {
+            while cursor < end {
+                let (page, earlier_until) =
+                    shared_primary_page(&handles, ticker_info, timeframe, cursor, end).await?;
+                let next_cursor = advance_kline_page(cursor, end, &page)?;
+                // Deliver the exchange's bars before retrieving optional pre-listing history.
+                if !page.data.is_empty() {
+                    had_data = true;
+                    progress.send(page.data).await;
+                }
+                let earlier = handles
+                    .fetch_earlier_klines(ticker_info, timeframe, cursor, earlier_until)
+                    .await;
+                if !earlier.is_empty() {
+                    had_data = true;
+                    crate::kline_cache::remember_page(&ticker_info, timeframe, &earlier);
+                    progress.send(earlier).await;
+                }
+                cursor = next_cursor;
             }
-            cursor = next_cursor;
         }
 
         Ok(had_data)

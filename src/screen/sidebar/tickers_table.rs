@@ -33,6 +33,8 @@ use std::{
 
 /// How often to refresh stats while the ticker table is visible (seconds).
 const ACTIVE_UPDATE_INTERVAL: u64 = 5;
+/// Binance's all-market 24h ticker snapshot is weighted and shares capacity with history.
+const BINANCE_STATS_INTERVAL: Duration = Duration::from_secs(15);
 
 /// How often to refresh stats while the ticker table is hidden (seconds).
 const INACTIVE_UPDATE_INTERVAL: u64 = 300;
@@ -2496,6 +2498,11 @@ impl StatsFetchState {
                 continue;
             }
 
+            let min_interval = if venue == Venue::Binance {
+                min_interval.max(BINANCE_STATS_INTERVAL)
+            } else {
+                min_interval
+            };
             let force_refresh = self.force_refresh_venues.contains(&venue);
             let within_cooldown = self
                 .last_started_at

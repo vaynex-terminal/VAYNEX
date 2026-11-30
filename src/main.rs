@@ -116,6 +116,7 @@ fn main() {
         log::error!("{message}");
         logger::report_stderr(&message);
     }
+    dashboard::bookmap_worker::shutdown();
 }
 
 /// The time frame of the chart the Bookmap workspace replaced, to go back to it.
@@ -731,10 +732,10 @@ impl Flowsurface {
                     .active_dashboard()
                     .chart_ticker_infos()
                     .into_iter()
-                    .filter(|info| htf_feed::claim_due(info, now))
-                    .map(|info| {
+                    .filter_map(|info| htf_feed::claim_due(&info, now).map(|claim| (info, claim)))
+                    .map(|(info, claim)| {
                         Task::perform(
-                            htf_feed::fetch(self.data_sources.exchange.clone(), info),
+                            htf_feed::fetch(self.data_sources.exchange.clone(), info, claim),
                             |()| Message::HtfLoaded,
                         )
                     })

@@ -10,10 +10,11 @@ use exchange::adapter::convert;
 use exchange::unit::price::Price;
 use exchange::unit::qty::Qty;
 use exchange::{Kline, TickerInfo, Timeframe, Volume};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 /// Bars kept per chart (a 1m chart: a little over two days).
 const MAX_BARS: usize = 3000;
@@ -126,12 +127,114 @@ fn forming() -> &'static Mutex<HashMap<PathBuf, Kline>> {
     FORMING.get_or_init(Default::default)
 }
 
+type SharedCandles = HashMap<PathBuf, (Instant, Arc<[u8]>)>;
+
+fn memory() -> &'static Mutex<SharedCandles> {
+    static MEMORY: OnceLock<Mutex<SharedCandles>> = OnceLock::new();
+    MEMORY.get_or_init(Default::default)
+}
+
+fn forming_open(info: &TickerInfo, timeframe: Timeframe) -> exchange::UnixMs {
+    exchange::UnixMs::now().floor_to_in(timeframe, info.exchange().trading_day())
+}
+
+pub fn remember_live(info: &TickerInfo, timeframe: Timeframe, bar: Kline) {
+    let open = forming_open(info, timeframe);
+    if bar.time >= open
+        && let Ok(mut map) = forming().lock()
+    {
+        if map.len() >= 64 && !map.contains_key(&path(info, timeframe)) {
+            map.retain(|_, previous| previous.time >= open);
+            if map.len() >= 64
+                && let Some(key) = map.keys().next().cloned()
+            {
+                map.remove(&key);
+            }
+        }
+        map.insert(path(info, timeframe), bar);
+    }
+}
+
+fn merge_cached(
+    info: &TickerInfo,
+    timeframe: Timeframe,
+    klines: &[Kline],
+    replace_existing: bool,
+) -> Option<Arc<[u8]>> {
+    let path = path(info, timeframe);
+    let open = forming_open(info, timeframe);
+    let mut shared = memory().lock().ok()?;
+    let old = shared
+        .get(&path)
+        .map(|(_, bytes)| Arc::clone(bytes))
+        .or_else(|| std::fs::read(&path).ok().map(Arc::from));
+    let mut merged: BTreeMap<_, _> = old
+        .as_deref()
+        .and_then(|bytes| decode(info, bytes))
+        .into_iter()
+        .flatten()
+        .map(|bar| (bar.time, bar))
+        .collect();
+    for &bar in klines.iter().filter(|bar| bar.time < open) {
+        if replace_existing {
+            merged.insert(bar.time, bar);
+        } else {
+            merged.entry(bar.time).or_insert(bar);
+        }
+    }
+    if merged.is_empty() {
+        return None;
+    }
+    let newest = merged.len().saturating_sub(MAX_BARS);
+    let bars: Vec<_> = merged.into_values().skip(newest).collect();
+    let bytes: Arc<[u8]> = encode(info, &bars).into();
+    if shared.len() >= 64
+        && !shared.contains_key(&path)
+        && let Some(key) = shared
+            .iter()
+            .min_by_key(|(_, (at, _))| *at)
+            .map(|(key, _)| key.clone())
+    {
+        shared.remove(&key);
+    }
+    shared.insert(path, (Instant::now(), Arc::clone(&bytes)));
+    Some(bytes)
+}
+
+pub fn remember_page(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) {
+    if klines.is_empty() {
+        return;
+    }
+    let _ = merge_cached(info, timeframe, klines, true);
+    // Live stream values win over a REST snapshot of the still-forming candle.
+    if let Some(bar) = klines.last().copied()
+        && bar.time == forming_open(info, timeframe)
+        && let Ok(mut map) = forming().lock()
+        && map.len() < 64
+    {
+        map.entry(path(info, timeframe))
+            .and_modify(|current| {
+                if current.time < bar.time {
+                    *current = bar;
+                }
+            })
+            .or_insert(bar);
+    }
+}
+
 /// The cached bars of a chart, oldest first.
 pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
     let path = path(info, timeframe);
-    let bytes = std::fs::read(&path).ok()?;
-    let mut klines = decode(info, &bytes)?;
-    let forming_open = exchange::UnixMs::now().floor_to(timeframe);
+    let bytes = memory()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&path).map(|(_, bytes)| Arc::clone(bytes)))
+        .or_else(|| std::fs::read(&path).ok().map(Arc::from));
+    let mut klines = bytes
+        .as_deref()
+        .and_then(|bytes| decode(info, bytes))
+        .unwrap_or_default();
+    let forming_open = forming_open(info, timeframe);
     if let Ok(map) = forming().lock()
         && let Some(bar) = map.get(&path)
         && bar.time == forming_open
@@ -142,10 +245,10 @@ pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
     (!klines.is_empty()).then_some(klines)
 }
 
-fn writer() -> &'static Mutex<Sender<(PathBuf, Vec<u8>)>> {
-    static WRITER: OnceLock<Mutex<Sender<(PathBuf, Vec<u8>)>>> = OnceLock::new();
+fn writer() -> &'static Mutex<Sender<(PathBuf, Arc<[u8]>)>> {
+    static WRITER: OnceLock<Mutex<Sender<(PathBuf, Arc<[u8]>)>>> = OnceLock::new();
     WRITER.get_or_init(|| {
-        let (tx, rx) = channel::<(PathBuf, Vec<u8>)>();
+        let (tx, rx) = channel::<(PathBuf, Arc<[u8]>)>();
         let _ = std::thread::Builder::new()
             .name("vaynex-kline-cache".into())
             .spawn(move || {
@@ -166,20 +269,11 @@ fn writer() -> &'static Mutex<Sender<(PathBuf, Vec<u8>)>> {
     })
 }
 
-/// Keep a chart's bars (all but the newest, which is still forming), in the background.
+/// Merge confirmed bars before saving so a short tab cannot erase a longer history.
 pub fn save(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) {
-    let Some((newest, closed)) = klines.split_last() else {
-        return;
-    };
-    if let Ok(mut map) = forming().lock() {
-        map.insert(path(info, timeframe), *newest);
-    }
-    if closed.is_empty() {
-        return;
-    }
-    let closed = &closed[closed.len().saturating_sub(MAX_BARS)..];
-    let bytes = encode(info, closed);
-    if let Ok(tx) = writer().lock() {
+    if let Some(bytes) = merge_cached(info, timeframe, klines, false)
+        && let Ok(tx) = writer().lock()
+    {
         let _ = tx.send((path(info, timeframe), bytes));
     }
 }
