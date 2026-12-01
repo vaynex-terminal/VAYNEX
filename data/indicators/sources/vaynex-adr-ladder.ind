@@ -1,7 +1,12 @@
 language(1)
-indicator("VAYNEX ADR Ladder", id = "core.vaynex-adr-ladder", max_bars_back = 6000, description = "How far price usually travels in a day, as levels around today's open (GoldFlow DrawADRZones): today's open +- 0.25 / 0.5 x ADR(14) = REVERSE (teal, solid) and +- 0.75 / 1.0 x ADR = TARGET (grey, dotted). ADR = average range of the last 14 completed broker days (XAUUSD CFD: the days chosen in Settings > Data). Lines over the last 60 bars, labelled as in MT5 / Pine. Use an intraday chart. Measured on four broker feeds 2023-2025: price reaches 0.5 ADR from the open on about 75% of days and 1.0 ADR on about 26%; fading or following these levels on their own was break-even (no edge) - they describe how far the day has run, not where it turns.")
+indicator("VAYNEX ADR Ladder", id = "core.vaynex-adr-ladder", max_bars_back = 6000, description = "How far price usually travels in a day, as levels around today's open (GoldFlow DrawADRZones): today's open +- 0.25 / 0.5 x ADR(14) = REVERSE (teal, solid) and +- 0.75 / 1.0 x ADR = TARGET (grey, dotted). ADR = average range of the last 14 completed broker days (XAUUSD CFD: the days chosen in Settings > Data). Gold CFD day calendars can be checked independently to compare broker session times on the converted CFD price feed. Lines cover the last 60 bars. Use an intraday chart. Measured on four broker feeds 2023-2025: price reaches 0.5 ADR from the open on about 75% of days and 1.0 ADR on about 26%; fading or following these levels on their own was break-even (no edge) - they describe how far the day has run, not where it turns.")
 display(view = "primary_overlay", layer_name = "ADR")
 format(precision = "base_ticker_min_tick")
+show_chart = input.bool(true, "Chart default", group = "Gold CFD day calendars", tooltip = "Uses Settings > Data & network > Gold CFD days. Turn this off to show only the calendars checked below.")
+show_ny = input.bool(false, "New York close (Pepperstone / IC Markets)", group = "Gold CFD day calendars", tooltip = "Starts at the first traded H1 bar after the daily break, on converted CFD prices.")
+show_london = input.bool(false, "London (IUX)", group = "Gold CFD day calendars")
+show_gmt = input.bool(false, "GMT+0 (Exness)", group = "Gold CFD day calendars")
+show_utc = input.bool(false, "UTC weekdays", group = "Gold CFD day calendars")
 offset = input.int(0, "Day shift (hours, 0 = Settings)", min = -12, max = 12, tooltip = "0 (recommended): the days chosen in Settings > Data & network > Gold CFD days, from the exchange's daily bars. Another value shifts the day by that many hours from UTC and counts it from this chart's own candles (fewer days when the chart holds little history).")
 days = input.int(14, "ADR days", min = 2, max = 60)
 show_reverse = input.bool(true, "REVERSE 0.25 / 0.50 ADR")
@@ -47,28 +52,156 @@ if barstate.islast && offset == 0 && !na(htf.value("D", "high", days)) {
     adr := htf.mean("D", "range", 1, days)
     day_open := htf.value("D", "open", 0)
 }
-last = barstate.islast && !na(adr)
+last = barstate.islast && show_chart && !na(adr)
 start = select(bar_index > 60, bar_index - 60, 0)
 plot(na, id = "anchor", display = "none", pane = "main", layer = true)
 u25 = day_open + 0.25 * adr
-segment(start_value = u25, end_value = u25, start_index = start, end_index = bar_index, id = "u25", title = "+0.25 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.25ADR")
+segment(start_value = u25, end_value = u25, start_index = start, end_index = bar_index, id = "u25", title = "+0.25 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.25ADR" + "  " + str.fixed(u25, 2))
 d25 = day_open - 0.25 * adr
-segment(start_value = d25, end_value = d25, start_index = start, end_index = bar_index, id = "d25", title = "-0.25 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.25ADR")
+segment(start_value = d25, end_value = d25, start_index = start, end_index = bar_index, id = "d25", title = "-0.25 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.25ADR" + "  " + str.fixed(d25, 2))
 u50 = day_open + 0.5 * adr
-segment(start_value = u50, end_value = u50, start_index = start, end_index = bar_index, id = "u50", title = "+0.50 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.50ADR")
+segment(start_value = u50, end_value = u50, start_index = start, end_index = bar_index, id = "u50", title = "+0.50 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.50ADR" + "  " + str.fixed(u50, 2))
 d50 = day_open - 0.5 * adr
-segment(start_value = d50, end_value = d50, start_index = start, end_index = bar_index, id = "d50", title = "-0.50 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.50ADR")
+segment(start_value = d50, end_value = d50, start_index = start, end_index = bar_index, id = "d50", title = "-0.50 ADR", color_slot = "reverse", width = 2, visible = last && show_reverse, color = color.rgb(55, 205, 175), text = "REVERSE 0.50ADR" + "  " + str.fixed(d50, 2))
 u75 = day_open + 0.75 * adr
-segment(start_value = u75, end_value = u75, start_index = start, end_index = bar_index, id = "u75", title = "+0.75 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 0.75ADR")
+segment(start_value = u75, end_value = u75, start_index = start, end_index = bar_index, id = "u75", title = "+0.75 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 0.75ADR" + "  " + str.fixed(u75, 2))
 d75 = day_open - 0.75 * adr
-segment(start_value = d75, end_value = d75, start_index = start, end_index = bar_index, id = "d75", title = "-0.75 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 0.75ADR")
+segment(start_value = d75, end_value = d75, start_index = start, end_index = bar_index, id = "d75", title = "-0.75 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 0.75ADR" + "  " + str.fixed(d75, 2))
 u100 = day_open + 1.0 * adr
-segment(start_value = u100, end_value = u100, start_index = start, end_index = bar_index, id = "u100", title = "+1.00 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 1.00ADR")
+segment(start_value = u100, end_value = u100, start_index = start, end_index = bar_index, id = "u100", title = "+1.00 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 1.00ADR" + "  " + str.fixed(u100, 2))
 d100 = day_open - 1.0 * adr
-segment(start_value = d100, end_value = d100, start_index = start, end_index = bar_index, id = "d100", title = "-1.00 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 1.00ADR")
+segment(start_value = d100, end_value = d100, start_index = start, end_index = bar_index, id = "d100", title = "-1.00 ADR", color_slot = "target", width = 1, visible = last && show_target, color = color.rgb(95, 95, 95), text = "TARGET 1.00ADR" + "  " + str.fixed(d100, 2))
 u150 = day_open + 1.5 * adr
-segment(start_value = u150, end_value = u150, start_index = start, end_index = bar_index, id = "u150", title = "+1.50 ADR", color_slot = "target", width = 1, visible = last && show_ext, color = color.rgb(150, 110, 60), text = "EXTENDED 1.50ADR")
+segment(start_value = u150, end_value = u150, start_index = start, end_index = bar_index, id = "u150", title = "+1.50 ADR", color_slot = "target", width = 1, visible = last && show_ext, color = color.rgb(150, 110, 60), text = "EXTENDED 1.50ADR" + "  " + str.fixed(u150, 2))
 d150 = day_open - 1.5 * adr
-segment(start_value = d150, end_value = d150, start_index = start, end_index = bar_index, id = "d150", title = "-1.50 ADR", color_slot = "target", width = 1, visible = last && show_ext, color = color.rgb(150, 110, 60), text = "EXTENDED 1.50ADR")
+segment(start_value = d150, end_value = d150, start_index = start, end_index = bar_index, id = "d150", title = "-1.50 ADR", color_slot = "target", width = 1, visible = last && show_ext, color = color.rgb(150, 110, 60), text = "EXTENDED 1.50ADR" + "  " + str.fixed(d150, 2))
 style("reverse", title = "REVERSE 0.25 / 0.50 ADR", role = "success")
 style("target", title = "TARGET 0.75 / 1.00 ADR", role = "neutral", shade = "soft", line = "dotted")
+
+// NY close
+ny_open = na
+ny_adr = na
+if barstate.islast && show_ny {
+    ny_open := htf.value("GOLD-D-NY", "open", 0)
+    ny_adr := htf.mean("GOLD-D-NY", "range", 1, days)
+}
+ny_ready = barstate.islast && show_ny && !na(ny_adr) && !na(ny_open)
+ny_color = color.rgb(105, 185, 250)
+style("ny_reverse", title = "NY close reverse", role = "primary")
+style("ny_target", title = "NY close targets", role = "primary", line = "dotted")
+ny_u25 = ny_open + 0.25 * ny_adr
+segment(start_value = ny_u25, end_value = ny_u25, start_index = start, end_index = bar_index, id = "ny_u25", title = "NY close · +0.25 ADR", color_slot = "ny_reverse", width = 2, visible = ny_ready && show_reverse, color = ny_color, text = "NY close · +0.25 ADR  " + str.fixed(ny_u25, 2))
+ny_d25 = ny_open - 0.25 * ny_adr
+segment(start_value = ny_d25, end_value = ny_d25, start_index = start, end_index = bar_index, id = "ny_d25", title = "NY close · -0.25 ADR", color_slot = "ny_reverse", width = 2, visible = ny_ready && show_reverse, color = ny_color, text = "NY close · -0.25 ADR  " + str.fixed(ny_d25, 2))
+ny_u50 = ny_open + 0.5 * ny_adr
+segment(start_value = ny_u50, end_value = ny_u50, start_index = start, end_index = bar_index, id = "ny_u50", title = "NY close · +0.50 ADR", color_slot = "ny_reverse", width = 2, visible = ny_ready && show_reverse, color = ny_color, text = "NY close · +0.50 ADR  " + str.fixed(ny_u50, 2))
+ny_d50 = ny_open - 0.5 * ny_adr
+segment(start_value = ny_d50, end_value = ny_d50, start_index = start, end_index = bar_index, id = "ny_d50", title = "NY close · -0.50 ADR", color_slot = "ny_reverse", width = 2, visible = ny_ready && show_reverse, color = ny_color, text = "NY close · -0.50 ADR  " + str.fixed(ny_d50, 2))
+ny_u75 = ny_open + 0.75 * ny_adr
+segment(start_value = ny_u75, end_value = ny_u75, start_index = start, end_index = bar_index, id = "ny_u75", title = "NY close · +0.75 ADR", color_slot = "ny_target", width = 1, visible = ny_ready && show_target, color = ny_color, text = "NY close · +0.75 ADR  " + str.fixed(ny_u75, 2))
+ny_d75 = ny_open - 0.75 * ny_adr
+segment(start_value = ny_d75, end_value = ny_d75, start_index = start, end_index = bar_index, id = "ny_d75", title = "NY close · -0.75 ADR", color_slot = "ny_target", width = 1, visible = ny_ready && show_target, color = ny_color, text = "NY close · -0.75 ADR  " + str.fixed(ny_d75, 2))
+ny_u100 = ny_open + 1.0 * ny_adr
+segment(start_value = ny_u100, end_value = ny_u100, start_index = start, end_index = bar_index, id = "ny_u100", title = "NY close · +1.00 ADR", color_slot = "ny_target", width = 1, visible = ny_ready && show_target, color = ny_color, text = "NY close · +1.00 ADR  " + str.fixed(ny_u100, 2))
+ny_d100 = ny_open - 1.0 * ny_adr
+segment(start_value = ny_d100, end_value = ny_d100, start_index = start, end_index = bar_index, id = "ny_d100", title = "NY close · -1.00 ADR", color_slot = "ny_target", width = 1, visible = ny_ready && show_target, color = ny_color, text = "NY close · -1.00 ADR  " + str.fixed(ny_d100, 2))
+ny_u150 = ny_open + 1.5 * ny_adr
+segment(start_value = ny_u150, end_value = ny_u150, start_index = start, end_index = bar_index, id = "ny_u150", title = "NY close · +1.50 ADR", color_slot = "ny_target", width = 1, visible = ny_ready && show_ext, color = ny_color, text = "NY close · +1.50 ADR  " + str.fixed(ny_u150, 2))
+ny_d150 = ny_open - 1.5 * ny_adr
+segment(start_value = ny_d150, end_value = ny_d150, start_index = start, end_index = bar_index, id = "ny_d150", title = "NY close · -1.50 ADR", color_slot = "ny_target", width = 1, visible = ny_ready && show_ext, color = ny_color, text = "NY close · -1.50 ADR  " + str.fixed(ny_d150, 2))
+
+// IUX / London
+ldn_open = na
+ldn_adr = na
+if barstate.islast && show_london {
+    ldn_open := htf.value("GOLD-D-LONDON", "open", 0)
+    ldn_adr := htf.mean("GOLD-D-LONDON", "range", 1, days)
+}
+ldn_ready = barstate.islast && show_london && !na(ldn_adr) && !na(ldn_open)
+ldn_color = color.rgb(233, 172, 83)
+style("ldn_reverse", title = "IUX / London reverse", role = "warning")
+style("ldn_target", title = "IUX / London targets", role = "warning", line = "dotted")
+ldn_u25 = ldn_open + 0.25 * ldn_adr
+segment(start_value = ldn_u25, end_value = ldn_u25, start_index = start, end_index = bar_index, id = "ldn_u25", title = "IUX / London · +0.25 ADR", color_slot = "ldn_reverse", width = 2, visible = ldn_ready && show_reverse, color = ldn_color, text = "IUX / London · +0.25 ADR  " + str.fixed(ldn_u25, 2))
+ldn_d25 = ldn_open - 0.25 * ldn_adr
+segment(start_value = ldn_d25, end_value = ldn_d25, start_index = start, end_index = bar_index, id = "ldn_d25", title = "IUX / London · -0.25 ADR", color_slot = "ldn_reverse", width = 2, visible = ldn_ready && show_reverse, color = ldn_color, text = "IUX / London · -0.25 ADR  " + str.fixed(ldn_d25, 2))
+ldn_u50 = ldn_open + 0.5 * ldn_adr
+segment(start_value = ldn_u50, end_value = ldn_u50, start_index = start, end_index = bar_index, id = "ldn_u50", title = "IUX / London · +0.50 ADR", color_slot = "ldn_reverse", width = 2, visible = ldn_ready && show_reverse, color = ldn_color, text = "IUX / London · +0.50 ADR  " + str.fixed(ldn_u50, 2))
+ldn_d50 = ldn_open - 0.5 * ldn_adr
+segment(start_value = ldn_d50, end_value = ldn_d50, start_index = start, end_index = bar_index, id = "ldn_d50", title = "IUX / London · -0.50 ADR", color_slot = "ldn_reverse", width = 2, visible = ldn_ready && show_reverse, color = ldn_color, text = "IUX / London · -0.50 ADR  " + str.fixed(ldn_d50, 2))
+ldn_u75 = ldn_open + 0.75 * ldn_adr
+segment(start_value = ldn_u75, end_value = ldn_u75, start_index = start, end_index = bar_index, id = "ldn_u75", title = "IUX / London · +0.75 ADR", color_slot = "ldn_target", width = 1, visible = ldn_ready && show_target, color = ldn_color, text = "IUX / London · +0.75 ADR  " + str.fixed(ldn_u75, 2))
+ldn_d75 = ldn_open - 0.75 * ldn_adr
+segment(start_value = ldn_d75, end_value = ldn_d75, start_index = start, end_index = bar_index, id = "ldn_d75", title = "IUX / London · -0.75 ADR", color_slot = "ldn_target", width = 1, visible = ldn_ready && show_target, color = ldn_color, text = "IUX / London · -0.75 ADR  " + str.fixed(ldn_d75, 2))
+ldn_u100 = ldn_open + 1.0 * ldn_adr
+segment(start_value = ldn_u100, end_value = ldn_u100, start_index = start, end_index = bar_index, id = "ldn_u100", title = "IUX / London · +1.00 ADR", color_slot = "ldn_target", width = 1, visible = ldn_ready && show_target, color = ldn_color, text = "IUX / London · +1.00 ADR  " + str.fixed(ldn_u100, 2))
+ldn_d100 = ldn_open - 1.0 * ldn_adr
+segment(start_value = ldn_d100, end_value = ldn_d100, start_index = start, end_index = bar_index, id = "ldn_d100", title = "IUX / London · -1.00 ADR", color_slot = "ldn_target", width = 1, visible = ldn_ready && show_target, color = ldn_color, text = "IUX / London · -1.00 ADR  " + str.fixed(ldn_d100, 2))
+ldn_u150 = ldn_open + 1.5 * ldn_adr
+segment(start_value = ldn_u150, end_value = ldn_u150, start_index = start, end_index = bar_index, id = "ldn_u150", title = "IUX / London · +1.50 ADR", color_slot = "ldn_target", width = 1, visible = ldn_ready && show_ext, color = ldn_color, text = "IUX / London · +1.50 ADR  " + str.fixed(ldn_u150, 2))
+ldn_d150 = ldn_open - 1.5 * ldn_adr
+segment(start_value = ldn_d150, end_value = ldn_d150, start_index = start, end_index = bar_index, id = "ldn_d150", title = "IUX / London · -1.50 ADR", color_slot = "ldn_target", width = 1, visible = ldn_ready && show_ext, color = ldn_color, text = "IUX / London · -1.50 ADR  " + str.fixed(ldn_d150, 2))
+
+// GMT+0
+gmt_open = na
+gmt_adr = na
+if barstate.islast && show_gmt {
+    gmt_open := htf.value("GOLD-D-GMT0", "open", 0)
+    gmt_adr := htf.mean("GOLD-D-GMT0", "range", 1, days)
+}
+gmt_ready = barstate.islast && show_gmt && !na(gmt_adr) && !na(gmt_open)
+gmt_color = color.rgb(186, 144, 238)
+style("gmt_reverse", title = "GMT+0 reverse", role = "primary")
+style("gmt_target", title = "GMT+0 targets", role = "primary", line = "dotted")
+gmt_u25 = gmt_open + 0.25 * gmt_adr
+segment(start_value = gmt_u25, end_value = gmt_u25, start_index = start, end_index = bar_index, id = "gmt_u25", title = "GMT+0 · +0.25 ADR", color_slot = "gmt_reverse", width = 2, visible = gmt_ready && show_reverse, color = gmt_color, text = "GMT+0 · +0.25 ADR  " + str.fixed(gmt_u25, 2))
+gmt_d25 = gmt_open - 0.25 * gmt_adr
+segment(start_value = gmt_d25, end_value = gmt_d25, start_index = start, end_index = bar_index, id = "gmt_d25", title = "GMT+0 · -0.25 ADR", color_slot = "gmt_reverse", width = 2, visible = gmt_ready && show_reverse, color = gmt_color, text = "GMT+0 · -0.25 ADR  " + str.fixed(gmt_d25, 2))
+gmt_u50 = gmt_open + 0.5 * gmt_adr
+segment(start_value = gmt_u50, end_value = gmt_u50, start_index = start, end_index = bar_index, id = "gmt_u50", title = "GMT+0 · +0.50 ADR", color_slot = "gmt_reverse", width = 2, visible = gmt_ready && show_reverse, color = gmt_color, text = "GMT+0 · +0.50 ADR  " + str.fixed(gmt_u50, 2))
+gmt_d50 = gmt_open - 0.5 * gmt_adr
+segment(start_value = gmt_d50, end_value = gmt_d50, start_index = start, end_index = bar_index, id = "gmt_d50", title = "GMT+0 · -0.50 ADR", color_slot = "gmt_reverse", width = 2, visible = gmt_ready && show_reverse, color = gmt_color, text = "GMT+0 · -0.50 ADR  " + str.fixed(gmt_d50, 2))
+gmt_u75 = gmt_open + 0.75 * gmt_adr
+segment(start_value = gmt_u75, end_value = gmt_u75, start_index = start, end_index = bar_index, id = "gmt_u75", title = "GMT+0 · +0.75 ADR", color_slot = "gmt_target", width = 1, visible = gmt_ready && show_target, color = gmt_color, text = "GMT+0 · +0.75 ADR  " + str.fixed(gmt_u75, 2))
+gmt_d75 = gmt_open - 0.75 * gmt_adr
+segment(start_value = gmt_d75, end_value = gmt_d75, start_index = start, end_index = bar_index, id = "gmt_d75", title = "GMT+0 · -0.75 ADR", color_slot = "gmt_target", width = 1, visible = gmt_ready && show_target, color = gmt_color, text = "GMT+0 · -0.75 ADR  " + str.fixed(gmt_d75, 2))
+gmt_u100 = gmt_open + 1.0 * gmt_adr
+segment(start_value = gmt_u100, end_value = gmt_u100, start_index = start, end_index = bar_index, id = "gmt_u100", title = "GMT+0 · +1.00 ADR", color_slot = "gmt_target", width = 1, visible = gmt_ready && show_target, color = gmt_color, text = "GMT+0 · +1.00 ADR  " + str.fixed(gmt_u100, 2))
+gmt_d100 = gmt_open - 1.0 * gmt_adr
+segment(start_value = gmt_d100, end_value = gmt_d100, start_index = start, end_index = bar_index, id = "gmt_d100", title = "GMT+0 · -1.00 ADR", color_slot = "gmt_target", width = 1, visible = gmt_ready && show_target, color = gmt_color, text = "GMT+0 · -1.00 ADR  " + str.fixed(gmt_d100, 2))
+gmt_u150 = gmt_open + 1.5 * gmt_adr
+segment(start_value = gmt_u150, end_value = gmt_u150, start_index = start, end_index = bar_index, id = "gmt_u150", title = "GMT+0 · +1.50 ADR", color_slot = "gmt_target", width = 1, visible = gmt_ready && show_ext, color = gmt_color, text = "GMT+0 · +1.50 ADR  " + str.fixed(gmt_u150, 2))
+gmt_d150 = gmt_open - 1.5 * gmt_adr
+segment(start_value = gmt_d150, end_value = gmt_d150, start_index = start, end_index = bar_index, id = "gmt_d150", title = "GMT+0 · -1.50 ADR", color_slot = "gmt_target", width = 1, visible = gmt_ready && show_ext, color = gmt_color, text = "GMT+0 · -1.50 ADR  " + str.fixed(gmt_d150, 2))
+
+// UTC Mon-Fri
+utc_open = na
+utc_adr = na
+if barstate.islast && show_utc {
+    utc_open := htf.value("GOLD-D-WEEKDAYS", "open", 0)
+    utc_adr := htf.mean("GOLD-D-WEEKDAYS", "range", 1, days)
+}
+utc_ready = barstate.islast && show_utc && !na(utc_adr) && !na(utc_open)
+utc_color = color.rgb(151, 160, 173)
+style("utc_reverse", title = "UTC Mon-Fri reverse", role = "neutral")
+style("utc_target", title = "UTC Mon-Fri targets", role = "neutral", line = "dotted")
+utc_u25 = utc_open + 0.25 * utc_adr
+segment(start_value = utc_u25, end_value = utc_u25, start_index = start, end_index = bar_index, id = "utc_u25", title = "UTC Mon-Fri · +0.25 ADR", color_slot = "utc_reverse", width = 2, visible = utc_ready && show_reverse, color = utc_color, text = "UTC Mon-Fri · +0.25 ADR  " + str.fixed(utc_u25, 2))
+utc_d25 = utc_open - 0.25 * utc_adr
+segment(start_value = utc_d25, end_value = utc_d25, start_index = start, end_index = bar_index, id = "utc_d25", title = "UTC Mon-Fri · -0.25 ADR", color_slot = "utc_reverse", width = 2, visible = utc_ready && show_reverse, color = utc_color, text = "UTC Mon-Fri · -0.25 ADR  " + str.fixed(utc_d25, 2))
+utc_u50 = utc_open + 0.5 * utc_adr
+segment(start_value = utc_u50, end_value = utc_u50, start_index = start, end_index = bar_index, id = "utc_u50", title = "UTC Mon-Fri · +0.50 ADR", color_slot = "utc_reverse", width = 2, visible = utc_ready && show_reverse, color = utc_color, text = "UTC Mon-Fri · +0.50 ADR  " + str.fixed(utc_u50, 2))
+utc_d50 = utc_open - 0.5 * utc_adr
+segment(start_value = utc_d50, end_value = utc_d50, start_index = start, end_index = bar_index, id = "utc_d50", title = "UTC Mon-Fri · -0.50 ADR", color_slot = "utc_reverse", width = 2, visible = utc_ready && show_reverse, color = utc_color, text = "UTC Mon-Fri · -0.50 ADR  " + str.fixed(utc_d50, 2))
+utc_u75 = utc_open + 0.75 * utc_adr
+segment(start_value = utc_u75, end_value = utc_u75, start_index = start, end_index = bar_index, id = "utc_u75", title = "UTC Mon-Fri · +0.75 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_target, color = utc_color, text = "UTC Mon-Fri · +0.75 ADR  " + str.fixed(utc_u75, 2))
+utc_d75 = utc_open - 0.75 * utc_adr
+segment(start_value = utc_d75, end_value = utc_d75, start_index = start, end_index = bar_index, id = "utc_d75", title = "UTC Mon-Fri · -0.75 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_target, color = utc_color, text = "UTC Mon-Fri · -0.75 ADR  " + str.fixed(utc_d75, 2))
+utc_u100 = utc_open + 1.0 * utc_adr
+segment(start_value = utc_u100, end_value = utc_u100, start_index = start, end_index = bar_index, id = "utc_u100", title = "UTC Mon-Fri · +1.00 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_target, color = utc_color, text = "UTC Mon-Fri · +1.00 ADR  " + str.fixed(utc_u100, 2))
+utc_d100 = utc_open - 1.0 * utc_adr
+segment(start_value = utc_d100, end_value = utc_d100, start_index = start, end_index = bar_index, id = "utc_d100", title = "UTC Mon-Fri · -1.00 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_target, color = utc_color, text = "UTC Mon-Fri · -1.00 ADR  " + str.fixed(utc_d100, 2))
+utc_u150 = utc_open + 1.5 * utc_adr
+segment(start_value = utc_u150, end_value = utc_u150, start_index = start, end_index = bar_index, id = "utc_u150", title = "UTC Mon-Fri · +1.50 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_ext, color = utc_color, text = "UTC Mon-Fri · +1.50 ADR  " + str.fixed(utc_u150, 2))
+utc_d150 = utc_open - 1.5 * utc_adr
+segment(start_value = utc_d150, end_value = utc_d150, start_index = start, end_index = bar_index, id = "utc_d150", title = "UTC Mon-Fri · -1.50 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_ext, color = utc_color, text = "UTC Mon-Fri · -1.50 ADR  " + str.fixed(utc_d150, 2))

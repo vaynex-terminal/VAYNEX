@@ -69,7 +69,7 @@ fn encode(info: &TickerInfo, klines: &[Kline]) -> Vec<u8> {
     out
 }
 
-fn decode(info: &TickerInfo, bytes: &[u8]) -> Option<Vec<Kline>> {
+fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<Kline>> {
     let f64_at = |at: &mut usize| -> Option<f64> {
         let v = f64::from_le_bytes(bytes.get(*at..*at + 8)?.try_into().ok()?);
         *at += 8;
@@ -86,6 +86,7 @@ fn decode(info: &TickerInfo, bytes: &[u8]) -> Option<Vec<Kline>> {
     // listing) do not
     let shift = offset_now(info) - saved_offset;
     let shift_from = convert::binance_bars_from();
+    let converted = convert::is_convert(&info.ticker);
     let tick = info.min_ticksize;
     let mut out = Vec::with_capacity(count.min(MAX_BARS));
     for _ in 0..count {
@@ -108,6 +109,9 @@ fn decode(info: &TickerInfo, bytes: &[u8]) -> Option<Vec<Kline>> {
             ),
             _ => return None,
         };
+        if converted && convert::cfd_bar_closed(time, timeframe) {
+            continue;
+        }
         out.push(Kline {
             time: time.into(),
             open,
@@ -170,7 +174,7 @@ fn merge_cached(
         .or_else(|| std::fs::read(&path).ok().map(Arc::from));
     let mut merged: BTreeMap<_, _> = old
         .as_deref()
-        .and_then(|bytes| decode(info, bytes))
+        .and_then(|bytes| decode(info, timeframe, bytes))
         .into_iter()
         .flatten()
         .map(|bar| (bar.time, bar))
@@ -232,7 +236,7 @@ pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
         .or_else(|| std::fs::read(&path).ok().map(Arc::from));
     let mut klines = bytes
         .as_deref()
-        .and_then(|bytes| decode(info, bytes))
+        .and_then(|bytes| decode(info, timeframe, bytes))
         .unwrap_or_default();
     let forming_open = forming_open(info, timeframe);
     if let Ok(map) = forming().lock()
@@ -312,8 +316,49 @@ mod tests {
                 info.min_ticksize,
             ),
         ];
-        let back = decode(&info, &encode(&info, &klines)).unwrap();
+        let back = decode(&info, Timeframe::M1, &encode(&info, &klines)).unwrap();
         assert_eq!(back, klines);
-        assert!(decode(&info, b"nope").is_none());
+        assert!(decode(&info, Timeframe::M1, b"nope").is_none());
+    }
+
+    #[test]
+    fn legacy_cache_skips_roll_hour_for_cfd_only() {
+        let minute = 60_000;
+        let start = 1_796_076_000_000u64; // 2026-11-30 22:00 UTC
+        assert!(convert::cfd_daily_break(start));
+        let info = TickerInfo::new(convert::ticker(), 0.01, 0.001, None);
+        let raw = TickerInfo::new(
+            Ticker::new("XAUUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let bars: Vec<_> = [
+            start - minute,
+            start,
+            start + 59 * minute,
+            start + 60 * minute,
+        ]
+        .into_iter()
+        .map(|time| {
+            Kline::new(
+                time,
+                100.0,
+                101.0,
+                99.0,
+                100.0,
+                Volume::TotalOnly(Qty::from_f64(1.0)),
+                info.min_ticksize,
+            )
+        })
+        .collect();
+        assert_eq!(
+            decode(&info, Timeframe::M1, &encode(&info, &bars)).unwrap(),
+            vec![bars[0], bars[3]]
+        );
+        assert_eq!(
+            decode(&raw, Timeframe::M1, &encode(&raw, &bars)).unwrap(),
+            bars
+        );
     }
 }

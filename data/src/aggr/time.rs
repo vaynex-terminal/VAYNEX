@@ -321,92 +321,31 @@ impl TimeSeries<KlineDataPoint> {
         &self,
         visible_earliest: UnixMs,
         visible_latest: UnixMs,
+        checked: impl Fn(UnixMs, UnixMs) -> bool,
     ) -> Option<(UnixMs, UnixMs)> {
-        if self.datapoints.is_empty() {
+        if visible_earliest >= visible_latest {
             return None;
         }
-
         let now = UnixMs::now();
-        let (oldest, newest) = self.timerange();
-        let newest_open = self
-            .interval
-            .bucket_open_in(newest.as_u64(), self.trading_day);
-        let newest_close = self.interval.bucket_close_in(newest_open, self.trading_day);
-        let newest_is_forming = now.as_u64() < newest_close;
-        self.find_trade_gap(newest_is_forming.then_some(newest))
-            .and_then(|(last_t_before_gap, mut first_t_after_gap)| {
-                if last_t_before_gap.is_none() && first_t_after_gap.is_none() {
-                    // Closed candles can load before the first streaming trade arrives.
-                    // Keep the still-forming candle out until a live trade anchors it.
-                    let end = if newest_is_forming {
-                        newest_open
-                    } else {
-                        newest_close
-                    };
-                    first_t_after_gap = Some(UnixMs::new(end));
+        let first = self.bar_time(visible_earliest);
+        let last = self.bar_time(visible_latest);
+        let mut gap = None;
+        for (_, point) in self.datapoints.range(first..=last).rev() {
+            let open = self
+                .interval
+                .bucket_open_in(point.kline.time.as_u64(), self.trading_day);
+            let start = UnixMs::new(open);
+            let end = UnixMs::new(self.interval.bucket_close_in(open, self.trading_day));
+            if !point.footprint.trades.is_empty() || end > now || checked(start, end) {
+                if gap.is_some() {
+                    break;
                 }
-
-                let oldest_open = self
-                    .interval
-                    .bucket_open_in(oldest.as_u64(), self.trading_day);
-                let gap_start =
-                    last_t_before_gap.map_or(UnixMs::new(oldest_open), |t| t.saturating_add(1));
-
-                // Trades of a bar start where it opens (before its key on New-York-day venues).
-                let bar = self.bar_time(gap_start.max(visible_earliest));
-                let fetch_from =
-                    UnixMs::new(self.interval.bucket_open_in(bar.as_u64(), self.trading_day))
-                        .max(gap_start);
-
-                let fetch_to = match first_t_after_gap {
-                    Some(t) => t.saturating_sub(1),
-                    None => {
-                        if newest_is_forming {
-                            UnixMs::new(newest_open.saturating_sub(1)).min(visible_latest)
-                        } else {
-                            UnixMs::new(newest_close.saturating_sub(1))
-                        }
-                    }
-                };
-
-                if fetch_from < fetch_to {
-                    if gap_start < visible_earliest {
-                        let interval_ms = self.interval.to_milliseconds();
-                        if fetch_to.as_u64().saturating_sub(fetch_from.as_u64()) < interval_ms {
-                            return None;
-                        }
-                    }
-                    Some((fetch_from, fetch_to))
-                } else {
-                    None
-                }
-            })
-    }
-
-    fn find_trade_gap(&self, forming: Option<UnixMs>) -> Option<(Option<UnixMs>, Option<UnixMs>)> {
-        let empty_kline_time = self
-            .datapoints
-            .iter()
-            .rev()
-            .find(|(time, dp)| Some(**time) != forming && dp.footprint.trades.is_empty())
-            .map(|(&time, _)| time);
-
-        if let Some(target_time) = empty_kline_time {
-            let last_t_before_gap = self
-                .datapoints
-                .range(..target_time)
-                .rev()
-                .find_map(|(_, dp)| dp.last_trade_time());
-
-            let first_t_after_gap = self
-                .datapoints
-                .range(target_time.saturating_add(1)..)
-                .find_map(|(_, dp)| dp.first_trade_time());
-
-            Some((last_t_before_gap, first_t_after_gap))
-        } else {
-            None
+                continue;
+            }
+            let (start, end) = gap.map_or((start, end), |(_, newest_end)| (start, newest_end));
+            gap = Some((start, end));
         }
+        gap
     }
 
     pub fn max_qty_ts_range(
@@ -472,8 +411,43 @@ mod trading_day_tests {
         });
         let series = TimeSeries::<KlineDataPoint>::new(frame, PriceStep::from(tick), &candles);
         assert_eq!(
-            series.suggest_trade_fetch_range(oldest, forming),
-            Some((oldest, forming.saturating_sub(1))),
+            series.suggest_trade_fetch_range(oldest, forming, |_, _| false),
+            Some((oldest, forming)),
+        );
+    }
+
+    #[test]
+    fn footprint_backfill_skips_checked_empty_bars_and_stays_in_view() {
+        let frame = Timeframe::M5;
+        let tick = MinTicksize::new(-2);
+        let first = UnixMs::now()
+            .floor_to(frame)
+            .offset_by_timeframe(frame, -10);
+        let at = |i| first.offset_by_timeframe(frame, i);
+        let candles = (0..7)
+            .map(at)
+            .map(|time| {
+                exchange::Kline::new(
+                    time,
+                    100.0,
+                    100.0,
+                    100.0,
+                    100.0,
+                    exchange::Volume::TotalOnly(exchange::unit::Qty::from_f64(1.0)),
+                    tick,
+                )
+            })
+            .collect::<Vec<_>>();
+        let series = TimeSeries::<KlineDataPoint>::new(frame, PriceStep::from(tick), &candles);
+        assert_eq!(
+            series.suggest_trade_fetch_range(at(1), at(4), |start, end| {
+                start >= at(3) && end <= at(5)
+            }),
+            Some((at(1), at(3))),
+        );
+        assert_eq!(
+            series.suggest_trade_fetch_range(at(1), at(4), |_, _| true),
+            None,
         );
     }
 

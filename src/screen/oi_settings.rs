@@ -83,6 +83,8 @@ pub fn view<'a>() -> Element<'a, Message> {
                 .on_press(Message::Close),
         ]
         .align_y(Alignment::Center),
+        toggle("GoldFlow / Flow TV prices (XAUUSD CFD)", v.goldflow_prices, |v, b| v.goldflow_prices = b),
+        muted("Uses the local GoldFlow OI export as drawn in TradingView. Expiry choices apply to the built-in feeds."),
         text("Expiry (which options count)").size(12.5).style(style::text_color::title),
         row![
             expiry_button("Nearest", ExpiryPick::Nearest),

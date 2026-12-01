@@ -187,6 +187,13 @@ impl RequestHandler {
         self.requests.keys().copied()
     }
 
+    pub fn checked_trade_range(&self, from: UnixMs, to: UnixMs) -> bool {
+        self.requests.values().any(|request| {
+            matches!(request.status, RequestStatus::Completed | RequestStatus::NoData)
+                && matches!(request.fetch_type, FetchRange::Trades(start, end) if start <= from && to <= end)
+        })
+    }
+
     pub fn has_pending_trade_fetch(&self) -> bool {
         self.requests.values().any(|request| {
             request.status == RequestStatus::Pending
@@ -1023,50 +1030,92 @@ struct TradeGap {
 const ARCHIVE_GAP_MS: u64 = 3 * 3_600_000;
 
 const DAY_MS: u64 = 86_400_000;
+
+fn binance_usdm_rest_start(now: u64) -> u64 {
+    // Binance counts the 48-hour window at the server. Leave room for request latency.
+    now.saturating_sub(2 * DAY_MS - 5_000)
+}
+
+fn use_binance_trade_archive(day_start: u64, span: u64, busy: bool, rest_start: u64) -> bool {
+    day_start < rest_start || span >= ARCHIVE_GAP_MS || busy
+}
 /// A day's part of a gap with this many trades or more comes from the day file (about 2 s of
 /// download for a busy BTC day, against a page of 1000 trades every half second).
 const ARCHIVE_TRADES: u128 = 40_000;
 
-/// The daily file of `day`, once a run: `None` when it is not published yet (or failed).
-async fn archive_day(
-    info: TickerInfo,
-    day: u64,
-) -> Option<Vec<exchange::adapter::aggtrades::AggTrade>> {
-    use std::sync::Mutex;
-    // days found missing, so they are not asked for again for a while
-    static MISSING: Mutex<Vec<(exchange::Ticker, u64, std::time::Instant)>> =
-        Mutex::new(Vec::new());
+type TradeArchive = std::sync::Arc<[exchange::adapter::aggtrades::AggTrade]>;
+type SharedTradeArchive = std::sync::Arc<tokio::sync::OnceCell<Option<TradeArchive>>>;
+type TradeArchiveRequests =
+    FxHashMap<(exchange::Ticker, u64), (std::time::Instant, SharedTradeArchive)>;
+
+/// Share an archive download across gaps, chart panes and time frames for the same source.
+async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static ARCHIVES: OnceLock<Mutex<TradeArchiveRequests>> = OnceLock::new();
     let ticker = exchange::adapter::aggtrades::source_info(info).ticker;
-    if let Ok(missing) = MISSING.lock()
-        && missing
-            .iter()
-            .any(|(t, d, at)| *t == ticker && *d == day && at.elapsed().as_secs() < 1800)
-    {
-        return None;
-    }
-    let started = std::time::Instant::now();
-    match exchange::adapter::aggtrades::fetch_day_archive(info, day).await {
-        Ok(Some(trades)) if !trades.is_empty() => {
-            log::info!(
-                "trade fetch {}: day file {} with {} trades in {} ms",
-                ticker,
-                day / DAY_MS,
-                trades.len(),
-                started.elapsed().as_millis()
-            );
-            Some(trades)
+    let key = (ticker, day);
+    let now = Instant::now();
+    let slot = {
+        let mut archives = ARCHIVES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        archives.retain(|_, (used, slot)| match slot.get() {
+            Some(Some(_)) => now.saturating_duration_since(*used) < Duration::from_secs(90),
+            Some(None) => now.saturating_duration_since(*used) < Duration::from_secs(1800),
+            None => Arc::strong_count(slot) > 1,
+        });
+        if let Some((used, slot)) = archives.get_mut(&key) {
+            if matches!(slot.get(), Some(Some(_))) {
+                *used = now;
+            }
+            Arc::clone(slot)
+        } else {
+            // Retain two completed files at most, plus downloads that still have a reader.
+            if let Some(oldest) = archives
+                .iter()
+                .filter(|(_, (_, slot))| matches!(slot.get(), Some(Some(_))))
+                .map(|(key, (used, _))| (*used, *key))
+                .min_by_key(|(used, _)| *used)
+                .map(|(_, key)| key)
+                .filter(|_| {
+                    archives
+                        .values()
+                        .filter(|(_, slot)| matches!(slot.get(), Some(Some(_))))
+                        .count()
+                        >= 2
+                })
+            {
+                archives.remove(&oldest);
+            }
+            let slot = SharedTradeArchive::default();
+            archives.insert(key, (now, Arc::clone(&slot)));
+            slot
         }
-        other => {
-            if let Err(err) = &other {
+    };
+    slot.get_or_init(|| async {
+        let started = Instant::now();
+        match exchange::adapter::aggtrades::fetch_day_archive(info, day).await {
+            Ok(Some(trades)) if !trades.is_empty() => {
+                log::info!(
+                    "trade fetch {ticker}: day file {} with {} trades in {} ms",
+                    day / DAY_MS,
+                    trades.len(),
+                    started.elapsed().as_millis()
+                );
+                Some(trades.into())
+            }
+            Err(err) => {
                 log::warn!("trade fetch {ticker}: day file failed: {err}");
+                None
             }
-            if let Ok(mut missing) = MISSING.lock() {
-                missing.retain(|(_, _, at)| at.elapsed().as_secs() < 1800);
-                missing.push((ticker, day, std::time::Instant::now()));
-            }
-            None
+            Ok(_) => None,
         }
-    }
+    })
+    .await
+    .clone()
 }
 
 /// Recent executions for the live heatmap, kept separate from order-book snapshots.
@@ -1128,6 +1177,7 @@ async fn page_walk(
     source: &exchange::Ticker,
     mut cursor: exchange::adapter::aggtrades::AggFrom,
     stop_id: Option<u64>,
+    start_time: u64,
     stop_time: u64,
     shown_from: u64,
     progress: &mut sipper::Sender<Vec<Trade>>,
@@ -1135,6 +1185,13 @@ async fn page_walk(
     use crate::trade_recorder::agg;
     use exchange::adapter::aggtrades::{self, AggFrom};
     let (mut fetched, mut pages, mut had_data) = (0usize, 0usize, false);
+    let rest_start = binance_usdm_rest_start(exchange::clock::now_ms());
+    if stop_time <= rest_start {
+        return Ok((cursor, 0, 0, false));
+    }
+    if start_time < rest_start {
+        cursor = AggFrom::Time(rest_start);
+    }
     if let AggFrom::Time(t) = cursor
         && t >= stop_time
     {
@@ -1147,7 +1204,10 @@ async fn page_walk(
         Some(id) => Some(id),
         None => {
             let page = handles
-                .fetch_agg_trades(ticker_info, AggFrom::Time(stop_time.saturating_sub(5_000)))
+                .fetch_agg_trades(
+                    ticker_info,
+                    AggFrom::Time(stop_time.saturating_sub(5_000).max(rest_start)),
+                )
                 .await?;
             pages += 1;
             match page.iter().find(|t| t.time >= stop_time) {
@@ -1160,7 +1220,18 @@ async fn page_walk(
     if let Some(upper) = upper {
         let (lo_id, lo_time) = match cursor {
             AggFrom::Id(id) => (id, 0),
-            AggFrom::Time(t) => (0, t),
+            AggFrom::Time(t) => {
+                // Resolve the first ID from its time before reverse paging. An ID computed by
+                // subtracting an entire page may belong to a day the endpoint no longer serves.
+                let page = handles
+                    .fetch_agg_trades(ticker_info, AggFrom::Time(t))
+                    .await?;
+                pages += 1;
+                let Some(first) = page.iter().find(|trade| trade.time >= t) else {
+                    return Ok((cursor, 0, pages, false));
+                };
+                (first.id, t)
+            }
         };
         let mut hi = upper;
         while hi > lo_id {
@@ -1349,6 +1420,7 @@ async fn fetch_binance_kept(
     //    bars fill from the live one backwards without skipping any.
     let now = exchange::clock::now_ms();
     let today = now - now % DAY_MS;
+    let rest_start = binance_usdm_rest_start(now);
     let (mut sent, mut pages, mut fetched, mut archived, mut day_files) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut had_data = false;
@@ -1376,7 +1448,7 @@ async fn fetch_binance_kept(
         upper_min_id = None;
         let after_id = gap.after.map(|(id, _)| id);
         let stop_id = gap.before.map(|(id, _)| id);
-        // the past days of the hole that come from their day file (from 3 hours, or busy)
+        // Past slices outside Binance's REST window always need their daily archive.
         let missing = gap
             .after
             .zip(gap.before)
@@ -1384,12 +1456,13 @@ async fn fetch_binance_kept(
         let mut file_days: Vec<u64> = Vec::new();
         let mut d = g_start - g_start % DAY_MS;
         while d < g_end.min(today) {
-            let span = g_end.min(d + DAY_MS) - g_start.max(d);
+            let day_start = g_start.max(d);
+            let span = g_end.min(d + DAY_MS) - day_start;
             let busy = missing.is_some_and(|m| {
                 m as u128 * span as u128 / g_end.saturating_sub(g_start).max(1) as u128
                     >= ARCHIVE_TRADES
             });
-            if span >= ARCHIVE_GAP_MS || busy {
+            if use_binance_trade_archive(day_start, span, busy, rest_start) {
                 file_days.push(d);
             }
             d += DAY_MS;
@@ -1408,6 +1481,7 @@ async fn fetch_binance_kept(
                 &source,
                 tail_cursor,
                 stop_id,
+                tail_from.unwrap_or(g_start),
                 g_end,
                 from,
                 progress,
@@ -1425,7 +1499,8 @@ async fn fetch_binance_kept(
                 Some(file) => {
                     day_files += 1;
                     let new: Vec<_> = file
-                        .into_iter()
+                        .iter()
+                        .copied()
                         .filter(|t| t.time >= day_start && t.time < day_end)
                         .filter(|t| {
                             after_id.is_none_or(|id| t.id > id)
@@ -1445,7 +1520,7 @@ async fn fetch_binance_kept(
                             progress.send(trades).await;
                         }
                     }
-                    if d + agg::KEEP_DAYS * DAY_MS > today {
+                    if d >= crate::trade_recorder::oldest_kept_day(now) {
                         agg::keep(&source, new);
                     }
                 }
@@ -1460,7 +1535,8 @@ async fn fetch_binance_kept(
                         ticker_info,
                         &source,
                         cursor,
-                        stop_id,
+                        stop_id.filter(|_| day_end == g_end),
+                        day_start,
                         day_end,
                         from,
                         progress,
@@ -1483,6 +1559,7 @@ async fn fetch_binance_kept(
                 &source,
                 cursor,
                 None,
+                g_start,
                 oldest_file,
                 from,
                 progress,
@@ -1514,7 +1591,7 @@ async fn fetch_binance_kept(
         had_data |= n > 0;
     }
     log::info!(
-        "trade fetch {}: {sent} kept trades from disk (scan {scan_ms} ms), {} gaps -> {day_files} day files ({archived} trades) + {pages} pages ({fetched} trades), done in {} ms",
+        "trade fetch {} [{from}, {to}): {sent} kept trades from disk (scan {scan_ms} ms), {} gaps -> {day_files} day files ({archived} trades) + {pages} pages ({fetched} trades), done in {} ms",
         ticker_info.ticker,
         gaps.len(),
         started.elapsed().as_millis()
@@ -1645,4 +1722,40 @@ pub fn fetch_trades_paged(
 
         Ok(had_data)
     })
+}
+
+#[cfg(test)]
+mod binance_history_tests {
+    use super::*;
+
+    #[test]
+    fn old_short_gaps_use_archives_but_recent_short_gaps_use_rest() {
+        let now = 100 * DAY_MS + 17 * 3_600_000;
+        let rest_start = binance_usdm_rest_start(now);
+        let five_minutes = 5 * 60_000;
+        assert!(use_binance_trade_archive(
+            rest_start - 1,
+            five_minutes,
+            false,
+            rest_start
+        ));
+        assert!(!use_binance_trade_archive(
+            rest_start,
+            five_minutes,
+            false,
+            rest_start
+        ));
+        assert!(use_binance_trade_archive(
+            rest_start,
+            ARCHIVE_GAP_MS,
+            false,
+            rest_start
+        ));
+        assert!(use_binance_trade_archive(
+            rest_start,
+            five_minutes,
+            true,
+            rest_start
+        ));
+    }
 }

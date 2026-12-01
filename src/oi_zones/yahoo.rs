@@ -92,29 +92,16 @@ fn parse_chart(v: &Value) -> Option<Chart> {
     })
 }
 
-/// gold / GLD from prices taken at the same time: the live quotes when both are within 30 min
-/// of each other, else both closes of the latest day they share.
-/// Spot gold (the XAUUSD CFD price) per ETF share, both taken at the ETF's last price time:
-/// Binance XAUUSDT's 1 minute close then, plus VAYNEX Convert's gap to the broker spot. This
-/// needs no futures price, so neither the futures basis nor Yahoo's 10 minute delay on COMEX
-/// moves the strikes.
-async fn spot_per_share(client: &reqwest::Client, etf: &Chart) -> Option<f64> {
-    let start = (etf.time - 60) * 1000;
-    let rows: Vec<Vec<Value>> = client
-        .get(format!(
-            "https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=1m&startTime={start}&limit=1"
-        ))
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let close: f64 = rows.first()?.get(4)?.as_str()?.parse().ok()?;
-    let spot = close + exchange::adapter::convert::offset();
-    (etf.price > 0.0 && spot > 0.0).then(|| spot / etf.price)
+/// Project ETF strikes using the same-minute spot reference when available. Otherwise
+/// use the existing futures-ratio fallback. Never pair an old futures candle with today's
+/// CFD offset: the difference between the two instruments changes through the session.
+fn spot_per_share(etf: &Chart) -> Option<f64> {
+    let quote_ms = u64::try_from(etf.time).ok()?.checked_mul(1000)?;
+    let spot = exchange::adapter::convert::reference_before(quote_ms)?;
+    (etf.price > 0.0).then(|| spot / etf.price)
 }
 
+/// Gold per ETF share from concurrent futures quotes or their latest shared daily close.
 fn gold_per_gld(gc: &Chart, gld: &Chart) -> Option<f64> {
     if (gc.time - gld.time).abs() <= 1800 {
         return Some(gc.price / gld.price);
@@ -385,7 +372,7 @@ impl Yahoo {
             .into_iter()
             .filter(|(e, _)| picked.contains(e))
             .collect();
-        let direct = spot_per_share(client, &iau).await;
+        let direct = spot_per_share(&iau);
         build(
             "IAU·CBOE",
             underlying.unwrap_or(iau.price),
@@ -446,7 +433,7 @@ impl Yahoo {
                 ("GLD·Yahoo", gld_price, pages)
             }
         };
-        let direct = spot_per_share(client, &gld).await;
+        let direct = spot_per_share(&gld);
         self.oz_per_share = Some(1.0 / direct.unwrap_or(factor));
         build(
             name, gld_price, pages, now_ms, factor, direct, anchor, &gc, gvz,

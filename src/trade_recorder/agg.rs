@@ -11,7 +11,7 @@
 //! `[u32 payload len][u8 version][u8 price decimals][u8 size decimals][varint count]`, then per
 //! trade (sorted by id) the id, time, price and size as varint deltas from the previous trade
 //! (size and side in one varint): about 5-7 bytes a trade instead of 25. A frame cut off by a
-//! crash is skipped. Days older than KEEP_DAYS go, and the whole recorder folder stays under
+//! crash is skipped. Days outside the shared Footprint retention window go, and the whole recorder folder stays under
 //! SIZE_CAP (oldest days deleted first).
 
 use exchange::Ticker;
@@ -22,9 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use super::{DAY_MS, day_name, market_dir, root};
-
-pub const KEEP_DAYS: u64 = 14;
+use super::{DAY_MS, day_name, market_dir, oldest_kept_day, root};
 /// The whole `footprint_record` folder (every venue).
 pub const SIZE_CAP: u64 = 3 * 1024 * 1024 * 1024;
 const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -290,12 +288,12 @@ fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
     Some(())
 }
 
-/// Days older than KEEP_DAYS go; then, while the folder is over SIZE_CAP, the oldest days of
+/// Expired days go first; then, while the folder is over SIZE_CAP, the oldest days of
 /// any market (today's files are never deleted).
 fn prune(root: &Path) {
     let now = chrono::Utc::now().timestamp_millis() as u64;
     let today = day_name(now - now % DAY_MS);
-    let oldest_kept = day_name(now - now % DAY_MS - (KEEP_DAYS - 1) * DAY_MS);
+    let oldest_kept = day_name(oldest_kept_day(now));
     let suffix = format!(".{EXT}");
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
     for market in std::fs::read_dir(root).into_iter().flatten().flatten() {

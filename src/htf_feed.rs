@@ -250,7 +250,7 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim
         let Some(candles) = crate::kline_cache::load(&info, timeframe) else {
             continue;
         };
-        let bars = candles
+        let mut bars = candles
             .into_iter()
             .map(|k| data::htf::HtfBar {
                 time: k.time.as_u64() as i64,
@@ -260,7 +260,10 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim
                 close: k.close.to_f64(),
                 volume: k.volume.total().to_f64(),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if cfd && timeframe == Timeframe::H4 {
+            repair_cfd_h4(key, now, &mut bars);
+        }
         if cfd && matches!(timeframe, Timeframe::D1 | Timeframe::W1) {
             if let Ok(mut raw) = raw_calendar().lock() {
                 raw.entry((key, tf_ms)).or_insert(bars);
@@ -351,8 +354,11 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim
                     continue;
                 }
                 let previous = data::htf::bars(key, tf_ms);
-                let (merged, closed_changed) =
+                let (mut merged, mut closed_changed) =
                     merge_htf(previous.as_deref().map(Vec::as_slice), bars, tf_ms, now);
+                if cfd && timeframe == Timeframe::H4 {
+                    closed_changed |= repair_cfd_h4(key, now, &mut merged);
+                }
                 if closed_changed {
                     data::htf::set_bars(key, tf_ms, merged);
                 } else {
@@ -377,6 +383,60 @@ const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 86_400_000;
 const WEEK_MS: u64 = 604_800_000;
 
+/// Rebuild H4 buckets that cross a closure from the H1 feed when all open hours
+/// are available. Keep the exchange-aligned bucket time for chart/indicator joins.
+fn repair_cfd_h4(key: u64, now: u64, bars: &mut Vec<data::htf::HtfBar>) -> bool {
+    data::htf::bars(key, HOUR_MS).is_some_and(|hours| repair_cfd_h4_from_hours(&hours, now, bars))
+}
+
+fn repair_cfd_h4_from_hours(
+    hours: &[data::htf::HtfBar],
+    now: u64,
+    bars: &mut Vec<data::htf::HtfBar>,
+) -> bool {
+    use exchange::adapter::convert::cfd_closed;
+    const BUCKET: u64 = 4 * HOUR_MS;
+    let mut repaired = Vec::new();
+    for slice in hours.chunk_by(|a, b| a.time / BUCKET as i64 == b.time / BUCKET as i64) {
+        let start = slice[0].time as u64 / BUCKET * BUCKET;
+        let times = (0..4).map(|index| start + index * HOUR_MS);
+        if !times.clone().any(cfd_closed) {
+            continue;
+        }
+        let expected = times.filter(|&t| t <= now && !cfd_closed(t));
+        let actual = slice.iter().filter(|h| !cfd_closed(h.time as u64));
+        if !expected.eq(actual.clone().map(|h| h.time as u64)) {
+            continue;
+        }
+        let Some(mut bar) = actual.copied().reduce(|mut acc, h| {
+            acc.high = acc.high.max(h.high);
+            acc.low = acc.low.min(h.low);
+            acc.close = h.close;
+            acc.volume += h.volume;
+            acc
+        }) else {
+            continue;
+        };
+        bar.time = start as i64;
+        repaired.push(bar);
+    }
+    let mut closed_changed = false;
+    for bar in repaired {
+        let closed = bar.time as u64 + BUCKET <= now;
+        match bars.binary_search_by_key(&bar.time, |b| b.time) {
+            Ok(index) => {
+                closed_changed |= closed && bars[index] != bar;
+                bars[index] = bar;
+            }
+            Err(index) => {
+                closed_changed |= closed;
+                bars.insert(index, bar);
+            }
+        }
+    }
+    closed_changed
+}
+
 /// The CFD's days and weeks on the broker's calendar, stored for the indicators.
 fn store_broker_calendar(key: u64, now: u64) {
     let (raw_days, raw_weeks) = match raw_calendar().lock() {
@@ -391,11 +451,26 @@ fn store_broker_calendar(key: u64, now: u64) {
         return;
     }
     let hours = data::htf::bars(key, HOUR_MS);
-    let days = broker_days(
-        &raw_days,
-        hours.as_deref().map_or(&[][..], Vec::as_slice),
-        broker_day(),
-    );
+    use data::htf::{GOLD_DAILY_GMT0, GOLD_DAILY_LONDON, GOLD_DAILY_NY, GOLD_DAILY_WEEKDAYS};
+
+    let hours = hours.as_deref().map_or(&[][..], Vec::as_slice);
+    let days = broker_days(&raw_days, hours, broker_day());
+    for (day, calendar) in [
+        (BrokerDay::NewYorkClose, GOLD_DAILY_NY),
+        (BrokerDay::London, GOLD_DAILY_LONDON),
+        (BrokerDay::Gmt0, GOLD_DAILY_GMT0),
+        (BrokerDay::Weekdays, GOLD_DAILY_WEEKDAYS),
+    ] {
+        // Explicit broker calendars require hourly coverage. A raw D1 fallback would
+        // show UTC levels under a broker label when the hourly data is still loading.
+        let source = if day == BrokerDay::Weekdays {
+            raw_days.as_slice()
+        } else {
+            &[]
+        };
+        let series = broker_days(source, hours, day);
+        store_calendar_series(key, calendar, DAY_MS, now, series);
+    }
     let weeks = broker_weeks(&days, &raw_weeks);
     log::debug!(
         "gold CFD calendar ({}): {} days (last {:?}), {} weeks, from {} raw days and {} hours",
@@ -404,19 +479,29 @@ fn store_broker_calendar(key: u64, now: u64) {
         days.last().map(|d| (d.time, d.open, d.high, d.low)),
         weeks.len(),
         raw_days.len(),
-        hours.as_deref().map_or(0, Vec::len),
+        hours.len(),
     );
-    for (tf_ms, bars) in [(DAY_MS, days), (WEEK_MS, weeks)] {
-        let previous = data::htf::bars(key, tf_ms);
-        let closed = |b: &&data::htf::HtfBar| b.time.max(0) as u64 + tf_ms <= now;
-        let same_closed = previous
-            .as_deref()
-            .is_some_and(|p| p.iter().filter(closed).eq(bars.iter().filter(closed)));
-        if same_closed {
-            data::htf::set_bars_quiet(key, tf_ms, bars);
-        } else {
-            data::htf::set_bars(key, tf_ms, bars);
-        }
+    store_calendar_series(key, DAY_MS, DAY_MS, now, days);
+    store_calendar_series(key, WEEK_MS, WEEK_MS, now, weeks);
+}
+
+fn store_calendar_series(
+    key: u64,
+    calendar: u64,
+    duration: u64,
+    now: u64,
+    bars: Vec<data::htf::HtfBar>,
+) {
+    let previous = data::htf::bars(key, calendar);
+    let closed = |b: &&data::htf::HtfBar| b.time.max(0) as u64 + duration <= now;
+    let same_closed = previous.as_deref().is_some_and(|p| {
+        p.last().map(|bar| bar.time) == bars.last().map(|bar| bar.time)
+            && p.iter().filter(closed).eq(bars.iter().filter(closed))
+    });
+    if same_closed {
+        data::htf::set_bars_quiet(key, calendar, bars);
+    } else {
+        data::htf::set_bars(key, calendar, bars);
     }
 }
 
@@ -424,9 +509,7 @@ fn store_broker_calendar(key: u64, now: u64) {
 /// (the daily break 17:00-18:00 New York).
 fn trading_date(hour_open: u64, day: BrokerDay) -> Option<u64> {
     let ny_lead = exchange::TradingDay::NewYorkClose.lead_ms(hour_open);
-    // 17:00 New York in UTC hours: 21 under daylight time, 22 otherwise
-    let break_hour = 24 - ny_lead / HOUR_MS;
-    if (hour_open % DAY_MS) / HOUR_MS == break_hour {
+    if exchange::adapter::convert::cfd_closed(hour_open) {
         return None;
     }
     Some(match day {
@@ -472,7 +555,7 @@ fn broker_days(
     hours: &[data::htf::HtfBar],
     day: BrokerDay,
 ) -> Vec<data::htf::HtfBar> {
-    if day == BrokerDay::Weekdays || hours.len() < 48 {
+    if hours.len() < 48 {
         return raw_days.to_vec();
     }
     let mut built: Vec<(u64, data::htf::HtfBar)> = Vec::new();
@@ -482,7 +565,7 @@ fn broker_days(
         };
         // NY-close days have no Saturday / Sunday; GMT+0 ones keep Sunday's reopening hour
         let wd = weekday(date);
-        if wd == 5 || (wd == 6 && day == BrokerDay::NewYorkClose) {
+        if wd == 5 || (wd == 6 && matches!(day, BrokerDay::NewYorkClose | BrokerDay::Weekdays)) {
             continue;
         }
         match built.last_mut() {
@@ -610,6 +693,28 @@ mod broker_day_tests {
             .filter(|&t| !exchange::adapter::convert::cfd_closed(t))
             .map(|t| hour(t, 100.0 + ((t / HOUR_MS) % 50) as f64))
             .collect()
+    }
+
+    #[test]
+    fn cfd_h4_ignores_the_roll_hour_and_requires_the_other_hours() {
+        let pause = 1_796_076_000_000u64;
+        let start = pause - 2 * HOUR_MS;
+        let raw = hour(start, 500.0);
+        let open = hour(start, 100.0);
+        let middle = hour(start + HOUR_MS, 101.0);
+        let reopen = hour(pause + HOUR_MS, 103.0);
+        let mut bars = vec![raw];
+        repair_cfd_h4_from_hours(&[open, reopen], pause + 2 * HOUR_MS, &mut bars);
+        assert_eq!(bars, vec![raw]);
+        repair_cfd_h4_from_hours(
+            &[open, middle, hour(pause, 500.0), reopen],
+            pause + 2 * HOUR_MS,
+            &mut bars,
+        );
+        assert_eq!(
+            (bars[0].open, bars[0].high, bars[0].close, bars[0].volume),
+            (100.0, 104.0, 103.0, 3.0)
+        );
     }
 
     #[test]

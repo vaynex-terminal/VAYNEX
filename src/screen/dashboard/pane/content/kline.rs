@@ -2827,7 +2827,11 @@ impl KlineChart {
                 range,
                 tickers: vec![base_ticker],
             });
-        } else if allow_trade && let Some(range) = input.desired_trade_fetch_range(base_ticker) {
+        } else if allow_trade
+            && let Some(range) = input.desired_trade_fetch_range(base_ticker, |from, to| {
+                self.fetch.checked_trade_range(base_ticker, from, to)
+            })
+        {
             batches.push(FetchBatch {
                 range,
                 tickers: vec![base_ticker],

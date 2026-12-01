@@ -1,7 +1,7 @@
 use crate::connector::fetcher::{FetchSpec, RequestHandler};
 use data::chart::Basis;
 use data::chart::kline::FetchRange;
-use exchange::{TickerInfo, adapter::StreamKind};
+use exchange::{TickerInfo, UnixMs, adapter::StreamKind};
 use iced::task::Handle;
 use rustc_hash::FxHashMap;
 
@@ -215,6 +215,12 @@ impl FetchCoordinator {
                 handle.abort();
             }
         }
+    }
+
+    pub(super) fn checked_trade_range(&self, ticker: TickerInfo, from: UnixMs, to: UnixMs) -> bool {
+        self.request_handlers
+            .get(&ticker)
+            .is_some_and(|handler| handler.checked_trade_range(from, to))
     }
 
     pub(super) fn pending_requests(&self) -> impl Iterator<Item = (TickerInfo, FetchRange)> + '_ {

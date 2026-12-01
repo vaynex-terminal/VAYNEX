@@ -7,7 +7,8 @@
 //!   then skipped and retried every 10 min.
 //!
 //! Everything is fetched by VAYNEX itself; no other program's files are read (the walls-file
-//! reader below is a test hook, VAYNEX_WALLS_DIR).
+//! reader below is a test hook, VAYNEX_WALLS_DIR). The opt-in GoldFlow mode reads the local
+//! export shared by Flow TV and MT5, using its exact XAUUSD levels.
 //! - Gold: GLD and IAU ETF options from CBOE's delayed quotes (Yahoo's cookie + crumb flow as
 //!   GLD's fallback), every 5 min, strikes mapped to gold with the live
 //!   gold / GLD ratio and OI converted to ounces of gold. GLD is a proxy for COMEX positioning and
@@ -355,6 +356,7 @@ pub enum ZoneFilter {
 #[serde(default)]
 pub struct OiView {
     pub zones: ZoneFilter,
+    pub goldflow_prices: bool,
     pub strikes: bool,
     pub strike_labels: bool,
     /// Strikes under this share (%) of the heaviest one are hidden; 0 = every strike.
@@ -387,6 +389,7 @@ impl Default for OiView {
     fn default() -> Self {
         Self {
             zones: ZoneFilter::All,
+            goldflow_prices: false,
             strikes: true,
             strike_labels: true,
             strike_min_pct: 0.0,
@@ -424,11 +427,15 @@ pub fn view() -> OiView {
 }
 
 pub fn set_view(next: OiView) {
+    let source_changed = next.goldflow_prices != view().goldflow_prices;
     if let Ok(mut v) = view_store().write() {
         *v = next;
     }
     if let Ok(json) = serde_json::to_vec_pretty(&next) {
         let _ = std::fs::write(data::data_path(Some(VIEW_FILE)), json);
+    }
+    if source_changed && next.goldflow_prices {
+        refresh_goldflow_levels();
     }
 }
 
@@ -1176,10 +1183,81 @@ fn store() -> &'static Store {
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+fn goldflow_store() -> &'static RwLock<Option<Arc<Walls>>> {
+    static GOLDFLOW: OnceLock<RwLock<Option<Arc<Walls>>>> = OnceLock::new();
+    GOLDFLOW.get_or_init(Default::default)
+}
+
+fn exact_goldflow_levels(text: &str, now_s: f64) -> Option<Walls> {
+    let snapshot = parse_file(Asset::Gold, text, GLD_OZ_PER_SHARE_APPROX);
+    let timestamp = snapshot.updated_epoch_s?;
+    let age = now_s - timestamp;
+    if !(-60.0..=Asset::Gold.max_source_age_h() * 3600.0).contains(&age) {
+        return None;
+    }
+    let mut walls = Walls::empty(Asset::Gold);
+    walls.reference = snapshot.reference.filter(|v| v.is_finite() && *v > 0.0);
+    walls.em_day = snapshot.em_day.filter(|v| v.is_finite() && *v > 0.0);
+    walls.vrp = snapshot.vrp.filter(|v| v.is_finite());
+    walls.gamma_flip = snapshot.gamma_flip.filter(|v| v.is_finite() && *v > 0.0);
+    walls.zones = snapshot
+        .strikes
+        .iter()
+        .filter(|strike| strike.oi.is_finite() && strike.oi > 0.0)
+        .map(|strike| Zone {
+            price: strike.price,
+            lo: strike.price,
+            hi: strike.price,
+            oi: strike.oi,
+            is_put: strike.is_put,
+            strikes: 1,
+            sources: 1,
+        })
+        .collect();
+    if walls.zones.is_empty() {
+        return None;
+    }
+    walls.sources.push(SourceStatus {
+        name: "GoldFlow / Flow TV",
+        proxy: snapshot.proxy,
+        updated_epoch_s: Some(timestamp),
+        used: true,
+        error: None,
+    });
+    Some(walls)
+}
+
+fn refresh_goldflow_levels() {
+    let dir = common_files_dir().or_else(|| {
+        Some(
+            PathBuf::from(std::env::var_os("APPDATA")?)
+                .join("MetaQuotes")
+                .join("Terminal")
+                .join("Common")
+                .join("Files"),
+        )
+    });
+    let walls = dir
+        .and_then(|dir| std::fs::read_to_string(dir.join(Asset::Gold.file_name())).ok())
+        .and_then(|text| exact_goldflow_levels(&text, now_ms() / 1000.0));
+    if let Ok(mut cached) = goldflow_store().write() {
+        *cached = walls.map(Arc::new);
+    }
+}
+
 /// Latest zones for a chart symbol, if that asset has options data.
 pub fn for_symbol(symbol: &str) -> Option<Arc<Walls>> {
     let asset = Asset::for_symbol(symbol)?;
-    store().read().ok()?.get(&(asset, view().expiry)).cloned()
+    let view = view();
+    if view.goldflow_prices && exchange::adapter::convert::is_convert_symbol(symbol) {
+        if let Some(walls) = goldflow_store().read().ok().and_then(|walls| walls.clone()) {
+            return Some(walls);
+        }
+        let mut walls = Walls::empty(asset);
+        walls.note = Some("GoldFlow export is missing or out of date".into());
+        return Some(Arc::new(walls));
+    }
+    store().read().ok()?.get(&(asset, view.expiry)).cloned()
 }
 
 static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1248,6 +1326,9 @@ impl Refresher {
     }
 
     fn read_files(&mut self) {
+        if view().goldflow_prices {
+            refresh_goldflow_levels();
+        }
         let oz = self.yahoo.oz_per_share.unwrap_or(GLD_OZ_PER_SHARE_APPROX);
         // a missing file is normal (no GoldFlow pipeline on this machine): not an error to show
         if let Ok(s) = read_file(Asset::Gold, oz) {
@@ -1484,6 +1565,23 @@ mod tests {
         assert_eq!(v.zones, ZoneFilter::Heavy);
         let v: OiView = serde_json::from_str(r#"{"expiry":"Nearest"}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::Nearest);
+    }
+
+    #[test]
+    fn flow_tv_levels_keep_original_prices_even_when_strikes_are_close() {
+        let text = "src,2,0\nupdated,1796138283,0\ngold_ref,3616.25,0\nem_day,72.40,0\ngamma_flip,3058.61,0\ncall,3703.10,2285\ncall,3704.10,1850\nput,3626.64,1626\n";
+        let walls = exact_goldflow_levels(text, 1796138290.0).unwrap();
+        assert_eq!(walls.reference, Some(3616.25));
+        assert_eq!(walls.gamma_flip, Some(3058.61));
+        assert_eq!(
+            walls
+                .zones
+                .iter()
+                .map(|zone| zone.price)
+                .collect::<Vec<_>>(),
+            [3703.10, 3704.10, 3626.64]
+        );
+        assert!(exact_goldflow_levels(text, 1796138283.0 + 73.0 * 3600.0).is_none());
     }
 
     #[test]

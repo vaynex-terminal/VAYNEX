@@ -131,6 +131,11 @@ pub fn bars_for(instrument_key: u64, code: &str) -> Option<Arc<Vec<HtfBar>>> {
 const DAY_MS: u64 = 86_400_000;
 /// Store key of the month bars aggregated from D1.
 const MONTH_KEY: u64 = u64::MAX;
+/// Keys for parallel gold CFD calendars. These identify daily series, rather than durations.
+pub const GOLD_DAILY_NY: u64 = MONTH_KEY - 1;
+pub const GOLD_DAILY_LONDON: u64 = MONTH_KEY - 2;
+pub const GOLD_DAILY_GMT0: u64 = MONTH_KEY - 3;
+pub const GOLD_DAILY_WEEKDAYS: u64 = MONTH_KEY - 4;
 
 fn months_of(days: &[HtfBar]) -> Vec<HtfBar> {
     let mut months: Vec<HtfBar> = Vec::new();
@@ -210,6 +215,10 @@ pub fn timeframe_ms(code: &str) -> Option<u64> {
         "240" | "H4" | "4H" => 14_400_000,
         "D" | "D1" | "1D" => 86_400_000,
         "W" | "W1" | "1W" => 604_800_000,
+        "GOLD-D-NY" => GOLD_DAILY_NY,
+        "GOLD-D-LONDON" => GOLD_DAILY_LONDON,
+        "GOLD-D-GMT0" => GOLD_DAILY_GMT0,
+        "GOLD-D-WEEKDAYS" => GOLD_DAILY_WEEKDAYS,
         _ => return None,
     })
 }

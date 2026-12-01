@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 
-const KEEP_DAYS: u64 = 7;
+const KEEP_DAYS: u64 = 60;
 const DAY_MS: u64 = 86_400_000;
 const RECORD_BYTES: usize = 25;
 
@@ -87,6 +87,11 @@ fn market_dir(ticker: &Ticker) -> PathBuf {
         })
         .collect();
     root().join(safe)
+}
+
+/// First retained UTC day, including the current day in the cache window.
+pub(crate) fn oldest_kept_day(now: u64) -> u64 {
+    (now - now % DAY_MS).saturating_sub((KEEP_DAYS - 1) * DAY_MS)
 }
 
 fn day_name(day_start_ms: u64) -> String {
@@ -224,8 +229,7 @@ fn newest_recorded(ticker: &Ticker) -> Option<u64> {
 fn prune() {
     // the first build's folder (sizes in the display unit)
     let _ = std::fs::remove_dir_all(data::data_path(Some("trade_record")));
-    let today = chrono::Utc::now().timestamp_millis() as u64;
-    let oldest_kept = day_name(today - today % DAY_MS - (KEEP_DAYS - 1) * DAY_MS);
+    let oldest_kept = day_name(oldest_kept_day(exchange::clock::now_ms()));
     let Ok(markets) = std::fs::read_dir(root()) else {
         return;
     };
@@ -290,6 +294,13 @@ pub fn days_newest_first(ticker: &Ticker, from: UnixMs, to: UnixMs) -> Vec<Vec<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footprint_cache_retains_sixty_utc_days_including_today() {
+        let today = 100 * DAY_MS;
+        assert_eq!(oldest_kept_day(today + DAY_MS - 1), today - 59 * DAY_MS);
+        assert_eq!(oldest_kept_day(today + DAY_MS), today - 58 * DAY_MS);
+    }
 
     #[test]
     fn round_trip() {

@@ -96,7 +96,7 @@ async fn calibrate_if_closed() {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    if CALIBRATED.load(Ordering::Relaxed) || !cfd_closed(now_ms) {
+    if CALIBRATED.load(Ordering::Relaxed) || !weekend_closed(now_ms) {
         return;
     }
     let client = reqwest::Client::builder()
@@ -116,7 +116,7 @@ async fn calibrate_if_closed() {
 async fn closed_offset(client: &reqwest::Client, now_ms: u64) -> Option<(f64, u64)> {
     let mut open_minute = now_ms - now_ms % MINUTE_MS;
     let mut steps = 0;
-    while cfd_closed(open_minute) && steps < 4 * 24 * 60 {
+    while weekend_closed(open_minute) && steps < 4 * 24 * 60 {
         open_minute -= MINUTE_MS;
         steps += 1;
     }
@@ -228,7 +228,7 @@ pub fn start() {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_millis() as u64);
                     // closed (weekend): the offset of the close, once per close
-                    if cfd_closed(now_ms) {
+                    if weekend_closed(now_ms) {
                         let got = runtime.block_on(closed_offset(&client, now_ms));
                         if let Some((gap, ts)) = got
                             && closed_for != Some(ts)
@@ -243,6 +243,11 @@ pub fn start() {
                         continue;
                     }
                     closed_for = None;
+                    if cfd_daily_break(now_ms) {
+                        take_direct = true;
+                        std::thread::sleep(CALIBRATE_EVERY);
+                        continue;
+                    }
                     let got = runtime.block_on(async {
                         let reference: serde_json::Value =
                             client.get(REFERENCE_URL).send().await.ok()?.json().await.ok()?;
@@ -284,47 +289,43 @@ fn next_offset(previous: Option<f64>, gap: f64, take_direct: bool) -> f64 {
     }
 }
 
-/// Whether US daylight saving time is in effect at `utc_ms` (2nd Sunday of March 07:00 UTC to
-/// 1st Sunday of November 06:00 UTC).
-fn us_dst(utc_ms: u64) -> bool {
-    use chrono::{Datelike, TimeZone, Utc, Weekday};
-    let Some(t) = Utc.timestamp_millis_opt(utc_ms as i64).single() else {
-        return false;
-    };
-    let nth_sunday = |month: u32, nth: u32| {
-        let first = chrono::NaiveDate::from_ymd_opt(t.year(), month, 1)?;
-        let shift =
-            (7 + Weekday::Sun.num_days_from_monday() - first.weekday().num_days_from_monday()) % 7;
-        first.checked_add_days(chrono::Days::new(u64::from(shift + 7 * (nth - 1))))
-    };
-    let (Some(start), Some(end)) = (nth_sunday(3, 2), nth_sunday(11, 1)) else {
-        return false;
-    };
-    let start = start
-        .and_hms_opt(7, 0, 0)
-        .map(|d| d.and_utc().timestamp_millis());
-    let end = end
-        .and_hms_opt(6, 0, 0)
-        .map(|d| d.and_utc().timestamp_millis());
-    matches!((start, end), (Some(s), Some(e)) if (s..e).contains(&(utc_ms as i64)))
+/// A weekday break can fully contain a bar up to H1. A larger bar may start in the
+/// break and still contain open-market trades. Weekly and monthly bars span trading days.
+pub fn cfd_bar_closed(utc_ms: u64, timeframe: Timeframe) -> bool {
+    match timeframe {
+        Timeframe::W1 | Timeframe::MN1 => false,
+        timeframe if timeframe <= Timeframe::H1 => cfd_closed(utc_ms),
+        _ => weekend_closed(utc_ms),
+    }
 }
 
-/// CFD gold is closed from Friday 17:00 to Sunday 18:00 New York time; Binance is not. Bars and
-/// trades of that window are left out, as a broker's chart has none.
-/// A bar of `timeframe` opening at `utc_ms` falls in the CFD's closed hours. A week or a month
-/// covers trading days whatever it opens on (November 2026 opens on a Sunday): never closed.
-fn bar_closed(utc_ms: u64, timeframe: Timeframe) -> bool {
-    !matches!(timeframe, Timeframe::W1 | Timeframe::MN1) && cfd_closed(utc_ms)
+/// The 17:00-18:00 New York roll hour, also used by the broker-day ADR calculation.
+pub fn cfd_daily_break(utc_ms: u64) -> bool {
+    ny_day_and_hour(utc_ms).1 == 17
 }
 
 pub fn cfd_closed(utc_ms: u64) -> bool {
+    let (day, hour) = ny_day_and_hour(utc_ms);
+    hour == 17 || is_weekend_close(day, hour)
+}
+
+/// The longer weekend close uses a separate offset and closing-price snapshot.
+fn weekend_closed(utc_ms: u64) -> bool {
+    let (day, hour) = ny_day_and_hour(utc_ms);
+    is_weekend_close(day, hour)
+}
+
+fn ny_day_and_hour(utc_ms: u64) -> (u64, u64) {
     const HOUR: u64 = 3_600_000;
     const DAY: u64 = 24 * HOUR;
-    let ny = utc_ms.saturating_sub(if us_dst(utc_ms) { 4 } else { 5 } * HOUR);
-    // 1970-01-01 was a Thursday: day 0 -> Thursday, 1 -> Friday, 2 -> Saturday, 3 -> Sunday
-    let weekday = (ny / DAY) % 7;
-    let hour = (ny % DAY) / HOUR;
-    match weekday {
+    let lead = crate::TradingDay::NewYorkClose.lead_ms(utc_ms);
+    let ny = utc_ms.saturating_sub(7 * HOUR - lead);
+    // 1970-01-01 was a Thursday: day 0 -> Thursday, 1 -> Friday, 2 -> Saturday, 3 -> Sunday.
+    ((ny / DAY) % 7, (ny % DAY) / HOUR)
+}
+
+fn is_weekend_close(day: u64, hour: u64) -> bool {
+    match day {
         1 => hour >= 17,
         2 => true,
         3 => hour < 18,
@@ -399,6 +400,15 @@ fn reference() -> &'static std::sync::Mutex<std::collections::BTreeMap<u64, (f32
     static RANGES: OnceLock<std::sync::Mutex<std::collections::BTreeMap<u64, (f32, f32)>>> =
         OnceLock::new();
     RANGES.get_or_init(|| std::sync::Mutex::new(load_reference()))
+}
+
+/// Middle of the sampled Swissquote bid range in the completed minute immediately before
+/// a quote. An exact minute key keeps gaps and market closures from inheriting a stale bid.
+pub fn reference_before(quote_ms: u64) -> Option<f64> {
+    let minute = (quote_ms - quote_ms % MINUTE_MS).checked_sub(MINUTE_MS)?;
+    let ranges = reference().lock().ok()?;
+    let &(low, high) = ranges.get(&minute)?;
+    Some((f64::from(low) + f64::from(high)) / 2.0)
 }
 
 fn reference_file() -> Option<std::path::PathBuf> {
@@ -476,7 +486,7 @@ pub fn closed_price() -> Option<f64> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    if !cfd_closed(now) {
+    if !weekend_closed(now) {
         return None;
     }
     CLOSE_PRICE
@@ -680,7 +690,7 @@ fn map_events(inner: BoxStream<'static, Event>, want_source: bool) -> BoxStream<
                     let info = kind.ticker_info();
                     let closed = match kind {
                         StreamKind::Kline { timeframe, .. } => {
-                            bar_closed(k.time.as_u64(), timeframe)
+                            cfd_bar_closed(k.time.as_u64(), timeframe)
                         }
                         _ => cfd_closed(k.time.as_u64()),
                     };
@@ -758,7 +768,7 @@ async fn earlier_history(timeframe: Timeframe, from: u64, until: u64) -> Vec<Kli
     match super::dukascopy::klines_in(timeframe, from, until, crate::TradingDay::Utc).await {
         Ok(bars) => bars
             .into_iter()
-            .filter(|k| !bar_closed(k.time.as_u64(), timeframe))
+            .filter(|k| !cfd_bar_closed(k.time.as_u64(), timeframe))
             .collect(),
         Err(err) => {
             log::warn!("XAUUSD CFD: earlier history from Dukascopy failed: {err}");
@@ -1024,7 +1034,7 @@ impl AdapterHandles {
             None => Vec::new(),
         };
         if converted {
-            source.retain(|k| !bar_closed(k.time.as_u64(), timeframe));
+            source.retain(|k| !cfd_bar_closed(k.time.as_u64(), timeframe));
             for k in &mut source {
                 *k = shift_kline(*k, by, timeframe);
             }
@@ -1078,7 +1088,7 @@ impl AdapterHandles {
         let earlier_until = earlier_history_end(&page.data, page.next_from);
         if converted {
             page.data
-                .retain(|k| !bar_closed(k.time.as_u64(), timeframe));
+                .retain(|k| !cfd_bar_closed(k.time.as_u64(), timeframe));
             for k in &mut page.data {
                 *k = shift_kline(*k, by, timeframe);
             }
@@ -1211,6 +1221,37 @@ mod tests {
         assert!(cfd_closed(at(2026, 7, 10, 21)));
         assert!(!cfd_closed(at(2026, 7, 12, 22)));
         assert!(!cfd_closed(at(2026, 7, 13, 3)));
+    }
+
+    #[test]
+    fn weekday_roll_hour_is_closed_in_both_dst_seasons() {
+        for (month, day, hour) in [(3, 5, 22), (3, 9, 21), (10, 29, 21), (11, 2, 22)] {
+            let start = chrono::NaiveDate::from_ymd_opt(2026, month, day)
+                .unwrap()
+                .and_hms_opt(hour, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis() as u64;
+            let end = start + 60 * MINUTE_MS;
+            assert!(!weekend_closed(start));
+            assert!(!cfd_closed(start - 1));
+            assert!(cfd_closed(start));
+            assert!(cfd_closed(end - 1));
+            assert!(!cfd_closed(end));
+            for timeframe in [
+                Timeframe::M1,
+                Timeframe::M3,
+                Timeframe::M5,
+                Timeframe::M15,
+                Timeframe::M30,
+                Timeframe::H1,
+            ] {
+                assert!(cfd_bar_closed(start, timeframe));
+                assert!(!cfd_bar_closed(end, timeframe));
+            }
+            assert!(!cfd_bar_closed(start, Timeframe::H2));
+            assert!(!cfd_bar_closed(start, Timeframe::W1));
+        }
     }
 
     #[test]

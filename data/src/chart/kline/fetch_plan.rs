@@ -235,7 +235,11 @@ impl FetchPlanInput<'_> {
         batches
     }
 
-    pub fn desired_trade_fetch_range(self, target_ticker: TickerInfo) -> Option<FetchRange> {
+    pub fn desired_trade_fetch_range(
+        self,
+        target_ticker: TickerInfo,
+        checked: impl Fn(UnixMs, UnixMs) -> bool,
+    ) -> Option<FetchRange> {
         if target_ticker != self.base_ticker {
             return None;
         }
@@ -263,33 +267,27 @@ impl FetchPlanInput<'_> {
 
         let dt = timeframe.to_milliseconds().max(1);
         let visible_points = self.visible_points.max(2);
-        let (visible_earliest, visible_latest) = visible_window(
+        let (earliest, latest) = visible_window(
             std::slice::from_ref(target_series),
             self.horizontal_offset,
             timeframe,
             visible_points,
-        )
-        .map(|(earliest, latest)| {
-            let half_interval = dt / 2;
-            // a whole screen to the left is loaded ahead, so scrolling back finds it ready
-            let visible_span = latest.saturating_diff(earliest);
-            (
-                earliest.saturating_sub(visible_span.saturating_add(half_interval)),
-                latest.saturating_add(half_interval),
-            )
-        })?;
+        )?;
+        let left = earliest.saturating_sub(dt / 2);
+        let right = latest.saturating_add(dt / 2);
+        let prefetch_left = left.saturating_sub(latest.saturating_diff(earliest));
 
-        if visible_earliest >= visible_latest {
-            return None;
-        }
-
-        if let Some((earliest, latest)) =
-            target_series.suggest_trade_fetch_range(visible_earliest, visible_latest)
-        {
-            return Some(FetchRange::Trades(earliest, latest));
-        }
-
-        None
+        // Paint the current viewport before looking farther left for the next scroll.
+        target_series
+            .suggest_trade_fetch_range(left, right, &checked)
+            .or_else(|| {
+                target_series.suggest_trade_fetch_range(
+                    prefetch_left,
+                    left.saturating_sub(1),
+                    checked,
+                )
+            })
+            .map(|(from, to)| FetchRange::Trades(from, to))
     }
 }
 

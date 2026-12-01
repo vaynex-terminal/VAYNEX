@@ -1310,8 +1310,7 @@ impl KlineSeries {
         match &self.data {
             PlotData::TimeBased(series) => series.missing_kline_range(earliest, latest, |time| {
                 !exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
-                    || series.interval.is_calendar()
-                    || !exchange::adapter::convert::cfd_closed(time.as_u64())
+                    || !exchange::adapter::convert::cfd_bar_closed(time.as_u64(), series.interval)
             }),
             PlotData::TickBased(_) => None,
         }
@@ -1787,10 +1786,11 @@ impl KlineSeries {
         &self,
         visible_earliest: UnixMs,
         visible_latest: UnixMs,
+        checked: impl Fn(UnixMs, UnixMs) -> bool,
     ) -> Option<(UnixMs, UnixMs)> {
         match &self.data {
             PlotData::TimeBased(series) => {
-                series.suggest_trade_fetch_range(visible_earliest, visible_latest)
+                series.suggest_trade_fetch_range(visible_earliest, visible_latest, checked)
             }
             PlotData::TickBased(_) => None,
         }
