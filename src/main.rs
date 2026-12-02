@@ -1219,15 +1219,25 @@ impl Flowsurface {
                         dashboard.target_pane(main)
                     };
                     target.map_or_else(Task::none, |(window, pane)| {
+                        use dashboard::pane::content::kline::{
+                            Message as KlineMessage, SettingsTab,
+                        };
+                        use dashboard::pane::{Event, InspectorPage, Message as PaneMessage};
+                        let action = if std::env::var_os("VAYNEX_DEBUG_BOOKMAP_CAPTURE")
+                            .is_some_and(|value| value == "trade-bars")
+                        {
+                            PaneMessage::PaneEvent(
+                                pane,
+                                Event::KlineInteraction(KlineMessage::SettingsTab(
+                                    SettingsTab::Candles,
+                                )),
+                            )
+                        } else {
+                            PaneMessage::ToggleInspector(pane, InspectorPage::PaneSettings)
+                        };
                         Task::done(Message::Dashboard {
                             layout_id: None,
-                            event: dashboard::Message::Pane(
-                                window,
-                                dashboard::pane::Message::ToggleInspector(
-                                    pane,
-                                    dashboard::pane::InspectorPage::PaneSettings,
-                                ),
-                            ),
+                            event: dashboard::Message::Pane(window, action),
                         })
                     })
                 } else {
@@ -2238,6 +2248,7 @@ impl Flowsurface {
             ticker: state.stream_pair(),
             basis: state.top_bar_basis(),
             chart: state.top_bar_chart_kind(),
+            price_chart_type: state.price_chart_type(),
             indicators_open: state.is_inspector_open(dashboard::pane::InspectorPage::Indicators),
             oi_zones: state.oi_zones_enabled(),
             update: self.updater.badge().is_some(),
@@ -2331,6 +2342,15 @@ impl Flowsurface {
             }
             Top::SymbolSearch => self.open_symbol_search(),
             Top::Alert => self.open_alert_settings(),
+            Top::PriceChartType(kind) => match target {
+                Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(
+                    pane,
+                    dashboard::pane::Event::KlineInteraction(
+                        dashboard::pane::content::kline::Message::PriceChartType(kind),
+                    ),
+                ))),
+                None => Task::none(),
+            },
             Top::FootprintMode(mode) => match target {
                 Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(
                     pane,

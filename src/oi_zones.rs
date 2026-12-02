@@ -6,9 +6,8 @@
 //!   Bybit and OKX fetched every 60 s, Binance (one request per expiry) every 2 min. OKX is unreachable from some countries (DNS-blocked in Thailand); it is
 //!   then skipped and retried every 10 min.
 //!
-//! Everything is fetched by VAYNEX itself; no other program's files are read (the walls-file
-//! reader below is a test hook, VAYNEX_WALLS_DIR). The opt-in GoldFlow mode reads the local
-//! export shared by Flow TV and MT5, using its exact XAUUSD levels.
+//! VAYNEX fetches its built-in feeds independently. On XAUUSD CFD, it prefers a fresh local
+//! GoldFlow export shared by Flow TV and MT5 when matching is enabled.
 //! - Gold: GLD and IAU ETF options from CBOE's delayed quotes (Yahoo's cookie + crumb flow as
 //!   GLD's fallback), every 5 min, strikes mapped to gold with the live
 //!   gold / GLD ratio and OI converted to ounces of gold. GLD is a proxy for COMEX positioning and
@@ -389,7 +388,7 @@ impl Default for OiView {
     fn default() -> Self {
         Self {
             zones: ZoneFilter::All,
-            goldflow_prices: false,
+            goldflow_prices: true,
             strikes: true,
             strike_labels: true,
             strike_min_pct: 0.0,
@@ -991,7 +990,7 @@ async fn spot_gold(client: &reqwest::Client) -> Option<f64> {
     };
     let spot = price("XAUUSDT")? + exchange::adapter::convert::offset();
     if let Ok(mut p) = premiums().write() {
-        for symbol in ["XAUUSDT", "PAXGUSDT", "XAUTUSDT"] {
+        for symbol in ["PAXGUSDT", "XAUTUSDT"] {
             if let Some(v) = price(symbol) {
                 p.insert(symbol.to_owned(), v - spot);
             }
@@ -1245,17 +1244,16 @@ fn refresh_goldflow_levels() {
     }
 }
 
-/// Latest zones for a chart symbol, if that asset has options data.
-pub fn for_symbol(symbol: &str) -> Option<Arc<Walls>> {
-    let asset = Asset::for_symbol(symbol)?;
+/// The latest zones in CFD price coordinates. The caller projects onto the source chart.
+pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
+    use exchange::adapter::convert;
+    let asset = Asset::for_symbol(&ticker.to_string())?;
     let view = view();
-    if view.goldflow_prices && exchange::adapter::convert::is_convert_symbol(symbol) {
-        if let Some(walls) = goldflow_store().read().ok().and_then(|walls| walls.clone()) {
-            return Some(walls);
-        }
-        let mut walls = Walls::empty(asset);
-        walls.note = Some("GoldFlow export is missing or out of date".into());
-        return Some(Arc::new(walls));
+    if view.goldflow_prices
+        && (convert::is_convert(ticker) || convert::is_source(ticker))
+        && let Some(walls) = goldflow_store().read().ok().and_then(|walls| walls.clone())
+    {
+        return Some(walls);
     }
     store().read().ok()?.get(&(asset, view.expiry)).cloned()
 }
@@ -1417,6 +1415,7 @@ pub fn start() {
                         // the zones sit on the XAUUSD CFD (spot) price, not on the futures
                         let broker = runtime
                             .block_on(spot_gold(&client))
+                            .or_else(|| exchange::adapter::convert::reference_before(now as u64))
                             .or_else(|| broker_gold_price(now / 1000.0));
                         let result = runtime.block_on(r.yahoo.fetch(&client, now, broker));
                         if let Ok(snap) = &result {
@@ -1431,7 +1430,9 @@ pub fn start() {
                         5
                     };
                     if tick % iau_every == 1 % iau_every {
-                        let spot = runtime.block_on(spot_gold(&client));
+                        let spot = runtime
+                            .block_on(spot_gold(&client))
+                            .or_else(|| exchange::adapter::convert::reference_before(now as u64));
                         r.iau
                             .update(runtime.block_on(r.yahoo.fetch_iau(&client, now, spot)));
                     }
@@ -1563,8 +1564,11 @@ mod tests {
         let v: OiView = serde_json::from_str(r#"{"zones":"Heavy","strikes":false}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::All);
         assert_eq!(v.zones, ZoneFilter::Heavy);
-        let v: OiView = serde_json::from_str(r#"{"expiry":"Nearest"}"#).unwrap();
+        assert!(v.goldflow_prices);
+        let v: OiView =
+            serde_json::from_str(r#"{"expiry":"Nearest","goldflow_prices":false}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::Nearest);
+        assert!(!v.goldflow_prices);
     }
 
     #[test]

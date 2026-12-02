@@ -228,6 +228,153 @@ pub fn remember_page(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) 
 
 /// The cached bars of a chart, oldest first.
 pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
+    let mut bars = load_saved(info, timeframe);
+    if convert::is_convert(&info.ticker) && convert::cfd_uses_session_hours(timeframe) {
+        let hours = load_saved(info, Timeframe::H1);
+        if let (Some(first_hour), Some(last_hour)) = (hours.first(), hours.last()) {
+            let width = timeframe.to_milliseconds();
+            let start = timeframe.bucket_start(first_hour.time.as_u64());
+            let end = timeframe.bucket_start(last_hour.time.as_u64());
+            let now = exchange::clock::now_ms();
+            let missing_or_partial = (start..=end).step_by(width as usize).filter(|&bucket| {
+                bars.binary_search_by_key(&exchange::UnixMs::new(bucket), |k| k.time)
+                    .is_err()
+                    || convert::cfd_partial_bar_first_open(bucket, timeframe).is_some()
+            });
+            let mut recovered: Vec<_> = missing_or_partial
+                .filter_map(|bucket| convert::cfd_bar_from_hours(bucket, timeframe, &hours, now))
+                .collect();
+            // New hourly reconstruction takes precedence over a cached full Binance bucket.
+            recovered.append(&mut bars);
+            recovered.sort_by_key(|bar| bar.time);
+            recovered.dedup_by_key(|bar| bar.time);
+            bars = recovered;
+        }
+    }
+    if convert::is_convert(&info.ticker) {
+        let now = exchange::clock::now_ms();
+        if timeframe == Timeframe::D1 {
+            let cached = load_saved(info, Timeframe::H1);
+            fill_cfd_calendar(&mut bars, timeframe, &cached, now);
+        } else if matches!(timeframe, Timeframe::W1 | Timeframe::MN1)
+            && let Some(days) = load(info, Timeframe::D1)
+        {
+            fill_cfd_calendar(&mut bars, timeframe, &days, now);
+        }
+        let sources: &[Timeframe] = match timeframe {
+            Timeframe::M3 | Timeframe::M5 => &[Timeframe::M1],
+            Timeframe::M15 => &[Timeframe::M5, Timeframe::M1],
+            Timeframe::M30 => &[Timeframe::M15, Timeframe::M5],
+            Timeframe::H1 => &[Timeframe::M30, Timeframe::M15],
+            _ => &[],
+        };
+        for &source in sources {
+            // Read only the source's own cache. Never cascade through other timeframes.
+            let fine = load_saved(info, source);
+            fill_from_finer(&mut bars, timeframe, &fine, source);
+        }
+    }
+    (!bars.is_empty()).then_some(bars)
+}
+
+/// Extend stale calendar caches only where every required lower candle exists.
+fn fill_cfd_calendar(bars: &mut Vec<Kline>, timeframe: Timeframe, lower: &[Kline], now: u64) {
+    let (Some(first), Some(last)) = (lower.first(), lower.last()) else {
+        return;
+    };
+    const HOUR: u64 = 3_600_000;
+    const DAY: u64 = 24 * HOUR;
+    let mut start = timeframe.bucket_start(first.time.as_u64());
+    let last_start = timeframe.bucket_start(last.time.as_u64());
+    let mut recovered = Vec::new();
+    while start <= last_start {
+        let end = timeframe.next_bucket_start(start);
+        let key = exchange::UnixMs::new(start);
+        if bars.binary_search_by_key(&key, |bar| bar.time).is_err() {
+            let step = if timeframe == Timeframe::D1 {
+                HOUR
+            } else {
+                DAY
+            };
+            let required = (start..end.min(now.saturating_add(1)))
+                .step_by(step as usize)
+                .filter(|&time| {
+                    let weekday = (time / DAY + 3) % 7;
+                    weekday < 5 && (timeframe != Timeframe::D1 || !convert::cfd_closed(time))
+                });
+            let mut combined = None;
+            let mut complete = true;
+            for required in required {
+                let Ok(index) =
+                    lower.binary_search_by_key(&exchange::UnixMs::new(required), |bar| bar.time)
+                else {
+                    complete = false;
+                    break;
+                };
+                let bar = lower[index];
+                combined = Some(combined.map_or(bar, |previous: Kline| previous.merged_with(&bar)));
+            }
+            if complete && let Some(bar) = combined {
+                recovered.push(Kline { time: key, ..bar });
+            }
+        }
+        if end <= start {
+            break;
+        }
+        start = end;
+    }
+    if !recovered.is_empty() {
+        bars.extend(recovered);
+        bars.sort_by_key(|bar| bar.time);
+    }
+}
+
+fn fill_from_finer(bars: &mut Vec<Kline>, timeframe: Timeframe, fine: &[Kline], source: Timeframe) {
+    let width = timeframe.to_milliseconds();
+    let step = source.to_milliseconds();
+    let count = (width / step) as usize;
+    let mut recovered = Vec::new();
+    for chunk in fine.chunk_by(|a, b| a.time.as_u64() / width == b.time.as_u64() / width) {
+        let start = timeframe.bucket_start(chunk[0].time.as_u64());
+        if chunk.len() != count
+            || chunk
+                .iter()
+                .enumerate()
+                .any(|(index, bar)| bar.time.as_u64() != start + index as u64 * step)
+        {
+            continue;
+        }
+        if bars
+            .binary_search_by_key(&chunk[0].time, |bar| bar.time)
+            .is_ok()
+        {
+            continue;
+        }
+        let merged = chunk[1..]
+            .iter()
+            .fold(chunk[0], |bar, next| bar.merged_with(next));
+        recovered.push(merged);
+    }
+    if recovered.is_empty() {
+        return;
+    }
+    bars.extend(recovered);
+    bars.sort_by_key(|bar| bar.time);
+}
+
+pub fn partial_session_starts(
+    from: exchange::UnixMs,
+    to: exchange::UnixMs,
+    timeframe: Timeframe,
+) -> impl Iterator<Item = u64> {
+    let step = timeframe.to_milliseconds().max(1);
+    let start = from.as_u64().div_ceil(step).saturating_mul(step);
+    (start..to.as_u64())
+        .step_by(step as usize)
+        .filter(move |&start| convert::cfd_partial_bar_first_open(start, timeframe).is_some())
+}
+
+fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
     let path = path(info, timeframe);
     let bytes = memory()
         .lock()
@@ -246,7 +393,7 @@ pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
     {
         klines.push(*bar);
     }
-    (!klines.is_empty()).then_some(klines)
+    klines
 }
 
 fn writer() -> &'static Mutex<Sender<(PathBuf, Arc<[u8]>)>> {
@@ -319,6 +466,62 @@ mod tests {
         let back = decode(&info, Timeframe::M1, &encode(&info, &klines)).unwrap();
         assert_eq!(back, klines);
         assert!(decode(&info, Timeframe::M1, b"nope").is_none());
+    }
+
+    #[test]
+    fn missing_higher_bars_require_every_constituent_and_keep_native_values() {
+        let info = TickerInfo::new(convert::ticker(), 0.01, 0.001, None);
+        let bar = |minute: u64, open| {
+            Kline::new(
+                60_000 * minute,
+                open,
+                open + 2.0,
+                open - 1.0,
+                open + 1.0,
+                Volume::TotalOnly(Qty::from_f64(2.0)),
+                info.min_ticksize,
+            )
+        };
+        let fine: Vec<_> = (0..15)
+            .filter(|i| *i != 6)
+            .map(|i| bar(i, 100.0 + i as f64))
+            .collect();
+        let native = bar(10, 300.0);
+        let mut coarse = vec![native];
+        fill_from_finer(&mut coarse, Timeframe::M5, &fine, Timeframe::M1);
+        assert_eq!(coarse.len(), 2);
+        assert_eq!(coarse[0].open.to_f64(), 100.0);
+        assert_eq!(coarse[0].close.to_f64(), 105.0);
+        assert_eq!(coarse[0].volume.total().to_f64(), 10.0);
+        assert_eq!(coarse[1], native);
+    }
+
+    #[test]
+    fn calendar_cache_uses_only_complete_weekday_data() {
+        let info = TickerInfo::new(convert::ticker(), 0.01, 0.001, None);
+        let start = 1_795_392_000_000u64; // Monday 2026-11-23 00:00 UTC
+        let day = Timeframe::D1.to_milliseconds();
+        let make = |offset, price| {
+            Kline::new(
+                start + offset * day,
+                price,
+                price + 1.0,
+                price - 1.0,
+                price,
+                Volume::TotalOnly(Qty::from_f64(2.0)),
+                info.min_ticksize,
+            )
+        };
+        let days: Vec<_> = (0u64..7)
+            .map(|i| make(i, if i >= 5 { 500.0 } else { 100.0 }))
+            .collect();
+        let mut weekly = Vec::new();
+        fill_cfd_calendar(&mut weekly, Timeframe::W1, &days[1..], start + 7 * day);
+        assert!(weekly.is_empty());
+        fill_cfd_calendar(&mut weekly, Timeframe::W1, &days, start + 7 * day);
+        assert_eq!(weekly.len(), 1);
+        assert_eq!(weekly[0].high.to_f64(), 101.0);
+        assert_eq!(weekly[0].volume.total().to_f64(), 10.0);
     }
 
     #[test]

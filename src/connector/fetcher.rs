@@ -892,6 +892,62 @@ async fn shared_primary_page(
     .cloned()
 }
 
+async fn recover_cfd_partial_bars(
+    handles: &AdapterHandles,
+    ticker: TickerInfo,
+    timeframe: Timeframe,
+    from: UnixMs,
+    to: UnixMs,
+) -> Vec<Kline> {
+    use exchange::adapter::convert::{cfd_partial_bar_first_open, cfd_partial_bar_from_hours};
+    let now = exchange::clock::now_ms();
+    let starts: Vec<_> = crate::kline_cache::partial_session_starts(from, to, timeframe).collect();
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    let cached = crate::kline_cache::load(&ticker, Timeframe::H1).unwrap_or_default();
+    let mut recovered = Vec::new();
+    let mut missing = Vec::new();
+    for start in starts {
+        if let Some(bar) = cfd_partial_bar_from_hours(start, timeframe, &cached, now) {
+            recovered.push(bar);
+        } else if let Some(reopen) =
+            cfd_partial_bar_first_open(start, timeframe).filter(|&t| t <= now)
+        {
+            missing.push((start, reopen));
+        }
+    }
+    let hour = Timeframe::H1.to_milliseconds();
+    let width = timeframe.to_milliseconds();
+    // Bound requests by the provider page size and share the H1 history with other charts.
+    let mut remaining = missing.as_slice();
+    while let Some(&(_, first)) = remaining.first() {
+        let count = remaining.partition_point(|&(_, reopen)| reopen < first + 900 * hour);
+        let (group, tail) = remaining.split_at(count);
+        remaining = tail;
+        let last = (group[group.len() - 1].0 + width).min(now.saturating_add(1));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handles.fetch_primary_klines_page(
+                ticker,
+                Timeframe::H1,
+                UnixMs::new(first),
+                UnixMs::new(last),
+            ),
+        )
+        .await;
+        if let Ok(Ok((page, _))) = result {
+            for &(start, _) in group {
+                if let Some(bar) = cfd_partial_bar_from_hours(start, timeframe, &page.data, now) {
+                    recovered.push(bar);
+                }
+            }
+            crate::kline_cache::remember_page(&ticker, Timeframe::H1, &page.data);
+        }
+    }
+    recovered
+}
+
 fn fetch_klines_paged(
     handles: AdapterHandles,
     ticker_info: TickerInfo,
@@ -912,13 +968,57 @@ fn fetch_klines_paged(
         let mut had_data = false;
         for (mut cursor, end) in [(split, to_time), (from_time, split)] {
             while cursor < end {
-                let (page, earlier_until) =
-                    shared_primary_page(&handles, ticker_info, timeframe, cursor, end).await?;
+                let (page, earlier_until) = match shared_primary_page(
+                    &handles,
+                    ticker_info,
+                    timeframe,
+                    cursor,
+                    end,
+                )
+                .await
+                {
+                    Ok(page) => page,
+                    Err(error)
+                        if exchange::adapter::convert::is_convert(&ticker_info.ticker)
+                            && end.as_u64() <= exchange::adapter::convert::binance_bars_from() =>
+                    {
+                        // An older gold range can still be served by the spot history source.
+                        let earlier = handles
+                            .fetch_earlier_klines(ticker_info, timeframe, cursor, end)
+                            .await;
+                        if earlier.is_empty() {
+                            return Err(error);
+                        }
+                        crate::kline_cache::remember_page(&ticker_info, timeframe, &earlier);
+                        progress.send(earlier).await;
+                        had_data = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let next_cursor = advance_kline_page(cursor, end, &page)?;
                 // Deliver the exchange's bars before retrieving optional pre-listing history.
                 if !page.data.is_empty() {
                     had_data = true;
                     progress.send(page.data).await;
+                }
+                if exchange::adapter::convert::is_convert(&ticker_info.ticker)
+                    && exchange::adapter::convert::cfd_uses_session_hours(timeframe)
+                {
+                    let listing = UnixMs::new(exchange::adapter::convert::binance_bars_from());
+                    let recovered = recover_cfd_partial_bars(
+                        &handles,
+                        ticker_info,
+                        timeframe,
+                        cursor.max(listing),
+                        next_cursor,
+                    )
+                    .await;
+                    if !recovered.is_empty() {
+                        had_data = true;
+                        crate::kline_cache::remember_page(&ticker_info, timeframe, &recovered);
+                        progress.send(recovered).await;
+                    }
                 }
                 let earlier = handles
                     .fetch_earlier_klines(ticker_info, timeframe, cursor, earlier_until)
@@ -1520,7 +1620,7 @@ async fn fetch_binance_kept(
                             progress.send(trades).await;
                         }
                     }
-                    if d >= crate::trade_recorder::oldest_kept_day(now) {
+                    if d >= agg::oldest_kept_day(now) {
                         agg::keep(&source, new);
                     }
                 }
@@ -1653,9 +1753,10 @@ pub fn fetch_trades_paged(
             let prev_cursor = cursor;
 
             if let Some(ref client) = server {
-                let parsed = client
+                let mut parsed = client
                     .fetch_trades_arrow(ticker_info, cursor, to_time, ARROW_LIMIT)
                     .await?;
+                parsed.trades.retain(|trade| trade.time < to_time);
 
                 let is_empty = parsed.raw_row_count == 0;
                 if !is_empty {
@@ -1682,11 +1783,9 @@ pub fn fetch_trades_paged(
                     }
                 }
                 break;
-            } else if crate::trade_recorder::enabled()
-                && crate::trade_recorder::agg::covers(
-                    exchange::adapter::aggtrades::source_info(ticker_info).exchange(),
-                )
-            {
+            } else if crate::trade_recorder::agg::covers(
+                exchange::adapter::aggtrades::source_info(ticker_info).exchange(),
+            ) {
                 had_data = fetch_binance_kept(
                     &handles,
                     ticker_info,

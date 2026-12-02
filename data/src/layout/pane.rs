@@ -222,7 +222,7 @@ impl PaneSetup {
                 ContentKind::CandlestickChart => {
                     let current = current_basis.and_then(|b| match b {
                         Basis::Time(tf) if exchange.supports_kline_timeframe(tf) => Some(b),
-                        Basis::Tick(_) => Some(b),
+                        Basis::Tick(_) | Basis::Event(_) => Some(b),
                         _ => None,
                     });
 

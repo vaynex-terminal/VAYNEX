@@ -14,9 +14,11 @@ use data::chart::kline::{
     IndicatorFillGeometry, IndicatorFillSpec, IndicatorInputSource, IndicatorOutputRef,
     LineStrokeStyle, OutputValue, TableColumnColor, TableColumnFormat,
 };
+use data::chart::kline::{PointFigureDisplay, PriceChartType};
 use data::config::theme::ACCENT_COUNT;
 use data::config::theme::ThemeColorRole;
 use data::util::abbr_large_numbers;
+use exchange::unit::price::Price;
 use iced::theme::palette::Extended;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, Size};
@@ -237,49 +239,224 @@ impl MarkRenderer<'_> {
         frame: &mut PaintInputs,
         map_y: impl Fn(f32) -> f32,
         color_for: impl Fn(bool) -> iced::Color,
+        kind: PriceChartType,
+        point_figure_display: PointFigureDisplay,
     ) {
         let scene = self.scene;
         let pixels = self.pixels;
-        let (candle_body_width_phys, wick_width_phys) =
+        let (standard_width, wick_width_phys) =
             candlestick_widths(scene.logical_bar_spacing(), pixels);
-        let candle_body_width = pixels.logical_width_from_physical(candle_body_width_phys);
         let wick_width = pixels.logical_width_from_physical(wick_width_phys);
-        let in_visible_range = |unit| unit >= scene.x.min_unit && unit <= scene.x.max_unit;
+        let visible = |x| x >= scene.x.min_unit && x <= scene.x.max_unit;
+        let mut max_volume = 0.0f32;
+        if kind == PriceChartType::VolumeCandles {
+            scene.for_each_bar(self.indicators.series, |series, _, _, x, point| {
+                if series == 0 && visible(x) {
+                    max_volume = max_volume.max(point.kline.volume.total().to_f32_lossy());
+                }
+            });
+        }
+        let mut heikin = None;
         scene.for_each_bar(
             self.indicators.series,
-            |series_index, _, _series, x_unit, point| {
-                if series_index != 0 || !in_visible_range(x_unit) {
+            |index, point_index, series, x, point| {
+                if index != 0
+                    || (!visible(x)
+                        && (kind != PriceChartType::HeikinAshi
+                            || x < scene.x.min_unit.saturating_sub(32)
+                            || x > scene.x.max_unit))
+                {
+                    return;
+                }
+                let bar = point.kline;
+                let (mut open, mut high, mut low, mut close) = (
+                    bar.open.to_f32_lossy(),
+                    bar.high.to_f32_lossy(),
+                    bar.low.to_f32_lossy(),
+                    bar.close.to_f32_lossy(),
+                );
+                if kind == PriceChartType::HeikinAshi {
+                    if heikin.is_none() {
+                        for earlier in point_index.saturating_sub(32)..point_index {
+                            let Some(bar) = series.point_at(earlier).map(|point| point.kline)
+                            else {
+                                continue;
+                            };
+                            let raw_o = bar.open.to_f32_lossy();
+                            let raw_c = bar.close.to_f32_lossy();
+                            let c =
+                                (raw_o + raw_c + bar.high.to_f32_lossy() + bar.low.to_f32_lossy())
+                                    * 0.25;
+                            let o = heikin.map_or((raw_o + raw_c) * 0.5, |(o, c)| (o + c) * 0.5);
+                            heikin = Some((o, c));
+                        }
+                    }
+                    let next_close = (open + high + low + close) * 0.25;
+                    let next_open = heikin.map_or((open + close) * 0.5, |(o, c)| (o + c) * 0.5);
+                    heikin = Some((next_open, next_close));
+                    open = next_open;
+                    close = next_close;
+                    high = high.max(open).max(close);
+                    low = low.min(open).min(close);
+                    if !visible(x) {
+                        return;
+                    }
+                }
+
+                let x_plot = scene.map_x_plot(x);
+                let color = color_for(close >= open);
+                let body = pixels.snapped_y_span(map_y(open), map_y(close));
+                let wick = pixels.snapped_y_span(map_y(high), map_y(low));
+                let wick_left = pixels.centered_left(x_plot, wick_width_phys);
+                let width = if kind == PriceChartType::VolumeCandles && max_volume > 0.0 {
+                    let ratio = (bar.volume.total().to_f32_lossy() / max_volume).clamp(0.0, 1.0);
+                    ((0.2 + 0.8 * ratio.sqrt()) * standard_width as f32)
+                        .round()
+                        .max(1.0) as i32
+                } else {
+                    standard_width
+                };
+                let left = pixels.centered_left(x_plot, width);
+                let width = pixels.logical_width_from_physical(width);
+                if kind == PriceChartType::PointAndFigure {
+                    let data::chart::Basis::Event(data::aggr::EventBars::PointAndFigure {
+                        ticks,
+                        ..
+                    }) = series.basis()
+                    else {
+                        return;
+                    };
+                    let step_units = Price::min_tick_units(series.ticker_info.min_ticksize)
+                        .saturating_mul(i64::from(ticks.max(1)));
+                    let low_units = bar.low.units;
+                    let levels = bar.high.units.saturating_sub(low_units) / step_units;
+                    let step = Price::from_units(step_units).to_f32_lossy();
+                    let step_y = (map_y(low + step) - map_y(low)).abs();
+                    let display = point_figure_display;
+                    if levels == 0 && bar.open == bar.close {
+                        let dot = width.clamp(2.0, 5.0);
+                        frame.fill_rectangle(
+                            Point::new(x_plot - dot / 2.0, map_y(low) - dot / 2.0),
+                            Size::new(dot, dot),
+                            self.palette.background.base.text.scale_alpha(0.65),
+                        );
+                        return;
+                    }
+                    if display == PointFigureDisplay::Columns {
+                        let column_width = (width * 0.54).clamp(1.0, 14.0);
+                        let half_box = (step_y * 0.5).clamp(0.0, 8.0);
+                        frame.fill_rectangle(
+                            Point::new(x_plot - column_width / 2.0, wick.start - half_box),
+                            Size::new(column_width, wick.size + 2.0 * half_box),
+                            color,
+                        );
+                        return;
+                    }
+                    let readable_cell = if display == PointFigureDisplay::Symbols {
+                        4.0
+                    } else {
+                        7.0
+                    };
+                    let usable_cell = width.min(step_y);
+                    let radius = if usable_cell >= readable_cell {
+                        (usable_cell * 0.41).min(11.0)
+                    } else {
+                        (width * 0.38).clamp(0.35, 3.0)
+                    };
+                    let min_gap = if usable_cell >= readable_cell {
+                        (2.0 * radius + 0.5).min(step_y)
+                    } else {
+                        (2.0 * radius + 1.5).max(readable_cell)
+                    };
+                    for level in point_figure_symbol_levels(levels, step_y, min_gap, close >= open)
+                    {
+                        let price = Price::from_units(
+                            low_units.saturating_add(level.saturating_mul(step_units)),
+                        );
+                        let y = map_y(price.to_f32_lossy());
+                        let shape = if close >= open {
+                            canvas::Path::new(|p| {
+                                p.move_to(Point::new(x_plot - radius, y - radius));
+                                p.line_to(Point::new(x_plot + radius, y + radius));
+                                p.move_to(Point::new(x_plot - radius, y + radius));
+                                p.line_to(Point::new(x_plot + radius, y - radius));
+                            })
+                        } else {
+                            canvas::Path::circle(Point::new(x_plot, y), radius)
+                        };
+                        frame.stroke(
+                            &shape,
+                            canvas::Stroke::default()
+                                .with_width((radius * 0.28).clamp(0.55, 2.0))
+                                .with_color(color),
+                        );
+                    }
+                    return;
+                }
+                if matches!(kind, PriceChartType::Bars | PriceChartType::HighLow) {
+                    frame.fill_rectangle(
+                        Point::new(wick_left, wick.start),
+                        Size::new(wick_width, wick.size),
+                        color,
+                    );
+                    if kind == PriceChartType::Bars {
+                        let half = (width * 0.5).max(wick_width);
+                        frame.fill_rectangle(
+                            Point::new(x_plot - half, map_y(open)),
+                            Size::new(half, wick_width),
+                            color,
+                        );
+                        frame.fill_rectangle(
+                            Point::new(x_plot, map_y(close)),
+                            Size::new(half, wick_width),
+                            color,
+                        );
+                    }
                     return;
                 }
 
-                let y_open = map_y(point.kline.open.to_f32_lossy());
-                let y_high = map_y(point.kline.high.to_f32_lossy());
-                let y_low = map_y(point.kline.low.to_f32_lossy());
-                let y_close = map_y(point.kline.close.to_f32_lossy());
-                let color = color_for(point.kline.close >= point.kline.open);
-
-                let body = pixels.snapped_y_span(y_open, y_close);
-                let wick = pixels.snapped_y_span(y_high, y_low);
-
-                let x_plot = scene.map_x_plot(x_unit);
-                let candle_left = pixels.centered_left(x_plot, candle_body_width_phys);
-                let wick_left = pixels.centered_left(x_plot, wick_width_phys);
-
-                frame.fill_rectangle(
-                    Point::new(candle_left, body.start),
-                    Size::new(candle_body_width, body.size),
-                    color,
-                );
-                frame.fill_rectangle(
-                    Point::new(wick_left, wick.start),
-                    Size::new(wick_width, wick.size),
-                    color.scale_alpha(0.85),
-                );
+                if kind == PriceChartType::HollowCandles && close > open && width > 2.0 * wick_width
+                {
+                    let upper = pixels.snapped_y_span(map_y(high), map_y(close));
+                    let lower = pixels.snapped_y_span(map_y(open), map_y(low));
+                    for span in [upper, lower] {
+                        frame.fill_rectangle(
+                            Point::new(wick_left, span.start),
+                            Size::new(wick_width, span.size),
+                            color,
+                        );
+                    }
+                    frame.stroke(
+                        &canvas::Path::rectangle(
+                            Point::new(left, body.start),
+                            Size::new(width, body.size),
+                        ),
+                        canvas::Stroke::default()
+                            .with_width(wick_width)
+                            .with_color(color),
+                    );
+                } else {
+                    frame.fill_rectangle(
+                        Point::new(left, body.start),
+                        Size::new(width, body.size),
+                        color,
+                    );
+                    frame.fill_rectangle(
+                        Point::new(wick_left, wick.start),
+                        Size::new(wick_width, wick.size),
+                        color.scale_alpha(0.85),
+                    );
+                }
             },
         );
     }
 
-    pub fn draw_series_line(&self, frame: &mut PaintInputs, series_index: usize) {
+    pub fn draw_series_line(
+        &self,
+        frame: &mut PaintInputs,
+        series_index: usize,
+        kind: PriceChartType,
+    ) {
         let scene = self.scene;
         let pixels = self.pixels;
         let palette = self.palette;
@@ -291,11 +468,13 @@ impl MarkRenderer<'_> {
         let mut point_count = 0usize;
         let mut first_point = None;
         let mut has_distinct_point = false;
+        let mut previous_point: Option<Point> = None;
+        let mut decorated = Vec::new();
 
         let path = canvas::Path::new(|builder| {
             scene.for_each_bar(
                 self.indicators.series,
-                |iter_series_index, _, _series, x_unit, point| {
+                |iter_series_index, _, _series, x_unit, bar| {
                     if iter_series_index != series_index || !in_visible_range(x_unit) {
                         return;
                     }
@@ -315,7 +494,7 @@ impl MarkRenderer<'_> {
                         pixels.snap_x_for_stroke(scene.map_x_plot(x_unit), line_width_phys),
                         pixels.snap_y_for_stroke(
                             scene.map_primary_plot_with_anchor_f32(
-                                point.kline.close.to_f32_lossy(),
+                                bar.kline.close.to_f32_lossy(),
                                 series_anchor,
                             ),
                             line_width_phys,
@@ -327,11 +506,31 @@ impl MarkRenderer<'_> {
                     } else {
                         first_point = Some(point);
                     }
-                    if point_count == 0 {
-                        builder.move_to(point);
-                    } else {
+                    if let Some(previous) = previous_point {
+                        if is_base_series && kind == PriceChartType::StepLine {
+                            builder.line_to(Point::new(point.x, previous.y));
+                        }
                         builder.line_to(point);
+                    } else {
+                        builder.move_to(point);
                     }
+                    if is_base_series
+                        && !matches!(kind, PriceChartType::Line | PriceChartType::StepLine)
+                    {
+                        let map = |price: Price| {
+                            scene.map_primary_plot_with_anchor_f32(
+                                price.to_f32_lossy(),
+                                series_anchor,
+                            )
+                        };
+                        decorated.push((
+                            point,
+                            map(bar.kline.high),
+                            map(bar.kline.low),
+                            bar.kline.close >= bar.kline.open,
+                        ));
+                    }
+                    previous_point = Some(point);
                     point_count += 1;
                 },
             );
@@ -343,6 +542,101 @@ impl MarkRenderer<'_> {
             generated_accents,
         )
         .scale_alpha(if is_base_series { 0.85 } else { 0.96 });
+        if is_base_series && !decorated.is_empty() {
+            let bottom = scene.primary_plot().y + scene.primary_plot().height;
+            let reference = self.indicators.series[series_index].first_point().map_or(
+                decorated[0].0.y,
+                |bar| {
+                    scene.map_primary_plot_with_anchor_f32(
+                        bar.kline.close.to_f32_lossy(),
+                        scene
+                            .primary
+                            .series_percent_anchors
+                            .first()
+                            .copied()
+                            .flatten(),
+                    )
+                },
+            );
+            match kind {
+                PriceChartType::LineWithMarkers => {
+                    for (point, ..) in &decorated {
+                        frame.fill(&canvas::Path::circle(*point, 2.1), line_color);
+                    }
+                }
+                PriceChartType::Columns => {
+                    let width = (scene.logical_bar_spacing() * 0.66).max(1.0);
+                    for (point, _, _, buy) in &decorated {
+                        let color = if *buy {
+                            palette.success.base.color
+                        } else {
+                            palette.danger.base.color
+                        };
+                        let span = pixels.snapped_y_span(point.y, bottom);
+                        frame.fill_rectangle(
+                            Point::new(point.x - width * 0.5, span.start),
+                            Size::new(width, span.size),
+                            color.scale_alpha(0.62),
+                        );
+                    }
+                    return;
+                }
+                PriceChartType::Area | PriceChartType::HlcArea | PriceChartType::Baseline => {
+                    if kind == PriceChartType::Baseline {
+                        let reference_line = canvas::Path::line(
+                            Point::new(decorated[0].0.x, reference),
+                            Point::new(decorated[decorated.len() - 1].0.x, reference),
+                        );
+                        frame.stroke(
+                            &reference_line,
+                            canvas::Stroke::default().with_color(line_color.scale_alpha(0.4)),
+                        );
+                        for bars in decorated.windows(2) {
+                            let [a, b] = [bars[0].0, bars[1].0];
+                            let fill_segment = |frame: &mut PaintInputs, a: Point, b: Point| {
+                                let color = if (a.y + b.y) * 0.5 < reference {
+                                    palette.success.base.color
+                                } else {
+                                    palette.danger.base.color
+                                };
+                                let fill = canvas::Path::new(|p| {
+                                    p.move_to(Point::new(a.x, reference));
+                                    p.line_to(a);
+                                    p.line_to(b);
+                                    p.line_to(Point::new(b.x, reference));
+                                    p.close();
+                                });
+                                frame.fill(&fill, color.scale_alpha(0.24));
+                            };
+                            if (a.y - reference) * (b.y - reference) < 0.0 {
+                                let t = (reference - a.y) / (b.y - a.y);
+                                let crossing = Point::new(a.x + (b.x - a.x) * t, reference);
+                                fill_segment(frame, a, crossing);
+                                fill_segment(frame, crossing, b);
+                            } else {
+                                fill_segment(frame, a, b);
+                            }
+                        }
+                    } else {
+                        let hlc = kind == PriceChartType::HlcArea;
+                        let fill = canvas::Path::new(|p| {
+                            let first = decorated[0];
+                            p.move_to(Point::new(first.0.x, if hlc { first.1 } else { first.0.y }));
+                            for (point, high, ..) in &decorated[1..] {
+                                p.line_to(Point::new(point.x, if hlc { *high } else { point.y }));
+                            }
+                            for (point, _, low, _) in decorated.iter().rev() {
+                                p.line_to(Point::new(point.x, if hlc { *low } else { bottom }));
+                            }
+                            p.close();
+                        });
+                        frame.fill(&fill, line_color.scale_alpha(0.20));
+                    }
+                }
+                _ => {}
+            }
+        }
+
         if point_count < 2 {
             return;
         }
@@ -2249,6 +2543,62 @@ fn table_color_slot(color: &TableColumnColor, value: OutputValue) -> Option<&str
             }),
             OutputValue::Number(_) | OutputValue::Boolean(_) => None,
         },
+    }
+}
+
+// When a box is shorter than a recognizable glyph, sample existing box levels.
+// Keep the exact extremes when two or more glyphs fit, and the tip otherwise.
+fn point_figure_symbol_levels(
+    levels: i64,
+    step_y: f32,
+    min_gap: f32,
+    rising: bool,
+) -> impl Iterator<Item = i64> {
+    let intervals = ((levels as f64 * f64::from(step_y) / f64::from(min_gap)).floor() as i64)
+        .clamp(0, levels.min(300));
+    (0..=intervals).map(move |index| {
+        if intervals == 0 {
+            if rising { levels } else { 0 }
+        } else {
+            ((i128::from(index) * i128::from(levels)) / i128::from(intervals)) as i64
+        }
+    })
+}
+
+#[cfg(test)]
+mod point_figure_symbol_tests {
+    use super::point_figure_symbol_levels;
+
+    #[test]
+    fn draws_every_box_when_letters_fit() {
+        assert_eq!(
+            point_figure_symbol_levels(4, 12.0, 10.0, true).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn dense_columns_keep_extremes_and_short_columns_keep_direction_tip() {
+        assert_eq!(
+            point_figure_symbol_levels(24, 1.5, 8.0, true).collect::<Vec<_>>(),
+            [0, 6, 12, 18, 24]
+        );
+        assert_eq!(
+            point_figure_symbol_levels(2, 1.0, 8.0, true).collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(
+            point_figure_symbol_levels(2, 1.0, 8.0, false).collect::<Vec<_>>(),
+            [0]
+        );
+    }
+
+    #[test]
+    fn very_long_columns_have_bounded_work_and_keep_their_endpoints() {
+        let levels = point_figure_symbol_levels(1_000_000_000, 1.0, 6.0, true).collect::<Vec<_>>();
+        assert_eq!(levels.len(), 301);
+        assert_eq!(levels.first().copied(), Some(0));
+        assert_eq!(levels.last().copied(), Some(1_000_000_000));
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::screen::dashboard::pane::content::kline::{Message, SettingsMessage};
 use crate::tooltip;
 use crate::widget::inspector::{InspectorContent, InspectorSection};
-use data::chart::kline::LegendVisibility;
+use data::chart::kline::{LegendVisibility, PriceChartType};
 use iced::{
     Length,
     widget::{
@@ -13,6 +13,7 @@ pub fn kline_cfg_view(
     trade_data_enabled: bool,
     legend_visibility: LegendVisibility,
     trade_data_lock_reason: Option<&'static str>,
+    chart_type: PriceChartType,
 ) -> InspectorContent<'static, Message> {
     let trade_data_enabled_checkbox = {
         let cb = checkbox(trade_data_enabled)
@@ -55,6 +56,7 @@ pub fn kline_cfg_view(
         InspectorSection::new(
             crate::screen::dashboard::pane::content::kline::settings_tabs(
                 crate::screen::dashboard::pane::content::kline::SettingsTab::Chart,
+                chart_type,
             ),
             iced::widget::Space::new(),
         ),

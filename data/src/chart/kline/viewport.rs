@@ -305,7 +305,7 @@ impl XAxis {
                     skip_weekends,
                 })
             }
-            Basis::Tick(_) => series
+            Basis::Tick(_) | Basis::Event(_) => series
                 .iter()
                 .any(|series| series.point_count() > 0)
                 .then_some(Self::Tick {

@@ -27,7 +27,7 @@ impl<D: DataPoint> PlotData<D> {
     pub fn basis(&self) -> Basis {
         match self {
             Self::TimeBased(series) => Basis::Time(series.interval),
-            Self::TickBased(series) => Basis::Tick(series.interval),
+            Self::TickBased(series) => series.basis,
         }
     }
 
@@ -59,6 +59,8 @@ pub enum Basis {
 
     /// Trade-based aggregation where each datapoint represents a fixed number of trades.
     Tick(aggr::TickCount),
+    /// Trade-based bars with volume or price thresholds.
+    Event(aggr::EventBars),
 }
 
 impl Basis {
@@ -108,6 +110,7 @@ impl std::fmt::Display for Basis {
         match self {
             Basis::Time(timeframe) => write!(f, "{timeframe}"),
             Basis::Tick(count) => write!(f, "{count}"),
+            Basis::Event(period) => write!(f, "{period}"),
         }
     }
 }

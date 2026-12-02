@@ -7,7 +7,7 @@
 //! chart as history, so every indicator sees only what was known then.
 
 use chrono::{Datelike, Months, NaiveDate};
-use exchange::Kline;
+use exchange::{Kline, Timeframe, UnixMs};
 use iced::widget::{
     button, canvas, checkbox, column, container, mouse_area, pick_list, row, scrollable, slider,
     text, text_input,
@@ -231,7 +231,18 @@ struct Session {
     closed: Vec<ClosedTrade>,
 }
 
+pub(super) struct HistoryRequest {
+    pub id: uuid::Uuid,
+    pub target: UnixMs,
+    pub end: UnixMs,
+    pub bars: Vec<Kline>,
+    pub handle: Option<iced::task::Handle>,
+}
+
 pub struct Replay {
+    pub(super) history_request: Option<HistoryRequest>,
+    pub(super) warmup_bars: usize,
+    pub(super) calendar_first_year: i32,
     /// Every bar loaded when the replay started, oldest first.
     pub full: Vec<Kline>,
     /// The last bar shown.
@@ -440,6 +451,26 @@ fn first_bar_on_day(playable: &[Kline], day: NaiveDate) -> Option<u64> {
     (utc_day(at) == Some(day)).then_some(at)
 }
 
+/// The target must be inside the selected day (or the selected weekly/monthly candle).
+pub(super) fn history_target(at: UnixMs, timeframe: Timeframe) -> (UnixMs, UnixMs) {
+    match timeframe {
+        Timeframe::W1 | Timeframe::MN1 => {
+            let bucket = at.floor_to(timeframe);
+            (bucket, bucket.offset_by_timeframe(timeframe, 1))
+        }
+        _ => (
+            at,
+            at.floor_to(Timeframe::D1)
+                .offset_by_timeframe(Timeframe::D1, 1),
+        ),
+    }
+}
+
+pub(super) fn history_position(bars: &[Kline], target: UnixMs, end: UnixMs) -> Option<usize> {
+    let index = bars.partition_point(|bar| bar.time < target);
+    bars.get(index).filter(|bar| bar.time < end).map(|_| index)
+}
+
 fn pct(s: &str) -> f64 {
     s.trim_end_matches(['%', 'x', 'R']).parse().unwrap_or(1.0)
 }
@@ -576,6 +607,9 @@ impl Replay {
         };
         let stop = avg * 1.5;
         Self {
+            history_request: None,
+            warmup_bars: WARMUP_BARS,
+            calendar_first_year: 1970,
             full,
             pos,
             scrub: None,
@@ -848,7 +882,7 @@ impl Replay {
     }
 
     pub(super) fn first_playable_index(&self) -> usize {
-        WARMUP_BARS.min(self.full.len().saturating_sub(1))
+        self.warmup_bars.min(self.full.len().saturating_sub(1))
     }
 
     pub fn at_end(&self) -> bool {
@@ -1171,6 +1205,12 @@ impl Replay {
             if long { "Long" } else { "Short" },
             self.size_text(units)
         );
+    }
+
+    pub(super) fn begin_history_request(&mut self, request: HistoryRequest) {
+        self.playing = false;
+        self.history_request = Some(request);
+        self.set_note("Loading historical candles for the selected date…");
     }
 
     pub fn set_note(&mut self, note: &str) {
@@ -1538,8 +1578,9 @@ impl Replay {
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
         let playable = self.full.get(self.first_playable_index()..)?;
-        let earliest = month_start(utc_day(playable.first()?.time.as_u64())?);
-        let latest = month_start(utc_day(playable.last()?.time.as_u64())?);
+        let today = utc_day(UnixMs::now().as_u64())?;
+        let earliest = NaiveDate::from_ymd_opt(self.calendar_first_year, 1, 1)?;
+        let latest = month_start(today);
         let month = month.clamp(earliest, latest);
         let previous = month
             .checked_sub_months(Months::new(1))
@@ -1604,7 +1645,15 @@ impl Replay {
                     cells = cells.push(iced::widget::space::horizontal().width(34));
                     continue;
                 }
-                let action = first_bar_on_day(playable, day).map(Message::CalendarDay);
+                let action = (day <= today)
+                    .then(|| {
+                        first_bar_on_day(playable, day).or_else(|| {
+                            u64::try_from(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
+                                .ok()
+                        })
+                    })
+                    .flatten()
+                    .map(Message::CalendarDay);
                 cells = cells.push(
                     button(
                         text(day.day())
@@ -1626,7 +1675,7 @@ impl Replay {
         }
         let calendar = container(
             grid.push(
-                text("UTC · Select a day with loaded bars")
+                text("UTC · Selecting a date loads its candles")
                     .size(11)
                     .color(DIM),
             ),
@@ -2977,6 +3026,96 @@ mod tests {
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[1].r + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn history_jump_does_not_pick_a_candle_from_the_next_day() {
+        let at = |value| UnixMs::new(parse_date(value).unwrap());
+        let friday = at("2024-02-23 09:00");
+        let monday = at("2024-02-26 09:00");
+        let bars = [friday, monday].map(|time| bar(time.as_u64(), 100.0, 101.0, 99.0, 100.0));
+        let (target, end) = history_target(at("2024-02-24"), Timeframe::M5);
+        assert_eq!(history_position(&bars, target, end), None);
+        let (target, end) = history_target(at("2024-02-26"), Timeframe::M5);
+        assert_eq!(history_position(&bars, target, end), Some(1));
+        let (target, end) = history_target(at("2024-02-26 10:00"), Timeframe::M5);
+        assert_eq!(history_position(&bars, target, end), None);
+    }
+
+    #[test]
+    fn replay_history_replaces_the_window_only_when_the_selected_date_arrives() {
+        use super::super::{DataUpdate, KlineChart};
+        use data::chart::Basis;
+        use exchange::TickerInfo;
+
+        let ticker = TickerInfo::new(exchange::adapter::convert::ticker(), 0.01, 0.001, None);
+        let timeframe = Timeframe::M5;
+        let mut chart = KlineChart::new(Basis::Time(timeframe), &[ticker]);
+        let today = parse_date("2026-01-15").unwrap();
+        chart.replay = Some(Replay::new(
+            vec![bar(today, 101.0, 102.0, 100.0, 101.0)],
+            0,
+            100.0,
+        ));
+        let date = "2024-02-26";
+        let start = parse_date(date).unwrap();
+        let abandoned = chart
+            .replay_go_to(UnixMs::new(start), date.to_owned())
+            .unwrap()
+            .req_id;
+        let active = chart
+            .replay_go_to(UnixMs::new(start), date.to_owned())
+            .unwrap()
+            .req_id;
+        let prior = bar(start - 300_000, 97.0, 99.0, 96.0, 98.0);
+        let selected = bar(start + 300_000, 98.0, 100.0, 97.0, 99.0);
+        let update = |id, klines, done| DataUpdate::HistoricalKlines {
+            req_id: Some(id),
+            timeframe,
+            ticker_info: ticker,
+            klines,
+            is_batches_done: done,
+            has_data: true,
+        };
+        let old_batch = [selected];
+        chart.apply_data(update(abandoned, &old_batch, true));
+        assert_eq!(
+            chart
+                .replay
+                .as_ref()
+                .unwrap()
+                .current()
+                .unwrap()
+                .time
+                .as_u64(),
+            today
+        );
+        let incoming = [selected, prior];
+        chart.apply_data(update(active, &incoming, false));
+        assert_eq!(
+            chart
+                .replay
+                .as_ref()
+                .unwrap()
+                .current()
+                .unwrap()
+                .time
+                .as_u64(),
+            today
+        );
+        chart.apply_data(update(active, &[], true));
+        let replay = chart.replay.as_ref().unwrap();
+        assert_eq!(replay.current().unwrap().time, selected.time);
+        assert_eq!(replay.full.len(), 2);
+        assert_eq!(replay.first_playable_index(), 1);
+    }
+
+    #[test]
+    fn history_jump_resolves_the_selected_month_to_its_open() {
+        let selected = UnixMs::new(parse_date("2024-02-29").unwrap());
+        let (target, end) = history_target(selected, Timeframe::MN1);
+        assert_eq!(target.as_u64(), parse_date("2024-02-01").unwrap());
+        assert_eq!(end.as_u64(), parse_date("2024-03-01").unwrap());
     }
 
     #[test]

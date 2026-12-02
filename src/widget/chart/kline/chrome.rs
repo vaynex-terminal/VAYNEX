@@ -45,11 +45,6 @@ impl PreparedChrome {
         }
     }
 
-    pub(super) fn append(&mut self, other: &Self) {
-        self.quads.extend(other.quads.iter().copied());
-        self.text.extend(other.text.iter().cloned());
-    }
-
     pub(super) fn fill_rectangle(&mut self, position: Point, size: Size, color: Color) {
         self.quads.push((
             iced_core::renderer::Quad {

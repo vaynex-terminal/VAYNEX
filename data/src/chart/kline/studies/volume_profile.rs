@@ -213,11 +213,11 @@ impl VolumeProfileSchedule {
     pub fn is_available(self, basis: Basis) -> bool {
         match (self, basis) {
             (Self::VisibleRange, Basis::Time(_)) => true,
-            (Self::VisibleRange, Basis::Tick(_)) => false,
+            (Self::VisibleRange, Basis::Tick(_) | Basis::Event(_)) => false,
             (Self::Recurring { .. }, Basis::Time(_)) => {
                 Self::minimum_recurring_interval(basis).is_some()
             }
-            (Self::Recurring { .. }, Basis::Tick(_)) => false,
+            (Self::Recurring { .. }, Basis::Tick(_) | Basis::Event(_)) => false,
         }
     }
 
@@ -229,7 +229,7 @@ impl VolumeProfileSchedule {
                     interval.to_milliseconds() >= minimum_interval.to_milliseconds()
                 })
             }
-            (Self::Recurring { .. }, Basis::Tick(_)) => false,
+            (Self::Recurring { .. }, Basis::Tick(_) | Basis::Event(_)) => false,
         }
     }
 }

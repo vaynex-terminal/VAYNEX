@@ -125,6 +125,7 @@ pub enum SelectedTab {
 }
 
 pub enum Action {
+    OpenTradeBarSettings,
     BasisSelected(Basis),
     TicksizeSelected(TickMultiplier),
     TabSelected(SelectedTab),
@@ -132,6 +133,7 @@ pub enum Action {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    OpenTradeBarSettings,
     BasisSelected(Basis),
     TabSelected(SelectedTab),
     TicksizeInputChanged(String),
@@ -226,9 +228,10 @@ impl Modifier {
 
     pub fn update(&mut self, message: Message) -> Option<Action> {
         match message {
+            Message::OpenTradeBarSettings => Some(Action::OpenTradeBarSettings),
             Message::TabSelected(tab) => Some(Action::TabSelected(tab)),
             Message::BasisSelected(basis) => match basis {
-                Basis::Time(_) => Some(Action::BasisSelected(basis)),
+                Basis::Time(_) | Basis::Event(_) => Some(Action::BasisSelected(basis)),
                 Basis::Tick(new_tc) => {
                     if let SelectedTab::TickCount {
                         raw_input_buf,
@@ -365,6 +368,17 @@ impl Modifier {
                     | ModifierKind::Orderbook(_, _)
                     | ModifierKind::Comparison(_) => false,
                 };
+
+                if matches!(kind, ModifierKind::Candlestick(Basis::Event(_), _)) {
+                    basis_selection_column = basis_selection_column
+                        .push(
+                            button(text("Trade bar settings"))
+                                .width(Length::Fill)
+                                .style(button::secondary)
+                                .on_press(Message::OpenTradeBarSettings),
+                        )
+                        .push(text("Timeframe and Ticks switch chart type.").size(11));
+                }
 
                 if selected_basis.is_some() {
                     let (timeframe_tab_is_selected, tick_count_tab_is_selected) = match self.tab {
@@ -736,7 +750,7 @@ impl From<&ModifierKind> for SelectedTab {
             | ModifierKind::Heatmap(basis, _)
             | ModifierKind::Orderbook(basis, _)
             | ModifierKind::Comparison(basis) => match basis {
-                Basis::Time(_) => SelectedTab::Timeframe,
+                Basis::Time(_) | Basis::Event(_) => SelectedTab::Timeframe,
                 Basis::Tick(tc) => SelectedTab::TickCount {
                     raw_input_buf: if tc.is_custom() {
                         NumericInput::from_tick_count(*tc)

@@ -49,7 +49,7 @@ impl HistoryCache {
     pub(super) fn new(ticker: TickerInfo, basis: Basis, step: PriceStep) -> Self {
         let interval = match basis {
             Basis::Time(interval) => interval.to_milliseconds(),
-            Basis::Tick(_) => unreachable!("heatmap requires time buckets"),
+            Basis::Tick(_) | Basis::Event(_) => unreachable!("heatmap requires time buckets"),
         };
         let name = format!(
             "{:?}_{}_{}ms_{}.bin",

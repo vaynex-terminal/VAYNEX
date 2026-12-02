@@ -277,11 +277,12 @@ impl State {
 
             match kind {
                 ContentKind::CandlestickChart => {
-                    let tickers = if matches!(derived_plan.basis, Some(Basis::Tick(_))) {
-                        vec![tickers[0]]
-                    } else {
-                        tickers.to_vec()
-                    };
+                    let tickers =
+                        if matches!(derived_plan.basis, Some(Basis::Tick(_) | Basis::Event(_))) {
+                            vec![tickers[0]]
+                        } else {
+                            tickers.to_vec()
+                        };
 
                     let content = Content::new_kline(
                         &self.content,
@@ -874,7 +875,14 @@ impl State {
                     return None;
                 }
                 let action = match &mut self.content {
-                    Content::Kline { chart: Some(c), .. } => c.update(message, chart_settings),
+                    Content::Kline { chart: Some(c), .. } => {
+                        let previous = c.basis();
+                        let action = c.update(message, chart_settings);
+                        if c.basis() != previous {
+                            self.settings.selected_basis = Some(c.basis());
+                        }
+                        action
+                    }
                     _ => None,
                 };
                 return self.finish_kline_action(action);
@@ -924,6 +932,15 @@ impl State {
 
                     if let Some(action) = modifier.update(message) {
                         match action {
+                            modal::stream::Action::OpenTradeBarSettings => {
+                                return self.update_event(
+                                    Event::KlineInteraction(
+                                        content::kline::Message::OpenCandleSettings,
+                                    ),
+                                    chart_settings,
+                                    chart_resources,
+                                );
+                            }
                             modal::stream::Action::TabSelected(tab) => {
                                 modifier.tab = tab;
                             }
@@ -1006,7 +1023,7 @@ impl State {
                                                 Basis::Time(tf) => {
                                                     *push_freq = exchange::PushFrequency::Custom(tf)
                                                 }
-                                                Basis::Tick(_) => {
+                                                Basis::Tick(_) | Basis::Event(_) => {
                                                     *push_freq =
                                                         exchange::PushFrequency::ServerDefault
                                                 }
@@ -1064,7 +1081,7 @@ impl State {
                                 return self.change_timesales_ticker(sel);
                             }
                             if let Content::Kline { chart: Some(c), .. } = &mut self.content {
-                                if matches!(c.basis(), Basis::Tick(_)) {
+                                if matches!(c.basis(), Basis::Tick(_) | Basis::Event(_)) {
                                     return None;
                                 }
 
@@ -1205,6 +1222,12 @@ impl State {
             Content::Kline { chart: Some(c), .. } => Some(c.oi_zones_enabled()),
             _ => None,
         }
+    }
+
+    pub fn price_chart_type(&self) -> Option<data::chart::kline::PriceChartType> {
+        self.kline_chart()
+            .filter(|c| !c.footprint_visible())
+            .map(KlineChart::price_chart_type)
     }
 
     pub fn top_bar_basis(&self) -> Option<Basis> {

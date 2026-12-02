@@ -189,6 +189,8 @@ impl DrawingView<'_> {
         let scene = self.context.scene;
         match self.context.coordinates.basis {
             data::chart::Basis::Time(_) => scene.time_for_x_unit(x_unit).map(DrawingX::Time),
+            // Event bars can be resegmented when trade history arrives.
+            data::chart::Basis::Event(_) => None,
             data::chart::Basis::Tick(interval) => {
                 let count = self.context.coordinates.series.first()?.point_count();
                 let super::scene::XAxis::Tick { anchor } = scene.x.axis else {

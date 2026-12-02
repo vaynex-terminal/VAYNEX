@@ -8,6 +8,7 @@ use crate::widget::chart::kline::{
     scene::{ChartCoordinates, Scene},
     studies::{LayerPaintPhase, StudyObjects, StudyStates},
 };
+use data::chart::kline::PriceChartType;
 use data::config::theme::ACCENT_COUNT;
 use iced::keyboard;
 use iced::theme::palette::Extended;
@@ -55,8 +56,15 @@ impl PlotRenderer<'_> {
             generated_accents,
             pixels,
         };
+        let chart_type = PriceChartType::for_display(
+            self.footprints.candlestick.price_chart_type,
+            scene.primary.mark,
+            self.coordinates.basis,
+        );
         let primary_plot_detail = {
             let footprint_detail_enabled = self.trade_data_enabled
+                && self.footprints.footprint.visible
+                && !chart_type.is_event()
                 && scene.logical_bar_spacing() >= FOOTPRINT_MIN_COLUMN_WIDTH_PX;
 
             if footprint_detail_enabled {
@@ -420,6 +428,8 @@ impl PlotRenderer<'_> {
                         self.footprints
                             .candlestick_color(bullish, palette, generated_accents)
                     },
+                    chart_type,
+                    self.footprints.candlestick.point_figure_display,
                 );
             });
         }
@@ -470,7 +480,7 @@ impl PlotRenderer<'_> {
                 ) {
                     continue;
                 }
-                marks.draw_series_line(frame, series_index);
+                marks.draw_series_line(frame, series_index, chart_type);
             }
         });
 

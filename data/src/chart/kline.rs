@@ -918,12 +918,269 @@ impl CandlestickColorConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PriceChartType {
+    #[default]
+    Candles,
+    HollowCandles,
+    VolumeCandles,
+    HeikinAshi,
+    Bars,
+    HighLow,
+    Line,
+    LineWithMarkers,
+    StepLine,
+    Area,
+    HlcArea,
+    Baseline,
+    Columns,
+    VolumeBars,
+    Range,
+    Renko,
+    PointAndFigure,
+}
+
+impl PriceChartType {
+    pub const ALL: [Self; 17] = [
+        Self::Candles,
+        Self::HollowCandles,
+        Self::VolumeCandles,
+        Self::HeikinAshi,
+        Self::Bars,
+        Self::HighLow,
+        Self::Line,
+        Self::LineWithMarkers,
+        Self::StepLine,
+        Self::Area,
+        Self::HlcArea,
+        Self::Baseline,
+        Self::Columns,
+        Self::VolumeBars,
+        Self::Range,
+        Self::Renko,
+        Self::PointAndFigure,
+    ];
+
+    pub fn candle_types() -> &'static [Self] {
+        &Self::ALL[..13]
+    }
+
+    pub fn trade_types() -> &'static [Self] {
+        &Self::ALL[13..]
+    }
+
+    pub fn for_display(style: Self, mark: self::composition::MarkKind, basis: Basis) -> Self {
+        use crate::aggr::EventBars;
+        if let Basis::Event(period) = basis {
+            return match period {
+                EventBars::Volume { .. } => Self::VolumeBars,
+                EventBars::Range { .. } => Self::Range,
+                EventBars::Renko { .. } => Self::Renko,
+                EventBars::PointAndFigure { .. } => Self::PointAndFigure,
+            };
+        }
+        if mark == self::composition::MarkKind::Line && !style.is_line() {
+            return Self::Line;
+        }
+        style
+    }
+
+    pub fn is_line(self) -> bool {
+        matches!(
+            self,
+            Self::Line
+                | Self::LineWithMarkers
+                | Self::StepLine
+                | Self::Area
+                | Self::HlcArea
+                | Self::Baseline
+                | Self::Columns
+        )
+    }
+
+    pub fn is_event(self) -> bool {
+        matches!(
+            self,
+            Self::VolumeBars | Self::Range | Self::Renko | Self::PointAndFigure
+        )
+    }
+
+    pub fn event(self, amount: u64, reversal: u8) -> Option<crate::aggr::EventBars> {
+        use crate::aggr::EventBars;
+        if amount == 0 || reversal == 0 {
+            return None;
+        }
+        match self {
+            Self::VolumeBars => Some(EventBars::Volume { amount }),
+            Self::Range => Some(EventBars::Range {
+                ticks: u32::try_from(amount).ok()?,
+            }),
+            Self::Renko => Some(EventBars::Renko {
+                ticks: u32::try_from(amount).ok()?,
+            }),
+            Self::PointAndFigure => Some(EventBars::PointAndFigure {
+                ticks: u32::try_from(amount).ok()?,
+                reversal,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for PriceChartType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Candles => "Candles",
+            Self::HollowCandles => "Hollow Candles",
+            Self::VolumeCandles => "Volume Candles",
+            Self::HeikinAshi => "Heikin Ashi",
+            Self::Bars => "OHLC Bars",
+            Self::HighLow => "High–Low",
+            Self::Line => "Line",
+            Self::LineWithMarkers => "Line with Markers",
+            Self::StepLine => "Step Line",
+            Self::Area => "Area",
+            Self::HlcArea => "HLC Area",
+            Self::Baseline => "Baseline",
+            Self::Columns => "Columns",
+            Self::VolumeBars => "Volume per Bar",
+            Self::Range => "Range",
+            Self::Renko => "Renko",
+            Self::PointAndFigure => "Point & Figure",
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeBarHistory {
+    #[default]
+    Auto,
+    OneDay,
+    ThreeDays,
+    SevenDays,
+    ThirtyDays,
+    SixtyDays,
+    NinetyDays,
+    OneHundredEightyDays,
+}
+
+impl TradeBarHistory {
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
+        Self::OneDay,
+        Self::ThreeDays,
+        Self::SevenDays,
+        Self::ThirtyDays,
+        Self::SixtyDays,
+        Self::NinetyDays,
+        Self::OneHundredEightyDays,
+    ];
+    pub const MAX_TRADES_PER_VIEW: usize = 500_000;
+    pub const AUTO_TARGET_BARS: usize = 250;
+    pub const MAX_WINDOW_MS: u64 = 180 * 86_400_000;
+
+    pub fn days(self) -> u64 {
+        match self {
+            Self::OneDay => 1,
+            Self::Auto | Self::ThreeDays => 3,
+            Self::SevenDays => 7,
+            Self::ThirtyDays => 30,
+            Self::SixtyDays => 60,
+            Self::NinetyDays => 90,
+            Self::OneHundredEightyDays => 180,
+        }
+    }
+}
+
+impl std::fmt::Display for TradeBarHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => f.write_str("Auto"),
+            Self::OneDay => f.write_str("1 day"),
+            _ => write!(f, "{} days", self.days()),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointFigureSource {
+    #[default]
+    Trades,
+    Close1m,
+    Close5m,
+    Close15m,
+    Close1h,
+    Close1d,
+}
+
+impl PointFigureSource {
+    pub const ALL: [Self; 6] = [
+        Self::Trades,
+        Self::Close1m,
+        Self::Close5m,
+        Self::Close15m,
+        Self::Close1h,
+        Self::Close1d,
+    ];
+
+    pub fn timeframe(self) -> Option<exchange::Timeframe> {
+        use exchange::Timeframe;
+        match self {
+            Self::Trades => None,
+            Self::Close1m => Some(Timeframe::M1),
+            Self::Close5m => Some(Timeframe::M5),
+            Self::Close15m => Some(Timeframe::M15),
+            Self::Close1h => Some(Timeframe::H1),
+            Self::Close1d => Some(Timeframe::D1),
+        }
+    }
+}
+
+impl std::fmt::Display for PointFigureSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Trades => "Exchange trades",
+            Self::Close1m => "1 min close",
+            Self::Close5m => "5 min close",
+            Self::Close15m => "15 min close",
+            Self::Close1h => "1 hour close",
+            Self::Close1d => "1 day close",
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointFigureDisplay {
+    #[default]
+    Auto,
+    Symbols,
+    Columns,
+}
+impl PointFigureDisplay {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Symbols, Self::Columns];
+}
+impl std::fmt::Display for PointFigureDisplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "X / O (Auto)",
+            Self::Symbols => "X / O",
+            Self::Columns => "Solid columns",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CandlestickConfig {
     pub visible: bool,
     pub colors: CandlestickColorConfig,
     pub opacity_percent: u8,
+    pub price_chart_type: PriceChartType,
+    pub point_figure_source: PointFigureSource,
+    pub point_figure_display: PointFigureDisplay,
+    pub trade_bar_history: TradeBarHistory,
+    pub trade_bar_start_utc: Option<u64>,
+    pub trade_bar_end_utc: Option<u64>,
 }
 
 impl Default for CandlestickConfig {
@@ -932,11 +1189,49 @@ impl Default for CandlestickConfig {
             visible: true,
             colors: CandlestickColorConfig::defaults(),
             opacity_percent: DEFAULT_CANDLESTICK_OPACITY_PERCENT,
+            price_chart_type: PriceChartType::Candles,
+            point_figure_source: PointFigureSource::Trades,
+            point_figure_display: PointFigureDisplay::Auto,
+            trade_bar_history: TradeBarHistory::Auto,
+            trade_bar_start_utc: None,
+            trade_bar_end_utc: None,
         }
     }
 }
 
 impl CandlestickConfig {
+    pub fn history_selection_changed(&self, other: &Self) -> bool {
+        self.point_figure_source != other.point_figure_source
+            || self.trade_bar_history != other.trade_bar_history
+            || self.trade_bar_start_utc != other.trade_bar_start_utc
+            || self.trade_bar_end_utc != other.trade_bar_end_utc
+    }
+    pub fn older_history_end(&self, basis: crate::chart::Basis, first: u64) -> Option<u64> {
+        let timeframe = match basis {
+            crate::chart::Basis::Event(crate::aggr::EventBars::PointAndFigure { .. }) => {
+                self.point_figure_source.timeframe()
+            }
+            _ => None,
+        };
+        let end = if let Some(timeframe) = timeframe {
+            let end = first.checked_sub(1)?;
+            if let Some(start) = self.trade_bar_start_utc
+                && exchange::UnixMs::new(end).floor_to(timeframe)
+                    <= exchange::UnixMs::new(start).floor_to(timeframe)
+            {
+                return None;
+            }
+            end
+        } else {
+            first
+        };
+        (end > self.trade_bar_start_utc.unwrap_or(0)
+            && self
+                .trade_bar_end_utc
+                .is_none_or(|current_end| end < current_end))
+        .then_some(end)
+    }
+
     pub const fn with_visible(self, visible: bool) -> Self {
         Self { visible, ..self }
     }
@@ -965,6 +1260,10 @@ impl CandlestickConfig {
     pub fn with_default_style(self) -> Self {
         Self {
             visible: self.visible,
+            point_figure_source: self.point_figure_source,
+            trade_bar_history: self.trade_bar_history,
+            trade_bar_start_utc: self.trade_bar_start_utc,
+            trade_bar_end_utc: self.trade_bar_end_utc,
             ..Self::default()
         }
     }
@@ -1918,7 +2217,7 @@ impl ChartOptions {
     pub fn set_trade_data_requested(&mut self, enabled: bool, basis: Basis) -> bool {
         let mut changed = self.trade_data_requested != enabled;
         self.trade_data_requested = enabled;
-        if !matches!(basis, Basis::Tick(_)) {
+        if !matches!(basis, Basis::Tick(_) | Basis::Event(_)) {
             changed |= self.footprint.visible != enabled;
             self.footprint = self.footprint.with_visible(enabled);
         }

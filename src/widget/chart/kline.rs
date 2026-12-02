@@ -103,7 +103,7 @@ pub const MIN_FULL_CACHE_REFRESH_INTERVAL: Duration = Duration::from_micros(33_3
 ///
 /// Keep plot, widget, and legend passes separate because `iced_wgpu` renders
 /// quads before meshes and text within each renderer layer.
-const PAINT_ORDER: [PaintStep; 15] = [
+const PAINT_ORDER: [PaintStep; 16] = [
     PaintStep::Canvas(CanvasLayer::PlotUnderlay),
     PaintStep::Canvas(CanvasLayer::StudyUnderlay),
     PaintStep::Canvas(CanvasLayer::SeriesPlots),
@@ -119,12 +119,15 @@ const PAINT_ORDER: [PaintStep; 15] = [
     PaintStep::Canvas(CanvasLayer::ReplayEntries),
     PaintStep::ChartSeparators,
     PaintStep::PanelControls,
+    PaintStep::LivePriceBadge,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaintStep {
-    /// Crosshair, last-price/countdown, and drawing readouts above the selection marquee.
+    /// Crosshair and drawing readouts above the selection marquee.
     AxisBadges,
+    /// The live price and timer sit above all indicator and drawing tags.
+    LivePriceBadge,
     /// Ticker, footprint, study, and indicator legend rows, including their actions.
     Legends,
     /// Panel splitters and the plot's axis boundaries.
@@ -154,7 +157,7 @@ struct State {
     layers: CanvasLayers,
     scheduler: RenderScheduler,
     axis_badge_inputs: Option<overlay::AxisBadgeInputs>,
-    axis_badges: Option<chrome::PreparedChrome>,
+    axis_badges: Option<overlay::ResolvedAxisBadges>,
     panel_controls: Option<chrome::PreparedPanelControls>,
     study_chrome: Option<chrome::PreparedChrome>,
     legends: Option<chrome::PreparedChrome>,
@@ -517,6 +520,14 @@ impl<'a> KlineWidget<'a> {
 
     fn overlay_view<'b>(&'b self, scene: &'b Scene) -> overlay::OverlayView<'b> {
         overlay::OverlayView {
+            point_figure_close_source: matches!(
+                self.basis,
+                Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+            ) && self
+                .candlestick
+                .point_figure_source
+                .timeframe()
+                .is_some(),
             coordinates: self.coordinates(),
             indicators: self.indicators(),
             drawing: self.drawing_view(scene),
@@ -1781,7 +1792,7 @@ impl<'a> KlineWidget<'a> {
             .iter()
             .enumerate()
             .filter_map(|(panel_index, panel)| {
-                if panel.kind != KlinePanelKind::Indicator {
+                if panel.kind != KlinePanelKind::Indicator || panel.plot.height <= 0.0 {
                     return None;
                 }
 
@@ -1920,7 +1931,7 @@ impl<'a> KlineWidget<'a> {
             None
         };
 
-        if self.trade_data_enabled && show_legends {
+        if self.trade_data_enabled && show_legends && !matches!(self.basis, Basis::Event(_)) {
             scene.chrome.footprint_legend = chrome::legend::FootprintLegendLayout::new(
                 &base.layout,
                 primary_panel,
@@ -1977,6 +1988,9 @@ impl<'a> KlineWidget<'a> {
 
     fn fill_panel_titles(&self, frame: &mut PaintInputs, scene: &Scene, palette: &Extended) {
         for (panel_index, panel) in scene.layout.panels.iter().enumerate() {
+            if panel.plot.height <= 0.0 {
+                continue;
+            }
             let Some(title) = self
                 .coordinates()
                 .resolved_panel_title(panel_index, panel.kind)
@@ -2055,6 +2069,33 @@ impl<'a> KlineWidget<'a> {
         labels.paint(frame, palette, &centers);
     }
 
+    fn point_figure_hidden_panels(&self) -> Vec<usize> {
+        if !matches!(
+            self.basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) || self.candlestick.point_figure_source.timeframe().is_none()
+        {
+            return Vec::new();
+        }
+        self.composition
+            .panels
+            .iter()
+            .enumerate()
+            .filter_map(|(index, panel)| {
+                (!panel.id.is_main()
+                    && !panel.layers.is_empty()
+                    && panel.layers.iter().all(|layer| {
+                        layer
+                            .source
+                            .indicator_output()
+                            .and_then(|output| self.indicator_instances.get(output.instance_id))
+                            .is_some_and(|instance| instance.kind.as_str() == "core.volume")
+                    }))
+                .then_some(index)
+            })
+            .collect()
+    }
+
     fn normalized_panel_splits(&self) -> Vec<f32> {
         if self.panel_count() <= 1 {
             Vec::new()
@@ -2127,6 +2168,13 @@ where
         limits: &iced_layout::Limits,
     ) -> iced_layout::Node {
         let panel_count = self.panel_count();
+        let hidden_panels = self.point_figure_hidden_panels();
+        let primary_panel = self
+            .composition
+            .panels
+            .iter()
+            .position(|panel| panel.id.is_main())
+            .unwrap_or(0);
 
         let build_layout = |y_axis_gutter: f32| {
             let row_node = iced_layout::next_to_each_other(
@@ -2144,6 +2192,8 @@ where
                         &self.normalized_panel_splits(),
                         stack_node.size(),
                         PANEL_SPLITTER_HEIGHT,
+                        &hidden_panels,
+                        primary_panel,
                     )
                 },
                 |l| iced_layout::atomic(l, y_axis_gutter, Length::Fill),
@@ -2929,8 +2979,13 @@ where
         for step in PAINT_ORDER {
             match step {
                 PaintStep::AxisBadges => {
-                    if let Some(chrome) = &state.axis_badges {
-                        chrome.draw(renderer);
+                    if let Some(badges) = &state.axis_badges {
+                        badges.other.draw(renderer);
+                    }
+                }
+                PaintStep::LivePriceBadge => {
+                    if let Some(badges) = &state.axis_badges {
+                        badges.live_price.draw(renderer);
                     }
                 }
                 PaintStep::StudyChrome => {
@@ -6093,23 +6148,9 @@ impl KlineWidget<'_> {
             .flatten();
         let height = TEXT_SIZE + 4.0;
         let map_price = |price| scene.map_primary_plot_with_anchor_f32(price, anchor);
-        let last_price_height = if matches!(self.basis, Basis::Time(_)) {
-            TEXT_SIZE * 2.0 + 4.0
-        } else {
-            TEXT_SIZE + 6.0
-        };
-        let last_price_badge = self.series.first().and_then(|series| {
-            let last = series.latest_point()?;
-            let top = (map_price(last.kline.close.to_f32_lossy()) - last_price_height * 0.5).clamp(
-                plot.y,
-                (plot.y + plot.height - last_price_height).max(plot.y),
-            );
-            Some((top + last_price_height * 0.5, last_price_height))
-        });
-        let levels: Vec<f32> = tags.iter().map(|tag| map_price(tag.price as f32)).collect();
-        let centers = level_tag_centers(&levels, plot.y, plot.height, height, last_price_badge);
-        for ((tag, level_y), center) in tags.into_iter().zip(levels).zip(centers) {
-            let Some(y) = center else {
+        for tag in tags {
+            let y = map_price(tag.price as f32);
+            let Some(y) = visible_axis_tag_center(y, plot) else {
                 continue;
             };
             let content = scene.format_primary_cursor_label(tag.price as f32);
@@ -6118,14 +6159,6 @@ impl KlineWidget<'_> {
                 height,
                 content.chars().count() as f32 * CHAR_W,
             );
-            if (y - level_y).abs() > f32::EPSILON {
-                frame.stroke(
-                    &canvas::Path::line(Point::new(rect.x - 9.0, level_y), Point::new(rect.x, y)),
-                    canvas::Stroke::default()
-                        .with_width(1.0)
-                        .with_color(tag.color),
-                );
-            }
             frame.fill_rectangle(rect.position(), rect.size(), tag.color);
             frame.fill_text(canvas::Text {
                 content,
@@ -6141,53 +6174,32 @@ impl KlineWidget<'_> {
     }
 }
 
-/// Keep exact positions first, then move crowded badges a short distance into empty rows.
-fn level_tag_centers(
-    levels: &[f32],
-    top: f32,
-    plot_height: f32,
-    height: f32,
-    last_price_badge: Option<(f32, f32)>,
-) -> Vec<Option<f32>> {
-    let min = top + height * 0.5;
-    let max = top + plot_height - height * 0.5;
-    let free = |y: f32, centers: &[Option<f32>]| {
-        (min..=max).contains(&y)
-            && last_price_badge.is_none_or(|(last, h)| (last - y).abs() >= (h + height) * 0.5)
-            && centers
-                .iter()
-                .flatten()
-                .all(|other| (other - y).abs() >= height)
-    };
-    let mut centers = vec![None; levels.len()];
-    let mut deferred = Vec::new();
-    for (i, &y) in levels.iter().enumerate() {
-        if !(top..=top + plot_height).contains(&y)
-            || levels[..i].iter().any(|earlier| (y - earlier).abs() < 0.05)
-        {
-            continue;
-        }
-        if free(y, &centers) {
-            centers[i] = Some(y);
-        } else {
-            deferred.push((i, y));
-        }
-    }
-    for (i, y) in deferred {
-        centers[i] = [-1.0, 1.0, -2.0, 2.0]
-            .into_iter()
-            .map(|offset| y + offset * height)
-            .find(|candidate| free(*candidate, &centers));
-    }
-    centers
+/// Keep the exact y coordinate even when nearby tags overlap.
+fn visible_axis_tag_center(y: f32, plot: Rectangle) -> Option<f32> {
+    (plot.y..=plot.y + plot.height).contains(&y).then_some(y)
 }
 
 #[cfg(test)]
 #[test]
-fn price_badges_make_space_for_nearby_zones_and_live_price() {
-    let levels = [30.0, 33.0, 92.0, 30.0, 121.0];
-    let centers = level_tag_centers(&levels, 0.0, 120.0, 14.0, Some((96.0, 24.0)));
-    assert_eq!(centers, [Some(30.0), Some(47.0), Some(64.0), None, None]);
+fn price_badges_stay_at_their_price_even_when_they_overlap() {
+    let plot = Rectangle {
+        x: 0.0,
+        y: 10.0,
+        width: 100.0,
+        height: 110.0,
+    };
+    assert_eq!(
+        [30.0, 33.0, 92.0, 30.0, 10.0, 121.0].map(|y| visible_axis_tag_center(y, plot)),
+        [
+            Some(30.0),
+            Some(33.0),
+            Some(92.0),
+            Some(30.0),
+            Some(10.0),
+            None
+        ],
+    );
+    assert_eq!(PAINT_ORDER.last(), Some(&PaintStep::LivePriceBadge));
 }
 
 impl KlineWidget<'_> {

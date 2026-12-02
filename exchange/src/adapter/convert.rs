@@ -289,14 +289,75 @@ fn next_offset(previous: Option<f64>, gap: f64, take_direct: bool) -> f64 {
     }
 }
 
-/// A weekday break can fully contain a bar up to H1. A larger bar may start in the
-/// break and still contain open-market trades. Weekly and monthly bars span trading days.
-pub fn cfd_bar_closed(utc_ms: u64, timeframe: Timeframe) -> bool {
+/// An intraday candle is closed only if none of its hours can trade. Calendar
+/// bars have their own weekday convention; weekly and monthly bars span sessions.
+pub fn cfd_bar_closed(start: u64, timeframe: Timeframe) -> bool {
     match timeframe {
         Timeframe::W1 | Timeframe::MN1 => false,
-        timeframe if timeframe <= Timeframe::H1 => cfd_closed(utc_ms),
-        _ => weekend_closed(utc_ms),
+        timeframe if timeframe <= Timeframe::H1 => cfd_closed(start),
+        timeframe if cfd_uses_session_hours(timeframe) => {
+            cfd_open_hours(start, timeframe).next().is_none()
+        }
+        _ => weekend_closed(start),
     }
+}
+
+pub fn cfd_uses_session_hours(timeframe: Timeframe) -> bool {
+    matches!(timeframe, Timeframe::H2 | Timeframe::H4 | Timeframe::H12)
+}
+
+fn cfd_open_hours(start: u64, timeframe: Timeframe) -> impl Iterator<Item = u64> {
+    let hour = Timeframe::H1.to_milliseconds();
+    (start..start.saturating_add(timeframe.to_milliseconds()))
+        .step_by(hour as usize)
+        .filter(|&time| !cfd_closed(time))
+}
+
+/// First tradable hour in a bucket containing both open and closed hours.
+pub fn cfd_partial_bar_first_open(start: u64, timeframe: Timeframe) -> Option<u64> {
+    if !cfd_uses_session_hours(timeframe) {
+        return None;
+    }
+    let mut open = cfd_open_hours(start, timeframe);
+    let first = open.next()?;
+    let hours = timeframe.to_milliseconds() / Timeframe::H1.to_milliseconds();
+    (1 + open.count() < hours as usize).then_some(first)
+}
+
+/// Rebuild using exactly the tradable hourly candles through the current hour.
+pub fn cfd_bar_from_hours(
+    start: u64,
+    timeframe: Timeframe,
+    hours: &[Kline],
+    now: u64,
+) -> Option<Kline> {
+    if !cfd_uses_session_hours(timeframe) {
+        return None;
+    }
+    let mut index = hours.partition_point(|k| k.time.as_u64() < start);
+    let mut output = None;
+    for time in cfd_open_hours(start, timeframe).take_while(|&time| time <= now) {
+        index += hours
+            .get(index..)?
+            .partition_point(|k| k.time.as_u64() < time);
+        let bar = *hours.get(index).filter(|k| k.time.as_u64() == time)?;
+        output = Some(output.map_or(bar, |current: Kline| current.merged_with(&bar)));
+        index += 1;
+    }
+    output.map(|bar| Kline {
+        time: UnixMs::new(start),
+        ..bar
+    })
+}
+
+pub fn cfd_partial_bar_from_hours(
+    start: u64,
+    timeframe: Timeframe,
+    hours: &[Kline],
+    now: u64,
+) -> Option<Kline> {
+    cfd_partial_bar_first_open(start, timeframe)?;
+    cfd_bar_from_hours(start, timeframe, hours, now)
 }
 
 /// The 17:00-18:00 New York roll hour, also used by the broker-day ADR calculation.
@@ -345,7 +406,8 @@ pub fn is_convert(ticker: &Ticker) -> bool {
     *ticker == self::ticker()
 }
 
-fn is_source(ticker: &Ticker) -> bool {
+/// The Binance perpetual whose trades feed the converted chart.
+pub fn is_source(ticker: &Ticker) -> bool {
     *ticker == source_ticker()
 }
 
@@ -368,6 +430,11 @@ fn offset_units(info: &TickerInfo) -> i64 {
     let tick = f64::from(info.min_ticksize.as_f32()).max(1e-9);
     let ticks = (offset() / tick).round();
     crate::Price::from_f64(ticks * tick).units
+}
+
+/// The same tick-rounded offset used to draw prices on the converted chart.
+pub fn price_offset(info: &TickerInfo) -> f64 {
+    crate::Price::from_units(offset_units(info)).to_f64()
 }
 
 fn shift(price: crate::Price, by: i64) -> crate::Price {
@@ -662,7 +729,13 @@ fn with_info(kind: StreamKind, info: TickerInfo) -> StreamKind {
 
 /// Binance events for the source -> events for the converted symbol (and for the source too
 /// when it was asked for itself).
-fn map_events(inner: BoxStream<'static, Event>, want_source: bool) -> BoxStream<'static, Event> {
+fn map_events(
+    inner: BoxStream<'static, Event>,
+    want_source: bool,
+    session_timeframes: Vec<Timeframe>,
+) -> BoxStream<'static, Event> {
+    let mut session_hours = Vec::<Kline>::new();
+    let mut live_buckets = HashMap::<Timeframe, (u64, bool)>::new();
     let remap_scope = move |scope: &Arc<[StreamKind]>| -> Arc<[StreamKind]> {
         let mut out = Vec::new();
         for kind in scope.iter() {
@@ -688,24 +761,53 @@ fn map_events(inner: BoxStream<'static, Event>, want_source: bool) -> BoxStream<
                 }
                 Event::KlineReceived(kind, k) if is_source(&kind.ticker_info().ticker) => {
                     let info = kind.ticker_info();
-                    let closed = match kind {
-                        StreamKind::Kline { timeframe, .. } => {
-                            cfd_bar_closed(k.time.as_u64(), timeframe)
+                    if let StreamKind::Kline { timeframe, .. } = kind {
+                        let start = k.time.as_u64();
+                        let by = offset_units(&info);
+                        if !cfd_bar_closed(start, timeframe)
+                            && cfd_partial_bar_first_open(start, timeframe).is_none()
+                        {
+                            out.push(Event::KlineReceived(
+                                with_info(kind, to_convert(info)),
+                                shift_kline(k, by, timeframe),
+                            ));
                         }
-                        _ => cfd_closed(k.time.as_u64()),
-                    };
-                    if !closed {
-                        out.push(Event::KlineReceived(
-                            with_info(kind, to_convert(info)),
-                            shift_kline(
-                                k,
-                                offset_units(&info),
-                                match kind {
-                                    StreamKind::Kline { timeframe, .. } => timeframe,
-                                    _ => Timeframe::M1,
-                                },
-                            ),
-                        ));
+                        if timeframe == Timeframe::H1
+                            && !cfd_closed(start)
+                            && !session_timeframes.is_empty()
+                        {
+                            let hour = shift_kline(k, by, Timeframe::H1);
+                            session_hours.retain(|bar| {
+                                start.saturating_sub(bar.time.as_u64())
+                                    <= Timeframe::H12.to_milliseconds()
+                            });
+                            match session_hours.binary_search_by_key(&k.time, |bar| bar.time) {
+                                Ok(index) => session_hours[index] = hour,
+                                Err(index) => session_hours.insert(index, hour),
+                            }
+                            for &tf in &session_timeframes {
+                                let bucket = tf.bucket_start(start);
+                                let state = live_buckets.entry(tf).or_insert_with(|| {
+                                    (bucket, cfd_partial_bar_first_open(bucket, tf).is_some())
+                                });
+                                if state.0 != bucket {
+                                    *state =
+                                        (bucket, cfd_partial_bar_first_open(bucket, tf).is_some());
+                                }
+                                if state.1
+                                    && let Some(bar) =
+                                        cfd_bar_from_hours(bucket, tf, &session_hours, start)
+                                {
+                                    out.push(Event::KlineReceived(
+                                        StreamKind::Kline {
+                                            ticker_info: to_convert(info),
+                                            timeframe: tf,
+                                        },
+                                        bar,
+                                    ));
+                                }
+                            }
+                        }
                     }
                     if want_source {
                         out.push(Event::KlineReceived(kind, k));
@@ -928,11 +1030,27 @@ impl AdapterHandles {
                 ids.push((info, *tf));
             }
         }
+        let mut session_timeframes: Vec<_> = config
+            .id
+            .iter()
+            .filter(|(info, tf)| is_convert(&info.ticker) && cfd_uses_session_hours(*tf))
+            .map(|(_, tf)| *tf)
+            .collect();
+        session_timeframes.sort_unstable();
+        session_timeframes.dedup();
+        if !session_timeframes.is_empty()
+            && let Some((info, _)) = config.id.iter().find(|(info, _)| is_convert(&info.ticker))
+        {
+            let hour = (to_source(*info), Timeframe::H1);
+            if !ids.contains(&hour) {
+                ids.push(hour);
+            }
+        }
         let inner = self.kline_stream_inner(&StreamConfig {
             id: ids,
             ..config.clone()
         });
-        map_events(inner, want_source)
+        map_events(inner, want_source, session_timeframes)
     }
 
     pub fn trade_stream(
@@ -958,7 +1076,7 @@ impl AdapterHandles {
             id: ids,
             ..config.clone()
         });
-        map_events(inner, want_source)
+        map_events(inner, want_source, Vec::new())
     }
 
     pub fn depth_stream(&self, config: &StreamConfig<TickerInfo>) -> BoxStream<'static, Event> {
@@ -969,7 +1087,7 @@ impl AdapterHandles {
             id: to_source(config.id),
             ..config.clone()
         });
-        map_events(inner, false)
+        map_events(inner, false, Vec::new())
     }
 
     pub async fn fetch_ticker_metadata(
@@ -1087,8 +1205,11 @@ impl AdapterHandles {
             .await?;
         let earlier_until = earlier_history_end(&page.data, page.next_from);
         if converted {
-            page.data
-                .retain(|k| !cfd_bar_closed(k.time.as_u64(), timeframe));
+            page.data.retain(|k| {
+                let start = k.time.as_u64();
+                !cfd_bar_closed(start, timeframe)
+                    && cfd_partial_bar_first_open(start, timeframe).is_none()
+            });
             for k in &mut page.data {
                 *k = shift_kline(*k, by, timeframe);
             }
@@ -1251,6 +1372,136 @@ mod tests {
             }
             assert!(!cfd_bar_closed(start, Timeframe::H2));
             assert!(!cfd_bar_closed(start, Timeframe::W1));
+        }
+    }
+
+    #[test]
+    fn reopen_bar_preserves_real_hours_and_excludes_the_closed_weekend() {
+        let at = |m, d, h| {
+            chrono::NaiveDate::from_ymd_opt(2026, m, d)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis() as u64
+        };
+        let candle = |t, open| {
+            Kline::new(
+                t,
+                open,
+                open + 3.0,
+                open - 2.0,
+                open + 1.0,
+                crate::Volume::TotalOnly(crate::unit::Qty::from_f64(2.0)),
+                TickerInfo::new(ticker(), 0.01, 0.001, None).min_ticksize,
+            )
+        };
+        for (month, day, hour) in [(7, 12, 22), (11, 22, 23)] {
+            let start = at(month, day, 20);
+            let first = at(month, day, hour);
+            let end = start + Timeframe::H4.to_milliseconds();
+            assert_eq!(
+                cfd_partial_bar_first_open(start, Timeframe::H4),
+                Some(first)
+            );
+            assert!(!cfd_bar_closed(start, Timeframe::H4));
+            assert!(cfd_bar_closed(
+                start - Timeframe::H4.to_milliseconds(),
+                Timeframe::H4
+            ));
+            let mut hours = vec![candle(start, 1_000.0), candle(first, 100.0)];
+            assert!(cfd_partial_bar_from_hours(start, Timeframe::H4, &hours, first - 1).is_none());
+            assert_eq!(
+                cfd_partial_bar_from_hours(start, Timeframe::H4, &hours, first)
+                    .unwrap()
+                    .open
+                    .to_f64(),
+                100.0
+            );
+            if hour == 22 {
+                assert!(cfd_partial_bar_from_hours(start, Timeframe::H4, &hours, end).is_none());
+                hours.push(candle(first + Timeframe::H1.to_milliseconds(), 102.0));
+            }
+            let bar = cfd_partial_bar_from_hours(start, Timeframe::H4, &hours, end).unwrap();
+            assert_eq!(
+                (
+                    bar.time.as_u64(),
+                    bar.open.to_f64(),
+                    bar.high.to_f64(),
+                    bar.low.to_f64()
+                ),
+                (start, 100.0, if hour == 22 { 105.0 } else { 103.0 }, 98.0)
+            );
+            assert_eq!(
+                bar.volume.total().to_f64(),
+                if hour == 22 { 4.0 } else { 2.0 }
+            );
+        }
+    }
+
+    #[test]
+    fn intraday_buckets_follow_all_tradable_hours_in_both_seasons() {
+        let at = |m, d, h| {
+            chrono::NaiveDate::from_ymd_opt(2026, m, d)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis() as u64
+        };
+        let hour = Timeframe::H1.to_milliseconds();
+        for (month, day, break_hour) in [(7, 13, 21), (11, 23, 22)] {
+            let pause = at(month, day, break_hour);
+            for timeframe in [
+                Timeframe::M1,
+                Timeframe::M3,
+                Timeframe::M5,
+                Timeframe::M15,
+                Timeframe::M30,
+                Timeframe::H1,
+            ] {
+                assert!(cfd_bar_closed(pause, timeframe));
+                assert!(!cfd_bar_closed(pause + hour, timeframe));
+            }
+            for timeframe in [Timeframe::H2, Timeframe::H4, Timeframe::H12] {
+                let bucket = timeframe.bucket_start(pause);
+                assert!(!cfd_bar_closed(bucket, timeframe));
+                assert!(cfd_partial_bar_first_open(bucket, timeframe).is_some());
+                let saturday = timeframe.bucket_start(at(month, day - 2, 10));
+                assert!(cfd_bar_closed(saturday, timeframe));
+                let sample = |time| {
+                    Kline::new(
+                        time,
+                        100.0,
+                        102.0,
+                        98.0,
+                        101.0,
+                        crate::Volume::TotalOnly(crate::unit::Qty::from_f64(2.0)),
+                        TickerInfo::new(ticker(), 0.01, 0.001, None).min_ticksize,
+                    )
+                };
+                let good: Vec<_> = cfd_open_hours(bucket, timeframe).map(sample).collect();
+                let built = cfd_bar_from_hours(
+                    bucket,
+                    timeframe,
+                    &good,
+                    bucket + timeframe.to_milliseconds(),
+                )
+                .unwrap();
+                assert_eq!(built.volume.total().to_f64(), (good.len() * 2) as f64);
+                assert!(
+                    cfd_bar_from_hours(
+                        bucket,
+                        timeframe,
+                        &good[1..],
+                        bucket + timeframe.to_milliseconds()
+                    )
+                    .is_none()
+                );
+            }
+            for timeframe in [Timeframe::D1, Timeframe::W1, Timeframe::MN1] {
+                assert!(!cfd_bar_closed(timeframe.bucket_start(pause), timeframe));
+            }
         }
     }
 

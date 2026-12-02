@@ -13,7 +13,7 @@ use crate::{
         study_configurator as study, theme_color_control,
     },
 };
-use data::chart::kline::KlineData;
+use data::aggr::EventBars;
 use data::chart::kline::footprint::{ClusterKind, ClusterScaling};
 use data::chart::kline::indicators::{AvailabilityContext, all_indicators, unsupported_reason};
 use data::chart::kline::{
@@ -26,6 +26,11 @@ use data::chart::kline::{
     MIN_CANDLESTICK_OPACITY_PERCENT, MIN_LINE_WIDTH, MarkKind, ThemeAccent,
 };
 use data::chart::kline::{FootprintCandleBody, FootprintColors, FootprintDisplay, FootprintMode};
+use data::chart::kline::{PointFigureDisplay, PointFigureSource, TradeBarHistory};
+use data::chart::{
+    Basis,
+    kline::{KlineData, PriceChartType},
+};
 use data::config::theme::{ThemeColor, ThemeColorShade};
 use exchange::TickerInfo;
 use iced::{
@@ -1373,8 +1378,17 @@ fn indicator_mark_section<'a>(
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum CandlestickSettingsMessage {
+    Type(PriceChartType),
+    PeriodInput(String),
+    ReversalInput(String),
+    ApplyPeriod(PriceChartType, EventBars),
+    ToggleHistoryRange,
+    HistoryStartInput(String),
+    HistoryEndInput(String),
+    HistoryOlder(u64),
+    HistoryNewer,
     Config(CandlestickConfig),
     Mark(MarkKind),
     Reset,
@@ -2429,10 +2443,185 @@ fn candlestick_color_section<'a>(
     column(controls).spacing(8).into()
 }
 
+fn parse_trade_history_bound(input: &str, end: bool) -> Option<u64> {
+    let input = input.trim();
+    let time = chrono::NaiveDateTime::parse_from_str(input, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(input, "%Y-%m-%d %H:%M"))
+        .ok()
+        .or_else(|| {
+            let day = chrono::NaiveDate::parse_from_str(input, "%Y-%m-%d").ok()?;
+            let day = if end { day.succ_opt()? } else { day };
+            day.and_hms_opt(0, 0, 0)
+        })?;
+    u64::try_from(time.and_utc().timestamp_millis()).ok()
+}
+
+fn trade_history_selection(
+    start: &str,
+    end: &str,
+    now: u64,
+) -> Result<(Option<u64>, u64), &'static str> {
+    let end = parse_trade_history_bound(end, true).ok_or("Enter a valid end date or time.")?;
+    if end > now {
+        return Err("End time must be in the past.");
+    }
+    if start.trim().is_empty() {
+        return Ok((None, end));
+    }
+    let start =
+        parse_trade_history_bound(start, false).ok_or("Enter a valid start date or time.")?;
+    let span = end
+        .checked_sub(start)
+        .filter(|&span| span > 0)
+        .ok_or("Start time must be before end time.")?;
+    if span > TradeBarHistory::MAX_WINDOW_MS {
+        return Err("Choose a range of 180 days or less.");
+    }
+    Ok((Some(start), end))
+}
+
+fn trade_history_input_stamp(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64).map_or_else(String::new, |t| {
+        t.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+    })
+}
+
+pub(super) fn trade_history_stamp(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+#[derive(Clone, Copy)]
+struct TradeBarDraft<'a> {
+    amount: Option<&'a str>,
+    reversal: Option<&'a str>,
+    range_start: Option<&'a str>,
+    range_end: Option<&'a str>,
+    show_range: bool,
+}
+
+fn point_figure_box_ticks(price: &str, tick: f64) -> Option<u64> {
+    let value = price.trim().parse::<f64>().ok()?;
+    let ticks = value / tick;
+    let rounded = ticks.round();
+    let tolerance = ticks.abs().max(1.0) * 8.0 * f64::EPSILON;
+    (ticks.is_finite()
+        && rounded >= 1.0
+        && rounded <= f64::from(u32::MAX)
+        && (ticks - rounded).abs() <= tolerance)
+        .then_some(rounded as u64)
+}
+
+fn point_figure_controls<'a>(
+    ticker: TickerInfo,
+    config: CandlestickConfig,
+    period: EventBars,
+    ticks: u32,
+    reversal: u8,
+    draft: TradeBarDraft<'_>,
+) -> iced::widget::Column<'a, Message> {
+    use CandlestickSettingsMessage as Action;
+    let message = Message::CandlestickSettings;
+    let tick = ticker.min_ticksize.as_f64();
+    let precision = (-ticker.min_ticksize.power).max(0) as usize;
+    let saved_price = format!("{:.*}", precision, tick * f64::from(ticks));
+    let saved_reversal = reversal.to_string();
+    let price = draft.amount.unwrap_or(&saved_price);
+    let reversal = draft.reversal.unwrap_or(&saved_reversal);
+    let parsed_ticks = point_figure_box_ticks(price, tick);
+    let parsed_reversal = reversal
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|r| (2..=20).contains(r));
+    let candidate = parsed_ticks
+        .zip(parsed_reversal)
+        .and_then(|(ticks, reversal)| PriceChartType::PointAndFigure.event(ticks, reversal));
+    let apply = candidate
+        .filter(|&candidate| candidate != period)
+        .map(|candidate| {
+            message(Action::ApplyPeriod(
+                PriceChartType::PointAndFigure,
+                candidate,
+            ))
+        });
+    let explanation = match (parsed_ticks, parsed_reversal) {
+        (Some(ticks), Some(reversal)) => format!(
+            "{ticks} ticks per box. New X/O column after a {:.*} price reversal.",
+            precision,
+            tick * ticks as f64 * f64::from(reversal)
+        ),
+        (None, _) => format!("Enter a box size in steps of {tick:.precision$}."),
+        (_, None) => "Enter a reversal from 2 to 20 boxes.".to_owned(),
+    };
+    let source_tip = if config.point_figure_source.timeframe().is_some() {
+        "Uses closed candles. Intrabar moves and trade volume are unavailable."
+    } else {
+        "Trades show price moves in detail. Use candle closes to see more days at once."
+    };
+
+    column![
+        text("Data source").size(12),
+        pick_list(
+            PointFigureSource::ALL.as_slice(),
+            Some(config.point_figure_source),
+            move |point_figure_source| message(Action::Config(CandlestickConfig {
+                point_figure_source,
+                ..config
+            })),
+        )
+        .width(Length::Fill),
+        text(source_tip).size(11),
+        row![
+            column![
+                text("Box size (price)").size(12),
+                text_input("Price", price)
+                    .on_input(move |value| message(Action::PeriodInput(value)))
+                    .on_submit_maybe(apply.clone()),
+            ]
+            .width(Length::Fill)
+            .spacing(3),
+            column![
+                text("Reversal (boxes)").size(12),
+                text_input("2 to 20", reversal)
+                    .on_input(move |value| message(Action::ReversalInput(value)))
+                    .on_submit_maybe(apply.clone()),
+            ]
+            .width(Length::Fill)
+            .spacing(3),
+        ]
+        .spacing(6),
+        text(explanation).size(11),
+        button("Apply box settings").on_press_maybe(apply),
+        text("Display").size(12),
+        pick_list(
+            PointFigureDisplay::ALL.as_slice(),
+            Some(config.point_figure_display),
+            move |point_figure_display| {
+                message(Action::Config(CandlestickConfig {
+                    point_figure_display,
+                    ..config
+                }))
+            }
+        )
+        .width(Length::Fill),
+        text(match config.point_figure_display {
+            PointFigureDisplay::Columns => "Shows the price range of each column.",
+            _ => "Zoom in to see each box. Hover a column for its exact box count.",
+        })
+        .size(11),
+    ]
+    .spacing(6)
+}
+
 fn candlestick_cfg_view<'a>(
     ticker: TickerInfo,
     config: CandlestickConfig,
     mark: MarkKind,
+    basis: Basis,
+    draft: TradeBarDraft<'_>,
+    can_go_newer: bool,
+    loaded_trades: Option<(exchange::UnixMs, exchange::UnixMs, usize)>,
     base_series: Option<SeriesStyleEntry>,
     theme_accents: ThemeAccents,
 ) -> Element<'a, Message> {
@@ -2440,37 +2629,289 @@ fn candlestick_cfg_view<'a>(
         MIN_CANDLESTICK_OPACITY_PERCENT,
         MAX_CANDLESTICK_OPACITY_PERCENT,
     );
-    let opacity_section = classic_slider_row(
-        Some(text("Opacity")),
-        f32::from(MIN_CANDLESTICK_OPACITY_PERCENT)..=f32::from(MAX_CANDLESTICK_OPACITY_PERCENT),
-        f32::from(opacity),
-        move |value| {
-            Message::CandlestickSettings(CandlestickSettingsMessage::Config(
-                config.with_opacity_percent(value.round() as u8),
-            ))
-        },
-        |value| format!("{value:.0}%"),
-        Some(5.0),
-    );
-
-    let selected_mark = mark;
-    let mark_controls = row([("Candles", MarkKind::Candle), ("Line", MarkKind::Line)]
-        .into_iter()
-        .map(|(label, mark)| {
-            radio(label, mark, Some(selected_mark), move |value| {
-                Message::CandlestickSettings(CandlestickSettingsMessage::Mark(value))
-            })
-            .into()
-        }))
-    .spacing(12);
-
-    let ticker_label = crate::widget::text::body(ticker.ticker.symbol_and_exchange_string());
-    let display_setting: Element<'a, Message> = if matches!(mark, MarkKind::Candle) {
-        column![mark_controls, opacity_section].spacing(8).into()
-    } else {
-        mark_controls.into()
+    let opacity_section = || {
+        classic_slider_row(
+            Some(text("Opacity")),
+            f32::from(MIN_CANDLESTICK_OPACITY_PERCENT)..=f32::from(MAX_CANDLESTICK_OPACITY_PERCENT),
+            f32::from(opacity),
+            move |value| {
+                Message::CandlestickSettings(CandlestickSettingsMessage::Config(
+                    config.with_opacity_percent(value.round() as u8),
+                ))
+            },
+            |value| format!("{value:.0}%"),
+            Some(5.0),
+        )
     };
-    let display_section = InspectorSection::titled("Display mark", display_setting)
+
+    let chart_type = PriceChartType::for_display(config.price_chart_type, mark, basis);
+    let picker = pick_list(
+        if chart_type.is_event() {
+            PriceChartType::trade_types()
+        } else {
+            PriceChartType::candle_types()
+        },
+        Some(chart_type),
+        |kind| Message::CandlestickSettings(CandlestickSettingsMessage::Type(kind)),
+    )
+    .width(Length::Fill);
+    let ticker_label = crate::widget::text::body(ticker.ticker.symbol_and_exchange_string());
+    let mut display = column![picker].spacing(8);
+    let point_figure = chart_type == PriceChartType::PointAndFigure;
+    if !chart_type.is_event() && !chart_type.is_line() {
+        display = display.push(opacity_section());
+    }
+    if let Basis::Event(period) = basis {
+        if let EventBars::PointAndFigure { ticks, reversal } = period {
+            display = display.push(point_figure_controls(
+                ticker, config, period, ticks, reversal, draft,
+            ));
+        } else {
+            let (amount, label, tip) = match period {
+                EventBars::Volume { amount } => (
+                    amount,
+                    match (
+                        ticker.market_type(),
+                        exchange::unit::qty::volume_size_unit(),
+                    ) {
+                        (exchange::adapter::MarketKind::InversePerps, _) => "Volume per bar (USD)",
+                        (_, exchange::SizeUnit::Quote) => "Volume per bar (quote value)",
+                        (_, exchange::SizeUnit::Base) => "Volume per bar (base quantity)",
+                    },
+                    "A trade that reaches the threshold stays whole in that bar.",
+                ),
+                EventBars::Range { ticks } => (
+                    u64::from(ticks),
+                    "High–low range (ticks)",
+                    "The bar closes when trades reach or exceed the range.",
+                ),
+                EventBars::Renko { ticks } => (
+                    u64::from(ticks),
+                    "Brick size (ticks)",
+                    "Fixed-size bricks follow price. A reversal needs two bricks.",
+                ),
+                EventBars::PointAndFigure { .. } => unreachable!(),
+            };
+            let saved_amount = amount.to_string();
+            let amount_value = draft.amount.unwrap_or(&saved_amount);
+            let parsed = amount_value
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .and_then(|amount| chart_type.event(amount, 3));
+            let apply = parsed.filter(|&next| next != period).map(|next| {
+                Message::CandlestickSettings(CandlestickSettingsMessage::ApplyPeriod(
+                    chart_type, next,
+                ))
+            });
+            let mut bar_size = column![
+                text(label).size(12),
+                text_input("", amount_value)
+                    .on_input(|value| {
+                        Message::CandlestickSettings(CandlestickSettingsMessage::PeriodInput(value))
+                    })
+                    .on_submit_maybe(apply.clone()),
+            ]
+            .spacing(6);
+            if let Some(EventBars::Range { ticks } | EventBars::Renko { ticks }) = parsed {
+                let precision = (-ticker.min_ticksize.power).max(0) as usize;
+                let distance = ticker.min_ticksize.as_f64() * f64::from(ticks);
+                let distance_label = match chart_type {
+                    PriceChartType::Renko => format!(
+                        "Brick {distance:.precision$} · Reversal {:.precision$}",
+                        distance * 2.0,
+                    ),
+                    _ => format!("Price range {distance:.precision$}"),
+                };
+                bar_size = bar_size.push(text(distance_label).size(11));
+            }
+            let hint = if parsed.is_none() {
+                "Enter a positive whole number within the supported range."
+            } else {
+                tip
+            };
+            bar_size = bar_size
+                .push(text(hint).size(11))
+                .push(button("Apply size").on_press_maybe(apply));
+            display = display.push(InspectorSection::titled("Bar size", bar_size).into_element());
+        }
+    }
+    if matches!(basis, Basis::Event(_)) {
+        let loaded_label = loaded_trades.map(|(first, last, count)| {
+            format!(
+                "Loaded {} to {} UTC | {} {}",
+                trade_history_stamp(first.as_u64()),
+                trade_history_stamp(last.as_u64()),
+                count,
+                if chart_type == PriceChartType::PointAndFigure
+                    && config.point_figure_source.timeframe().is_some()
+                {
+                    "closes"
+                } else {
+                    "trades"
+                }
+            )
+        });
+        let saved_start = config
+            .trade_bar_start_utc
+            .map(trade_history_input_stamp)
+            .unwrap_or_default();
+        let saved_end = config
+            .trade_bar_end_utc
+            .map(trade_history_input_stamp)
+            .unwrap_or_default();
+        let start = draft.range_start.unwrap_or(&saved_start);
+        let end = draft.range_end.unwrap_or(&saved_end);
+        let older = loaded_trades
+            .map(|(first, _, _)| first.as_u64())
+            .filter(|&first| config.older_history_end(basis, first).is_some())
+            .map(|first| {
+                Message::CandlestickSettings(CandlestickSettingsMessage::HistoryOlder(first))
+            });
+        let requested = trade_history_selection(start, end, exchange::UnixMs::now().as_u64());
+        let load = requested
+            .ok()
+            .filter(|&(from, to)| {
+                config.trade_bar_start_utc != from || config.trade_bar_end_utc != Some(to)
+            })
+            .map(|(from, to)| {
+                Message::CandlestickSettings(CandlestickSettingsMessage::Config(
+                    CandlestickConfig {
+                        trade_bar_start_utc: from,
+                        trade_bar_end_utc: Some(to),
+                        ..config
+                    },
+                ))
+            });
+        let latest = config
+            .trade_bar_end_utc
+            .is_some()
+            .then_some(Message::CandlestickSettings(
+                CandlestickSettingsMessage::Config(CandlestickConfig {
+                    trade_bar_start_utc: None,
+                    trade_bar_end_utc: None,
+                    ..config
+                }),
+            ));
+        let show_range = draft.show_range;
+        let using_closes = point_figure && config.point_figure_source.timeframe().is_some();
+        let config_message = Message::CandlestickSettings;
+        let mut history = column![
+            text(if config.trade_bar_start_utc.is_some() {
+                "Lookback for latest view"
+            } else {
+                "Lookback"
+            })
+            .size(12),
+            pick_list(
+                TradeBarHistory::ALL.as_slice(),
+                Some(config.trade_bar_history),
+                move |history| {
+                    config_message(CandlestickSettingsMessage::Config(CandlestickConfig {
+                        trade_bar_history: history,
+                        ..config
+                    }))
+                }
+            )
+            .width(Length::Fill),
+        ]
+        .spacing(6);
+        history = history.push(
+            row![
+                button(if show_range {
+                    "Hide date range"
+                } else {
+                    "Custom date range"
+                })
+                .style(button::secondary)
+                .on_press(config_message(
+                    CandlestickSettingsMessage::ToggleHistoryRange
+                )),
+                button("Latest")
+                    .style(button::secondary)
+                    .on_press_maybe(latest.clone()),
+            ]
+            .spacing(6),
+        );
+        if !show_range && let Some(end) = config.trade_bar_end_utc {
+            let label = if let Some(start) = config.trade_bar_start_utc {
+                format!(
+                    "Selected {} to {} UTC",
+                    trade_history_stamp(start),
+                    trade_history_stamp(end)
+                )
+            } else {
+                format!("History ends {} UTC", trade_history_stamp(end))
+            };
+            history = history.push(text(label).size(11));
+        }
+        if show_range {
+            let actions = row![button("Load range").on_press_maybe(load.clone())].spacing(6);
+            history = history
+                .push(text("UTC | YYYY-MM-DD or YYYY-MM-DD HH:MM").size(11))
+                .push(text_input("Start (optional)", start).on_input(|value| {
+                    Message::CandlestickSettings(CandlestickSettingsMessage::HistoryStartInput(
+                        value,
+                    ))
+                }))
+                .push(
+                    text_input("End date or time", end)
+                        .on_input(|value| {
+                            Message::CandlestickSettings(
+                                CandlestickSettingsMessage::HistoryEndInput(value),
+                            )
+                        })
+                        .on_submit_maybe(load),
+                )
+                .push(actions);
+            if (draft.range_start.is_some() || draft.range_end.is_some())
+                && let Err(reason) = requested
+            {
+                history = history.push(text(reason).size(11));
+            }
+        }
+        history = history.push(
+            row![
+                button("Older")
+                    .style(button::secondary)
+                    .on_press_maybe(older),
+                button("Newer").style(button::secondary).on_press_maybe(
+                    can_go_newer
+                        .then_some(config_message(CandlestickSettingsMessage::HistoryNewer),)
+                ),
+            ]
+            .spacing(6),
+        );
+        let requested_label = match (
+            config.trade_bar_start_utc,
+            config.trade_bar_history,
+            using_closes,
+        ) {
+            (Some(_), _, _) => "Requested: custom date range.".to_owned(),
+            (None, TradeBarHistory::Auto, true) => "Auto requests 7 days of closes.".to_owned(),
+            (None, TradeBarHistory::Auto, false) => format!(
+                "Auto targets {} bars within {} days.",
+                TradeBarHistory::AUTO_TARGET_BARS,
+                TradeBarHistory::Auto.days(),
+            ),
+            (None, history, _) => format!("Requested lookback: {}.", history),
+        };
+        history = history.push(text(requested_label).size(11));
+        if !using_closes {
+            history = history
+                .push(text("Up to 500,000 trades per view. Use Older to browse more.").size(11));
+        }
+        if let Some(label) = loaded_label {
+            history = history.push(text(label).size(11));
+        }
+        display = display.push(InspectorSection::titled("History", history).into_element());
+    }
+    if chart_type.is_event() {
+        display = display.push(
+            InspectorSection::titled("Appearance", column![opacity_section()]).into_element(),
+        );
+    }
+    let display_section = InspectorSection::titled("Chart type", display)
         .with_modal_container()
         .into_element();
 
@@ -2579,7 +3020,16 @@ impl SettingsTarget {
         Some(match self {
             SettingsTarget::Main => return None,
             SettingsTarget::Indicator(modal) => modal.indicator().to_string(),
-            SettingsTarget::Candlestick => "Chart settings".to_owned(),
+            SettingsTarget::Candlestick => {
+                if matches!(
+                    context.basis,
+                    Basis::Event(EventBars::PointAndFigure { .. })
+                ) {
+                    "Point & Figure settings".to_owned()
+                } else {
+                    "Chart settings".to_owned()
+                }
+            }
             SettingsTarget::Series(_) => "Comparison ticker".to_owned(),
             SettingsTarget::Footprint => "Footprint".to_owned(),
             SettingsTarget::Study(modal) => context
@@ -2593,6 +3043,8 @@ impl SettingsTarget {
         &'a self,
         context: SettingsContext<'a>,
         theme_accents: ThemeAccents,
+        draft: TradeBarDraft<'_>,
+        can_go_newer: bool,
     ) -> Option<(Option<inspector::InspectorTab>, Element<'a, ChartMessage>)> {
         let presentation = context.presentation();
 
@@ -2637,6 +3089,13 @@ impl SettingsTarget {
                     .indicators
                     .primary_mark()
                     .unwrap_or(MarkKind::Candle),
+                context.basis,
+                draft,
+                can_go_newer,
+                context.data.base_series().and_then(|series| {
+                    let (first, last) = series.trade_time_range()?;
+                    Some((first, last, series.raw_trades().len()))
+                }),
                 context.series_style_entry(context.data.base_ticker()),
                 theme_accents,
             ),
@@ -2680,6 +3139,12 @@ impl ResetScope {
 pub(super) struct InspectorState {
     target: SettingsTarget,
     reset_confirmation: Option<ResetScope>,
+    chart_period_input: Option<String>,
+    chart_reversal_input: Option<String>,
+    show_history_range: bool,
+    history_start_input: Option<String>,
+    history_end_input: Option<String>,
+    newer_history: Vec<Option<u64>>,
 }
 
 impl Default for InspectorState {
@@ -2687,11 +3152,21 @@ impl Default for InspectorState {
         Self {
             target: SettingsTarget::Main,
             reset_confirmation: None,
+            chart_period_input: None,
+            chart_reversal_input: None,
+            show_history_range: false,
+            history_start_input: None,
+            history_end_input: None,
+            newer_history: Vec::new(),
         }
     }
 }
 
 impl InspectorState {
+    pub(super) fn can_go_newer(&self) -> bool {
+        !self.newer_history.is_empty()
+    }
+
     pub(super) fn contextual_title(&self, context: SettingsContext<'_>) -> Option<String> {
         self.target.contextual_title(context)
     }
@@ -2701,7 +3176,18 @@ impl InspectorState {
         context: SettingsContext<'a>,
         theme_accents: ThemeAccents,
     ) -> Option<(Option<inspector::InspectorTab>, Element<'a, ChartMessage>)> {
-        self.target.contextual_content(context, theme_accents)
+        self.target.contextual_content(
+            context,
+            theme_accents,
+            TradeBarDraft {
+                amount: self.chart_period_input.as_deref(),
+                reversal: self.chart_reversal_input.as_deref(),
+                range_start: self.history_start_input.as_deref(),
+                range_end: self.history_end_input.as_deref(),
+                show_range: self.show_history_range,
+            },
+            self.can_go_newer(),
+        )
     }
 
     fn cancel_reset_confirmation(&mut self) {
@@ -3007,7 +3493,76 @@ impl InspectorState {
             }
             Message::CandlestickSettings(message) => {
                 let command = match message {
+                    CandlestickSettingsMessage::Type(kind) => {
+                        self.chart_period_input = None;
+                        self.chart_reversal_input = None;
+                        ChartCommand::SetPriceChartType { kind, period: None }
+                    }
+                    CandlestickSettingsMessage::PeriodInput(value) => {
+                        self.chart_period_input = Some(value);
+                        return InspectorEffect::None;
+                    }
+                    CandlestickSettingsMessage::ReversalInput(value) => {
+                        self.chart_reversal_input = Some(value);
+                        return InspectorEffect::None;
+                    }
+                    CandlestickSettingsMessage::ApplyPeriod(kind, period) => {
+                        self.chart_period_input = None;
+                        self.chart_reversal_input = None;
+                        ChartCommand::SetPriceChartType {
+                            kind,
+                            period: Some(period),
+                        }
+                    }
+                    CandlestickSettingsMessage::ToggleHistoryRange => {
+                        self.show_history_range = !self.show_history_range;
+                        return InspectorEffect::None;
+                    }
+                    CandlestickSettingsMessage::HistoryStartInput(date) => {
+                        self.history_start_input = Some(date);
+                        return InspectorEffect::None;
+                    }
+                    CandlestickSettingsMessage::HistoryEndInput(date) => {
+                        self.history_end_input = Some(date);
+                        return InspectorEffect::None;
+                    }
+                    CandlestickSettingsMessage::HistoryOlder(first) => {
+                        let config = context.options.candlestick;
+                        let Some(end) = config.older_history_end(context.basis, first) else {
+                            return InspectorEffect::None;
+                        };
+                        self.history_start_input = None;
+                        self.history_end_input = None;
+                        self.newer_history.push(config.trade_bar_end_utc);
+                        ChartCommand::SetCandlestickConfig {
+                            config: CandlestickConfig {
+                                trade_bar_end_utc: Some(end),
+                                ..config
+                            },
+                        }
+                    }
+                    CandlestickSettingsMessage::HistoryNewer => {
+                        let Some(end) = self.newer_history.pop() else {
+                            return InspectorEffect::None;
+                        };
+                        self.history_start_input = None;
+                        self.history_end_input = None;
+                        ChartCommand::SetCandlestickConfig {
+                            config: CandlestickConfig {
+                                trade_bar_end_utc: end,
+                                ..context.options.candlestick
+                            },
+                        }
+                    }
                     CandlestickSettingsMessage::Config(config) => {
+                        if context.options.candlestick.trade_bar_end_utc != config.trade_bar_end_utc
+                            || context.options.candlestick.trade_bar_start_utc
+                                != config.trade_bar_start_utc
+                        {
+                            self.history_start_input = None;
+                            self.history_end_input = None;
+                            self.newer_history.clear();
+                        }
                         ChartCommand::SetCandlestickConfig { config }
                     }
                     CandlestickSettingsMessage::Mark(mark) => {
@@ -3068,5 +3623,68 @@ impl InspectorState {
         }
 
         InspectorEffect::None
+    }
+}
+
+#[cfg(test)]
+mod trade_history_tests {
+    use super::*;
+
+    #[test]
+    fn point_figure_box_accepts_price_units_aligned_to_symbol_tick() {
+        assert_eq!(point_figure_box_ticks("50", 0.1), Some(500));
+        assert_eq!(point_figure_box_ticks(" 0.30 ", 0.1), Some(3));
+        assert_eq!(point_figure_box_ticks("1.25", 0.01), Some(125));
+        assert_eq!(point_figure_box_ticks("1.25", 0.1), None);
+        assert_eq!(point_figure_box_ticks("", 0.1), None);
+        assert_eq!(point_figure_box_ticks("NaN", 0.1), None);
+        assert_eq!(point_figure_box_ticks("1000000000", 0.1), None);
+    }
+
+    #[test]
+    fn close_history_does_not_offer_an_empty_older_page_at_the_requested_start() {
+        let start = 1_798_416_000_000;
+        let hour = 3_600_000;
+        let config = CandlestickConfig {
+            point_figure_source: PointFigureSource::Close1h,
+            trade_bar_start_utc: Some(start),
+            trade_bar_end_utc: Some(start + 8 * hour),
+            ..Default::default()
+        };
+        let basis = Basis::Event(EventBars::PointAndFigure {
+            ticks: 100,
+            reversal: 3,
+        });
+        assert_eq!(config.older_history_end(basis, start + hour), None);
+        assert_eq!(
+            config.older_history_end(basis, start + 2 * hour),
+            Some(start + 2 * hour - 1)
+        );
+        assert_eq!(
+            config.older_history_end(basis, start + 8 * hour),
+            Some(start + 8 * hour - 1)
+        );
+    }
+
+    #[test]
+    fn history_inputs_accept_whole_days_and_exact_utc_minutes() {
+        let day = 1_798_416_000_000;
+        let following_day = day + 86_400_000;
+        let same_date = trade_history_selection("2026-12-28", "2026-12-28", following_day);
+        assert_eq!(same_date, Ok((Some(day), following_day)));
+        let range = trade_history_selection("2026-12-28 07:10", "2026-12-28 07:45", following_day);
+        assert_eq!(range, Ok((Some(day + 430 * 60_000), day + 465 * 60_000)));
+        assert_eq!(
+            parse_trade_history_bound(&trade_history_input_stamp(day + 1234), true),
+            Some(day + 1234)
+        );
+    }
+
+    #[test]
+    fn history_inputs_reject_backwards_future_or_oversized_ranges() {
+        let now = parse_trade_history_bound("2026-12-28 12:00", true).unwrap();
+        assert!(trade_history_selection("", "2026-12-28 12:01", now).is_err());
+        assert!(trade_history_selection("2026-12-28 11:00", "2026-12-28 10:00", now).is_err());
+        assert!(trade_history_selection("2026-01-01", "2026-12-28 11:00", now).is_err());
     }
 }

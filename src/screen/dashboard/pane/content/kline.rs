@@ -3,6 +3,7 @@ mod fetch;
 mod history;
 pub mod indicator_browser;
 mod layout;
+mod point_figure;
 mod presentation;
 mod profile;
 mod rebuild;
@@ -103,6 +104,7 @@ pub enum Message {
     Replay(replay::Message),
     /// Clean / Pro / Institutional / Custom footprint (the top bar's picker).
     FootprintMode(data::chart::kline::FootprintMode),
+    PriceChartType(data::chart::kline::PriceChartType),
     /// The Pine Editor (the right sidebar's Pine button).
     OpenPineEditor,
     Chart(KlineWidgetEvent),
@@ -118,6 +120,7 @@ pub enum Message {
     OpenNetworkSettings,
     /// Open the candle colours and style.
     OpenCandleSettings,
+    FitPointFigureColumns,
     /// Open the footprint's settings.
     OpenFootprintSettings,
     /// The chart settings' tabs: Chart / Candles / Footprint.
@@ -157,6 +160,9 @@ pub struct KlineChart {
     /// Trades missed while the stream was down: the last trade before the drop and how many
     /// raw trades the chart held then (the first live trade after it ends the hole).
     trade_hole: Option<(UnixMs, usize)>,
+    event_history_end: UnixMs,
+    point_figure_history: point_figure::CloseHistory,
+    last_timeframe: Option<exchange::Timeframe>,
     /// Bar Replay: the chart cut at a past bar, moving forward bar by bar.
     replay: Option<replay::Replay>,
     /// The replay itself is feeding the chart (other data waits while it runs).
@@ -367,6 +373,12 @@ impl KlineChart {
             opened_at: Instant::now(),
             cache_topup: None,
             trade_hole: None,
+            event_history_end: UnixMs::now(),
+            point_figure_history: Default::default(),
+            last_timeframe: match basis {
+                Basis::Time(tf) => Some(tf),
+                _ => None,
+            },
             replay: None,
             replay_feeding: false,
             dom_book: None,
@@ -375,6 +387,12 @@ impl KlineChart {
             first_bars_logged: false,
         };
 
+        if matches!(
+            basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) {
+            chart.viewport.horizontal_world = chart.default_world();
+        }
         let _ = chart.data.add_ticker(base_ticker, chart.basis);
         for ticker in tickers.iter().copied() {
             if ticker != base_ticker {
@@ -539,6 +557,11 @@ impl KlineChart {
         };
         data::chart::kline::drawing::set_weekend_axis(weekend_axis);
         match message {
+            Message::PriceChartType(kind) => {
+                return self.apply_inspector_effect(InspectorEffect::Command(
+                    ChartCommand::SetPriceChartType { kind, period: None },
+                ));
+            }
             Message::IndicatorRebuildCompleted { job_id } => {
                 self.complete_indicator_rebuild(job_id);
             }
@@ -571,7 +594,7 @@ impl KlineChart {
                                         a.as_u64() + (b.as_u64().saturating_sub(a.as_u64())) / 2,
                                     )
                                 }),
-                                Basis::Tick(_) => None,
+                                Basis::Tick(_) | Basis::Event(_) => None,
                             };
                             self.replay_start(at);
                         }
@@ -925,30 +948,24 @@ impl KlineChart {
                                 (typed, date)
                             }
                         };
-                        match date {
-                            Some(ms) => {
-                                self.replay_start(Some(UnixMs::new(ms)));
-                                if let Some(r) = self.replay.as_mut() {
-                                    r.date_text = typed;
-                                    if r.full
-                                        .get(r.first_playable_index())
-                                        .is_some_and(|k| k.time.as_u64() > ms)
-                                    {
-                                        r.set_note("Started at the earliest playable bar. For older history, exit Replay, scroll left to load it, then start Replay again.");
-                                    }
-                                }
+                        if let Some(ms) = date {
+                            if let Some(request) = self.replay_go_to(UnixMs::new(ms), typed) {
+                                return Some(Action::RequestFetch(vec![request]));
                             }
-                            None => {
-                                if let Some(r) = self.replay.as_mut() {
-                                    r.set_note(
-                                        "Type the date as 2025-03-14 or 2025-03-14 09:30 (UTC).",
-                                    );
-                                }
-                            }
+                        } else if let Some(r) = self.replay.as_mut() {
+                            r.set_note("Type the date as YYYY-MM-DD or YYYY-MM-DD HH:MM (UTC).");
                         }
                     }
                     replay::Message::Exit => self.replay_exit(),
-                    replay::Message::ToStart => self.replay_seek(replay::WARMUP_BARS),
+                    replay::Message::ToStart => {
+                        if let Some(index) = self
+                            .replay
+                            .as_ref()
+                            .map(replay::Replay::first_playable_index)
+                        {
+                            self.replay_seek(index);
+                        }
+                    }
                     replay::Message::PositionTool(long) => {
                         let tool = if long {
                             data::chart::kline::DrawingTool::LongPosition
@@ -1005,6 +1022,15 @@ impl KlineChart {
             }
             Message::OpenCandleSettings => {
                 self.change_settings_target(|inspector| inspector.open_candlestick());
+            }
+            Message::FitPointFigureColumns => {
+                if matches!(
+                    self.basis,
+                    Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+                ) {
+                    self.fit_point_figure_columns();
+                    self.render_invalidation.invalidate();
+                }
             }
             Message::OpenFootprintSettings => {
                 self.change_settings_target(|inspector| inspector.open_footprint());
@@ -1170,7 +1196,17 @@ impl KlineChart {
                             return None;
                         }
 
+                        let first_layout = self.viewport.plot_width.is_none();
                         self.viewport.plot_width = Some(plot_width);
+                        if first_layout
+                            && self.point_figure_close_timeframe().is_some()
+                            && self
+                                .data
+                                .base_series()
+                                .is_some_and(|series| !series.is_empty())
+                        {
+                            self.fit_point_figure_columns();
+                        }
                         // the empty space right of the live bar may not hide the bars of a
                         // narrow pane (it is 180 px by default)
                         let world = self.viewport.horizontal_world;
@@ -1248,9 +1284,11 @@ impl KlineChart {
                         let _ = self.apply_command(command);
                     }
                     KlineWidgetEvent::FootprintsVisibilityToggled => {
-                        let _ = self.apply_command(ChartCommand::SetFootprintVisible {
-                            visible: !self.options.footprint.visible,
-                        });
+                        return self.apply_inspector_effect(InspectorEffect::Command(
+                            ChartCommand::SetFootprintVisible {
+                                visible: !self.options.footprint.visible,
+                            },
+                        ));
                     }
                     KlineWidgetEvent::IndicatorSettings(id) => {
                         if let Some(indicator) = self.indicator_kind(id) {
@@ -1362,67 +1400,92 @@ impl KlineChart {
         inspector_open: bool,
     ) -> iced::Element<'a, Message> {
         let theme_accents = theme.accents();
-        let chart: iced::Element<'_, Message> =
-            if self.data.series().iter().all(KlineSeries::is_empty) || self.awaiting_history() {
-                iced::widget::center(iced::widget::text("Loading chart...").size(16)).into()
-            } else {
-                let indicator_presentation = self
-                    .indicator_presentation_context()
-                    .with_rebuild_in_flight_ids(self.indicators.rebuild_in_flight_ids())
-                    .with_pending_input_ids(
-                        self.indicators.pending_input_ids(&self.data, &self.fetch),
-                    );
-                let trade_data_enabled = self.trade_data_enabled();
-                let drawing_snapshot = self.drawings.tools.snapshot();
-                let chart = KlineWidget::new(
-                    self.data.series(),
-                    self.data.indicator_host(),
-                    self.basis,
-                    &self.indicators.composition,
-                    &self.indicators.instances,
-                    indicator_presentation,
-                    theme,
-                )
-                .with_drawing_snapshot(drawing_snapshot)
-                .with_candlestick_config(self.options.candlestick)
-                .with_footprint_config(self.options.footprint)
-                .with_trade_data_enabled(trade_data_enabled)
-                .with_oi_walls(self.oi_walls())
-                .with_dom_book(self.dom_book.as_deref())
-                .with_alert_levels(crate::alerts_levels(&self.data.base_ticker().ticker));
-                let chart = self
-                    .studies
-                    .configure_widget(
-                        chart,
-                        self.basis,
-                        &self.data,
-                        trade_data_enabled,
-                        self.render_invalidation.revision(),
-                    )
-                    .with_legend_visibility(self.options.legend_visibility);
-
-                let chart: iced::Element<'_, Message> = chart
-                    .with_coordinate_state(self.viewport.horizontal_world, pixel_ratio)
-                    .with_primary_viewport(self.viewport.primary)
-                    .with_primary_scale_inverted(self.viewport.primary_scale_inverted)
-                    .with_known_plot_width(self.viewport.plot_width)
-                    .with_autoscale_plot_width_offset(self.autoscale_plot_width_offset())
-                    .with_indicator_ranges(self.viewport.indicator_y_ranges.as_slice())
-                    .with_timezone(timezone)
-                    .with_version(
-                        self.render_invalidation
-                            .revision()
-                            .wrapping_add(self.studies.runtime_revision()),
-                    )
-                    .with_should_capture_escape(inspector_open || self.can_handle_escape())
-                    .into();
-
-                iced::widget::container(chart)
-                    .width(iced::Length::Fill)
-                    .height(iced::Length::Fill)
-                    .padding(1)
-                    .into()
+        let chart: iced::Element<'_, Message> = if self
+            .data
+            .series()
+            .iter()
+            .all(KlineSeries::is_empty)
+            || self.awaiting_history()
+        {
+            let message = match self.basis {
+                Basis::Event(_) if self.point_figure_close_timeframe().is_some() => {
+                    if self.point_figure_history.failed {
+                        "Candle history unavailable. Retrying..."
+                    } else if self.point_figure_history.pending.is_some() {
+                        "Loading closed candles for Point & Figure..."
+                    } else {
+                        "No closed candles in this range. Choose another range or source."
+                    }
+                }
+                Basis::Event(_)
+                    if self.fetch.pending_activity().iter().any(|activity| {
+                        matches!(activity, fetch::FetchActivity::Trades { .. })
+                    }) =>
+                {
+                    "Loading trades for this chart..."
+                }
+                Basis::Event(_) => {
+                    "Waiting for enough trades to form the first bar. Check the chart size in Settings."
+                }
+                _ => "Loading chart...",
             };
+            iced::widget::center(iced::widget::text(message).size(15)).into()
+        } else {
+            let indicator_presentation = self
+                .indicator_presentation_context()
+                .with_rebuild_in_flight_ids(self.indicators.rebuild_in_flight_ids())
+                .with_pending_input_ids(self.indicators.pending_input_ids(&self.data, &self.fetch));
+            let trade_data_enabled = self.trade_data_enabled();
+            let drawing_snapshot = self.drawings.tools.snapshot();
+            let chart = KlineWidget::new(
+                self.data.series(),
+                self.data.indicator_host(),
+                self.basis,
+                &self.indicators.composition,
+                &self.indicators.instances,
+                indicator_presentation,
+                theme,
+            )
+            .with_drawing_snapshot(drawing_snapshot)
+            .with_candlestick_config(self.options.candlestick)
+            .with_footprint_config(self.options.footprint)
+            .with_trade_data_enabled(trade_data_enabled)
+            .with_oi_walls(self.oi_walls())
+            .with_dom_book(self.dom_book.as_deref())
+            .with_alert_levels(crate::alerts_levels(&self.data.base_ticker().ticker));
+            let chart = self
+                .studies
+                .configure_widget(
+                    chart,
+                    self.basis,
+                    &self.data,
+                    trade_data_enabled,
+                    self.render_invalidation.revision(),
+                )
+                .with_legend_visibility(self.options.legend_visibility);
+
+            let chart: iced::Element<'_, Message> = chart
+                .with_coordinate_state(self.viewport.horizontal_world, pixel_ratio)
+                .with_primary_viewport(self.viewport.primary)
+                .with_primary_scale_inverted(self.viewport.primary_scale_inverted)
+                .with_known_plot_width(self.viewport.plot_width)
+                .with_autoscale_plot_width_offset(self.autoscale_plot_width_offset())
+                .with_indicator_ranges(self.viewport.indicator_y_ranges.as_slice())
+                .with_timezone(timezone)
+                .with_version(
+                    self.render_invalidation
+                        .revision()
+                        .wrapping_add(self.studies.runtime_revision()),
+                )
+                .with_should_capture_escape(inspector_open || self.can_handle_escape())
+                .into();
+
+            iced::widget::container(chart)
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill)
+                .padding(1)
+                .into()
+        };
 
         let chart = {
             let chart_stack = iced::widget::Stack::new()
@@ -1432,7 +1495,15 @@ impl KlineChart {
                 .push(self.drawings.view(theme_accents).map(Message::Drawing));
 
             let fetch_activity = self.fetch.pending_activity();
-            let fetch_activity: Option<iced::Element<'_, Message>> = if fetch_activity.is_empty() {
+            let trade_history = matches!(self.basis, Basis::Event(_)) && self.replay.is_none();
+            let close_source = self.point_figure_close_timeframe().is_some();
+            let loading_closes = self.point_figure_history.pending.is_some();
+            let loading_trades = fetch_activity
+                .iter()
+                .any(|activity| matches!(activity, fetch::FetchActivity::Trades { .. }));
+            let fetch_activity: Option<iced::Element<'_, Message>> = if fetch_activity.is_empty()
+                && !trade_history
+            {
                 None
             } else {
                 let mut lines = iced::widget::column![].spacing(2);
@@ -1448,13 +1519,125 @@ impl KlineChart {
                     };
                     lines = lines.push(iced::widget::text(line).size(12));
                 }
+                if trade_history {
+                    let series = self.data.base_series();
+                    let range = series.and_then(KlineSeries::trade_time_range);
+                    let config = self.options.candlestick;
+                    let count = series.map_or(0, |series| series.raw_trades().len());
+                    let inputs = if close_source { "closes" } else { "trades" };
+                    if close_source {
+                        let source = config.point_figure_source;
+                        let label = if loading_closes {
+                            format!("Loading {source} history...")
+                        } else {
+                            format!("Source: {source}")
+                        };
+                        lines = lines.push(iced::widget::text(label).size(11));
+                        if self.point_figure_history.failed {
+                            lines = lines.push(
+                                iced::widget::text("History request failed. Retrying...").size(11),
+                            );
+                        }
+                    }
+                    let points = series.map_or(0, KlineSeries::point_count);
+                    let units = if matches!(
+                        self.basis,
+                        Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+                    ) {
+                        "columns"
+                    } else {
+                        "bars"
+                    };
+                    if let Some((first, last)) = range {
+                        lines = lines.push(
+                            iced::widget::text(format!(
+                                "{points} {units} / {count} {inputs} | {} to {} UTC",
+                                settings::trade_history_stamp(first.as_u64()),
+                                settings::trade_history_stamp(last.as_u64()),
+                            ))
+                            .size(11),
+                        );
+                    } else if !loading_trades && !loading_closes {
+                        let status = if close_source {
+                            "No closed candles loaded"
+                        } else if crate::connector::fetcher::is_trade_fetch_enabled() {
+                            "No trades loaded"
+                        } else {
+                            "Trade history is off"
+                        };
+                        lines = lines.push(iced::widget::text(status).size(11));
+                    }
+                    if !close_source
+                        && count >= data::chart::kline::TradeBarHistory::MAX_TRADES_PER_VIEW
+                    {
+                        lines = lines
+                            .push(iced::widget::text("500,000 trade page limit reached").size(11));
+                    }
+                    use settings::CandlestickSettingsMessage as History;
+                    let older = range.map(|(first, _)| first.as_u64()).filter(|&first| {
+                        !loading_trades
+                            && !loading_closes
+                            && config.older_history_end(self.basis, first).is_some()
+                    });
+                    let history_message =
+                        |action| Message::Settings(SettingsMessage::CandlestickSettings(action));
+                    let mut history_buttons = iced::widget::row![
+                        iced::widget::button(iced::widget::text("Older").size(11))
+                            .style(iced::widget::button::secondary)
+                            .on_press_maybe(
+                                older.map(|first| history_message(History::HistoryOlder(first)))
+                            ),
+                        iced::widget::button(iced::widget::text("Newer").size(11))
+                            .style(iced::widget::button::secondary)
+                            .on_press_maybe(
+                                self.inspector
+                                    .can_go_newer()
+                                    .then(|| history_message(History::HistoryNewer))
+                            ),
+                        iced::widget::button(
+                            iced::widget::text(
+                                if matches!(
+                                    self.basis,
+                                    Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+                                ) {
+                                    "P&F settings"
+                                } else {
+                                    "History settings"
+                                },
+                            )
+                            .size(11)
+                        )
+                        .style(iced::widget::button::secondary)
+                        .on_press(Message::SettingsTab(SettingsTab::Candles)),
+                    ]
+                    .spacing(4);
+                    if matches!(
+                        self.basis,
+                        Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+                    ) {
+                        history_buttons = history_buttons.push(
+                            iced::widget::button(iced::widget::text("Fit columns").size(11))
+                                .style(iced::widget::button::secondary)
+                                .on_press_maybe(
+                                    (points > 0).then_some(Message::FitPointFigureColumns),
+                                ),
+                        );
+                    }
+                    lines = lines.push(history_buttons);
+                }
 
                 Some(
                     iced::widget::row![
                         iced::widget::space::horizontal(),
                         iced::widget::opaque(
                             iced::widget::container(lines)
-                                .style(style::chart_info_tooltip)
+                                .style(move |theme| {
+                                    if trade_history {
+                                        style::chart_toolbar(theme)
+                                    } else {
+                                        style::chart_info_tooltip(theme)
+                                    }
+                                })
                                 .padding([4, 8])
                         ),
                     ]
@@ -1680,6 +1863,7 @@ impl KlineChart {
             self.trade_data_enabled(),
             self.options.legend_visibility,
             self.trade_data_setting_lock_reason(),
+            self.price_chart_type(),
         )
     }
 
@@ -1749,10 +1933,18 @@ impl KlineChart {
     }
 
     pub fn last_price(&self) -> Option<f64> {
-        self.data
-            .base_series()?
-            .latest_point()
-            .map(|point| point.kline.close.to_f64())
+        let base = self.data.base_series()?;
+        if matches!(self.basis, Basis::Event(_)) {
+            return self
+                .options
+                .candlestick
+                .trade_bar_end_utc
+                .is_none()
+                .then(|| base.latest_trade_price())
+                .flatten()
+                .map(|p| p.to_f64());
+        }
+        base.latest_point().map(|point| point.kline.close.to_f64())
     }
 
     fn price_scale(
@@ -2004,14 +2196,17 @@ impl KlineChart {
         if !crate::oi_zones::enabled() && !options_indicator {
             return None;
         }
-        let ticker = self.data.base_ticker().ticker;
-        let (symbol, _) = ticker.display_symbol_and_type();
-        let walls = crate::oi_zones::for_symbol(&symbol)
-            .or_else(|| Some(crate::oi_zones::unavailable(&symbol)))?;
-        // gold zones are on the XAUUSD CFD price: another gold market sees them moved by its
-        // premium over it (XAUUSDT, PAXG, XAUT trade a few dollars away)
-        let premium = if exchange::adapter::convert::is_convert(&ticker) {
-            0.0
+        use exchange::adapter::convert;
+        let ticker_info = self.data.base_ticker();
+        let ticker = ticker_info.ticker;
+        let walls = crate::oi_zones::for_ticker(&ticker).unwrap_or_else(|| {
+            let (symbol, _) = ticker.display_symbol_and_type();
+            crate::oi_zones::unavailable(&symbol)
+        });
+        // Snapshot prices are on the CFD scale. The raw Binance source uses the inverse
+        // of the very same offset applied to its candles by VAYNEX Convert.
+        let premium = if convert::is_source(&ticker) {
+            -convert::price_offset(&ticker_info)
         } else {
             crate::oi_zones::premium(&ticker.to_string())
         };
@@ -2051,6 +2246,14 @@ impl KlineChart {
 
     pub fn footprint_visible(&self) -> bool {
         self.options.footprint.visible
+    }
+
+    pub fn price_chart_type(&self) -> data::chart::kline::PriceChartType {
+        data::chart::kline::PriceChartType::for_display(
+            self.options.candlestick.price_chart_type,
+            self.indicators.primary_mark().unwrap_or(MarkKind::Candle),
+            self.basis,
+        )
     }
 
     pub fn basis(&self) -> Basis {
@@ -2101,7 +2304,7 @@ impl KlineChart {
 
         let active = self.inspector.settings_tab();
         let tabs: iced::Element<'_, Message> = match active {
-            Some(active) => settings_tabs(active),
+            Some(active) => settings_tabs(active, self.price_chart_type()),
             None => iced::widget::Space::new().into(),
         };
         Some(
@@ -2213,7 +2416,7 @@ impl KlineChart {
             )
             .map(|(start, _)| start)
             .unwrap_or_else(UnixMs::now),
-            Basis::Tick(_) => UnixMs::now(),
+            Basis::Tick(_) | Basis::Event(_) => UnixMs::now(),
         };
         self.indicators
             .history_requirement(active_indicators, self.basis, reference_time)
@@ -2628,15 +2831,133 @@ impl KlineChart {
         }
         .max(replay::WARMUP_BARS)
         .min(full.len() - 1);
+        self.replay_begin(full, trades, pos);
+    }
+
+    fn replay_begin(
+        &mut self,
+        full: Vec<exchange::Kline>,
+        trades: Vec<exchange::Trade>,
+        pos: usize,
+    ) {
         let shown = full[..=pos].to_vec();
         let contract = replay::lot_units(&self.data.base_ticker().ticker.to_string());
         let mut replay = replay::Replay::new(full, pos, contract);
         replay.label = format!("{} {}", self.data.base_ticker().ticker, self.basis);
         replay.trades = trades;
+        replay.warmup_bars = pos.min(replay::WARMUP_BARS);
+        if exchange::adapter::convert::is_convert(&self.data.base_ticker().ticker) {
+            replay.calendar_first_year = 2003;
+        }
         self.replay = Some(replay);
         // Live requests are discarded during Replay. Their pending inputs must not block studies.
         self.fetch.reset_for_basis_change();
         self.replay_show(&shown);
+    }
+
+    fn replay_go_to(&mut self, at: UnixMs, typed: String) -> Option<FetchSpec> {
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
+        let now = UnixMs::now();
+        let r = self.replay.as_mut()?;
+        r.date_text = typed.clone();
+        if at > now {
+            r.set_note("Choose a date or time in the past (UTC).");
+            return None;
+        }
+        let (target, end) = replay::history_target(at, timeframe);
+        let in_loaded_window = r
+            .full
+            .first()
+            .zip(r.full.last())
+            .is_some_and(|(first, last)| first.time <= target && target <= last.time);
+        if in_loaded_window && let Some(pos) = replay::history_position(&r.full, target, end) {
+            let previous = self.replay.take()?;
+            self.replay_begin(previous.full, previous.trades, pos);
+            if let Some(r) = self.replay.as_mut() {
+                r.date_text = typed;
+            }
+            return None;
+        }
+
+        let id = uuid::Uuid::new_v4();
+        let ticker_info = self.data.base_ticker();
+        let bucket = target.floor_to(timeframe);
+        let (before, after) = match timeframe {
+            exchange::Timeframe::MN1 | exchange::Timeframe::W1 => (24, 24),
+            _ => (120, 300),
+        };
+        let from = bucket.offset_by_timeframe(timeframe, -before);
+        let to = bucket.offset_by_timeframe(timeframe, after).max(end);
+        r.begin_history_request(replay::HistoryRequest {
+            id,
+            target,
+            end,
+            bars: Vec::new(),
+            handle: None,
+        });
+        self.render_invalidation.invalidate();
+        Some(FetchSpec::from((
+            id,
+            data::chart::kline::FetchRange::ProfileKline {
+                from,
+                to,
+                timeframe,
+            },
+            Some(exchange::adapter::StreamKind::Kline {
+                ticker_info,
+                timeframe,
+            }),
+        )))
+    }
+
+    fn apply_replay_history(&mut self, update: &DataUpdate<'_>) {
+        let DataUpdate::HistoricalKlines {
+            req_id: Some(id),
+            timeframe,
+            ticker_info,
+            klines,
+            is_batches_done,
+            ..
+        } = update
+        else {
+            return;
+        };
+        if self.basis != Basis::Time(*timeframe) || self.data.base_ticker() != *ticker_info {
+            return;
+        }
+        let Some(r) = self.replay.as_mut() else {
+            return;
+        };
+        let Some(request) = r
+            .history_request
+            .as_mut()
+            .filter(|request| request.id == *id)
+        else {
+            return;
+        };
+        request.bars.extend_from_slice(klines);
+        if !is_batches_done {
+            return;
+        }
+        let Some(mut request) = r.history_request.take() else {
+            return;
+        };
+        request.bars.sort_by_key(|bar| bar.time);
+        request.bars.dedup_by_key(|bar| bar.time);
+        if let Some(pos) = replay::history_position(&request.bars, request.target, request.end) {
+            let typed = r.date_text.clone();
+            self.replay_begin(request.bars, Vec::new(), pos);
+            if let Some(r) = self.replay.as_mut() {
+                r.date_text = typed;
+                r.set_note("Historical candles loaded for the selected date.");
+            }
+            self.sync_replay_marks();
+        } else {
+            r.set_note("No candles returned for that date and timeframe. Try another trading day.");
+        }
+        self.render_invalidation.invalidate();
     }
 
     /// Moves the replay `n` bars forward (negative: back).
@@ -2762,6 +3083,17 @@ impl KlineChart {
         }
     }
 
+    fn point_figure_close_timeframe(&self) -> Option<exchange::Timeframe> {
+        if matches!(
+            self.basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) {
+            self.options.candlestick.point_figure_source.timeframe()
+        } else {
+            None
+        }
+    }
+
     fn request_fetch_action(&mut self, allow_trade: bool) -> Option<Vec<FetchSpec>> {
         if self.replay.is_some() {
             return None;
@@ -2771,6 +3103,21 @@ impl KlineChart {
         let active_indicators = self.selected_indicators();
         let data_requirements = self.data_requirements();
 
+        if let Some(timeframe) = self.point_figure_close_timeframe() {
+            return match self.point_figure_history.request(
+                self.data.base_ticker(),
+                timeframe,
+                self.options.candlestick,
+                UnixMs::now(),
+            ) {
+                Some(point_figure::CloseRequest::Fetch(request)) => Some(vec![request]),
+                Some(point_figure::CloseRequest::Cached(closes)) => {
+                    self.commit_point_figure_closes(&closes);
+                    None
+                }
+                None => None,
+            };
+        }
         let history_requirement =
             self.indicator_history_requirement(&active_indicators, visible_points);
         let base_ticker = self.data.base_ticker();
@@ -2828,6 +3175,80 @@ impl KlineChart {
                 tickers: vec![base_ticker],
             });
         } else if allow_trade
+            && matches!(self.basis, Basis::Event(_))
+            && input.trade_fetch_enabled
+            && (matches!(
+                base_ticker.exchange(),
+                exchange::adapter::Exchange::BinanceSpot
+                    | exchange::adapter::Exchange::BinanceLinear
+                    | exchange::adapter::Exchange::BinanceInverse
+                    | exchange::adapter::Exchange::Mt5Cfd
+            ) || crate::trade_recorder::has_record(&base_ticker.ticker)
+                || crate::connector::fetcher::trade_fetch_mode() == data::TradeFetchMode::Server)
+        {
+            const HOUR: u64 = 3_600_000;
+            let config = self.options.candlestick;
+            let mut anchor = config
+                .trade_bar_end_utc
+                .map(UnixMs::new)
+                .unwrap_or(self.event_history_end)
+                .min(input.now);
+            let cfd = exchange::adapter::convert::is_convert(&base_ticker.ticker);
+            if cfd && exchange::adapter::convert::cfd_closed(anchor.saturating_sub(1).as_u64()) {
+                let last_hour = anchor.saturating_sub(1).floor_to(exchange::Timeframe::H1);
+                if let Some(open) = (1..=72)
+                    .map(|hours| last_hour.saturating_sub(hours * HOUR))
+                    .find(|time| !exchange::adapter::convert::cfd_closed(time.as_u64()))
+                {
+                    anchor = open.saturating_add(HOUR);
+                }
+            }
+            let series = self.data.base_series();
+            let points = series.map_or(0, KlineSeries::point_count);
+            let count = series.map_or(0, |s| s.raw_trades().len());
+            let oldest = series
+                .and_then(|s| s.trade_time_range())
+                .map(|(first, _)| first)
+                .unwrap_or(anchor);
+            let cutoff = oldest.min(anchor);
+            if count < data::chart::kline::TradeBarHistory::MAX_TRADES_PER_VIEW
+                && (config.trade_bar_history != data::chart::kline::TradeBarHistory::Auto
+                    || config.trade_bar_start_utc.is_some()
+                    || points < data::chart::kline::TradeBarHistory::AUTO_TARGET_BARS
+                    || cutoff == anchor)
+            {
+                let earliest = config.trade_bar_start_utc.map_or_else(
+                    || anchor.saturating_sub(config.trade_bar_history.days() * 24 * HOUR),
+                    |start| {
+                        UnixMs::new(start).max(
+                            anchor
+                                .saturating_sub(data::chart::kline::TradeBarHistory::MAX_WINDOW_MS),
+                        )
+                    },
+                );
+                let limit = anchor.saturating_diff(earliest);
+                let aligned = anchor.saturating_sub(HOUR);
+                // Request the most recent hour first, with a partial hour at the lower bound.
+                let first_slice = anchor.saturating_diff(cutoff) / HOUR;
+                for index in first_slice..limit.div_ceil(HOUR) {
+                    let from = aligned.saturating_sub(index * HOUR).max(earliest);
+                    let end = anchor.saturating_sub(index * HOUR).min(cutoff);
+                    let fully_closed = cfd
+                        && exchange::adapter::convert::cfd_closed(from.as_u64())
+                        && exchange::adapter::convert::cfd_closed(end.saturating_sub(1).as_u64());
+                    if from < end
+                        && !fully_closed
+                        && !self.fetch.checked_trade_range(base_ticker, from, end)
+                    {
+                        batches.push(FetchBatch {
+                            range: data::chart::kline::FetchRange::Trades(from, end),
+                            tickers: vec![base_ticker],
+                        });
+                        break;
+                    }
+                }
+            }
+        } else if allow_trade
             && let Some(range) = input.desired_trade_fetch_range(base_ticker, |from, to| {
                 self.fetch.checked_trade_range(base_ticker, from, to)
             })
@@ -2845,7 +3266,7 @@ impl KlineChart {
                 timeframe,
                 visible_points,
             ),
-            Basis::Tick(_) => None,
+            Basis::Tick(_) | Basis::Event(_) => None,
         };
         let study_ranges = self.studies.fetch_ranges(
             self.basis,
@@ -2925,7 +3346,7 @@ impl KlineChart {
             self.drawings.clear_history();
         }
         self.drawings.tools.set_basis(basis);
-        if matches!(basis, Basis::Tick(_)) {
+        if matches!(basis, Basis::Tick(_) | Basis::Event(_)) {
             let base_ticker = self.data.base_ticker();
             let secondary_tickers = self
                 .data
@@ -2937,12 +3358,43 @@ impl KlineChart {
                 self.remove_ticker(ticker);
             }
         }
-        let preserve_raw_trades = matches!(
-            (previous_basis, basis),
-            (Basis::Time(_), Basis::Time(_)) | (Basis::Tick(_), Basis::Tick(_))
-        );
+        let closes_selected = self
+            .options
+            .candlestick
+            .point_figure_source
+            .timeframe()
+            .is_some()
+            && [previous_basis, basis].into_iter().any(|basis| {
+                matches!(
+                    basis,
+                    Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+                )
+            });
+        let preserve_raw_trades = !closes_selected
+            && matches!(
+                (previous_basis, basis),
+                (Basis::Time(_), Basis::Time(_))
+                    | (
+                        Basis::Tick(_) | Basis::Event(_),
+                        Basis::Tick(_) | Basis::Event(_)
+                    )
+            );
+        if let Basis::Time(timeframe) = basis {
+            self.last_timeframe = Some(timeframe);
+        }
         self.basis = basis;
         self.studies.set_basis(basis);
+        let entering_point_figure = matches!(
+            basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) && !matches!(
+            previous_basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        );
+        if entering_point_figure {
+            self.viewport.horizontal_world = self.default_world();
+            self.viewport.primary.reset();
+        }
 
         let switch_started = Instant::now();
         self.data.reset_for_basis(self.basis, preserve_raw_trades);
@@ -2955,10 +3407,14 @@ impl KlineChart {
             .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
         if basis_changed {
             self.fetch.reset_for_basis_change();
+            self.point_figure_history = Default::default();
             // volume / indicator panels rescale to the new time frame's values
             self.viewport.indicator_y_ranges = Default::default();
             self.cache_topup = None;
             self.trade_hole = None;
+            if !matches!((previous_basis, basis), (Basis::Event(_), Basis::Event(_))) {
+                self.event_history_end = UnixMs::now();
+            }
             self.cache_gap_since = None;
             self.paint_from_disk_cache();
         } else {
@@ -3141,7 +3597,42 @@ impl KlineChart {
     }
 
     pub fn apply_fetch_update(&mut self, update: FetchUpdate) -> bool {
+        let pending = self
+            .replay
+            .as_mut()
+            .and_then(|r| r.history_request.as_mut());
         match update {
+            FetchUpdate::Failed(req_id)
+                if pending.as_ref().is_some_and(|request| request.id == req_id) =>
+            {
+                if let Some(r) = self.replay.as_mut() {
+                    r.history_request = None;
+                    r.set_note("Could not download candles for that date. Try again.");
+                }
+                self.render_invalidation.invalidate();
+                true
+            }
+            FetchUpdate::FetchHandle { req_id, handle }
+                if pending.as_ref().is_some_and(|request| request.id == req_id) =>
+            {
+                if let Some(request) = pending {
+                    request.handle = Some(handle);
+                }
+                true
+            }
+            FetchUpdate::Failed(req_id) if self.point_figure_history.matches(req_id) => {
+                self.point_figure_history.fail();
+                self.render_invalidation.invalidate();
+                true
+            }
+            FetchUpdate::FetchHandle { req_id, handle }
+                if self.point_figure_history.matches(req_id) =>
+            {
+                if let Some(pending) = self.point_figure_history.pending.as_mut() {
+                    pending.handle = Some(handle);
+                }
+                true
+            }
             FetchUpdate::Failed(req_id)
                 if self.prefetch.in_flight.map(|(id, _)| id) == Some(req_id) =>
             {
@@ -3167,6 +3658,18 @@ impl KlineChart {
 
     pub fn apply_data(&mut self, update: DataUpdate<'_>) {
         if self.replay.is_some() && !self.replay_feeding {
+            self.apply_replay_history(&update);
+            return;
+        }
+        if self.point_figure_close_timeframe().is_some() && self.apply_point_figure_closes(&update)
+        {
+            return;
+        }
+        if matches!(self.basis, Basis::Event(_))
+            && (self.options.candlestick.trade_bar_end_utc.is_some()
+                || self.point_figure_close_timeframe().is_some())
+            && matches!(update, DataUpdate::LiveTrades { .. })
+        {
             return;
         }
         if self.apply_prefetch(&update) {
@@ -3243,6 +3746,44 @@ impl KlineChart {
                 self.prepare_visible_trade_profile();
             }
         }
+    }
+
+    fn apply_point_figure_closes(&mut self, update: &DataUpdate<'_>) -> bool {
+        let DataUpdate::HistoricalKlines {
+            req_id: Some(id),
+            ticker_info,
+            klines,
+            is_batches_done,
+            ..
+        } = update
+        else {
+            return false;
+        };
+        if *ticker_info != self.data.base_ticker() || !self.point_figure_history.matches(*id) {
+            return false;
+        }
+        if let Some(closes) = self.point_figure_history.apply(klines, *is_batches_done) {
+            self.commit_point_figure_closes(&closes);
+        }
+        true
+    }
+
+    fn commit_point_figure_closes(&mut self, closes: &[exchange::Trade]) {
+        if !closes.is_empty() {
+            let first_batch = self.data.base_series().is_none_or(KlineSeries::is_empty);
+            self.data.append_point_figure_closes(closes);
+            if first_batch {
+                self.fit_point_figure_columns();
+            }
+            self.sync_tick_drawing_sequence();
+            self.log_basis_switch_progress();
+            self.indicators
+                .mark_rebuild_pending(IndicatorRebuildReason::HistoricalDataChanged(
+                    persisted::IndicatorUpdateScope::Full,
+                ));
+            self.refresh_indicator_presentation();
+        }
+        self.render_invalidation.invalidate();
     }
 
     fn apply_study_kline_update(&mut self, update: &DataUpdate<'_>) {
@@ -3325,10 +3866,74 @@ impl KlineChart {
             ChartCommand::SetLegendVisibility(visibility) => self
                 .apply_legend_visibility(visibility)
                 .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetPriceChartType { kind, period } => {
+                let old_basis = self.basis;
+                if kind.is_event() && (kind != self.price_chart_type() || period.is_some()) {
+                    let info = self.data.base_ticker();
+                    let label = crate::screen::symbols::describe(&info.ticker);
+                    let ticks =
+                        if label.symbol.starts_with("XAU") || label.symbol.starts_with("BTC") {
+                            100
+                        } else {
+                            25
+                        };
+                    let amount = if kind == data::chart::kline::PriceChartType::VolumeBars {
+                        // Older trade batches use the same normalized quantity as the live feed.
+                        1_000
+                    } else {
+                        ticks
+                    };
+                    if let Some(period) = period.or_else(|| kind.event(amount, 3)) {
+                        let basis = Basis::Event(period);
+                        if basis != self.basis {
+                            if self.replay.is_some() {
+                                self.replay_exit();
+                            }
+                            self.set_basis(basis);
+                        }
+                    }
+                } else if !kind.is_event() && matches!(self.basis, Basis::Event(_)) {
+                    self.set_basis(Basis::default_kline_time(
+                        Some(self.data.base_ticker()),
+                        self.last_timeframe.unwrap_or(exchange::Timeframe::M5),
+                    ));
+                }
+                if kind.is_event() {
+                    self.options.footprint = self.options.footprint.with_visible(false);
+                }
+                self.options.candlestick = CandlestickConfig {
+                    visible: true,
+                    price_chart_type: if kind.is_event() {
+                        data::chart::kline::PriceChartType::Candles
+                    } else {
+                        kind
+                    },
+                    ..self.options.candlestick
+                };
+                self.indicators
+                    .composition
+                    .set_primary_mark(if kind.is_line() {
+                        MarkKind::Line
+                    } else {
+                        MarkKind::Candle
+                    });
+                if old_basis != self.basis {
+                    Some(UpdatePolicy::ImmediateReconfigure)
+                } else {
+                    Some(UpdatePolicy::Redraw)
+                }
+            }
             ChartCommand::SetCandlestickConfig { config } => {
-                let changed = self.options.candlestick != config;
+                let previous = self.options.candlestick;
                 self.options.candlestick = config;
-                changed.then_some(UpdatePolicy::Redraw)
+                if matches!(self.basis, Basis::Event(_))
+                    && previous.history_selection_changed(&config)
+                {
+                    self.reset_event_history();
+                    Some(UpdatePolicy::ImmediateReconfigure)
+                } else {
+                    (previous != config).then_some(UpdatePolicy::Redraw)
+                }
             }
             ChartCommand::ResetCandlestickSettings => {
                 let default_style = self.options.candlestick.with_default_style();
@@ -3350,6 +3955,12 @@ impl KlineChart {
                 changed.then_some(UpdatePolicy::Redraw)
             }
             ChartCommand::SetFootprintVisible { visible } => {
+                if visible && matches!(self.basis, Basis::Event(_)) {
+                    self.set_basis(Basis::default_kline_time(
+                        Some(self.data.base_ticker()),
+                        self.last_timeframe.unwrap_or(exchange::Timeframe::M5),
+                    ));
+                }
                 let changed = self.options.footprint.visible != visible;
                 self.options.footprint = self.options.footprint.with_visible(visible);
                 // Footprint cells need room for their numbers (ATAS and TradingView open footprints
@@ -3581,13 +4192,37 @@ impl KlineChart {
         }
     }
 
+    fn fit_point_figure_columns(&mut self) {
+        let width = self.viewport.plot_width.unwrap_or(960.0);
+        let columns = self
+            .data
+            .base_series()
+            .map_or(0, KlineSeries::point_count)
+            .clamp(12, 100);
+        let spacing = ((width - 32.0) / columns as f32).clamp(3.0, 42.0);
+        self.viewport.horizontal_world = HorizontalWorld::new(spacing, 24.0 / spacing);
+        self.viewport.primary.reset();
+    }
+
     fn default_world(&self) -> HorizontalWorld {
-        let spacing = if self.options.footprint.visible {
+        let spacing = if matches!(
+            self.basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) {
+            14.0
+        } else if self.options.footprint.visible {
             self.footprint_spacing()
         } else {
             DEFAULT_HORIZONTAL_SPACING_PX
         };
-        let mut gap_px = DEFAULT_HORIZONTAL_OFFSET_UNITS * DEFAULT_HORIZONTAL_SPACING_PX;
+        let mut gap_px = if matches!(
+            self.basis,
+            Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) {
+            24.0
+        } else {
+            DEFAULT_HORIZONTAL_OFFSET_UNITS * DEFAULT_HORIZONTAL_SPACING_PX
+        };
         if let Some(plot_width) = self.viewport.plot_width {
             gap_px = gap_px.min(Self::max_right_gap_px(plot_width));
         }
@@ -3597,6 +4232,17 @@ impl KlineChart {
     /// The most empty space the default view leaves right of the live bar: a quarter of the plot.
     fn max_right_gap_px(plot_width: f32) -> f32 {
         plot_width * 0.25
+    }
+
+    fn reset_event_history(&mut self) {
+        self.point_figure_history = Default::default();
+        self.event_history_end = UnixMs::now();
+        self.trade_hole = None;
+        self.data.reset_for_basis(self.basis, false);
+        self.fetch.reset_for_basis_change();
+        self.indicators
+            .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+        self.sync_tick_drawing_sequence();
     }
 
     fn apply_shared_settings(&mut self, settings: PreparedSettings) {
@@ -3615,7 +4261,13 @@ impl KlineChart {
                 .set_series_stroke_style(ticker, style.stroke_style);
         }
 
+        let previous = self.options.candlestick;
         self.options = settings.options;
+        if matches!(self.basis, Basis::Event(_))
+            && previous.history_selection_changed(&self.options.candlestick)
+        {
+            self.reset_event_history();
+        }
         // a saved footprint chart opens with room for its numbers, not at candle spacing
         if self.options.footprint.visible
             && self.viewport.horizontal_world.spacing() < self.footprint_spacing() * 0.5
@@ -3739,7 +4391,10 @@ impl KlineChart {
     }
 
     fn trade_data_setting_lock_reason(&self) -> Option<&'static str> {
-        if matches!(self.basis, Basis::Tick(_)) {
+        if self.point_figure_close_timeframe().is_some() {
+            return Some("Candle close history does not include exchange trades");
+        }
+        if matches!(self.basis, Basis::Tick(_) | Basis::Event(_)) {
             return Some("Trade data is required for tick-based charts");
         }
 
@@ -3752,8 +4407,11 @@ impl KlineChart {
         let mut requirements = self
             .indicators
             .data_requirements(self.basis, self.data.base_ticker());
-        requirements.trades |=
-            matches!(self.basis, Basis::Tick(_)) || self.studies.requires_trade_data();
+        requirements.trades |= matches!(self.basis, Basis::Tick(_) | Basis::Event(_))
+            || self.studies.requires_trade_data();
+        if self.point_figure_close_timeframe().is_some() {
+            requirements.trades = false;
+        }
         requirements
     }
 
@@ -3774,6 +4432,9 @@ impl KlineChart {
                         | "core.vaynex-flow-marks"
                 )
             });
+        if self.point_figure_close_timeframe().is_some() {
+            requirements.trades = false;
+        }
         requirements
     }
 
@@ -4524,7 +5185,7 @@ impl KlineChart {
                 streams.extend(self.studies.additional_streams(self.basis, &self.data));
                 streams
             }
-            Basis::Tick(_) => vec![StreamKind::Trades {
+            Basis::Tick(_) | Basis::Event(_) => vec![StreamKind::Trades {
                 ticker_info: self.data.base_ticker(),
             }],
         }
@@ -4622,6 +5283,10 @@ pub enum ChartCommand {
     SetTradeDataEnabled(bool),
     SetLegendVisibility(LegendVisibility),
 
+    SetPriceChartType {
+        kind: data::chart::kline::PriceChartType,
+        period: Option<data::aggr::EventBars>,
+    },
     SetCandlestickConfig {
         config: CandlestickConfig,
     },
@@ -4956,7 +5621,17 @@ pub enum SettingsTab {
 }
 
 /// The tab row on top of every chart settings page.
-pub fn settings_tabs<'a>(active: SettingsTab) -> iced::Element<'a, Message> {
+pub fn settings_tabs<'a>(
+    active: SettingsTab,
+    chart_type: data::chart::kline::PriceChartType,
+) -> iced::Element<'a, Message> {
+    let label = if chart_type == data::chart::kline::PriceChartType::PointAndFigure {
+        "P&F"
+    } else if chart_type.is_event() {
+        "Trade bars"
+    } else {
+        "Candles"
+    };
     let tab = |label: &'static str, tab: SettingsTab| {
         let on = tab == active;
         iced::widget::button(
@@ -4972,7 +5647,7 @@ pub fn settings_tabs<'a>(active: SettingsTab) -> iced::Element<'a, Message> {
     };
     iced::widget::row![
         tab("Chart", SettingsTab::Chart),
-        tab("Candles", SettingsTab::Candles),
+        tab(label, SettingsTab::Candles),
         tab("Footprint", SettingsTab::Footprint)
     ]
     .spacing(4)

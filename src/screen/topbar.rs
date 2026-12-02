@@ -3,7 +3,7 @@
 //! TradingView user finds every everyday control in the same place as there.
 
 use crate::style::{self, Icon, icon_text};
-use data::chart::Basis;
+use data::chart::{Basis, kline::PriceChartType};
 use exchange::{TickerInfo, Timeframe};
 use iced::widget::canvas::{self, Frame, Geometry, Path, gradient};
 use iced::widget::{button, canvas as canvas_widget, container, row, space, text, tooltip};
@@ -76,6 +76,7 @@ impl ChartKind {
 pub enum Message {
     Timeframe(Timeframe),
     Chart(ChartKind),
+    PriceChartType(PriceChartType),
     Indicators,
     /// Chart templates: save / apply the indicators and settings (the pane settings page).
     Templates,
@@ -107,6 +108,7 @@ pub struct Target {
     pub ticker: Option<TickerInfo>,
     pub basis: Option<Basis>,
     pub chart: Option<ChartKind>,
+    pub price_chart_type: Option<PriceChartType>,
     pub indicators_open: bool,
     /// `Some(on)` when the target is a chart that can show OI zones.
     pub oi_zones: Option<bool>,
@@ -218,17 +220,41 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
             .into()
     };
 
+    let type_picker = || {
+        target.price_chart_type.map(|selected| {
+            iced::widget::pick_list(
+                PriceChartType::candle_types(),
+                Some(selected).filter(|kind| !kind.is_event()),
+                Message::PriceChartType,
+            )
+            .placeholder("Candles")
+            .width(if tight { 100 } else { 124 })
+            .text_size(12)
+            .padding([4, 6])
+        })
+    };
     let chart_kinds: Element<'a, Message> = if tight {
-        iced::widget::pick_list(&ChartKind::ALL[..], target.chart, Message::Chart)
-            .placeholder("Chart")
-            .text_size(12.5)
-            .padding([4, 8])
-            .into()
+        let mut controls = row![
+            iced::widget::pick_list(&ChartKind::ALL[..], target.chart, Message::Chart)
+                .placeholder("Chart")
+                .text_size(12.5)
+                .padding([4, 8])
+        ]
+        .spacing(4);
+        if let Some(picker) = type_picker() {
+            controls = controls.push(picker);
+        }
+        controls.into()
     } else {
         ChartKind::ALL
             .iter()
             .fold(row![].spacing(2), |r, kind| {
                 let active = target.chart == Some(*kind);
+                if *kind == ChartKind::Candles
+                    && let Some(picker) = type_picker()
+                {
+                    return r.push(picker);
+                }
                 r.push(
                     button(text(kind.label()).size(12.5))
                         .padding([5, 7])
@@ -237,6 +263,21 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
                 )
             })
             .into()
+    };
+
+    let trade_types: Element<'a, Message> = if let Some(current) = target.price_chart_type {
+        iced::widget::pick_list(
+            PriceChartType::trade_types(),
+            Some(current).filter(|kind| kind.is_event()),
+            Message::PriceChartType,
+        )
+        .placeholder("Trade bars")
+        .width(if tight { 106 } else { 126 })
+        .text_size(12)
+        .padding([4, 6])
+        .into()
+    } else {
+        space().width(0).into()
     };
 
     let indicators = {
@@ -321,6 +362,7 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
         timeframes,
         divider(),
         chart_kinds,
+        trade_types,
         footprint_mode_picker(target.footprint_mode),
         divider(),
         indicators,

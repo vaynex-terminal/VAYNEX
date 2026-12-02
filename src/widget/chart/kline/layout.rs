@@ -180,6 +180,9 @@ impl PanelLayoutTree {
             let panel_local_y = root_local.y - self.regions.plot.y;
 
             for (index, panel) in self.panels.iter().enumerate() {
+                if panel.plot.height <= 0.0 {
+                    continue;
+                }
                 let top = panel.plot.y.min(panel.x_axis.y);
                 let bottom =
                     (panel.plot.y + panel.plot.height).max(panel.x_axis.y + panel.x_axis.height);
@@ -189,7 +192,11 @@ impl PanelLayoutTree {
                 }
             }
 
-            if let Some(last_index) = self.panels.len().checked_sub(1) {
+            if let Some(last_index) = self
+                .panels
+                .iter()
+                .rposition(|panel| panel.plot.height > 0.0)
+            {
                 return LayoutHitZone::YAxis(last_index);
             }
 
@@ -209,13 +216,15 @@ impl PanelLayoutTree {
         };
 
         for (index, splitter) in self.splitters.iter().copied().enumerate() {
-            if contains_inclusive(panel_splitter_hit_bounds(splitter), plot_local) {
+            if splitter.height > 0.0
+                && contains_inclusive(panel_splitter_hit_bounds(splitter), plot_local)
+            {
                 return LayoutHitZone::Splitter(index);
             }
         }
 
         for (index, panel) in self.panels.iter().enumerate() {
-            if contains_inclusive(panel.plot, plot_local) {
+            if panel.plot.height > 0.0 && contains_inclusive(panel.plot, plot_local) {
                 return LayoutHitZone::PanelPlot(index);
             }
 
@@ -267,13 +276,22 @@ pub(super) fn build_panel_stack(
     normalized_splits: &[f32],
     stack_size: Size,
     splitter_height: f32,
+    hidden_panels: &[usize],
+    primary_panel: usize,
 ) -> iced_layout::Node {
-    let plot_heights = crate::widget::chart::panel_plot_heights(
+    let mut plot_heights = crate::widget::chart::panel_plot_heights(
         stack_size.height,
         panel_count,
         normalized_splits,
         splitter_height,
     );
+    let last_visible = (0..panel_count)
+        .rev()
+        .find(|index| !hidden_panels.contains(index));
+    for &index in hidden_panels {
+        let removed = std::mem::take(&mut plot_heights[index]);
+        plot_heights[primary_panel] += removed + splitter_height;
+    }
     let mut children = Vec::with_capacity(panel_count.saturating_mul(3).saturating_sub(1));
 
     let mut y = 0.0;
@@ -299,10 +317,18 @@ pub(super) fn build_panel_stack(
 
         if panel_index + 1 < panel_count {
             children.push(
-                iced_layout::Node::new(Size::new(stack_size.width, splitter_height))
-                    .move_to(Point::new(0.0, y)),
+                iced_layout::Node::new(Size::new(stack_size.width, {
+                    if hidden_panels.contains(&panel_index) || last_visible == Some(panel_index) {
+                        0.0
+                    } else {
+                        splitter_height
+                    }
+                }))
+                .move_to(Point::new(0.0, y)),
             );
-            y += splitter_height;
+            if !hidden_panels.contains(&panel_index) && last_visible != Some(panel_index) {
+                y += splitter_height;
+            }
         }
     }
 
@@ -323,5 +349,29 @@ impl PanelLayoutTree {
             self.panels.iter().map(|panel| panel.plot.height).sum(),
             splitter_height,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_panel_gives_plot_space_back_without_reindexing_other_panels() {
+        let size = Size::new(800.0, 600.0);
+        let original = build_panel_stack(3, &[0.6, 0.8], size, 4.0, &[], 0);
+        let hidden = build_panel_stack(3, &[0.6, 0.8], size, 4.0, &[1], 0);
+        let old = original.children();
+        let new = hidden.children();
+        assert_eq!(old.len(), new.len());
+        assert!(new[0].size().height > old[0].size().height);
+        assert_eq!(new[3].size().height, 0.0);
+        assert_eq!(new[5].size().height, 0.0);
+        assert_eq!(new[6].size().height, old[6].size().height);
+        assert!(
+            (new[0].size().height + new[2].size().height + new[6].size().height - size.height)
+                .abs()
+                < 0.01
+        );
     }
 }

@@ -41,6 +41,7 @@ pub struct KlineData {
     base_ticker: TickerInfo,
     series_index: FxHashMap<TickerInfo, usize>,
     tick_multiplier: TickMultiplier,
+    event_history_batch: Vec<Trade>,
 }
 
 impl KlineData {
@@ -51,6 +52,7 @@ impl KlineData {
             base_ticker,
             series_index: FxHashMap::default(),
             tick_multiplier,
+            event_history_batch: Vec::new(),
         }
     }
 
@@ -262,6 +264,7 @@ impl KlineData {
     }
 
     pub fn reset_for_basis(&mut self, basis: Basis, preserve_raw_trades: bool) {
+        self.event_history_batch.clear();
         for series in &mut self.series {
             series.set_aggregation_basis(basis, preserve_raw_trades);
         }
@@ -461,7 +464,7 @@ impl KlineData {
             Basis::Time(timeframe) => self
                 .closed_trade_correction_start(trades, timeframe)
                 .is_some(),
-            Basis::Tick(_) => false,
+            Basis::Tick(_) | Basis::Event(_) => false,
         }
     }
 
@@ -569,7 +572,7 @@ impl KlineData {
         let correction_start = is_base
             .then(|| match basis {
                 Basis::Time(timeframe) => self.closed_trade_correction_start(trades, timeframe),
-                Basis::Tick(_) => None,
+                Basis::Tick(_) | Basis::Event(_) => None,
             })
             .flatten();
         let previous_committed_len = if is_base {
@@ -580,10 +583,10 @@ impl KlineData {
             0
         };
         let scope = match basis {
-            Basis::Tick(_) => self.series[index].insert_tick_trades(trades),
+            Basis::Tick(_) | Basis::Event(_) => self.series[index].insert_tick_trades(trades),
             Basis::Time(_) => self.series[index].insert_time_trades(trades),
         };
-        let committed_len = if matches!(basis, Basis::Tick(_)) && is_base {
+        let committed_len = if matches!(basis, Basis::Tick(_) | Basis::Event(_)) && is_base {
             self.base_series()
                 .map(|series| series.point_count().saturating_sub(1))
                 .unwrap_or_default()
@@ -629,9 +632,9 @@ impl KlineData {
         is_batches_done: bool,
         basis: Basis,
     ) -> bool {
-        let Basis::Time(_) = basis else {
+        if matches!(basis, Basis::Tick(_)) {
             return false;
-        };
+        }
 
         let Some(series) = self
             .series_index
@@ -642,10 +645,45 @@ impl KlineData {
             return false;
         };
 
+        if matches!(basis, Basis::Event(_)) {
+            let room = super::TradeBarHistory::MAX_TRADES_PER_VIEW
+                .saturating_sub(series.raw_trades().len());
+            if room == 0 {
+                self.event_history_batch.clear();
+                return false;
+            }
+            self.event_history_batch.extend_from_slice(trades);
+            if self.event_history_batch.len() > room {
+                // Providers can deliver chunks newest-first. Keep the latest trades
+                // across the request while staying within the per-view history limit.
+                self.event_history_batch.sort_by_key(|trade| trade.time);
+                let excess = self.event_history_batch.len() - room;
+                self.event_history_batch.drain(..excess);
+            }
+            if self.event_history_batch.is_empty()
+                || (!is_batches_done && self.event_history_batch.len() < room.min(32_768))
+            {
+                return false;
+            }
+            series.insert_event_history(&self.event_history_batch);
+            self.event_history_batch.clear();
+            return true;
+        }
         if !trades.is_empty() {
             series.insert_time_trades(trades);
         }
         !trades.is_empty() || is_batches_done
+    }
+
+    pub fn append_point_figure_closes(&mut self, closes: &[Trade]) {
+        if let Some(series) = self.base_series_mut()
+            && matches!(
+                series.basis(),
+                Basis::Event(crate::aggr::EventBars::PointAndFigure { .. })
+            )
+        {
+            series.insert_tick_trades(closes);
+        }
     }
 
     pub fn insert_historical_open_interest(

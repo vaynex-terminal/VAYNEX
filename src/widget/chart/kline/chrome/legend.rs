@@ -308,6 +308,16 @@ impl<'a> LegendView<'a> {
         primary_overlay: bool,
         value_id: PanelValueId,
     ) -> String {
+        if matches!(
+            self.coordinates.basis,
+            data::chart::Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        ) && self
+            .indicators
+            .indicator_kind(value_id)
+            .is_some_and(|indicator| indicator.as_str() == super::super::dom_histogram::ID)
+        {
+            return "DOM (live order book)".to_owned();
+        }
         if primary_overlay || self.indicators.panel_indicator_value_ids(panel_index).len() > 1 {
             return self
                 .indicators
@@ -671,6 +681,7 @@ impl<'a> LegendView<'a> {
         let has_primary_overlays = !primary_overlay_entries.is_empty();
         let has_indicator_panels = layout.panels.iter().enumerate().any(|(index, panel)| {
             panel.kind == KlinePanelKind::Indicator
+                && panel.plot.height > 0.0
                 && self.indicators.indicator_panel_value_id(index).is_some()
         });
 
@@ -681,7 +692,7 @@ impl<'a> LegendView<'a> {
         let mut rows = Vec::new();
 
         for (panel_index, panel) in layout.panels.iter().enumerate() {
-            if panel.kind != KlinePanelKind::Indicator {
+            if panel.kind != KlinePanelKind::Indicator || panel.plot.height <= 0.0 {
                 continue;
             }
 
@@ -1001,15 +1012,40 @@ impl<'a> LegendView<'a> {
                         };
 
                         segments.push((label, label_color));
-                        segments.push((" O".to_string(), label_color));
-                        segments.push((bar.open.to_string(precision), value_color));
-                        segments.push((" H".to_string(), label_color));
-                        segments.push((bar.high.to_string(precision), value_color));
-                        segments.push((" L".to_string(), label_color));
-                        segments.push((bar.low.to_string(precision), value_color));
-                        segments.push((" C".to_string(), label_color));
-                        segments.push((bar.close.to_string(precision), value_color));
-                        segments.push((format!(" {:+.2}%", change_pct), value_color));
+                        if let data::chart::Basis::Event(data::aggr::EventBars::PointAndFigure {
+                            ticks,
+                            ..
+                        }) = self.coordinates.basis
+                        {
+                            let direction = match bar.close.cmp(&bar.open) {
+                                std::cmp::Ordering::Greater => "X column",
+                                std::cmp::Ordering::Less => "O column",
+                                std::cmp::Ordering::Equal => "Seed",
+                            };
+                            let step = exchange::unit::Price::min_tick_units(precision)
+                                * i64::from(ticks.max(1));
+                            let count = bar.high.units.saturating_sub(bar.low.units) / step + 1;
+                            segments.push((format!("  {direction} | {count} boxes"), value_color));
+                            segments.push((
+                                format!(
+                                    "  Low {}  High {}  Last {}",
+                                    bar.low.to_string(precision),
+                                    bar.high.to_string(precision),
+                                    bar.close.to_string(precision)
+                                ),
+                                label_color,
+                            ));
+                        } else {
+                            segments.push((" O".to_string(), label_color));
+                            segments.push((bar.open.to_string(precision), value_color));
+                            segments.push((" H".to_string(), label_color));
+                            segments.push((bar.high.to_string(precision), value_color));
+                            segments.push((" L".to_string(), label_color));
+                            segments.push((bar.low.to_string(precision), value_color));
+                            segments.push((" C".to_string(), label_color));
+                            segments.push((bar.close.to_string(precision), value_color));
+                            segments.push((format!(" {:+.2}%", change_pct), value_color));
+                        }
                     } else {
                         segments.push((label, label_color));
                     }
@@ -1589,20 +1625,45 @@ impl<'a> LegendView<'a> {
         } else {
             palette.danger.base.color
         };
+        let point_figure = matches!(
+            self.coordinates.basis,
+            data::chart::Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+        );
+        let source_closes =
+            point_figure && self.candlestick.point_figure_source.timeframe().is_some();
         let mut rows: Vec<(String, String, iced::Color)> = vec![
-            ("Time".to_owned(), time, text_color),
-            ("Open".to_owned(), price(open), text_color),
+            (
+                if point_figure {
+                    "Column started"
+                } else {
+                    "Time"
+                }
+                .to_owned(),
+                time,
+                text_color,
+            ),
+            (
+                if point_figure { "First box" } else { "Open" }.to_owned(),
+                price(open),
+                text_color,
+            ),
             ("High".to_owned(), price(bar.high.to_f64()), text_color),
             ("Low".to_owned(), price(bar.low.to_f64()), text_color),
-            ("Close".to_owned(), price(close), up),
-            ("Change".to_owned(), format!("{change:+.2}%"), up),
             (
+                if point_figure { "Last box" } else { "Close" }.to_owned(),
+                price(close),
+                up,
+            ),
+            ("Change".to_owned(), format!("{change:+.2}%"), up),
+        ];
+        if !source_closes {
+            rows.push((
                 "Volume".to_owned(),
                 data::util::abbr_large_numbers(bar.volume.total().to_f64()),
                 text_color,
-            ),
-        ];
-        if let exchange::Volume::BuySell(buy, sell) = bar.volume {
+            ));
+        }
+        if !source_closes && let exchange::Volume::BuySell(buy, sell) = bar.volume {
             let (buy, sell) = (buy.to_f64(), sell.to_f64());
             rows.push((
                 "Buy".to_owned(),

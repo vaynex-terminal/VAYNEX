@@ -1517,7 +1517,7 @@ impl KlineWidget<'_> {
         };
         let chart_ms = match self.basis {
             Basis::Time(tf) => tf.to_milliseconds(),
-            Basis::Tick(_) => 0,
+            Basis::Tick(_) | Basis::Event(_) => 0,
         };
         let key = data::htf_key(&series.ticker_info);
         let rule = Rule {

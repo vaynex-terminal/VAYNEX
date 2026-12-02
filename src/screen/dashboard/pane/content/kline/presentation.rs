@@ -318,7 +318,7 @@ fn unavailable_indicator_message(
             Basis::Time(timeframe) => {
                 format!("{name} is not available on {timeframe} timeframe.")
             }
-            Basis::Tick(_) => format!("{name} is not available for tick charts."),
+            Basis::Tick(_) | Basis::Event(_) => format!("{name} is not available for tick charts."),
         },
         IndicatorUnsupportedReason::InsufficientData {
             available,

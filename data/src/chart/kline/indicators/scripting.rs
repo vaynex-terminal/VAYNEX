@@ -1405,7 +1405,7 @@ impl IndicatorRegistration {
     ) -> Option<IndicatorUnsupportedReason> {
         let basis = match context.basis {
             Basis::Time(_) => indicator_engine::TimeOrTick::Time,
-            Basis::Tick(_) => indicator_engine::TimeOrTick::Tick,
+            Basis::Tick(_) | Basis::Event(_) => indicator_engine::TimeOrTick::Tick,
         };
         if self
             .compiled

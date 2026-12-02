@@ -466,8 +466,11 @@ impl AxisView<'_> {
         }
 
         if matches!(scene.x.axis, XAxis::Tick { .. }) {
-            let target_spacing = data::chart::ticks::x_label_spacing_px(TEXT_SIZE);
+            let trade_bars = matches!(self.coordinates.basis, data::chart::Basis::Event(_));
+            let target_spacing = data::chart::ticks::x_label_spacing_px(TEXT_SIZE)
+                .max(if trade_bars { 76.0 } else { 0.0 });
             let mut last_x: Option<f32> = None;
+            let mut previous_trade_time = None;
             scene.for_each_bar(self.coordinates.series, |series_index, _, _, unit, _| {
                 if series_index != 0 {
                     return;
@@ -479,12 +482,30 @@ impl AxisView<'_> {
                 let Some(time) = self.coordinates.tick_time_for_unit(scene.x.axis, unit) else {
                     return;
                 };
-                let Some(content) = self.coordinates.timezone.format_with_kind(
-                    time.as_u64() as i64,
-                    data::config::timezone::TimeLabelKind::Axis {
+                use data::config::timezone::TimeLabelKind;
+                let timezone = self.coordinates.timezone;
+                let kind = if trade_bars {
+                    let Some(utc) = chrono::DateTime::from_timestamp_millis(time.as_u64() as i64)
+                    else {
+                        return;
+                    };
+                    let date = timezone.to_user_datetime(utc).date_naive();
+                    let format = match previous_trade_time {
+                        None => "%d %b %H:%M",
+                        Some((previous_date, _)) if date != previous_date => "%d %b %H:%M",
+                        Some((_, previous)) if time.saturating_diff(previous) < 60_000 => {
+                            "%H:%M:%S"
+                        }
+                        Some(_) => "%H:%M",
+                    };
+                    previous_trade_time = Some((date, time));
+                    TimeLabelKind::Custom(format)
+                } else {
+                    TimeLabelKind::Axis {
                         timeframe: Timeframe::MS100,
-                    },
-                ) else {
+                    }
+                };
+                let Some(content) = timezone.format_with_kind(time.as_u64() as i64, kind) else {
                     return;
                 };
                 inputs.push_x_label(bounds, content, x, AxisLabelColor::Primary);

@@ -24,13 +24,18 @@ pub(super) struct AxisBadgeInputs {
 
 pub(super) struct CountdownVariant {
     pub(super) timer_length: usize,
-    pub(super) before_timer: PreparedChrome,
+    pub(super) other: PreparedChrome,
+    pub(super) live_price: PreparedChrome,
     pub(super) timer: Option<canvas::Text>,
-    pub(super) after_timer: PreparedChrome,
+}
+
+pub(super) struct ResolvedAxisBadges {
+    pub(super) other: PreparedChrome,
+    pub(super) live_price: PreparedChrome,
 }
 
 impl AxisBadgeInputs {
-    pub(super) fn resolve(&self, utc_ms: u64) -> PreparedChrome {
+    pub(super) fn resolve(&self, utc_ms: u64) -> ResolvedAxisBadges {
         let (variant, timer) = self.countdown_variant(utc_ms);
         variant.resolve(timer)
     }
@@ -64,19 +69,22 @@ impl AxisBadgeInputs {
 }
 
 impl CountdownVariant {
-    fn resolve(&self, timer: Option<String>) -> PreparedChrome {
-        let mut inputs = self.before_timer.clone();
+    fn resolve(&self, timer: Option<String>) -> ResolvedAxisBadges {
+        let mut live_price = self.live_price.clone();
         if let (Some(text), Some(content)) = (&self.timer, timer) {
             let mut text = text.clone();
             text.content = content;
-            inputs.fill_text(text);
+            live_price.fill_text(text);
         }
-        inputs.append(&self.after_timer);
-        inputs
+        ResolvedAxisBadges {
+            other: self.other.clone(),
+            live_price,
+        }
     }
 }
 
 pub(super) struct OverlayView<'a> {
+    pub(super) point_figure_close_source: bool,
     pub(super) coordinates: ChartCoordinates<'a>,
     pub(super) indicators: IndicatorView<'a>,
     pub(super) drawing: DrawingView<'a>,
@@ -289,9 +297,17 @@ impl OverlayView<'_> {
         pixels: PixelGeometry,
         timer_text: Option<&str>,
     ) -> CountdownVariant {
-        let mut before_timer = PreparedChrome::new(bounds);
-        let frame = &mut before_timer;
+        let mut live_price = PreparedChrome::new(bounds);
+        let mut other = PreparedChrome::new(bounds);
+        let frame = &mut other;
         let mut badge_filter = AxisBadgeFilter::default();
+        let timer = self.fill_last_price_axis_badge(
+            &mut live_price,
+            scene,
+            palette,
+            &mut badge_filter,
+            timer_text,
+        );
 
         if scene.interaction.readouts_visible()
             && let Some(cursor) = scene.interaction.cursor
@@ -350,24 +366,17 @@ impl OverlayView<'_> {
             );
         }
 
-        let timer =
-            self.fill_last_price_axis_badge(frame, scene, palette, &mut badge_filter, timer_text);
-        let mut after_timer = PreparedChrome::new(bounds);
-        self.drawing.fill_active_drawing_axis_labels(
-            &mut after_timer,
-            palette,
-            &mut badge_filter,
-            pixels,
-        );
         self.drawing
-            .fill_alert_line_badges(&mut after_timer, &mut badge_filter);
+            .fill_active_drawing_axis_labels(frame, palette, &mut badge_filter, pixels);
         self.drawing
-            .fill_horizontal_line_badges(&mut after_timer, palette, &mut badge_filter);
+            .fill_alert_line_badges(frame, &mut badge_filter);
+        self.drawing
+            .fill_horizontal_line_badges(frame, palette, &mut badge_filter);
         CountdownVariant {
             timer_length: timer_text.map_or(0, str::len),
-            before_timer,
+            other,
+            live_price,
             timer,
-            after_timer,
         }
     }
 
@@ -386,7 +395,12 @@ impl OverlayView<'_> {
             .drawing
             .panel_plot_bounds_in_overlay(scene.primary.panel_index)?;
 
-        let last_price = last_bar.close.to_f32_lossy();
+        let last_price = if matches!(self.coordinates.basis, Basis::Event(_)) {
+            base_series.latest_trade_price().unwrap_or(last_bar.close)
+        } else {
+            last_bar.close
+        }
+        .to_f32_lossy();
         let y = scene.layout.regions.plot.y
             + scene.map_primary_plot_with_anchor_f32(
                 last_price,
@@ -402,7 +416,12 @@ impl OverlayView<'_> {
         } else {
             palette.danger.base.color
         };
-        let text = scene.format_primary_cursor_label(last_price);
+        let price = scene.format_primary_cursor_label(last_price);
+        let text = if self.point_figure_close_source {
+            format!("Close {price}")
+        } else {
+            price
+        };
         let value_text_color = if timer_text.is_some() {
             if palette.is_dark {
                 iced::Color::BLACK
@@ -582,7 +601,12 @@ impl OverlayView<'_> {
                 .and_then(|time| {
                     self.coordinates.timezone.format_with_kind(
                         time.as_u64() as i64,
-                        data::config::timezone::TimeLabelKind::Crosshair { show_millis: true },
+                        data::config::timezone::TimeLabelKind::Crosshair {
+                            show_millis: !matches!(
+                                self.coordinates.basis,
+                                Basis::Event(data::aggr::EventBars::PointAndFigure { .. })
+                            ),
+                        },
                     )
                 })
                 .unwrap_or_else(|| self.coordinates.format_x_label(x_axis, unit, 1)),
@@ -603,7 +627,12 @@ impl OverlayView<'_> {
         };
         let last_bar = last_point.kline;
 
-        let last_price = last_bar.close.to_f32_lossy();
+        let last_price = if matches!(self.coordinates.basis, Basis::Event(_)) {
+            base_series.latest_trade_price().unwrap_or(last_bar.close)
+        } else {
+            last_bar.close
+        }
+        .to_f32_lossy();
         let y = scene.map_primary_plot_with_anchor_f32(
             last_price,
             scene

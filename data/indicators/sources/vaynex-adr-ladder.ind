@@ -48,9 +48,13 @@ if used_days >= 1 {
 }
 // MT5 DrawADRZones reads the D1 series itself: ADR = mean range of D1 bars 1..14, open of D1 bar 0.
 // Same here from the exchange's daily bars (htf) when the day is the UTC day; chart bars otherwise.
-if barstate.islast && offset == 0 && !na(htf.value("D", "high", days)) {
-    adr := htf.mean("D", "range", 1, days)
-    day_open := htf.value("D", "open", 0)
+if barstate.islast && offset == 0 {
+    adr := na
+    day_open := na
+    if !na(htf.value("D", "high", days)) {
+        adr := htf.mean("D", "range", 1, days)
+        day_open := htf.value("D", "open", 0)
+    }
 }
 last = barstate.islast && show_chart && !na(adr)
 start = select(bar_index > 60, bar_index - 60, 0)
@@ -81,7 +85,7 @@ style("target", title = "TARGET 0.75 / 1.00 ADR", role = "neutral", shade = "sof
 // NY close
 ny_open = na
 ny_adr = na
-if barstate.islast && show_ny {
+if barstate.islast && show_ny && !na(htf.value("GOLD-D-NY", "high", days)) {
     ny_open := htf.value("GOLD-D-NY", "open", 0)
     ny_adr := htf.mean("GOLD-D-NY", "range", 1, days)
 }
@@ -113,7 +117,7 @@ segment(start_value = ny_d150, end_value = ny_d150, start_index = start, end_ind
 // IUX / London
 ldn_open = na
 ldn_adr = na
-if barstate.islast && show_london {
+if barstate.islast && show_london && !na(htf.value("GOLD-D-LONDON", "high", days)) {
     ldn_open := htf.value("GOLD-D-LONDON", "open", 0)
     ldn_adr := htf.mean("GOLD-D-LONDON", "range", 1, days)
 }
@@ -145,7 +149,7 @@ segment(start_value = ldn_d150, end_value = ldn_d150, start_index = start, end_i
 // GMT+0
 gmt_open = na
 gmt_adr = na
-if barstate.islast && show_gmt {
+if barstate.islast && show_gmt && !na(htf.value("GOLD-D-GMT0", "high", days)) {
     gmt_open := htf.value("GOLD-D-GMT0", "open", 0)
     gmt_adr := htf.mean("GOLD-D-GMT0", "range", 1, days)
 }
@@ -177,7 +181,7 @@ segment(start_value = gmt_d150, end_value = gmt_d150, start_index = start, end_i
 // UTC Mon-Fri
 utc_open = na
 utc_adr = na
-if barstate.islast && show_utc {
+if barstate.islast && show_utc && !na(htf.value("GOLD-D-WEEKDAYS", "high", days)) {
     utc_open := htf.value("GOLD-D-WEEKDAYS", "open", 0)
     utc_adr := htf.mean("GOLD-D-WEEKDAYS", "range", 1, days)
 }
@@ -205,3 +209,23 @@ utc_u150 = utc_open + 1.5 * utc_adr
 segment(start_value = utc_u150, end_value = utc_u150, start_index = start, end_index = bar_index, id = "utc_u150", title = "UTC Mon-Fri · +1.50 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_ext, color = utc_color, text = "UTC Mon-Fri · +1.50 ADR  " + str.fixed(utc_u150, 2))
 utc_d150 = utc_open - 1.5 * utc_adr
 segment(start_value = utc_d150, end_value = utc_d150, start_index = start, end_index = bar_index, id = "utc_d150", title = "UTC Mon-Fri · -1.50 ADR", color_slot = "utc_target", width = 1, visible = utc_ready && show_ext, color = utc_color, text = "UTC Mon-Fri · -1.50 ADR  " + str.fixed(utc_d150, 2))
+
+
+// Expose the calculation inputs so a broker chart can be checked at a glance.
+check = ""
+if show_chart {
+    check := select(na(adr) || na(day_open), "Chart: waiting for daily history", "Chart open " + str.fixed(day_open, 2) + " · ADR " + str.fixed(adr, 2))
+}
+if ny_ready {
+    check := check + select(check == "", "", "  |  ") + "NY open " + str.fixed(ny_open, 2) + " · ADR " + str.fixed(ny_adr, 2)
+}
+if ldn_ready {
+    check := check + select(check == "", "", "  |  ") + "IUX open " + str.fixed(ldn_open, 2) + " · ADR " + str.fixed(ldn_adr, 2)
+}
+if gmt_ready {
+    check := check + select(check == "", "", "  |  ") + "GMT+0 open " + str.fixed(gmt_open, 2) + " · ADR " + str.fixed(gmt_adr, 2)
+}
+if utc_ready {
+    check := check + select(check == "", "", "  |  ") + "UTC open " + str.fixed(utc_open, 2) + " · ADR " + str.fixed(utc_adr, 2)
+}
+segment(start_value = chart.close, end_value = chart.close, start_index = bar_index, end_index = bar_index, id = "status", title = "ADR inputs", color_slot = "reverse", width = 1, visible = barstate.islast && check != "", text = check)

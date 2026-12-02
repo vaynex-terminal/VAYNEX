@@ -625,6 +625,7 @@ impl KlineSeries {
         Self {
             ticker_info,
             data: empty_plot_data_with_trades(
+                Price::min_tick_units(ticker_info.min_ticksize),
                 basis,
                 tick_size,
                 &[],
@@ -850,6 +851,7 @@ impl KlineSeries {
             Vec::new()
         };
         let fresh = empty_plot_data_with_trades(
+            Price::min_tick_units(self.ticker_info.min_ticksize),
             basis,
             self.tick_size(),
             &raw_trades,
@@ -1029,7 +1031,7 @@ impl KlineSeries {
                     .map(|point| (&point.kline, &point.footprint)),
                 PlotData::TickBased(_) => None,
             },
-            Basis::Tick(_) => self
+            Basis::Tick(_) | Basis::Event(_) => self
                 .point_at(index)
                 .map(|point| (point.kline, point.footprint)),
         };
@@ -1062,7 +1064,7 @@ impl KlineSeries {
     fn indicator_frame_basis(&self) -> TimeOrTick {
         match self.basis() {
             Basis::Time(_) => TimeOrTick::Time,
-            Basis::Tick(_) => TimeOrTick::Tick,
+            Basis::Tick(_) | Basis::Event(_) => TimeOrTick::Tick,
         }
     }
 
@@ -1160,7 +1162,7 @@ impl KlineSeries {
     pub fn time_at_index(&self, index: usize) -> Option<UnixMs> {
         match self.basis() {
             Basis::Time(_) => self.time_index.get(index).copied(),
-            Basis::Tick(_) => self.point_at(index).map(|point| point.kline.time),
+            Basis::Tick(_) | Basis::Event(_) => self.point_at(index).map(|point| point.kline.time),
         }
     }
 
@@ -1390,6 +1392,29 @@ impl KlineSeries {
         (visual_index < self.point_count()).then_some(visual_index)
     }
 
+    pub(crate) fn insert_event_history(&mut self, trades: &[Trade]) {
+        let PlotData::TickBased(previous) = &self.data else {
+            return;
+        };
+        let mut ordered = self.raw_trades.to_vec(0..self.raw_trades.len());
+        ordered.extend_from_slice(trades);
+        // Keep exchange order for distinct trades stamped with the same millisecond.
+        ordered.sort_by_key(|t| t.time);
+        let aggr = TickAggr::new(
+            previous.basis,
+            previous.tick_size,
+            Price::min_tick_units(self.ticker_info.min_ticksize),
+            &ordered,
+        );
+        self.raw_trades.clear();
+        self.raw_trades.extend_from_slice(&ordered);
+        self.data = PlotData::TickBased(aggr);
+        self.trade_sequence_id = uuid::Uuid::new_v4();
+        merge_trade_time_range(&mut self.trade_time_range, trades);
+        self.recurring_profile_caches.clear();
+        self.update_footprint_pocs(0..self.point_count());
+    }
+
     pub fn insert_tick_trades(&mut self, trades: &[Trade]) -> IndicatorUpdateScope {
         if !matches!(self.data, PlotData::TickBased(_)) {
             return IndicatorUpdateScope::From(self.point_count());
@@ -1494,7 +1519,7 @@ impl KlineSeries {
         if earliest > latest {
             return Vec::new();
         }
-        let tick_basis = matches!(self.basis(), Basis::Tick(_));
+        let tick_basis = matches!(self.basis(), Basis::Tick(_) | Basis::Event(_));
         self.points()
             .filter_map(|point| {
                 let start = if tick_basis {
@@ -1575,7 +1600,7 @@ impl KlineSeries {
             let bar = *self.point_at(index).expect("POC candle exists").kline;
             let at = match self.basis() {
                 Basis::Time(_) => PocFillAt::Time(bar.time),
-                Basis::Tick(_) => PocFillAt::TickBar(index),
+                Basis::Tick(_) | Basis::Event(_) => PocFillAt::TickBar(index),
             };
             for touched in self
                 .naked_pocs
@@ -1650,6 +1675,11 @@ impl KlineSeries {
             cache.insert_trades(&chunk);
         }
         cache
+    }
+
+    pub fn latest_trade_price(&self) -> Option<Price> {
+        let index = self.raw_trades.len().checked_sub(1)?;
+        self.raw_trades.get(index).map(|trade| trade.price)
     }
 
     pub fn trade_time_range(&self) -> Option<(UnixMs, UnixMs)> {
@@ -1850,7 +1880,7 @@ impl KlineSeries {
     ) -> Option<ProfileDistribution> {
         let mut profile = ProfileAccumulator::new(tick_size);
 
-        let tick_basis = matches!(self.basis(), Basis::Tick(_));
+        let tick_basis = matches!(self.basis(), Basis::Tick(_) | Basis::Event(_));
         for point in self.points() {
             let in_range = if tick_basis {
                 let index = point.index as u64;
@@ -1947,6 +1977,7 @@ fn merge_sorted_time_index(existing: &[UnixMs], timestamps: &[UnixMs]) -> Vec<Un
 }
 
 fn empty_plot_data_with_trades(
+    min_price_units: i64,
     basis: Basis,
     tick_size: PriceStep,
     raw_trades: &[Trade],
@@ -1957,8 +1988,8 @@ fn empty_plot_data_with_trades(
             TimeSeries::<KlineDataPoint>::new(interval, tick_size, &[])
                 .with_trading_day(trading_day),
         ),
-        Basis::Tick(interval) => {
-            PlotData::TickBased(TickAggr::new(interval, tick_size, raw_trades))
+        Basis::Tick(_) | Basis::Event(_) => {
+            PlotData::TickBased(TickAggr::new(basis, tick_size, min_price_units, raw_trades))
         }
     }
 }

@@ -11,20 +11,27 @@
 //! `[u32 payload len][u8 version][u8 price decimals][u8 size decimals][varint count]`, then per
 //! trade (sorted by id) the id, time, price and size as varint deltas from the previous trade
 //! (size and side in one varint): about 5-7 bytes a trade instead of 25. A frame cut off by a
-//! crash is skipped. Days outside the shared Footprint retention window go, and the whole recorder folder stays under
+//! crash is skipped. The same archive serves Footprint and Trade bars. Expired UTC days are pruned
+//! and the whole recorder folder stays under
 //! SIZE_CAP (oldest days deleted first).
 
 use exchange::Ticker;
 use exchange::adapter::Exchange;
 use exchange::adapter::aggtrades::AggTrade;
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
 
-use super::{DAY_MS, day_name, market_dir, oldest_kept_day, root};
+use super::{DAY_MS, day_name, market_dir, root};
 /// The whole `footprint_record` folder (every venue).
-pub const SIZE_CAP: u64 = 3 * 1024 * 1024 * 1024;
+pub const SIZE_CAP: u64 = 5 * 1024 * 1024 * 1024;
+const KEEP_DAYS: u64 = 180;
+
+pub(crate) fn oldest_kept_day(now: u64) -> u64 {
+    (now - now % DAY_MS).saturating_sub((KEEP_DAYS - 1) * DAY_MS)
+}
 const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const EXT: &str = "agg";
 const VERSION: u8 = 1;
@@ -131,8 +138,19 @@ pub fn load(ticker: &Ticker, from: u64, to: u64) -> Vec<AggTrade> {
     let mut out = Vec::new();
     let mut day = from - from % DAY_MS;
     while day < to {
-        if let Ok(bytes) = std::fs::read(dir.join(format!("{}.{EXT}", day_name(day)))) {
-            decode_frames(&bytes, &mut out);
+        let path = dir.join(format!("{}.{EXT}", day_name(day)));
+        if let Ok(metadata) = std::fs::metadata(&path) {
+            if metadata.len() > 8 * 1024 * 1024 {
+                // Busy days can be larger than the shared RAM cache. Decode one frame
+                // at a time and keep only the requested time interval.
+                if let Ok(file) = std::fs::File::open(path) {
+                    decode_day_range(BufReader::new(file), metadata.len(), from, to, &mut out);
+                }
+            } else if let Some(trades) = decoded_day(&path, &metadata) {
+                let low = trades.partition_point(|trade| trade.time < from);
+                let high = trades.partition_point(|trade| trade.time < to);
+                out.extend_from_slice(&trades[low..high]);
+            }
         }
         day += DAY_MS;
     }
@@ -145,6 +163,58 @@ pub fn load(ticker: &Ticker, from: u64, to: u64) -> Vec<AggTrade> {
     out.sort_by_key(|t| t.id);
     out.dedup_by_key(|t| t.id);
     out
+}
+
+/// A small shared hot cache across panes and adjacent history windows. The on-disk
+/// aggregate trade IDs remain the source of truth and the file stamp invalidates
+/// the decoded data as soon as a recorder flush adds another frame.
+fn decoded_day(path: &Path, metadata: &std::fs::Metadata) -> Option<Arc<[AggTrade]>> {
+    type CacheEntry = (u64, SystemTime, Instant, Arc<[AggTrade]>);
+    static DAYS: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
+    const MAX_HOT_TRADES: usize = 600_000;
+
+    let stamp = (metadata.len(), metadata.modified().ok()?);
+    let cache = DAYS.get_or_init(Default::default);
+    if let Ok(mut days) = cache.lock()
+        && let Some((len, modified, used, items)) = days.get_mut(path)
+        && (*len, *modified) == stamp
+    {
+        *used = Instant::now();
+        return Some(Arc::clone(items));
+    }
+
+    let bytes = std::fs::read(path).ok()?;
+    let mut trades = Vec::new();
+    decode_frames(&bytes, &mut trades);
+    trades.sort_unstable_by_key(|trade| (trade.time, trade.id));
+    let trades: Arc<[AggTrade]> = trades.into();
+    if trades.len() <= MAX_HOT_TRADES
+        && let Ok(mut days) = cache.lock()
+    {
+        days.remove(path);
+        while days
+            .values()
+            .map(|(_, _, _, items)| items.len())
+            .sum::<usize>()
+            + trades.len()
+            > MAX_HOT_TRADES
+            || days.len() >= 3
+        {
+            let Some(oldest) = days
+                .iter()
+                .min_by_key(|(_, (_, _, used, _))| *used)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            days.remove(&oldest);
+        }
+        days.insert(
+            path.to_owned(),
+            (stamp.0, stamp.1, Instant::now(), Arc::clone(&trades)),
+        );
+    }
+    Some(trades)
 }
 
 fn push_varint(out: &mut Vec<u8>, mut v: u64) {
@@ -243,7 +313,48 @@ fn decode_frames(bytes: &[u8], out: &mut Vec<AggTrade>) {
     }
 }
 
+fn decode_day_range(
+    mut reader: impl Read,
+    mut remaining: u64,
+    from: u64,
+    to: u64,
+    out: &mut Vec<AggTrade>,
+) {
+    let mut header = [0; 4];
+    let mut payload = Vec::new();
+    let mut frame = Vec::new();
+    while remaining >= 4 && reader.read_exact(&mut header).is_ok() {
+        remaining -= 4;
+        let len = u32::from_le_bytes(header);
+        if u64::from(len) > remaining {
+            break;
+        }
+        remaining -= u64::from(len);
+        payload.resize(len as usize, 0);
+        if reader.read_exact(&mut payload).is_err() {
+            break;
+        }
+        frame.clear();
+        if decode_frame_into(&payload, Some(from..to), &mut frame).is_some() {
+            out.extend_from_slice(&frame);
+        } else {
+            log::warn!("binance recorder: unreadable frame skipped");
+        }
+    }
+}
+
 fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
+    let mut trades = Vec::new();
+    decode_frame_into(p, None, &mut trades)?;
+    out.extend(trades);
+    Some(())
+}
+
+fn decode_frame_into(
+    p: &[u8],
+    interval: Option<std::ops::Range<u64>>,
+    trades: &mut Vec<AggTrade>,
+) -> Option<()> {
     if *p.first()? != VERSION {
         return None;
     }
@@ -252,7 +363,6 @@ fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
     let count = read_varint(p, &mut at)?;
     let (ps, qs) = (10f64.powi(i32::from(pd)), 10f64.powi(i32::from(qd)));
     let (mut id, mut time, mut price) = (0u64, 0i64, 0i64);
-    let mut trades = Vec::with_capacity(count.min(1 << 20) as usize);
     for i in 0..count {
         if i == 0 {
             id = read_varint(p, &mut at)?;
@@ -276,15 +386,20 @@ fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
                 q_side & 1 == 1,
             )
         };
-        trades.push(AggTrade {
-            id,
-            time: time as u64,
-            price: price_f,
-            qty: qty_f,
-            is_sell,
-        });
+        let time = time as u64;
+        if interval
+            .as_ref()
+            .is_none_or(|interval| interval.contains(&time))
+        {
+            trades.push(AggTrade {
+                id,
+                time,
+                price: price_f,
+                qty: qty_f,
+                is_sell,
+            });
+        }
     }
-    out.extend(trades);
     Some(())
 }
 
@@ -292,6 +407,10 @@ fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
 /// any market (today's files are never deleted).
 fn prune(root: &Path) {
     let now = chrono::Utc::now().timestamp_millis() as u64;
+    prune_at(root, now, SIZE_CAP);
+}
+
+fn prune_at(root: &Path, now: u64, size_cap: u64) {
     let today = day_name(now - now % DAY_MS);
     let oldest_kept = day_name(oldest_kept_day(now));
     let suffix = format!(".{EXT}");
@@ -312,28 +431,23 @@ fn prune(root: &Path) {
                     let _ = std::fs::remove_file(day.path());
                     continue;
                 }
-                log::info!(
-                    "binance recorder: {}/{name} {:.1} MB",
-                    market.file_name().to_string_lossy(),
-                    size as f64 / 1_048_576.0
-                );
             }
             files.push((stem.to_owned(), day.path(), size));
         }
     }
     let mut total: u64 = files.iter().map(|f| f.2).sum();
-    if total <= SIZE_CAP {
+    if total <= size_cap {
         return;
     }
     files.sort();
     for (stem, path, size) in files {
-        if total <= SIZE_CAP || stem >= today {
+        if total <= size_cap || stem >= today {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
             log::info!(
                 "trade recorder: over {} MB, deleted {}",
-                SIZE_CAP >> 20,
+                size_cap >> 20,
                 path.display()
             );
             total -= size;
@@ -353,6 +467,59 @@ mod tests {
             qty,
             is_sell,
         }
+    }
+
+    #[test]
+    fn binance_cache_keeps_180_utc_days_including_today() {
+        let today = 21_000 * DAY_MS;
+        assert_eq!(oldest_kept_day(today), today - 179 * DAY_MS);
+        assert_eq!(oldest_kept_day(today + DAY_MS - 1), today - 179 * DAY_MS);
+        assert_eq!(oldest_kept_day(today + DAY_MS), today - 178 * DAY_MS);
+    }
+
+    #[test]
+    fn size_pruning_removes_oldest_days_and_preserves_todays_file() {
+        let root =
+            std::env::temp_dir().join(format!("vaynex-trade-prune-{}", uuid::Uuid::new_v4()));
+        let market = root.join("test-market");
+        std::fs::create_dir_all(&market).unwrap();
+        let today = 21_000 * DAY_MS;
+        let path = |days_ago| market.join(format!("{}.agg", day_name(today - days_ago * DAY_MS)));
+        for days_ago in [0, 1, 2, 180] {
+            std::fs::write(path(days_ago), [0u8; 8]).unwrap();
+        }
+        prune_at(&root, today, 16);
+        assert!(!path(180).exists());
+        assert!(!path(2).exists());
+        assert!(path(1).exists());
+        assert!(path(0).exists());
+        prune_at(&root, today, 4);
+        assert!(!path(1).exists());
+        assert!(path(0).exists());
+        std::fs::remove_file(path(0)).unwrap();
+        std::fs::remove_dir(&market).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[test]
+    fn large_day_reader_keeps_only_the_requested_range_and_skips_partial_tail() {
+        let mut bytes = Vec::new();
+        encode_frame(
+            &[t(1, 30, 10.0, 1.0, false), t(2, 40, 11.0, 1.0, true)],
+            &mut bytes,
+        );
+        encode_frame(
+            &[t(3, 10, 12.0, 1.0, false), t(4, 20, 13.0, 1.0, true)],
+            &mut bytes,
+        );
+        encode_frame(&[t(5, 30, 14.0, 1.0, false)], &mut bytes);
+        bytes.pop();
+        let mut result = Vec::new();
+        decode_day_range(bytes.as_slice(), bytes.len() as u64, 20, 40, &mut result);
+        assert_eq!(
+            result.iter().map(|trade| trade.id).collect::<Vec<_>>(),
+            [1, 4]
+        );
     }
 
     #[test]
