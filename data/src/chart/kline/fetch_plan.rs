@@ -5,6 +5,7 @@ use exchange::adapter::Exchange;
 use exchange::{TickerInfo, Timeframe, UnixMs};
 
 const DEFAULT_FETCH_BARS: u64 = 500;
+const RECENT_INTRADAY_REPAIR_BARS: u64 = 3_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchRange {
@@ -158,17 +159,19 @@ impl FetchPlanInput<'_> {
             {
                 let visible_span = window_max.as_u64().saturating_sub(window_min.as_u64());
                 let prefetch_earliest = window_min.saturating_sub(visible_span);
-                let check_earliest = warmup_start.min(prefetch_earliest).max(series_earliest);
                 let check_latest = window_max.saturating_add(dt).min(series_latest);
+                let mut check_earliest = warmup_start.min(prefetch_earliest);
+                if timeframe <= Timeframe::M30 && check_latest == series_latest {
+                    // If the chart is following live, also repair holes in the recent
+                    // candle cache that a narrow viewport would otherwise never revisit.
+                    check_earliest = check_earliest
+                        .min(series_latest.saturating_sub(dt * RECENT_INTRADAY_REPAIR_BARS));
+                }
+                let check_earliest = check_earliest.max(series_earliest);
 
-                if let Some((missing_earliest, missing_latest)) =
-                    base_series.missing_kline_range(check_earliest, check_latest)
-                {
+                for (from, to) in base_series.newest_kline_gaps(check_earliest, check_latest) {
                     batches.push(FetchBatch {
-                        range: FetchRange::Kline(
-                            missing_earliest.saturating_sub(dt),
-                            missing_latest.saturating_add(dt),
-                        ),
+                        range: FetchRange::Kline(from, to),
                         tickers: vec![self.base_ticker],
                     });
                 }

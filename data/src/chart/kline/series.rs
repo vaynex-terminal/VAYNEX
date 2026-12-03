@@ -1304,17 +1304,13 @@ impl KlineSeries {
         ranges
     }
 
-    pub fn missing_kline_range(
-        &self,
-        earliest: UnixMs,
-        latest: UnixMs,
-    ) -> Option<(UnixMs, UnixMs)> {
+    pub fn newest_kline_gaps(&self, earliest: UnixMs, latest: UnixMs) -> Vec<(UnixMs, UnixMs)> {
         match &self.data {
-            PlotData::TimeBased(series) => series.missing_kline_range(earliest, latest, |time| {
+            PlotData::TimeBased(series) => series.newest_kline_gaps(earliest, latest, |time| {
                 !exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
                     || !exchange::adapter::convert::cfd_bar_closed(time.as_u64(), series.interval)
             }),
-            PlotData::TickBased(_) => None,
+            PlotData::TickBased(_) => Vec::new(),
         }
     }
 

@@ -36,7 +36,8 @@ mod deribit;
 mod okx;
 mod yahoo;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
@@ -426,15 +427,11 @@ pub fn view() -> OiView {
 }
 
 pub fn set_view(next: OiView) {
-    let source_changed = next.goldflow_prices != view().goldflow_prices;
     if let Ok(mut v) = view_store().write() {
         *v = next;
     }
     if let Ok(json) = serde_json::to_vec_pretty(&next) {
         let _ = std::fs::write(data::data_path(Some(VIEW_FILE)), json);
-    }
-    if source_changed && next.goldflow_prices {
-        refresh_goldflow_levels();
     }
 }
 
@@ -516,6 +513,24 @@ impl Walls {
             .filter_map(|s| s.updated_epoch_s)
             .map(|t| (now_epoch_s - t) / 3600.0)
             .reduce(f64::max)
+    }
+
+    /// A replay may only use timestamped sources that were already available at that bar.
+    pub fn available_at(&self, replay_epoch_s: f64) -> bool {
+        let mut used = self.sources.iter().filter(|source| source.used).peekable();
+        used.peek().is_some()
+            && used.all(|source| {
+                source.updated_epoch_s.is_some_and(|updated| {
+                    (0.0..=self.asset.max_source_age_h() * 3600.0)
+                        .contains(&(replay_epoch_s - updated))
+                })
+            })
+    }
+
+    pub fn replay_unavailable(asset: Asset) -> Self {
+        let mut walls = Self::empty(asset);
+        walls.note = Some("No timestamped OI snapshot available for this replay date".into());
+        walls
     }
 
     /// A zone reaching within 10 % of a 1 sd move of the expected-move edge is a confluence (◆◆).
@@ -1216,6 +1231,18 @@ fn exact_goldflow_levels(text: &str, now_s: f64) -> Option<Walls> {
     if walls.zones.is_empty() {
         return None;
     }
+    walls.gex_strikes = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.trim().split(',');
+            if fields.next()?.trim() != "gex" {
+                return None;
+            }
+            let price: f64 = fields.next()?.trim().parse().ok()?;
+            let gex: f64 = fields.next()?.trim().parse().ok()?;
+            (price.is_finite() && price > 0.0 && gex.is_finite()).then_some((price, gex))
+        })
+        .collect();
     walls.sources.push(SourceStatus {
         name: "GoldFlow / Flow TV",
         proxy: snapshot.proxy,
@@ -1226,7 +1253,73 @@ fn exact_goldflow_levels(text: &str, now_s: f64) -> Option<Walls> {
     Some(walls)
 }
 
-fn refresh_goldflow_levels() {
+const GOLDFLOW_DAY_S: u64 = 86_400;
+const GOLDFLOW_HISTORY_DAYS: u64 = 30;
+const GOLDFLOW_SAMPLE_S: u64 = 300;
+
+type GoldflowHistory = BTreeMap<u64, Arc<Walls>>;
+
+fn goldflow_history() -> &'static RwLock<GoldflowHistory> {
+    static HISTORY: OnceLock<RwLock<GoldflowHistory>> = OnceLock::new();
+    HISTORY.get_or_init(Default::default)
+}
+
+fn lookup_goldflow(history: &GoldflowHistory, at: u64) -> Option<Arc<Walls>> {
+    let (_, walls) = history.range(..=at).next_back()?;
+    walls.available_at(at as f64).then(|| Arc::clone(walls))
+}
+
+/// Archived local GoldFlow prices are already on the converted chart's CFD scale.
+pub fn goldflow_at(at: u64) -> Option<Arc<Walls>> {
+    if !view().goldflow_prices {
+        return None;
+    }
+    let history = goldflow_history().read().ok()?;
+    lookup_goldflow(&history, at)
+}
+
+fn load_goldflow_history(dir: &std::path::Path, today: u64) -> GoldflowHistory {
+    let mut history = BTreeMap::new();
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return history;
+    };
+    let first_day = today.saturating_sub(GOLDFLOW_HISTORY_DAYS - 1);
+    for entry in files.flatten() {
+        let file = entry.path();
+        let Some(day) = file
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<u64>().ok())
+            .filter(|_| file.extension().is_some_and(|ext| ext == "jsonl"))
+        else {
+            continue;
+        };
+        if day < first_day {
+            let _ = std::fs::remove_file(file);
+            continue;
+        }
+        if day > today {
+            continue;
+        }
+        let Ok(input) = std::fs::File::open(file) else {
+            continue;
+        };
+        for line in std::io::BufReader::new(input).lines().map_while(Result::ok) {
+            let Ok((timestamp, text)) = serde_json::from_str::<(u64, String)>(&line) else {
+                continue;
+            };
+            if timestamp / GOLDFLOW_DAY_S == day
+                && let Some(walls) = exact_goldflow_levels(&text, timestamp as f64)
+                && walls.sources[0].updated_epoch_s == Some(timestamp as f64)
+            {
+                history.entry(timestamp).or_insert_with(|| Arc::new(walls));
+            }
+        }
+    }
+    history
+}
+
+fn refresh_goldflow_levels(archive_dir: &std::path::Path, now: u64, today: u64) {
     let dir = common_files_dir().or_else(|| {
         Some(
             PathBuf::from(std::env::var_os("APPDATA")?)
@@ -1236,12 +1329,86 @@ fn refresh_goldflow_levels() {
                 .join("Files"),
         )
     });
-    let walls = dir
+    let local = dir
         .and_then(|dir| std::fs::read_to_string(dir.join(Asset::Gold.file_name())).ok())
-        .and_then(|text| exact_goldflow_levels(&text, now_ms() / 1000.0));
+        .and_then(|text| {
+            exact_goldflow_levels(&text, now as f64).map(|walls| (text, Arc::new(walls)))
+        });
     if let Ok(mut cached) = goldflow_store().write() {
-        *cached = walls.map(Arc::new);
+        if let Some((_, walls)) = &local {
+            *cached = Some(Arc::clone(walls));
+        } else if cached
+            .as_ref()
+            .is_some_and(|walls| !walls.available_at(now as f64))
+        {
+            *cached = None;
+        }
     }
+    let Some((text, walls)) = local else { return };
+    let Some(timestamp) = walls.sources[0]
+        .updated_epoch_s
+        .map(|stamp| stamp as u64)
+        .filter(|&stamp| stamp <= now)
+    else {
+        return;
+    };
+    let path = archive_dir.join(format!("{}.jsonl", timestamp / GOLDFLOW_DAY_S));
+    if let Ok(history) = goldflow_history().read()
+        && history
+            .range(timestamp / GOLDFLOW_SAMPLE_S * GOLDFLOW_SAMPLE_S..)
+            .next()
+            .is_some_and(|(&time, _)| time / GOLDFLOW_SAMPLE_S == timestamp / GOLDFLOW_SAMPLE_S)
+    {
+        return;
+    }
+    let Ok(record) = serde_json::to_vec(&(timestamp, text)) else {
+        return;
+    };
+    // A previous interrupted append can leave an incomplete last record.
+    let mut line = Vec::with_capacity(record.len() + 2);
+    line.push(b'\n');
+    line.extend(record);
+    line.push(b'\n');
+    let saved = std::fs::create_dir_all(archive_dir).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(&line)
+    });
+    if saved.is_err() {
+        log::warn!("Could not save the local GoldFlow snapshot");
+        return;
+    }
+    if let Ok(mut history) = goldflow_history().write() {
+        let keep_from = today.saturating_sub(GOLDFLOW_HISTORY_DAYS - 1) * GOLDFLOW_DAY_S;
+        history.retain(|&time, _| time >= keep_from);
+        history.insert(timestamp, walls);
+    }
+}
+
+fn start_goldflow() {
+    let _ = std::thread::Builder::new()
+        .name("vaynex-goldflow".into())
+        .spawn(|| {
+            let dir = data::data_path(Some("goldflow_history"));
+            let mut loaded_day = None;
+            loop {
+                let now = (now_ms() / 1000.0) as u64;
+                let today = now / GOLDFLOW_DAY_S;
+                if loaded_day != Some(today) {
+                    let loaded = load_goldflow_history(&dir, today);
+                    if let Ok(mut history) = goldflow_history().write() {
+                        *history = loaded;
+                    }
+                    loaded_day = Some(today);
+                }
+                if view().goldflow_prices {
+                    refresh_goldflow_levels(&dir, now, today);
+                }
+                std::thread::sleep(Duration::from_secs(15));
+            }
+        });
 }
 
 /// The latest zones in CFD price coordinates. The caller projects onto the source chart.
@@ -1324,9 +1491,6 @@ impl Refresher {
     }
 
     fn read_files(&mut self) {
-        if view().goldflow_prices {
-            refresh_goldflow_levels();
-        }
         let oz = self.yahoo.oz_per_share.unwrap_or(GLD_OZ_PER_SHARE_APPROX);
         // a missing file is normal (no GoldFlow pipeline on this machine): not an error to show
         if let Ok(s) = read_file(Asset::Gold, oz) {
@@ -1366,6 +1530,7 @@ impl Refresher {
 pub fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
+        start_goldflow();
         let _ = std::thread::Builder::new()
             .name("vaynex-oi-zones".into())
             .spawn(|| {
@@ -1572,11 +1737,30 @@ mod tests {
     }
 
     #[test]
+    fn replay_rejects_future_and_expired_oi() {
+        let timestamp = 1_794_755_882.0;
+        let mut walls = exact_goldflow_levels(SAMPLE, timestamp).unwrap();
+        let history = BTreeMap::from([(timestamp as u64, Arc::new(walls.clone()))]);
+        assert!(lookup_goldflow(&history, timestamp as u64 - 1).is_none());
+        assert!(lookup_goldflow(&history, timestamp as u64).is_some());
+        assert!(lookup_goldflow(&history, timestamp as u64 + 73 * 3600).is_none());
+        assert!(!walls.available_at(timestamp - 1.0));
+        assert!(walls.available_at(timestamp));
+        assert!(!walls.available_at(timestamp + 73.0 * 3600.0));
+        walls.sources[0].updated_epoch_s = None;
+        assert!(!walls.available_at(timestamp));
+    }
+
+    #[test]
     fn flow_tv_levels_keep_original_prices_even_when_strikes_are_close() {
-        let text = "src,2,0\nupdated,1796138283,0\ngold_ref,3616.25,0\nem_day,72.40,0\ngamma_flip,3058.61,0\ncall,3703.10,2285\ncall,3704.10,1850\nput,3626.64,1626\n";
+        let text = "src,2,0\nupdated,1796138283,0\ngold_ref,3616.25,0\nem_day,72.40,0\ngamma_flip,3058.61,0\ncall,3703.10,2285\ncall,3704.10,1850\nput,3626.64,1626\ngex,3659.41,126747\ngex,3615.71,-97522\n";
         let walls = exact_goldflow_levels(text, 1796138290.0).unwrap();
         assert_eq!(walls.reference, Some(3616.25));
         assert_eq!(walls.gamma_flip, Some(3058.61));
+        assert_eq!(
+            walls.gex_strikes,
+            [(3659.41, 126747.0), (3615.71, -97522.0)]
+        );
         assert_eq!(
             walls
                 .zones
@@ -1586,6 +1770,31 @@ mod tests {
             [3703.10, 3704.10, 3626.64]
         );
         assert!(exact_goldflow_levels(text, 1796138283.0 + 73.0 * 3600.0).is_none());
+    }
+
+    #[test]
+    fn goldflow_archive_reloads_valid_snapshots_after_a_partial_append() {
+        let dir = std::env::temp_dir().join(format!("vaynex-goldflow-test-{}", now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let timestamp = 1_794_755_882_u64;
+        let day = timestamp / GOLDFLOW_DAY_S;
+        let old = dir.join(format!("{}.jsonl", day - GOLDFLOW_HISTORY_DAYS));
+        std::fs::write(&old, "").unwrap();
+        let record = serde_json::to_string(&(timestamp, SAMPLE)).unwrap();
+        let current = dir.join(format!("{day}.jsonl"));
+        std::fs::write(&current, format!("partial append\n{record}\n")).unwrap();
+
+        let history = load_goldflow_history(&dir, day);
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            lookup_goldflow(&history, timestamp).unwrap().reference,
+            exact_goldflow_levels(SAMPLE, timestamp as f64)
+                .unwrap()
+                .reference,
+        );
+        assert!(!old.exists());
+        std::fs::remove_file(current).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

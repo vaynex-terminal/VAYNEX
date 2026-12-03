@@ -37,8 +37,8 @@ pub enum BrokerDay {
     /// MT5 servers on GMT+0 all year (Exness): UTC days, and the hour the market reopens on
     /// Sunday night is a small day of its own, as those terminals count it.
     Gmt0,
-    /// MT5 servers on London time, GMT+0 in winter and +1 in summer (IUX, measured on its feed):
-    /// days at London midnight, Sunday's reopening a small day of its own.
+    /// IUX's gold D1 sessions are labelled Monday through Friday at London midnight.
+    /// The converted feed can reopen in London before the native IUX Monday session.
     London,
     /// MT5 servers on GMT+2 / +3 (IC Markets, Pepperstone and most brokers) and TradingView:
     /// days roll over at 17:00 New York; Sunday's reopening belongs to Monday. The default: on
@@ -563,9 +563,9 @@ fn broker_days(
         let Some(date) = trading_date(hour.time.max(0) as u64, day) else {
             continue;
         };
-        // NY-close days have no Saturday / Sunday; GMT+0 ones keep Sunday's reopening hour
+        // Only the GMT+0 preset counts a short Sunday as a separate D1 candle.
         let wd = weekday(date);
-        if wd == 5 || (wd == 6 && matches!(day, BrokerDay::NewYorkClose | BrokerDay::Weekdays)) {
+        if wd == 5 || (wd == 6 && day != BrokerDay::Gmt0) {
             continue;
         }
         match built.last_mut() {

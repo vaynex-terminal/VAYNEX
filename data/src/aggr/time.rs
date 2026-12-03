@@ -172,19 +172,19 @@ impl TimeSeries<KlineDataPoint> {
         })
     }
 
-    pub(crate) fn missing_kline_range(
+    pub(crate) fn newest_kline_gaps(
         &self,
         earliest: UnixMs,
         latest: UnixMs,
         expected: impl Fn(UnixMs) -> bool,
-    ) -> Option<(UnixMs, UnixMs)> {
+    ) -> Vec<(UnixMs, UnixMs)> {
         if self.datapoints.is_empty() {
-            return None;
+            return Vec::new();
         }
 
         let interval = self.interval.to_milliseconds();
         if interval == 0 {
-            return None;
+            return Vec::new();
         }
 
         let (series_earliest, series_latest) = self.timerange();
@@ -211,30 +211,50 @@ impl TimeSeries<KlineDataPoint> {
         };
 
         if check_earliest >= check_latest {
-            return None;
+            return Vec::new();
         }
 
-        let mut first_missing = None;
-        let mut last_missing = None;
-        let mut time = check_earliest;
-        const MAX_INTEGRITY_SCAN: u64 = 1_000_000;
+        const MAX_GAPS: usize = 4;
+        const PAGE_BARS: usize = 480;
+        const MAX_INTEGRITY_SCAN: usize = 20_000;
 
+        let mut gaps = Vec::with_capacity(MAX_GAPS);
+        let mut pending: Option<(UnixMs, UnixMs, usize)> = None;
+        let mut time = check_latest;
+        let mut present = self
+            .datapoints
+            .range(check_earliest..check_latest)
+            .rev()
+            .peekable();
         for _ in 0..MAX_INTEGRITY_SCAN {
-            if time >= check_latest {
+            if time <= check_earliest {
                 break;
             }
-            if !self.datapoints.contains_key(&time) && expected(time) {
-                first_missing.get_or_insert(time);
-                last_missing = Some(time);
+            time = time.offset_by_timeframe(self.interval, -1);
+            while present.peek().is_some_and(|entry| *entry.0 > time) {
+                present.next();
             }
-            time = if calendar {
-                time.next_bucket(self.interval)
+            let has_bar = present.peek().is_some_and(|entry| *entry.0 == time);
+            if has_bar || !expected(time) {
+                if let Some((start, end, _)) = pending.take() {
+                    gaps.push((start, end));
+                }
             } else {
-                time.saturating_add(interval)
-            };
+                let (_, end, count) = pending.unwrap_or((time, time, 0));
+                pending = Some((time, end, count + 1));
+                if count + 1 == PAGE_BARS {
+                    gaps.push((time, end));
+                    pending = None;
+                }
+            }
+            if gaps.len() == MAX_GAPS {
+                return gaps;
+            }
         }
-
-        first_missing.zip(last_missing)
+        if let Some((start, end, _)) = pending {
+            gaps.push((start, end));
+        }
+        gaps
     }
 
     pub(crate) fn insert_trades_existing_buckets_report(
@@ -449,6 +469,48 @@ mod trading_day_tests {
             series.suggest_trade_fetch_range(at(1), at(4), |_, _| true),
             None,
         );
+    }
+
+    #[test]
+    fn candle_repairs_prioritize_recent_gaps_and_skip_closed_slots() {
+        let frame = Timeframe::M5;
+        let at = |i| UnixMs::new(i * frame.to_milliseconds());
+        let tick = MinTicksize::new(-2);
+        let bars = [0, 1, 5, 8, 11].map(|i| {
+            exchange::Kline::new(
+                at(i),
+                100.0,
+                100.0,
+                100.0,
+                100.0,
+                exchange::Volume::TotalOnly(exchange::unit::Qty::from_f64(1.0)),
+                tick,
+            )
+        });
+        let series = TimeSeries::<KlineDataPoint>::new(frame, PriceStep::from(tick), &bars);
+        assert_eq!(
+            series.newest_kline_gaps(at(0), at(11), |time| time != at(3) && time != at(9)),
+            vec![
+                (at(10), at(10)),
+                (at(6), at(7)),
+                (at(4), at(4)),
+                (at(2), at(2))
+            ],
+        );
+        let long = TimeSeries::<KlineDataPoint>::new(
+            frame,
+            PriceStep::from(tick),
+            &[
+                bars[0],
+                exchange::Kline {
+                    time: at(2_000),
+                    ..bars[0]
+                },
+            ],
+        );
+        let gaps = long.newest_kline_gaps(at(0), at(2_000), |_| true);
+        assert_eq!(gaps.len(), 4);
+        assert_eq!(gaps[0], (at(1_520), at(1_999)));
     }
 
     #[test]

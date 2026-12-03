@@ -290,6 +290,10 @@ pub struct Replay {
     pub trades: Vec<exchange::Trade>,
     /// The next trade not shown yet.
     pub trade_next: usize,
+    pub(super) archive_session: uuid::Uuid,
+    pub(super) archive_window: Option<(u64, u64)>,
+    pub(super) archive_pending: bool,
+    pub(super) archive_managed: bool,
     /// A session asked to be resumed: the bar time the chart should move to.
     pub resume_at: Option<u64>,
     /// The active practice account's name, and the others (kept with their trades).
@@ -645,6 +649,10 @@ impl Replay {
             label: String::new(),
             trades: Vec::new(),
             trade_next: 0,
+            archive_session: uuid::Uuid::new_v4(),
+            archive_window: None,
+            archive_pending: false,
+            archive_managed: false,
             resume_at: None,
             account_name: "Practice".to_owned(),
             other_accounts: Vec::new(),

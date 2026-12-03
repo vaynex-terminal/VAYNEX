@@ -16,12 +16,14 @@ pub(super) struct CloseHistory {
     loaded_until: Option<UnixMs>,
     retry_after: Option<Instant>,
     pub failed: bool,
+    pub missing_closes: u64,
 }
 
 pub(super) struct PendingCloses {
     pub id: Uuid,
     pub handle: Option<iced::task::Handle>,
     timeframe: Timeframe,
+    expected: Option<u64>,
     from: UnixMs,
     to: UnixMs,
     closes: BTreeMap<UnixMs, Trade>,
@@ -59,6 +61,7 @@ impl CloseHistory {
             id,
             handle: None,
             timeframe,
+            expected: expected_closes(ticker_info, timeframe, from, to),
             from,
             to,
             closes: BTreeMap::new(),
@@ -100,11 +103,51 @@ impl CloseHistory {
             return None;
         }
         let pending = self.pending.take()?;
+        if pending.closes.is_empty() && pending.expected.is_some_and(|count| count > 0) {
+            self.fail();
+            return Some(Vec::new());
+        }
+        if let Some(expected) = pending.expected {
+            self.missing_closes += expected.saturating_sub(pending.closes.len() as u64);
+        }
         self.loaded_until = Some(pending.to);
         self.retry_after = None;
         self.failed = false;
         Some(pending.closes.into_values().collect())
     }
+}
+
+fn expected_closes(
+    ticker_info: TickerInfo,
+    timeframe: Timeframe,
+    from: UnixMs,
+    to: UnixMs,
+) -> Option<u64> {
+    use exchange::adapter::{Exchange, convert};
+
+    let step = timeframe.to_milliseconds();
+    let (from, to) = (from.as_u64(), to.as_u64());
+    if convert::is_convert(&ticker_info.ticker) && timeframe <= Timeframe::H1 {
+        const HOUR: u64 = 3_600_000;
+        let mut count = 0;
+        let mut cursor = from;
+        while cursor < to {
+            let end = (cursor / HOUR * HOUR + HOUR).min(to);
+            if !convert::cfd_closed(cursor) {
+                count += (end - cursor) / step;
+            }
+            cursor = end;
+        }
+        return Some(count);
+    }
+    if !matches!(
+        ticker_info.exchange(),
+        Exchange::BinanceLinear | Exchange::BinanceSpot
+    ) {
+        return None;
+    }
+    let (symbol, _) = ticker_info.ticker.to_full_symbol_and_type();
+    matches!(symbol.as_str(), "BTCUSDT" | "PAXGUSDT").then_some((to - from) / step)
 }
 
 fn history_window(config: CandlestickConfig, now: UnixMs) -> (UnixMs, UnixMs) {
@@ -212,6 +255,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 handle: None,
                 timeframe: Timeframe::M1,
+                expected: Some(2),
                 from: open,
                 to,
                 closes: BTreeMap::new(),
@@ -229,5 +273,32 @@ mod tests {
                 .all(|sample| sample.price == price && sample.qty == Qty::ZERO)
         );
         assert_eq!(history.loaded_until, Some(to));
+        assert_eq!(history.missing_closes, 0);
+
+        history.pending = Some(PendingCloses {
+            id: Uuid::new_v4(),
+            handle: None,
+            timeframe: Timeframe::M1,
+            expected: Some(3),
+            from: open,
+            to: to.saturating_add(60_000),
+            closes: BTreeMap::new(),
+        });
+        assert!(history.apply(&[], true).unwrap().is_empty());
+        assert!(history.failed);
+        assert_eq!(history.loaded_until, Some(to));
+
+        history.pending = Some(PendingCloses {
+            id: Uuid::new_v4(),
+            handle: None,
+            timeframe: Timeframe::M1,
+            expected: Some(3),
+            from: open,
+            to: to.saturating_add(60_000),
+            closes: BTreeMap::new(),
+        });
+        assert_eq!(history.apply(&[candle, next], true).unwrap().len(), 2);
+        assert_eq!(history.missing_closes, 1);
+        assert!(!history.failed);
     }
 }
