@@ -2274,14 +2274,12 @@ impl KlineChart {
         // the OI Zones settings travel with the walls, so a change redraws the chart
         moved.view = crate::oi_zones::view();
         moved.zones_on = crate::oi_zones::enabled();
-        let premium = if moved.binance_gold() {
-            if convert::is_convert(&ticker) {
-                return Some(std::sync::Arc::new(moved.project_binance_gold_cfd(
-                    convert::option_strike_projection(&ticker_info),
-                )));
-            }
-            0.0
-        } else if convert::is_source(&ticker) {
+        if moved.binance_gold() {
+            return Some(std::sync::Arc::new(moved.project_binance_gold(
+                convert::option_strike_projection(&ticker_info),
+            )));
+        }
+        let premium = if convert::is_source(&ticker) {
             -convert::price_offset(&ticker_info)
         } else {
             crate::oi_zones::premium(&ticker.to_string())

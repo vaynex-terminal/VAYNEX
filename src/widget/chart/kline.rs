@@ -6840,9 +6840,13 @@ impl KlineWidget<'_> {
             if !view.status {
                 return;
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64());
+            let now = if walls.binance_gold() {
+                exchange::clock::now_ms() as f64 / 1000.0
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64())
+            };
             let age = |h: f64| {
                 if h < 1.0 {
                     format!("{:.0}m", (h * 60.0).max(0.0))

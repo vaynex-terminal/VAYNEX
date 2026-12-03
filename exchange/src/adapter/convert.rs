@@ -32,7 +32,7 @@ const DEFAULT_OFFSET: f64 = -6.4;
 const REFERENCE_URL: &str =
     "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD";
 const BINANCE_BOOK_URL: &str = "https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=XAUUSDT";
-const BINANCE_INDEX_URL: &str = "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT";
+const BINANCE_INDEX_URL: &str = "https://eapi.binance.com/eapi/v1/index?underlying=XAUUSDT";
 const INDEX_PAIR_MAX_SKEW_MS: u64 = 3_000;
 const INDEX_PAIR_MAX_AGE_MS: u64 = 60_000;
 
@@ -206,9 +206,16 @@ fn sample(
             .find(|p| p.get("spreadProfile").and_then(|v| v.as_str()) == Some("prime"))
             .and_then(|p| p.get("bid")?.as_f64())
     })?;
-    let num = |key: &str| book.get(key)?.as_str()?.parse::<f64>().ok();
-    let mid = (num("bidPrice")? + num("askPrice")?) * 0.5;
+    let mid = book_mid(book)?;
     (quote > 0.0 && mid > 0.0).then_some((quote, mid))
+}
+
+fn book_mid(book: &serde_json::Value) -> Option<f64> {
+    let num = |key: &str| book.get(key)?.as_str()?.parse::<f64>().ok();
+    let bid = num("bidPrice")?;
+    let ask = num("askPrice")?;
+    let mid = (bid + ask) * 0.5;
+    (bid > 0.0 && ask >= bid && mid.is_finite()).then_some(mid)
 }
 
 fn option_index_pair(
@@ -291,13 +298,17 @@ pub fn start() {
                         let (reference, book, index) = futures::join!(
                             quote(REFERENCE_URL), quote(BINANCE_BOOK_URL), quote(BINANCE_INDEX_URL)
                         );
-                        let book = book?;
-                        let (bid, mid) = sample(&reference?, &book, now_ms)?;
-                        let now = UnixMs::now().as_u64();
-                        let pair = index.and_then(|index| option_index_pair(&book, &index, mid, now));
-                        Some((bid, mid, pair))
+                        let calibration = reference
+                            .as_ref()
+                            .zip(book.as_ref())
+                            .and_then(|(reference, book)| sample(reference, book, now_ms));
+                        let pair = book.as_ref().zip(index.as_ref()).and_then(|(book, index)| {
+                            option_index_pair(book, index, book_mid(book)?, UnixMs::now().as_u64())
+                        });
+                        (calibration, pair)
                     });
-                    if let Some((bid, mid, pair)) = got {
+                    let (calibration, pair) = got;
+                    if let Some((bid, mid)) = calibration {
                         let gap = bid - mid;
                         // a gap far from every broker's is a bad print, not a recalibration
                         if (gap - DEFAULT_OFFSET).abs() < 15.0 {
@@ -309,22 +320,22 @@ pub fn start() {
                                 log::info!("XAUUSD CFD: live offset {next:+.2} (Swissquote bid {bid}, Binance mid {mid})");
                             }
                             set_offset(next);
-                            if let Some(pair) = pair
-                                && let Ok(mut last) = OPTION_INDEX_PAIR.lock()
-                                && last.is_none_or(|last| pair.time_ms >= last.time_ms)
-                            {
-                                *last = Some(pair);
-                                log::debug!(
-                                    "XAU option projection: time={} perp_mid={} index={} cfd_offset={}",
-                                    pair.time_ms, pair.perp_mid, pair.index_price, next
-                                );
-                            }
                             take_direct = false;
                             if last_saved.elapsed() >= std::time::Duration::from_secs(60) {
                                 save_offset(next);
                                 last_saved = std::time::Instant::now();
                             }
                         }
+                    }
+                    if let Some(pair) = pair
+                        && let Ok(mut last) = OPTION_INDEX_PAIR.lock()
+                        && last.is_none_or(|last| pair.time_ms >= last.time_ms)
+                    {
+                        *last = Some(pair);
+                        log::debug!(
+                            "XAU option projection: time={} perp_mid={} index={} cfd_offset={}",
+                            pair.time_ms, pair.perp_mid, pair.index_price, offset()
+                        );
                     }
                     std::thread::sleep(CALIBRATE_EVERY);
                 }
@@ -497,14 +508,18 @@ impl OptionIndexPair {
     }
 }
 
-/// Project a Binance option strike from the Futures Index onto the converted Perp axis.
+/// Project a Binance option strike onto the native Perp or the converted CFD chart.
 /// Returns the tick-rounded price shift and the index quote used to compute it.
 pub fn option_strike_projection(info: &TickerInfo) -> Option<(f64, f64)> {
-    if !is_convert(&info.ticker) || !is_live() {
+    let cfd_offset = if is_convert(&info.ticker) && is_live() {
+        price_offset(info)
+    } else if is_source(&info.ticker) {
+        0.0
+    } else {
         return None;
-    }
+    };
     let pair = (*OPTION_INDEX_PAIR.lock().ok()?)?;
-    let price_shift = pair.chart_offset(UnixMs::now().as_u64(), price_offset(info))?;
+    let price_shift = pair.chart_offset(UnixMs::now().as_u64(), cfd_offset)?;
     Some((
         crate::Price::from_units(offset_units_for(info, price_shift)).to_f64(),
         pair.index_price,
@@ -1378,6 +1393,8 @@ mod tests {
         let pair = option_index_pair(&book, &quote, raw_mid, now).unwrap();
         let chart_offset = -6.65;
         let shift = pair.chart_offset(now, chart_offset).unwrap();
+        let perp_shift = pair.chart_offset(now, 0.0).unwrap();
+        assert!((index + perp_shift - raw_mid).abs() < 1e-8);
         assert!((3725.0 + shift - 3719.07151869).abs() < 1e-8);
         assert!((index + shift - (raw_mid + chart_offset)).abs() < 1e-8);
         assert!(

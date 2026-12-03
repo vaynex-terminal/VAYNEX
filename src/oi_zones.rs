@@ -595,7 +595,7 @@ impl Walls {
             })
     }
 
-    pub fn project_binance_gold_cfd(mut self, projection: Option<(f64, f64)>) -> Self {
+    pub fn project_binance_gold(mut self, projection: Option<(f64, f64)>) -> Self {
         if let Some((offset, index)) = projection {
             self.reference = Some(index);
             self.shift_price_levels(offset);
@@ -608,7 +608,7 @@ impl Walls {
             sources: self.sources,
             view: self.view,
             zones_on: self.zones_on,
-            note: Some("Waiting for synchronized Binance Futures Index and CFD prices".into()),
+            note: Some("Waiting for synchronized Binance option index and chart prices".into()),
             ..Self::empty(self.asset)
         }
     }
@@ -1654,6 +1654,7 @@ impl Refresher {
 
     fn publish(&self) {
         let now_s = now_ms() / 1000.0;
+        let binance_now_s = exchange::clock::now_ms() as f64 / 1000.0;
         // the BTCFlow file is Deribit data: only while Deribit itself is down
         let mut btc = vec![&self.deribit, &self.bybit, &self.okx, &self.binance];
         if self.deribit.fresh(Asset::Bitcoin, now_s).is_none() && self.btc_file.last.is_some() {
@@ -1668,7 +1669,12 @@ impl Refresher {
         }
         for pick in ExpiryPick::ALL {
             publish(merge(Asset::Gold, &[&self.gld, &self.iau], now_s, pick));
-            publish(merge(Asset::Gold, &[&self.binance_gold], now_s, pick));
+            publish(merge(
+                Asset::Gold,
+                &[&self.binance_gold],
+                binance_now_s,
+                pick,
+            ));
         }
     }
 }
@@ -1715,8 +1721,10 @@ pub fn start() {
                     if tick % 2 == 0 {
                         r.binance
                             .update(runtime.block_on(binance::fetch(&client, now)));
-                        r.binance_gold
-                            .update(runtime.block_on(binance::fetch_gold(&client, now_ms())));
+                        r.binance_gold.update(runtime.block_on(binance::fetch_gold(
+                            &client,
+                            exchange::clock::now_ms() as f64,
+                        )));
                     }
                     // GLD OI settles once a day, CBOE's quotes refresh through the session:
                     // every 5 min, every 2 min while failing
@@ -1902,9 +1910,9 @@ mod tests {
             strikes: vec![StrikeOi::new(3725.0, 55.07, false)],
         }));
         let raw = merge(Asset::Gold, &[&feed], now, ExpiryPick::All);
-        let before = raw.clone().project_binance_gold_cfd(Some((-5.93, 3691.30)));
-        let during = raw.clone().project_binance_gold_cfd(None);
-        let after = raw.clone().project_binance_gold_cfd(Some((-5.75, 3673.76)));
+        let before = raw.clone().project_binance_gold(Some((-5.93, 3691.30)));
+        let during = raw.clone().project_binance_gold(None);
+        let after = raw.clone().project_binance_gold(Some((-5.75, 3673.76)));
 
         assert_eq!(before.call_wall, Some((3719.07, 55.07)));
         assert!(during.zones.is_empty() && during.strikes.is_empty());
