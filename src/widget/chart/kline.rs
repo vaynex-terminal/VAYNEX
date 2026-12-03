@@ -6471,7 +6471,9 @@ impl KlineWidget<'_> {
         let label_x = plot.x + plot.width - 6.0;
         let unit = walls.oi_unit();
         let oi_text = |oi: f64| {
-            if oi >= 10_000.0 {
+            if walls.has_native_strikes() {
+                format!("{oi:.2} {unit}")
+            } else if oi >= 10_000.0 {
                 format!("{:.0}k {unit}", oi / 1000.0)
             } else if oi >= 1000.0 {
                 format!("{:.1}k {unit}", oi / 1000.0)
@@ -6853,7 +6855,11 @@ impl KlineWidget<'_> {
                 .sources
                 .iter()
                 .map(|s| {
-                    let name = if s.proxy { format!("{} proxy", s.name) } else { s.name.to_string() };
+                    let name = match s.name {
+                        "Deribit" | "Deribit (BTCFlow)" => format!("{} (OI delayed 8h)", s.name),
+                        _ if s.proxy => format!("{} proxy", s.name),
+                        _ => s.name.to_string(),
+                    };
                     let why = s
                         .error
                         .as_deref()

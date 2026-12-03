@@ -32,6 +32,18 @@ const DEFAULT_OFFSET: f64 = -6.4;
 const REFERENCE_URL: &str =
     "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD";
 const BINANCE_BOOK_URL: &str = "https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=XAUUSDT";
+const BINANCE_INDEX_URL: &str = "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT";
+const INDEX_PAIR_MAX_SKEW_MS: u64 = 3_000;
+const INDEX_PAIR_MAX_AGE_MS: u64 = 60_000;
+
+#[derive(Clone, Copy)]
+struct OptionIndexPair {
+    perp_mid: f64,
+    index_price: f64,
+    time_ms: u64,
+}
+
+static OPTION_INDEX_PAIR: std::sync::Mutex<Option<OptionIndexPair>> = std::sync::Mutex::new(None);
 /// One sample every 20 s, smoothed over about five minutes: the perpetual's premium to spot gold
 /// moves several dollars within minutes on fast markets (on 27 Nov 2026 it went from -7.3 to
 /// -11.8), and a half-hour average left the CFD a few dollars off the brokers meanwhile.
@@ -199,7 +211,31 @@ fn sample(
     (quote > 0.0 && mid > 0.0).then_some((quote, mid))
 }
 
-/// Keeps the offset on the live CFD level: once a minute, Swissquote's gold bid against
+fn option_index_pair(
+    book: &serde_json::Value,
+    index: &serde_json::Value,
+    mid: f64,
+    now_ms: u64,
+) -> Option<OptionIndexPair> {
+    let book_ms = book.get("time")?.as_u64()?;
+    let index_ms = index.get("time")?.as_u64()?;
+    if book_ms.abs_diff(index_ms) > INDEX_PAIR_MAX_SKEW_MS
+        || now_ms.abs_diff(book_ms) > INDEX_PAIR_MAX_SKEW_MS
+        || now_ms.abs_diff(index_ms) > INDEX_PAIR_MAX_SKEW_MS
+    {
+        return None;
+    }
+    let index_price: f64 = index.get("indexPrice")?.as_str()?.parse().ok()?;
+    (mid.is_finite() && mid > 0.0 && index_price.is_finite() && index_price > 0.0).then_some(
+        OptionIndexPair {
+            perp_mid: mid,
+            index_price,
+            time_ms: book_ms.min(index_ms),
+        },
+    )
+}
+
+/// Keeps the offset on the live CFD level: every 20 seconds, Swissquote's gold bid against
 /// Binance's mid, smoothed. Brokers' XAUUSD bids sit within a few tenths of each other, the
 /// gap to Binance is what drifts (the perpetual's premium).
 pub fn start() {
@@ -249,13 +285,19 @@ pub fn start() {
                         continue;
                     }
                     let got = runtime.block_on(async {
-                        let reference: serde_json::Value =
-                            client.get(REFERENCE_URL).send().await.ok()?.json().await.ok()?;
-                        let book: serde_json::Value =
-                            client.get(BINANCE_BOOK_URL).send().await.ok()?.json().await.ok()?;
-                        sample(&reference, &book, now_ms)
+                        let quote = async |url| {
+                            client.get(url).send().await.ok()?.json::<serde_json::Value>().await.ok()
+                        };
+                        let (reference, book, index) = futures::join!(
+                            quote(REFERENCE_URL), quote(BINANCE_BOOK_URL), quote(BINANCE_INDEX_URL)
+                        );
+                        let book = book?;
+                        let (bid, mid) = sample(&reference?, &book, now_ms)?;
+                        let now = UnixMs::now().as_u64();
+                        let pair = index.and_then(|index| option_index_pair(&book, &index, mid, now));
+                        Some((bid, mid, pair))
                     });
-                    if let Some((bid, mid)) = got {
+                    if let Some((bid, mid, pair)) = got {
                         let gap = bid - mid;
                         // a gap far from every broker's is a bad print, not a recalibration
                         if (gap - DEFAULT_OFFSET).abs() < 15.0 {
@@ -267,6 +309,16 @@ pub fn start() {
                                 log::info!("XAUUSD CFD: live offset {next:+.2} (Swissquote bid {bid}, Binance mid {mid})");
                             }
                             set_offset(next);
+                            if let Some(pair) = pair
+                                && let Ok(mut last) = OPTION_INDEX_PAIR.lock()
+                                && last.is_none_or(|last| pair.time_ms >= last.time_ms)
+                            {
+                                *last = Some(pair);
+                                log::debug!(
+                                    "XAU option projection: time={} perp_mid={} index={} cfd_offset={}",
+                                    pair.time_ms, pair.perp_mid, pair.index_price, next
+                                );
+                            }
                             take_direct = false;
                             if last_saved.elapsed() >= std::time::Duration::from_secs(60) {
                                 save_offset(next);
@@ -425,11 +477,38 @@ fn to_convert(info: TickerInfo) -> TickerInfo {
     }
 }
 
-fn offset_units(info: &TickerInfo) -> i64 {
+fn offset_units_for(info: &TickerInfo, offset: f64) -> i64 {
     // whole ticks, so shifted prices stay on the tick grid
     let tick = f64::from(info.min_ticksize.as_f32()).max(1e-9);
-    let ticks = (offset() / tick).round();
+    let ticks = (offset / tick).round();
     crate::Price::from_f64(ticks * tick).units
+}
+
+fn offset_units(info: &TickerInfo) -> i64 {
+    offset_units_for(info, offset())
+}
+
+impl OptionIndexPair {
+    fn chart_offset(self, now_ms: u64, cfd_offset: f64) -> Option<f64> {
+        (now_ms.saturating_sub(self.time_ms) <= INDEX_PAIR_MAX_AGE_MS
+            && !cfd_closed(now_ms)
+            && !cfd_closed(self.time_ms))
+        .then_some(cfd_offset + (self.perp_mid - self.index_price))
+    }
+}
+
+/// Project a Binance option strike from the Futures Index onto the converted Perp axis.
+/// Returns the tick-rounded price shift and the index quote used to compute it.
+pub fn option_strike_projection(info: &TickerInfo) -> Option<(f64, f64)> {
+    if !is_convert(&info.ticker) || !is_live() {
+        return None;
+    }
+    let pair = (*OPTION_INDEX_PAIR.lock().ok()?)?;
+    let price_shift = pair.chart_offset(UnixMs::now().as_u64(), price_offset(info))?;
+    Some((
+        crate::Price::from_units(offset_units_for(info, price_shift)).to_f64(),
+        pair.index_price,
+    ))
 }
 
 /// The same tick-rounded offset used to draw prices on the converted chart.
@@ -1288,6 +1367,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn option_projection_aligns_the_strike_to_the_futures_index() {
+        let now = 1_796_279_709_000;
+        let raw_mid = 3692.025;
+        let index = 3691.30348131;
+        let book = serde_json::json!({"time": now - 250});
+        let quote = serde_json::json!({"time": now - 350, "indexPrice": index.to_string()});
+        let pair = option_index_pair(&book, &quote, raw_mid, now).unwrap();
+        let chart_offset = -6.65;
+        let shift = pair.chart_offset(now, chart_offset).unwrap();
+        assert!((3725.0 + shift - 3719.07151869).abs() < 1e-8);
+        assert!((index + shift - (raw_mid + chart_offset)).abs() < 1e-8);
+        assert!(
+            pair.chart_offset(now + INDEX_PAIR_MAX_AGE_MS, chart_offset)
+                .is_none()
+        );
+
+        let stale = serde_json::json!({"time": now - 4_000, "indexPrice": index.to_string()});
+        assert!(option_index_pair(&book, &stale, raw_mid, now).is_none());
+        let invalid = serde_json::json!({"time": now, "indexPrice": "NaN"});
+        assert!(option_index_pair(&book, &invalid, raw_mid, now).is_none());
+    }
 
     #[test]
     fn binance_only_wick_is_capped_to_the_spot() {

@@ -83,8 +83,20 @@ pub fn view<'a>() -> Element<'a, Message> {
                 .on_press(Message::Close),
         ]
         .align_y(Alignment::Center),
-        toggle("Match GoldFlow / MT5 (Gold)", v.goldflow_prices, |v, b| v.goldflow_prices = b),
-        muted("A fresh GoldFlow export supplies XAUUSD CFD and its Binance source. Built-in feeds cover missing or old exports."),
+        text("Gold options source").size(12.5).style(style::text_color::title),
+        toggle("Binance XAU options", v.binance_gold && !v.goldflow_prices, |v, b| {
+            v.binance_gold = b;
+            v.goldflow_prices = false;
+        }),
+        toggle("GoldFlow / MT5 export", v.goldflow_prices, |v, b| {
+            v.goldflow_prices = b;
+            if !b {
+                v.binance_gold = true;
+            }
+        }),
+        muted("Turn both off for GLD / IAU ETF estimates. The Binance source covers XAUUSDT and XAUUSD CFD."),
+        toggle("BTC options from chart exchange", v.btc_same_venue, |v, b| v.btc_same_venue = b),
+        muted("Binance, Bybit and OKX use their own option strikes. Turn off to see the combined market."),
         text("Expiry (which options count)").size(12.5).style(style::text_color::title),
         row![
             expiry_button("Nearest", ExpiryPick::Nearest),

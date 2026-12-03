@@ -2247,17 +2247,13 @@ impl KlineChart {
             let (symbol, _) = ticker.display_symbol_and_type();
             crate::oi_zones::unavailable(&symbol)
         });
-        // Snapshot prices are on the CFD scale. The raw Binance source uses the inverse
-        // of the very same offset applied to its candles by VAYNEX Convert.
-        let premium = if convert::is_source(&ticker) {
-            -convert::price_offset(&ticker_info)
-        } else {
-            crate::oi_zones::premium(&ticker.to_string())
-        };
         let mut moved = if let Some(replay) = &self.replay {
             let historical = replay.current().and_then(|bar| {
                 let at = bar.time.as_u64() / 1000;
-                if convert::is_convert(&ticker) {
+                if walls.binance_gold() {
+                    // Replay has no archived Binance option strikes and CFD offset pair.
+                    None
+                } else if convert::is_convert(&ticker) {
                     crate::oi_zones::goldflow_at(at)
                         .or_else(|| walls.available_at(at as f64).then(|| walls.clone()))
                 } else if walls.asset != crate::oi_zones::Asset::Gold
@@ -2278,25 +2274,21 @@ impl KlineChart {
         // the OI Zones settings travel with the walls, so a change redraws the chart
         moved.view = crate::oi_zones::view();
         moved.zones_on = crate::oi_zones::enabled();
-        if moved.asset != crate::oi_zones::Asset::Gold || premium == 0.0 {
-            return Some(std::sync::Arc::new(moved));
+        let premium = if moved.binance_gold() {
+            if convert::is_convert(&ticker) {
+                return Some(std::sync::Arc::new(moved.project_binance_gold_cfd(
+                    convert::option_strike_projection(&ticker_info),
+                )));
+            }
+            0.0
+        } else if convert::is_source(&ticker) {
+            -convert::price_offset(&ticker_info)
+        } else {
+            crate::oi_zones::premium(&ticker.to_string())
+        };
+        if moved.asset == crate::oi_zones::Asset::Gold && premium != 0.0 {
+            moved.shift_price_levels(premium);
         }
-        for zone in &mut moved.zones {
-            zone.price += premium;
-            zone.lo += premium;
-            zone.hi += premium;
-        }
-        for strike in &mut moved.strikes {
-            strike.0 += premium;
-        }
-        for strike in &mut moved.gex_strikes {
-            strike.0 += premium;
-        }
-        moved.reference = moved.reference.map(|r| r + premium);
-        moved.gamma_flip = moved.gamma_flip.map(|g| g + premium);
-        moved.max_pain = moved.max_pain.map(|g| g + premium);
-        moved.call_wall = moved.call_wall.map(|(p, oi)| (p + premium, oi));
-        moved.put_wall = moved.put_wall.map(|(p, oi)| (p + premium, oi));
         Some(std::sync::Arc::new(moved))
     }
 

@@ -12,8 +12,7 @@
 //!   GLD's fallback), every 5 min, strikes mapped to gold with the live
 //!   gold / GLD ratio and OI converted to ounces of gold. GLD is a proxy for COMEX positioning and
 //!   is labelled so. CME's own site forbids scripted access, so it is not
-//!   used; Binance's XAU options are real gold but hold only a few hundred ounces, so they are not
-//!   worth a source either.
+//!   used. Binance XAU options are available separately, in their native price scale.
 //!
 //! Open interest is counted once a day by the clearing houses (OCC for GLD) and moves through the
 //! day only on the crypto venues, so gold zones change at the US open, BTC zones minute by minute.
@@ -60,9 +59,6 @@ const ADR_PER_SD: f64 = 1.6;
 const CLUSTER_ADR: f64 = 0.08;
 /// One COMEX gold option (OG) is on one 100 oz future.
 const COMEX_OZ: f64 = 100.0;
-/// Gold per GLD share, only used to scale the GoldFlow GLD file before Yahoo has given a live
-/// ratio (it only sets the unit; zones from a single source do not depend on it).
-const GLD_OZ_PER_SHARE_APPROX: f64 = 0.0918;
 const DAY_MS: f64 = 86_400_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -357,6 +353,8 @@ pub enum ZoneFilter {
 pub struct OiView {
     pub zones: ZoneFilter,
     pub goldflow_prices: bool,
+    pub binance_gold: bool,
+    pub btc_same_venue: bool,
     pub strikes: bool,
     pub strike_labels: bool,
     /// Strikes under this share (%) of the heaviest one are hidden; 0 = every strike.
@@ -389,7 +387,9 @@ impl Default for OiView {
     fn default() -> Self {
         Self {
             zones: ZoneFilter::All,
-            goldflow_prices: true,
+            goldflow_prices: false,
+            binance_gold: true,
+            btc_same_venue: true,
             strikes: true,
             strike_labels: true,
             strike_min_pct: 0.0,
@@ -435,9 +435,38 @@ pub fn set_view(next: OiView) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum OiVenue {
+    Binance,
+    Bybit,
+    Okx,
+}
+
+impl OiVenue {
+    fn for_feed(name: &str) -> Option<Self> {
+        match name {
+            "Binance" | binance::GOLD_SOURCE => Some(Self::Binance),
+            "Bybit" => Some(Self::Bybit),
+            "OKX" => Some(Self::Okx),
+            _ => None,
+        }
+    }
+
+    fn for_btc_chart(ticker: &exchange::Ticker) -> Option<Self> {
+        use exchange::adapter::Venue;
+        match ticker.exchange.venue() {
+            Venue::Binance => Some(Self::Binance),
+            Venue::Bybit => Some(Self::Bybit),
+            Venue::Okex => Some(Self::Okx),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Walls {
     pub asset: Asset,
+    venue: Option<OiVenue>,
     /// GoldFlow exports contract counts. Aggregated feeds use the asset unit.
     contracts: bool,
     /// The OI Zones settings at the time the chart took the walls.
@@ -474,6 +503,33 @@ pub struct Walls {
 }
 
 impl Walls {
+    pub fn has_native_strikes(&self) -> bool {
+        self.venue.is_some()
+    }
+
+    pub fn binance_gold(&self) -> bool {
+        self.asset == Asset::Gold && self.venue == Some(OiVenue::Binance)
+    }
+
+    pub fn shift_price_levels(&mut self, offset: f64) {
+        for zone in &mut self.zones {
+            zone.price += offset;
+            zone.lo += offset;
+            zone.hi += offset;
+        }
+        for (price, _, _) in &mut self.strikes {
+            *price += offset;
+        }
+        for (price, _) in &mut self.gex_strikes {
+            *price += offset;
+        }
+        self.reference = self.reference.map(|p| p + offset);
+        self.gamma_flip = self.gamma_flip.map(|p| p + offset);
+        self.max_pain = self.max_pain.map(|p| p + offset);
+        self.call_wall = self.call_wall.map(|(p, oi)| (p + offset, oi));
+        self.put_wall = self.put_wall.map(|(p, oi)| (p + offset, oi));
+    }
+
     pub fn oi_unit(&self) -> &'static str {
         if self.contracts {
             "contracts"
@@ -496,6 +552,7 @@ impl Walls {
         Self {
             asset,
             contracts: false,
+            venue: None,
             reference: None,
             em_day: None,
             vrp: None,
@@ -532,10 +589,28 @@ impl Walls {
         used.peek().is_some()
             && used.all(|source| {
                 source.updated_epoch_s.is_some_and(|updated| {
-                    (0.0..=self.asset.max_source_age_h() * 3600.0)
+                    (0.0..=source_max_age(self.asset, source.name) * 3600.0)
                         .contains(&(replay_epoch_s - updated))
                 })
             })
+    }
+
+    pub fn project_binance_gold_cfd(mut self, projection: Option<(f64, f64)>) -> Self {
+        if let Some((offset, index)) = projection {
+            self.reference = Some(index);
+            self.shift_price_levels(offset);
+            return self;
+        }
+        Self {
+            venue: self.venue,
+            expiry: self.expiry,
+            expiry_date: self.expiry_date,
+            sources: self.sources,
+            view: self.view,
+            zones_on: self.zones_on,
+            note: Some("Waiting for synchronized Binance Futures Index and CFD prices".into()),
+            ..Self::empty(self.asset)
+        }
     }
 
     pub fn replay_unavailable(asset: Asset) -> Self {
@@ -707,9 +782,18 @@ impl Feed {
     fn fresh(&self, asset: Asset, now_s: f64) -> Option<&Snapshot> {
         self.last.as_ref().filter(|s| {
             !s.strikes.is_empty()
-                && s.updated_epoch_s
-                    .is_some_and(|t| now_s - t <= asset.max_source_age_h() * 3600.0)
+                && s.updated_epoch_s.is_some_and(|t| {
+                    (-60.0..=source_max_age(asset, s.name) * 3600.0).contains(&(now_s - t))
+                })
         })
+    }
+}
+
+fn source_max_age(asset: Asset, name: &str) -> f64 {
+    if name == binance::GOLD_SOURCE {
+        2.0
+    } else {
+        asset.max_source_age_h()
     }
 }
 
@@ -719,6 +803,9 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     let mut out = Walls::empty(asset);
     out.view = OiView::default();
     out.expiry = pick;
+    if let [feed] = feeds {
+        out.venue = OiVenue::for_feed(feed.name);
+    }
     let mut strikes = Vec::new();
     let mut nearest = f64::INFINITY;
     let mut source_flip = None;
@@ -738,7 +825,12 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
         out.reference = out.reference.or(s.reference);
         out.em_day = out.em_day.or(s.em_day);
         out.vrp = out.vrp.or(s.vrp);
-        let kept = pick.keep(&s.strikes, now_s, asset.min_days());
+        let min_days = if out.has_native_strikes() {
+            0.0
+        } else {
+            asset.min_days()
+        };
+        let kept = pick.keep(&s.strikes, now_s, min_days);
         // a source with per-strike gamma gets its flip from the counted expiries only
         let flip = if kept.iter().any(|k| k.gex != 0.0) {
             gamma_flip(kept.iter().map(|k| (k.price, k.gex)).collect())
@@ -820,13 +912,29 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     out.gex_strikes = gex;
     let adr_join = out.em_day.map_or(0.0, |em| CLUSTER_ADR * ADR_PER_SD * em);
     let pct = asset.cluster_pct();
-    out.zones = select(
-        cluster(&strikes, |p| (pct * p).max(adr_join)),
-        out.reference,
-        out.em_day,
-    );
+    let zones = if out.has_native_strikes() {
+        out.strikes
+            .iter()
+            .map(|&(price, oi, is_put)| Zone {
+                price,
+                lo: price,
+                hi: price,
+                oi,
+                is_put,
+                strikes: 1,
+                sources: 1,
+            })
+            .collect()
+    } else {
+        cluster(&strikes, |p| (pct * p).max(adr_join))
+    };
+    out.zones = select(zones, out.reference, out.em_day);
     if out.zones.is_empty() {
-        out.note = Some(waiting_note(asset));
+        out.note = Some(if out.has_native_strikes() {
+            format!("{}: no option OI for this expiry selection", feeds[0].name)
+        } else {
+            waiting_note(asset)
+        });
     }
     out
 }
@@ -1205,7 +1313,7 @@ fn num(v: &serde_json::Value, key: &str) -> Option<f64> {
     }
 }
 
-type Store = RwLock<HashMap<(Asset, ExpiryPick), Arc<Walls>>>;
+type Store = RwLock<HashMap<(Asset, ExpiryPick, Option<OiVenue>), Arc<Walls>>>;
 
 fn store() -> &'static Store {
     static STORE: OnceLock<Store> = OnceLock::new();
@@ -1427,7 +1535,7 @@ fn start_goldflow() {
         });
 }
 
-/// The latest zones in CFD price coordinates. The caller projects onto the source chart.
+/// The latest zones in their source price coordinates. The chart projects gold when needed.
 pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     use exchange::adapter::convert;
     let asset = Asset::for_symbol(&ticker.to_string())?;
@@ -1438,7 +1546,39 @@ pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     {
         return Some(walls);
     }
-    store().read().ok()?.get(&(asset, view.expiry)).cloned()
+    let native = match asset {
+        Asset::Gold if view.binance_gold && !view.goldflow_prices => {
+            (convert::is_convert(ticker) || convert::is_source(ticker)).then_some(OiVenue::Binance)
+        }
+        Asset::Bitcoin if view.btc_same_venue => OiVenue::for_btc_chart(ticker),
+        _ => {
+            return store()
+                .read()
+                .ok()?
+                .get(&(asset, view.expiry, None))
+                .cloned();
+        }
+    };
+    let cached = native.and_then(|venue| {
+        store()
+            .read()
+            .ok()?
+            .get(&(asset, view.expiry, Some(venue)))
+            .cloned()
+    });
+    Some(cached.unwrap_or_else(|| {
+        let mut walls = Walls::empty(asset);
+        walls.venue = native;
+        walls.note = Some(
+            if native.is_some() {
+                "Loading option OI from this market"
+            } else {
+                "No direct option OI feed for this chart"
+            }
+            .into(),
+        );
+        Arc::new(walls)
+    }))
 }
 
 static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1469,7 +1609,7 @@ pub fn unavailable(symbol: &str) -> Arc<Walls> {
 
 fn publish(walls: Walls) {
     if let Ok(mut map) = store().write() {
-        map.insert((walls.asset, walls.expiry), Arc::new(walls));
+        map.insert((walls.asset, walls.expiry, walls.venue), Arc::new(walls));
     }
 }
 
@@ -1487,7 +1627,7 @@ struct Refresher {
     btc_file: Feed,
     gld: Feed,
     iau: Feed,
-    gold_file: Feed,
+    binance_gold: Feed,
     yahoo: yahoo::Yahoo,
 }
 
@@ -1501,17 +1641,12 @@ impl Refresher {
             btc_file: Feed::new("BTCFlow file", false),
             gld: Feed::new("GLD", true),
             iau: Feed::new("IAU", true),
-            gold_file: Feed::new("GoldFlow file", false),
+            binance_gold: Feed::new(binance::GOLD_SOURCE, false),
             yahoo: yahoo::Yahoo::default(),
         }
     }
 
     fn read_files(&mut self) {
-        let oz = self.yahoo.oz_per_share.unwrap_or(GLD_OZ_PER_SHARE_APPROX);
-        // a missing file is normal (no GoldFlow pipeline on this machine): not an error to show
-        if let Ok(s) = read_file(Asset::Gold, oz) {
-            self.gold_file.update(Ok(s));
-        }
         if let Ok(s) = read_file(Asset::Bitcoin, 1.0) {
             self.btc_file.update(Ok(s));
         }
@@ -1527,17 +1662,13 @@ impl Refresher {
         // every expiry choice is merged, so switching it in the settings redraws at once
         for pick in ExpiryPick::ALL {
             publish(merge(Asset::Bitcoin, &btc, now_s, pick));
-        }
-        // the GoldFlow file is merged when it is COMEX data; a GLD file only stands in for Yahoo
-        let mut gold = vec![&self.gld, &self.iau];
-        let file_is_comex = self.gold_file.last.as_ref().is_some_and(|s| !s.proxy);
-        if file_is_comex
-            || (self.gld.fresh(Asset::Gold, now_s).is_none() && self.gold_file.last.is_some())
-        {
-            gold.push(&self.gold_file);
+            for feed in [&self.binance, &self.bybit, &self.okx] {
+                publish(merge(Asset::Bitcoin, &[feed], now_s, pick));
+            }
         }
         for pick in ExpiryPick::ALL {
-            publish(merge(Asset::Gold, &gold, now_s, pick));
+            publish(merge(Asset::Gold, &[&self.gld, &self.iau], now_s, pick));
+            publish(merge(Asset::Gold, &[&self.binance_gold], now_s, pick));
         }
     }
 }
@@ -1584,6 +1715,8 @@ pub fn start() {
                     if tick % 2 == 0 {
                         r.binance
                             .update(runtime.block_on(binance::fetch(&client, now)));
+                        r.binance_gold
+                            .update(runtime.block_on(binance::fetch_gold(&client, now_ms())));
                     }
                     // GLD OI settles once a day, CBOE's quotes refresh through the session:
                     // every 5 min, every 2 min while failing
@@ -1745,11 +1878,41 @@ mod tests {
         let v: OiView = serde_json::from_str(r#"{"zones":"Heavy","strikes":false}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::All);
         assert_eq!(v.zones, ZoneFilter::Heavy);
-        assert!(v.goldflow_prices);
+        assert!(!v.goldflow_prices);
+        assert!(v.binance_gold);
+        assert!(v.btc_same_venue);
         let v: OiView =
             serde_json::from_str(r#"{"expiry":"Nearest","goldflow_prices":false}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::Nearest);
         assert!(!v.goldflow_prices);
+    }
+
+    #[test]
+    fn gold_cfd_lines_recover_after_the_index_projection_is_lost() {
+        let now = 1_796_279_709.0;
+        let mut feed = Feed::new(binance::GOLD_SOURCE, false);
+        feed.update(Ok(Snapshot {
+            name: binance::GOLD_SOURCE,
+            proxy: false,
+            updated_epoch_s: Some(now),
+            reference: Some(3691.30),
+            em_day: None,
+            vrp: None,
+            gamma_flip: None,
+            strikes: vec![StrikeOi::new(3725.0, 55.07, false)],
+        }));
+        let raw = merge(Asset::Gold, &[&feed], now, ExpiryPick::All);
+        let before = raw.clone().project_binance_gold_cfd(Some((-5.93, 3691.30)));
+        let during = raw.clone().project_binance_gold_cfd(None);
+        let after = raw.clone().project_binance_gold_cfd(Some((-5.75, 3673.76)));
+
+        assert_eq!(before.call_wall, Some((3719.07, 55.07)));
+        assert!(during.zones.is_empty() && during.strikes.is_empty());
+        assert_eq!(during.call_wall, None);
+        assert!(during.note.unwrap().contains("synchronized"));
+        assert_eq!(after.call_wall, Some((3719.25, 55.07)));
+        assert_eq!(after.zones[0].price, 3719.25);
+        assert_eq!(raw.call_wall, Some((3725.0, 55.07)));
     }
 
     #[test]
@@ -2070,6 +2233,100 @@ mod tests {
 /// Hits the real APIs: `cargo test live_sources -- --ignored --nocapture`.
 #[cfg(test)]
 mod live {
+    #[test]
+    #[ignore]
+    fn live_binance_gold_options() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let snapshot = rt
+            .block_on(super::binance::fetch_gold(&client, super::now_ms()))
+            .unwrap();
+        let mut feed = super::Feed::new(super::binance::GOLD_SOURCE, false);
+        feed.update(Ok(snapshot));
+        let raw = super::merge(
+            super::Asset::Gold,
+            &[&feed],
+            super::now_ms() / 1000.0,
+            super::ExpiryPick::All,
+        );
+        assert!(raw.binance_gold() && !raw.zones.is_empty());
+        let mut cfd = raw.clone();
+        cfd.shift_price_levels(-6.65);
+        for (source, displayed) in raw.zones.iter().zip(&cfd.zones) {
+            assert_eq!(source.oi, displayed.oi);
+            assert!((displayed.price - source.price + 6.65).abs() < 1e-8);
+        }
+        println!(
+            "XAU real API: {} strikes, raw call {:?}, raw put {:?}, converted call {:?}, converted put {:?}",
+            raw.strikes.len(),
+            raw.call_wall,
+            raw.put_wall,
+            cfd.call_wall,
+            cfd.put_wall
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn live_btc_exchange_options() {
+        use exchange::adapter::Exchange;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let sources = [
+            (
+                Exchange::BinanceLinear,
+                "Binance",
+                rt.block_on(super::binance::fetch(&client, super::now_ms())),
+            ),
+            (
+                Exchange::BybitLinear,
+                "Bybit",
+                rt.block_on(super::bybit::fetch(&client, super::now_ms())),
+            ),
+        ];
+        for (exchange, name, result) in sources {
+            let snapshot = result.unwrap();
+            let first = snapshot.strikes.first().unwrap();
+            let strike = first.price;
+            let mut feed = super::Feed::new(name, false);
+            feed.update(Ok(snapshot));
+            let now = super::now_ms() / 1000.0;
+            let walls = super::merge(
+                super::Asset::Bitcoin,
+                &[&feed],
+                now,
+                super::ExpiryPick::Nearest,
+            );
+            let ticker = exchange::Ticker::new("BTCUSDT", exchange);
+            assert_eq!(walls.venue, super::OiVenue::for_btc_chart(&ticker));
+            assert!(walls.venue.is_some() && !walls.zones.is_empty());
+            assert!(walls.zones.iter().all(|zone| {
+                zone.price == zone.lo
+                    && zone.price == zone.hi
+                    && walls.strikes.contains(&(zone.price, zone.oi, zone.is_put))
+            }));
+            assert_eq!(walls.sources.len(), 1);
+            println!(
+                "{name} BTC real API: sample strike {strike}, {} nearest-expiry strikes, call {:?}, put {:?}",
+                walls.strikes.len(),
+                walls.call_wall,
+                walls.put_wall
+            );
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_sources() {

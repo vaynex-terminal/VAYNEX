@@ -38,8 +38,6 @@ const EXPIRY_HOUR_UTC: f64 = 21.0;
 #[derive(Default)]
 pub struct Yahoo {
     session: Option<(String, String)>,
-    /// Gold ounces per GLD share from the last good fetch.
-    pub oz_per_share: Option<f64>,
 }
 
 /// "name=value" pairs from every Set-Cookie header, ready for a Cookie header.
@@ -434,7 +432,6 @@ impl Yahoo {
             }
         };
         let direct = spot_per_share(&gld);
-        self.oz_per_share = Some(1.0 / direct.unwrap_or(factor));
         build(
             name, gld_price, pages, now_ms, factor, direct, anchor, &gc, gvz,
         )

@@ -5,8 +5,11 @@
 use super::deribit::{
     OptionRow, atm_iv, flip_from_rows, rows_in_horizon, strikes_in_horizon, sum_strikes,
 };
-use super::{DAY_MS, HORIZON_DAYS, Snapshot, days_from_civil, num};
+use super::{DAY_MS, HORIZON_DAYS, Snapshot, add_strike, days_from_civil, num};
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+
+pub(super) const GOLD_SOURCE: &str = "Binance XAU Options";
 
 const API: &str = "https://eapi.binance.com/eapi/v1";
 
@@ -78,6 +81,117 @@ pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, St
     snapshot(&rows, reference, now_ms)
 }
 
+/// XAU options settle on the venue's own schedule, which differs from BTC.
+pub async fn fetch_gold(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
+    let metadata = get(client, "exchangeInfo").await?;
+    let instruments = gold_instruments(&metadata, now_ms)?;
+    let expiries: BTreeSet<_> = instruments
+        .keys()
+        .filter_map(|symbol| symbol.split('-').nth(1))
+        .collect();
+    let mut strikes = Vec::new();
+    let mut updated: Option<f64> = None;
+    for date in expiries {
+        let page = get(
+            client,
+            &format!("openInterest?underlyingAsset=XAU&expiration={date}"),
+        )
+        .await?;
+        let rows = page
+            .as_array()
+            .ok_or("invalid XAU open interest response")?;
+        let time = add_gold_open_interest(&mut strikes, &instruments, rows);
+        updated = updated.into_iter().chain(time).reduce(f64::min);
+    }
+    if strikes.is_empty() {
+        return Err("no XAU options open interest".into());
+    }
+    let reference = get(client, "index?underlying=XAUUSDT")
+        .await
+        .ok()
+        .and_then(|index| num(&index, "indexPrice"))
+        .filter(|p| p.is_finite() && *p > 0.0);
+    Ok(Snapshot {
+        name: GOLD_SOURCE,
+        proxy: false,
+        updated_epoch_s: updated,
+        reference,
+        em_day: None,
+        vrp: None,
+        gamma_flip: None,
+        strikes,
+    })
+}
+
+struct GoldInstrument {
+    expiry: f64,
+    strike: f64,
+    is_put: bool,
+    unit_oz: f64,
+}
+
+fn gold_instruments(
+    metadata: &Value,
+    now_ms: f64,
+) -> Result<HashMap<&str, GoldInstrument>, String> {
+    Ok(metadata
+        .get("optionSymbols")
+        .and_then(Value::as_array)
+        .ok_or("no Binance option metadata")?
+        .iter()
+        .filter_map(|row| {
+            let symbol = row.get("symbol")?.as_str()?;
+            if row.get("underlying")?.as_str()? != "XAUUSDT" {
+                return None;
+            }
+            let expiry_ms = num(row, "expiryDate")?;
+            if !(0.0..=HORIZON_DAYS).contains(&((expiry_ms - now_ms) / DAY_MS)) {
+                return None;
+            }
+            let strike = num(row, "strikePrice").filter(|p| p.is_finite() && *p > 0.0)?;
+            let unit_oz = num(row, "unit").filter(|q| q.is_finite() && *q > 0.0)?;
+            let is_put = match row.get("side").and_then(Value::as_str)? {
+                "PUT" => true,
+                "CALL" => false,
+                _ => return None,
+            };
+            Some((
+                symbol,
+                GoldInstrument {
+                    expiry: expiry_ms / 1000.0,
+                    strike,
+                    is_put,
+                    unit_oz,
+                },
+            ))
+        })
+        .collect())
+}
+
+fn add_gold_open_interest(
+    strikes: &mut Vec<super::StrikeOi>,
+    instruments: &HashMap<&str, GoldInstrument>,
+    rows: &[Value],
+) -> Option<f64> {
+    rows.iter()
+        .filter_map(|row| {
+            let instrument = instruments.get(row.get("symbol")?.as_str()?)?;
+            let oi = num(row, "sumOpenInterest").filter(|q| q.is_finite() && *q > 0.0)?;
+            let stamp = num(row, "timestamp").filter(|t| t.is_finite() && *t > 0.0)?;
+            add_strike(
+                strikes,
+                instrument.strike,
+                oi * instrument.unit_oz,
+                instrument.is_put,
+                instrument.expiry,
+                0.0,
+                0.0,
+            );
+            Some(stamp / 1000.0)
+        })
+        .reduce(f64::min)
+}
+
 fn parse_open_interest(
     value: &Value,
     ivs: &std::collections::HashMap<&str, f64>,
@@ -120,6 +234,33 @@ fn snapshot(rows: &[OptionRow], reference: f64, now_ms: f64) -> Result<Snapshot,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gold_open_interest_uses_exchange_strikes_expiry_and_units() {
+        let metadata: Value = serde_json::from_str(
+            r#"{"optionSymbols":[
+            {"symbol":"XAU-261204-3400-P","underlying":"XAUUSDT","expiryDate":1796421600000,
+             "strikePrice":"3400.00","side":"PUT","unit":1},
+            {"symbol":"XAU-261204-3725-C","underlying":"XAUUSDT","expiryDate":1796421600000,
+             "strikePrice":"3725.00","side":"CALL","unit":1}]}"#,
+        )
+        .unwrap();
+        let oi: Vec<Value> = serde_json::from_str(r#"[
+            {"symbol":"XAU-261204-3400-P","sumOpenInterest":"235.02","timestamp":"1796279100000"},
+            {"symbol":"XAU-261204-3725-C","sumOpenInterest":"54.52","timestamp":"1796279100000"},
+            {"symbol":"BTC-261204-60000-P","sumOpenInterest":"134.27","timestamp":"1796279100000"}]"#).unwrap();
+        let instruments = gold_instruments(&metadata, 1796279100000.0).unwrap();
+        let mut strikes = Vec::new();
+        assert_eq!(
+            add_gold_open_interest(&mut strikes, &instruments, &oi),
+            Some(1796279100.0)
+        );
+        assert_eq!(strikes.len(), 2);
+        assert_eq!((strikes[0].price, strikes[0].oi), (3400.0, 235.02));
+        assert!(strikes[0].is_put);
+        assert_eq!((strikes[1].price, strikes[1].oi), (3725.0, 54.52));
+        assert_eq!(strikes[0].expiry_s, 1796421600.0);
+    }
 
     #[test]
     fn parses_open_interest() {
