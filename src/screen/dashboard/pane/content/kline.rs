@@ -202,7 +202,7 @@ struct KlinePrefetch {
     in_flight: Option<(uuid::Uuid, Instant)>,
     /// Keeps the running request alive (dropping it aborts the fetch).
     handle: Option<iced::task::Handle>,
-    last_request: rustc_hash::FxHashMap<exchange::Timeframe, Instant>,
+    lease: Option<std::sync::Arc<()>>,
     /// `data::htf` version of this symbol the indicators were last built with.
     htf_version: u64,
 }
@@ -213,8 +213,6 @@ fn prefetch_disabled() -> bool {
     *OFF.get_or_init(|| std::env::var_os("VAYNEX_NO_PREFETCH").is_some())
 }
 
-/// A time frame is not asked for again sooner than this (failed or empty answers).
-const PREFETCH_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// A request that never finished stops blocking the queue after this.
 const PREFETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -934,14 +932,13 @@ impl KlineChart {
                     && replay.archive_window == Some(window)
                 {
                     replay.archive_pending = false;
-                    if !trades.is_empty()
-                        && replay
-                            .current()
-                            .is_some_and(|bar| (window.0..window.1).contains(&bar.time.as_u64()))
+                    if replay
+                        .current()
+                        .is_some_and(|bar| (window.0..window.1).contains(&bar.time.as_u64()))
                     {
                         replay.trades = std::sync::Arc::unwrap_or_clone(trades);
                         log::debug!(
-                            "Replay: using {} local footprint trades from {:?}",
+                            "Replay: using {} footprint trades from {:?}",
                             replay.trades.len(),
                             window,
                         );
@@ -1814,10 +1811,11 @@ impl KlineChart {
                 self.render_invalidation.invalidate();
             }
 
-            let action = self
-                .request_fetch_action(true)
-                .or_else(|| self.prefetch_request(ts))
-                .map(ChartAction::RequestFetch);
+            let mut requests = self.request_fetch_action(true).unwrap_or_default();
+            if let Some(prefetch) = self.prefetch_request(ts) {
+                requests.push(prefetch);
+            }
+            let action = (!requests.is_empty()).then_some(ChartAction::RequestFetch(requests));
             self.recalculate_indicators();
             self.preview_clean_indicators();
             self.redraw_data_if_due(ts);
@@ -2961,19 +2959,7 @@ impl KlineChart {
         replay.archive_window = Some(window);
         replay.archive_pending = true;
         let session = replay.archive_session;
-        let work = async move {
-            tokio::task::spawn_blocking(move || {
-                let raw = crate::trade_recorder::agg::load(&source, window.0, window.1);
-                // This is a display window, with an upper bound on rendering payload size.
-                let keep_from = raw.len().saturating_sub(500_000);
-                let mut trades =
-                    exchange::adapter::aggtrades::to_trades(ticker_info, &raw[keep_from..]);
-                trades.sort_by_key(|trade| trade.time);
-                trades
-            })
-            .await
-            .unwrap_or_default()
-        };
+        let work = crate::connector::fetcher::replay_footprint_trades(ticker_info, window, focus);
         Some(iced::Task::perform(work, move |trades| {
             Message::ReplayArchiveLoaded {
                 session,
@@ -3580,19 +3566,24 @@ impl KlineChart {
         }
     }
 
-    /// Next background prefetch, only while the chart itself has nothing loading.
-    fn prefetch_request(&mut self, now: Instant) -> Option<Vec<FetchSpec>> {
-        if self.replay.is_some() {
+    /// Warm other timeframes when the chart's own candles are ready.
+    fn prefetch_request(&mut self, now: Instant) -> Option<FetchSpec> {
+        if self.replay.is_some() || prefetch_disabled() {
             return None;
         }
         if let Some((_, started)) = self.prefetch.in_flight {
-            if now.duration_since(started) < PREFETCH_TIMEOUT {
+            if now.saturating_duration_since(started) < PREFETCH_TIMEOUT {
                 return None;
             }
-            self.prefetch.in_flight = None;
-            self.prefetch.handle = None;
+            self.finish_prefetch();
         }
-        if !self.basis.is_time() || !self.fetch.pending_activity().is_empty() || prefetch_disabled()
+        let Basis::Time(current) = self.basis else {
+            return None;
+        };
+        if self
+            .fetch
+            .pending_activity()
+            .contains(&fetch::FetchActivity::Kline)
         {
             return None;
         }
@@ -3601,27 +3592,24 @@ impl KlineChart {
             return None;
         }
         let ticker_info = series.ticker_info;
-        let now_ms = UnixMs::now();
-        let (timeframe, from) = crate::screen::topbar::QUICK_TIMEFRAMES
-            .into_iter()
-            .filter(|tf| ticker_info.exchange().supports_kline_timeframe(*tf))
-            .filter(|tf| {
-                self.prefetch
-                    .last_request
-                    .get(tf)
-                    .is_none_or(|at| now.duration_since(*at) >= PREFETCH_RETRY)
-            })
-            .find_map(|tf| Some((tf, series.basis_cache_prefetch_from(tf, now_ms)?)))?;
+        let (timeframe, from, lease) =
+            crate::kline_cache::claim_background_prefetch(ticker_info, current, now)?;
         let req_id = uuid::Uuid::new_v4();
         self.prefetch.in_flight = Some((req_id, now));
-        self.prefetch.last_request.insert(timeframe, now);
+        self.prefetch.lease = Some(lease);
         log::debug!("prefetch {timeframe} candles for {}", ticker_info.ticker);
-        Some(vec![FetchSpec::prefetch_klines(
+        Some(FetchSpec::prefetch_klines(
             req_id,
             ticker_info,
             timeframe,
             from,
-        )])
+        ))
+    }
+
+    fn finish_prefetch(&mut self) {
+        self.prefetch.in_flight = None;
+        self.prefetch.handle = None;
+        self.prefetch.lease = None;
     }
 
     /// Takes prefetched candles (or the end / failure of a prefetch); `true` when consumed.
@@ -3643,8 +3631,8 @@ impl KlineChart {
         self.data
             .insert_basis_cache_klines(*ticker_info, *timeframe, klines);
         if *is_batches_done {
-            self.prefetch.in_flight = None;
-            self.prefetch.handle = None;
+            crate::kline_cache::persist_prefetch(ticker_info, *timeframe);
+            self.finish_prefetch();
         }
         true
     }
@@ -3794,8 +3782,7 @@ impl KlineChart {
                 if self.prefetch.in_flight.map(|(id, _)| id) == Some(req_id) =>
             {
                 // background prefetch: retried later, no error toast
-                self.prefetch.in_flight = None;
-                self.prefetch.handle = None;
+                self.finish_prefetch();
                 false
             }
             FetchUpdate::Failed(req_id) => self.fetch.mark_failed(req_id),

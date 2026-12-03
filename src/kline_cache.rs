@@ -13,7 +13,7 @@ use exchange::{Kline, TickerInfo, Timeframe, Volume};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 /// Bars kept per chart (a 1m chart: a little over two days).
@@ -131,7 +131,110 @@ fn forming() -> &'static Mutex<HashMap<PathBuf, Kline>> {
     FORMING.get_or_init(Default::default)
 }
 
-type SharedCandles = HashMap<PathBuf, (Instant, Arc<[u8]>)>;
+type SharedCandles = HashMap<PathBuf, (Instant, Arc<[u8]>, exchange::UnixMs)>;
+
+#[derive(Default)]
+struct PrefetchMarket {
+    running: Weak<()>,
+    attempts: HashMap<Timeframe, (Instant, exchange::UnixMs)>,
+}
+
+#[derive(Default)]
+struct SharedPrefetch {
+    markets: HashMap<TickerInfo, PrefetchMarket>,
+}
+
+impl SharedPrefetch {
+    fn claim(
+        &mut self,
+        info: TickerInfo,
+        now: Instant,
+        candidates: impl Iterator<Item = (Timeframe, exchange::UnixMs, bool)>,
+    ) -> Option<(Timeframe, Arc<()>)> {
+        let market = self.markets.entry(info).or_default();
+        if market.running.strong_count() > 0 {
+            return None;
+        }
+        let eligible = |tf: &Timeframe, opening: exchange::UnixMs, closed: bool| {
+            market.attempts.get(tf).is_none_or(|&(previous, bucket)| {
+                now.saturating_duration_since(previous) >= std::time::Duration::from_secs(12)
+                    && (!closed || bucket != opening)
+            })
+        };
+        let (timeframe, opening, _) = candidates
+            .filter(|&(tf, opening, closed)| eligible(&tf, opening, closed))
+            .min_by_key(|(tf, _, _)| market.attempts.get(tf).map(|&(at, _)| at))?;
+        let lease = Arc::new(());
+        market.running = Arc::downgrade(&lease);
+        market.attempts.insert(timeframe, (now, opening));
+        Some((timeframe, lease))
+    }
+}
+
+pub fn claim_background_prefetch(
+    info: TickerInfo,
+    current: Timeframe,
+    now: Instant,
+) -> Option<(Timeframe, exchange::UnixMs, Arc<()>)> {
+    static REQUESTS: OnceLock<Mutex<SharedPrefetch>> = OnceLock::new();
+    let mut requests = REQUESTS.get_or_init(Default::default).lock().ok()?;
+    if requests.markets.len() >= 64 && !requests.markets.contains_key(&info) {
+        requests.markets.retain(|_, market| {
+            market.running.strong_count() > 0
+                || market.attempts.values().any(|&(at, _)| {
+                    now.saturating_duration_since(at) < std::time::Duration::from_secs(300)
+                })
+        });
+        if requests.markets.len() >= 64 {
+            return None;
+        }
+    }
+    let forming = forming().lock().ok()?;
+    let candidates = Timeframe::KLINE.into_iter().filter_map(|timeframe| {
+        if timeframe == current || !info.exchange().supports_kline_timeframe(timeframe) {
+            return None;
+        }
+        let opening = forming_open(&info, timeframe);
+        if forming
+            .get(&path(&info, timeframe))
+            .is_some_and(|bar| bar.time == opening)
+        {
+            return None;
+        }
+        let closed = convert::is_convert(&info.ticker)
+            && convert::cfd_bar_closed(opening.as_u64(), timeframe);
+        Some((timeframe, opening, closed))
+    });
+    let (timeframe, lease) = requests.claim(info, now, candidates)?;
+    drop(forming);
+    drop(requests);
+    let opening = forming_open(&info, timeframe);
+    let file = path(&info, timeframe);
+    let latest_in_memory = memory()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&file).map(|(_, _, newest)| *newest));
+    let latest =
+        latest_in_memory.or_else(|| load_saved(&info, timeframe).last().map(|bar| bar.time));
+    let from = latest.map_or_else(
+        || opening.offset_by_timeframe(timeframe, -data::chart::kline::series::PREFETCH_BARS),
+        |newest| newest.offset_by_timeframe(timeframe, -1),
+    );
+    Some((timeframe, from, lease))
+}
+
+pub fn persist_prefetch(info: &TickerInfo, timeframe: Timeframe) {
+    let file = path(info, timeframe);
+    let bytes = memory()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&file).map(|(_, bytes, _)| Arc::clone(bytes)));
+    if let Some(bytes) = bytes
+        && let Ok(tx) = writer().lock()
+    {
+        let _ = tx.send((file, bytes));
+    }
+}
 
 fn memory() -> &'static Mutex<SharedCandles> {
     static MEMORY: OnceLock<Mutex<SharedCandles>> = OnceLock::new();
@@ -170,7 +273,7 @@ fn merge_cached(
     let mut shared = memory().lock().ok()?;
     let old = shared
         .get(&path)
-        .map(|(_, bytes)| Arc::clone(bytes))
+        .map(|(_, bytes, _)| Arc::clone(bytes))
         .or_else(|| std::fs::read(&path).ok().map(Arc::from));
     let mut merged: BTreeMap<_, _> = old
         .as_deref()
@@ -196,12 +299,13 @@ fn merge_cached(
         && !shared.contains_key(&path)
         && let Some(key) = shared
             .iter()
-            .min_by_key(|(_, (at, _))| *at)
+            .min_by_key(|(_, (at, _, _))| *at)
             .map(|(key, _)| key.clone())
     {
         shared.remove(&key);
     }
-    shared.insert(path, (Instant::now(), Arc::clone(&bytes)));
+    let newest = bars.last()?.time;
+    shared.insert(path, (Instant::now(), Arc::clone(&bytes), newest));
     Some(bytes)
 }
 
@@ -379,7 +483,7 @@ fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
     let bytes = memory()
         .lock()
         .ok()
-        .and_then(|cache| cache.get(&path).map(|(_, bytes)| Arc::clone(bytes)))
+        .and_then(|cache| cache.get(&path).map(|(_, bytes, _)| Arc::clone(bytes)))
         .or_else(|| std::fs::read(&path).ok().map(Arc::from));
     let mut klines = bytes
         .as_deref()
@@ -434,6 +538,24 @@ mod tests {
     use super::*;
     use exchange::Ticker;
     use exchange::adapter::Exchange;
+
+    #[test]
+    fn only_one_background_request_per_market_and_cold_frames_go_first() {
+        let mut queue = SharedPrefetch::default();
+        let info = TickerInfo::new(convert::ticker(), 0.01, 0.001, None);
+        let now = Instant::now();
+        let opening = exchange::UnixMs::new(1_796_000_000_000);
+        let candidates = [
+            (Timeframe::M1, opening, false),
+            (Timeframe::M3, opening, false),
+        ];
+        let (first, lease) = queue.claim(info, now, candidates.into_iter()).unwrap();
+        assert_eq!(first, Timeframe::M1);
+        assert!(queue.claim(info, now, candidates.into_iter()).is_none());
+        drop(lease);
+        let (second, _) = queue.claim(info, now, candidates.into_iter()).unwrap();
+        assert_eq!(second, Timeframe::M3);
+    }
 
     #[test]
     fn round_trip() {

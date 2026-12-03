@@ -1598,10 +1598,11 @@ impl KlineWidget<'_> {
                     .collect();
                 for d in shown.iter().rev().take(per_tf) {
                     let c = if d.bullish { bull_c } else { bear_c };
-                    let (Some(x0), Some(x1)) = (
-                        Self::x_of_time(scene, place(d.from.0, tf_ms, d.bullish)),
-                        Self::x_of_time(scene, place(d.to.0, tf_ms, d.bullish)),
-                    ) else {
+                    let from = place(d.from.0, tf_ms, d.bullish);
+                    let to = place(d.to.0, tf_ms, d.bullish);
+                    let (Some(x0), Some(x1)) =
+                        (Self::x_of_time(scene, from), Self::x_of_time(scene, to))
+                    else {
                         continue;
                     };
                     let (y0, y1) = (y_of(d.from.1), y_of(d.to.1));
@@ -1626,10 +1627,25 @@ impl KlineWidget<'_> {
                             ..stroke
                         }
                     };
-                    frame.stroke(
-                        &canvas::Path::line(Point::new(x0, y0), Point::new(x1, y1)),
-                        stroke,
-                    );
+                    let axis = scene.x.axis;
+                    let crosses_gap =
+                        if matches!(axis, data::chart::kline::viewport::XAxis::Time { .. }) {
+                            let a = klines.partition_point(|k| k.time.as_u64() < from);
+                            let b = klines.partition_point(|k| k.time.as_u64() <= to);
+                            let slots = axis
+                                .unit_from_time(exchange::UnixMs::new(from))
+                                .abs_diff(axis.unit_from_time(exchange::UnixMs::new(to)))
+                                + 1;
+                            slots > b.saturating_sub(a) as u64
+                        } else {
+                            false
+                        };
+                    if !crosses_gap {
+                        frame.stroke(
+                            &canvas::Path::line(Point::new(x0, y0), Point::new(x1, y1)),
+                            stroke,
+                        );
+                    }
                     let what = match (d.rsi, d.macd) {
                         (true, true) => "RSI+MACD",
                         (true, false) => "RSI",

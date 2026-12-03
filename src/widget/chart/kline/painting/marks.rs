@@ -39,6 +39,11 @@ const TABLE_CELL_INSET_PX: f32 = 1.0;
 
 const INDICATOR_MARKER_TEXT_SIZE_PX: f32 = 8.0;
 
+/// Chart x units are one bucket apart for adjacent bars, including calendar timeframes.
+pub(in crate::widget::chart::kline) fn chart_units_have_gap(previous: i64, current: i64) -> bool {
+    previous.abs_diff(current) > 1
+}
+
 const DASHED_LINE_SEGMENTS: [f32; 2] = [8.0, 5.0];
 const DOTTED_LINE_SEGMENTS: [f32; 2] = [1.0, 4.0];
 
@@ -469,6 +474,7 @@ impl MarkRenderer<'_> {
         let mut first_point = None;
         let mut has_distinct_point = false;
         let mut previous_point: Option<Point> = None;
+        let mut previous_unit = None;
         let mut decorated = Vec::new();
 
         let path = canvas::Path::new(|builder| {
@@ -506,6 +512,9 @@ impl MarkRenderer<'_> {
                     } else {
                         first_point = Some(point);
                     }
+                    if previous_unit.is_some_and(|unit| chart_units_have_gap(unit, x_unit)) {
+                        previous_point = None;
+                    }
                     if let Some(previous) = previous_point {
                         if is_base_series && kind == PriceChartType::StepLine {
                             builder.line_to(Point::new(point.x, previous.y));
@@ -528,9 +537,11 @@ impl MarkRenderer<'_> {
                             map(bar.kline.high),
                             map(bar.kline.low),
                             bar.kline.close >= bar.kline.open,
+                            x_unit,
                         ));
                     }
                     previous_point = Some(point);
+                    previous_unit = Some(x_unit);
                     point_count += 1;
                 },
             );
@@ -566,7 +577,7 @@ impl MarkRenderer<'_> {
                 }
                 PriceChartType::Columns => {
                     let width = (scene.logical_bar_spacing() * 0.66).max(1.0);
-                    for (point, _, _, buy) in &decorated {
+                    for (point, _, _, buy, _) in &decorated {
                         let color = if *buy {
                             palette.success.base.color
                         } else {
@@ -582,55 +593,66 @@ impl MarkRenderer<'_> {
                     return;
                 }
                 PriceChartType::Area | PriceChartType::HlcArea | PriceChartType::Baseline => {
-                    if kind == PriceChartType::Baseline {
-                        let reference_line = canvas::Path::line(
-                            Point::new(decorated[0].0.x, reference),
-                            Point::new(decorated[decorated.len() - 1].0.x, reference),
-                        );
-                        frame.stroke(
-                            &reference_line,
-                            canvas::Stroke::default().with_color(line_color.scale_alpha(0.4)),
-                        );
-                        for bars in decorated.windows(2) {
-                            let [a, b] = [bars[0].0, bars[1].0];
-                            let fill_segment = |frame: &mut PaintInputs, a: Point, b: Point| {
-                                let color = if (a.y + b.y) * 0.5 < reference {
-                                    palette.success.base.color
-                                } else {
-                                    palette.danger.base.color
-                                };
-                                let fill = canvas::Path::new(|p| {
-                                    p.move_to(Point::new(a.x, reference));
-                                    p.line_to(a);
-                                    p.line_to(b);
-                                    p.line_to(Point::new(b.x, reference));
-                                    p.close();
-                                });
-                                frame.fill(&fill, color.scale_alpha(0.24));
-                            };
-                            if (a.y - reference) * (b.y - reference) < 0.0 {
-                                let t = (reference - a.y) / (b.y - a.y);
-                                let crossing = Point::new(a.x + (b.x - a.x) * t, reference);
-                                fill_segment(frame, a, crossing);
-                                fill_segment(frame, crossing, b);
-                            } else {
-                                fill_segment(frame, a, b);
-                            }
+                    for run in decorated.chunk_by(|a, b| !chart_units_have_gap(a.4, b.4)) {
+                        if run.len() < 2 {
+                            continue;
                         }
-                    } else {
-                        let hlc = kind == PriceChartType::HlcArea;
-                        let fill = canvas::Path::new(|p| {
-                            let first = decorated[0];
-                            p.move_to(Point::new(first.0.x, if hlc { first.1 } else { first.0.y }));
-                            for (point, high, ..) in &decorated[1..] {
-                                p.line_to(Point::new(point.x, if hlc { *high } else { point.y }));
+                        if kind == PriceChartType::Baseline {
+                            let reference_line = canvas::Path::line(
+                                Point::new(run[0].0.x, reference),
+                                Point::new(run[run.len() - 1].0.x, reference),
+                            );
+                            frame.stroke(
+                                &reference_line,
+                                canvas::Stroke::default().with_color(line_color.scale_alpha(0.4)),
+                            );
+                            for bars in run.windows(2) {
+                                let [a, b] = [bars[0].0, bars[1].0];
+                                let fill_segment = |frame: &mut PaintInputs, a: Point, b: Point| {
+                                    let color = if (a.y + b.y) * 0.5 < reference {
+                                        palette.success.base.color
+                                    } else {
+                                        palette.danger.base.color
+                                    };
+                                    let fill = canvas::Path::new(|p| {
+                                        p.move_to(Point::new(a.x, reference));
+                                        p.line_to(a);
+                                        p.line_to(b);
+                                        p.line_to(Point::new(b.x, reference));
+                                        p.close();
+                                    });
+                                    frame.fill(&fill, color.scale_alpha(0.24));
+                                };
+                                if (a.y - reference) * (b.y - reference) < 0.0 {
+                                    let t = (reference - a.y) / (b.y - a.y);
+                                    let crossing = Point::new(a.x + (b.x - a.x) * t, reference);
+                                    fill_segment(frame, a, crossing);
+                                    fill_segment(frame, crossing, b);
+                                } else {
+                                    fill_segment(frame, a, b);
+                                }
                             }
-                            for (point, _, low, _) in decorated.iter().rev() {
-                                p.line_to(Point::new(point.x, if hlc { *low } else { bottom }));
-                            }
-                            p.close();
-                        });
-                        frame.fill(&fill, line_color.scale_alpha(0.20));
+                        } else {
+                            let hlc = kind == PriceChartType::HlcArea;
+                            let fill = canvas::Path::new(|p| {
+                                let first = run[0];
+                                p.move_to(Point::new(
+                                    first.0.x,
+                                    if hlc { first.1 } else { first.0.y },
+                                ));
+                                for (point, high, ..) in &run[1..] {
+                                    p.line_to(Point::new(
+                                        point.x,
+                                        if hlc { *high } else { point.y },
+                                    ));
+                                }
+                                for (point, _, low, _, _) in run.iter().rev() {
+                                    p.line_to(Point::new(point.x, if hlc { *low } else { bottom }));
+                                }
+                                p.close();
+                            });
+                            frame.fill(&fill, line_color.scale_alpha(0.20));
+                        }
                     }
                 }
                 _ => {}
@@ -684,6 +706,7 @@ impl MarkRenderer<'_> {
         let mut previous_point: Option<Point> = None;
         let mut previous_value: Option<f64> = None;
         let mut previous_side_of_close: Option<f64> = None;
+        let mut previous_unit = None;
         let traversal = if bridge_sparse_values {
             IndicatorLineTraversal::SegmentWithNeighbors
         } else {
@@ -748,6 +771,14 @@ impl MarkRenderer<'_> {
                         };
                     };
                     let point = Point::new(scene.map_x_plot(x_unit), y);
+                    if !bridge_sparse_values
+                        && previous_unit.is_some_and(|unit| chart_units_have_gap(unit, x_unit))
+                    {
+                        previous_point = None;
+                        previous_value = None;
+                        previous_side_of_close = None;
+                    }
+                    previous_unit = Some(x_unit);
 
                     let color = color_at(series, source_index);
                     let horizontal_level_break = mark == MarkKind::HorizontalLevel
@@ -1649,10 +1680,17 @@ impl MarkRenderer<'_> {
                 }
                 continue;
             }
-            frame.stroke(
-                &canvas::Path::line(start, end),
-                indicator_line_stroke(line_width, stroke_style, color),
-            );
+            let crosses_gap = matches!(
+                scene.x.axis,
+                data::chart::kline::viewport::XAxis::Time { .. }
+            ) && start_unit.abs_diff(end_unit)
+                > segment.start_index.abs_diff(segment.end_index) as u64;
+            if !crosses_gap {
+                frame.stroke(
+                    &canvas::Path::line(start, end),
+                    indicator_line_stroke(line_width, stroke_style, color),
+                );
+            }
             frame.fill(&canvas::Path::circle(start, 3.0), color);
             frame.fill(&canvas::Path::circle(end, 3.0), color);
             if let Some(text) = segment.text {
@@ -1778,7 +1816,13 @@ impl MarkRenderer<'_> {
                 });
             }
         };
+        let mut previous_unit = None;
         for (x_unit, (upper_value, lower_value, style)) in points {
+            if previous_unit.is_some_and(|unit| chart_units_have_gap(unit, x_unit)) {
+                flush(&mut segments, &mut segment, segment_style);
+                segment_style = None;
+            }
+            previous_unit = Some(x_unit);
             let (Some(upper_value), Some(lower_value)) = (upper_value, lower_value) else {
                 flush(&mut segments, &mut segment, segment_style);
                 segment_style = None;
@@ -2567,7 +2611,30 @@ fn point_figure_symbol_levels(
 
 #[cfg(test)]
 mod point_figure_symbol_tests {
-    use super::point_figure_symbol_levels;
+    use super::{chart_units_have_gap, point_figure_symbol_levels};
+
+    #[test]
+    fn scheduled_breaks_separate_lines_at_each_intraday_resolution() {
+        use exchange::{Timeframe, UnixMs};
+        const REOPEN: u64 = 1_796_252_400_000; // after a one-hour break
+        for timeframe in Timeframe::KLINE
+            .into_iter()
+            .filter(|tf| *tf <= Timeframe::H1)
+        {
+            let width = timeframe.to_milliseconds();
+            let end = UnixMs::new(REOPEN).floor_to(timeframe).as_u64();
+            let before = (end - 3_600_000 - width) / width;
+            let after = end / width;
+            assert!(
+                chart_units_have_gap(before as i64, after as i64),
+                "{timeframe}"
+            );
+            assert!(
+                !chart_units_have_gap(after as i64, after as i64 + 1),
+                "{timeframe}"
+            );
+        }
+    }
 
     #[test]
     fn draws_every_box_when_letters_fit() {

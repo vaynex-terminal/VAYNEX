@@ -865,31 +865,67 @@ async fn shared_primary_page(
     static PAGES: OnceLock<Mutex<CandleRequests>> = OnceLock::new();
     let key = (ticker, timeframe, from, end);
     let now = Instant::now();
-    let page = {
-        let mut pages = PAGES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pages.retain(|_, (created, slot)| {
-            slot.get().is_none() && Arc::strong_count(slot) > 1
-                || now.duration_since(*created) < Duration::from_secs(4)
-        });
-        Arc::clone(
-            &pages
-                .entry(key)
-                .or_insert_with(|| (now, SharedCandlePage::default()))
-                .1,
-        )
-    };
-    page.get_or_try_init(|| async {
-        let (result, earlier_until) = handles
-            .fetch_primary_klines_page(ticker, timeframe, from, end)
-            .await?;
-        crate::kline_cache::remember_page(&ticker, timeframe, &result.data);
-        Ok((result, earlier_until))
-    })
-    .await
-    .cloned()
+    let mut exact_only = false;
+    loop {
+        let (page_from, page) = {
+            let mut pages = PAGES
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pages.retain(|_, (created, slot)| {
+                slot.get().is_none() && Arc::strong_count(slot) > 1
+                    || now.saturating_duration_since(*created) < Duration::from_secs(4)
+            });
+            // Keep an exact entry when one exists. Otherwise a slightly wider page
+            // reaching the same end can serve a second chart requesting the same tail.
+            let candidate = (!exact_only && !pages.contains_key(&key))
+                .then(|| {
+                    pages
+                        .keys()
+                        .filter(|(market, tf, start, to)| {
+                            *market == ticker
+                                && *tf == timeframe
+                                && *to == end
+                                && *start < from
+                                && *start >= from.offset_by_timeframe(timeframe, -64)
+                        })
+                        .max_by_key(|(_, _, start, _)| *start)
+                        .copied()
+                })
+                .flatten();
+            let selected = candidate.unwrap_or(key);
+            (
+                selected.2,
+                Arc::clone(
+                    &pages
+                        .entry(selected)
+                        .or_insert_with(|| (now, SharedCandlePage::default()))
+                        .1,
+                ),
+            )
+        };
+        let result = page
+            .get_or_try_init(|| async {
+                let (result, earlier_until) = handles
+                    .fetch_primary_klines_page(ticker, timeframe, page_from, end)
+                    .await?;
+                crate::kline_cache::remember_page(&ticker, timeframe, &result.data);
+                Ok((result, earlier_until))
+            })
+            .await
+            .cloned();
+        if page_from == from {
+            return result;
+        }
+        if let Ok((mut fetched, earlier_until)) = result
+            && fetched.next_from > from
+        {
+            fetched.data.retain(|bar| bar.time >= from);
+            return Ok((fetched, earlier_until));
+        }
+        // The shared page stopped before this range or failed. Try the exact range.
+        exact_only = true;
+    }
 }
 
 async fn recover_cfd_partial_bars(
@@ -1216,6 +1252,53 @@ async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
     })
     .await
     .clone()
+}
+
+/// Fill replay windows outside the recorder with the same trades used by live Footprint.
+pub(crate) async fn replay_footprint_trades(
+    info: TickerInfo,
+    window: (u64, u64),
+    focus: u64,
+) -> Vec<Trade> {
+    use exchange::adapter::{aggtrades, convert};
+    let source = aggtrades::source_info(info).ticker;
+    let mut raw = tokio::task::spawn_blocking(move || {
+        crate::trade_recorder::agg::load(&source, window.0, window.1)
+    })
+    .await
+    .unwrap_or_default();
+    let today = UnixMs::now().as_u64() / DAY_MS * DAY_MS;
+    let mut day = window.0 / DAY_MS * DAY_MS;
+    while is_trade_fetch_enabled() && day < window.1.min(today) {
+        let end = (day + DAY_MS).min(window.1);
+        let start = day.max(window.0);
+        if (!convert::is_convert(&info.ticker) || end > convert::binance_bars_from())
+            && !raw.iter().any(|trade| (start..end).contains(&trade.time))
+            && let Some(archive) = archive_day(info, day).await
+        {
+            let span = archive
+                .iter()
+                .filter(|trade| (start..end).contains(&trade.time))
+                .copied()
+                .collect::<Vec<_>>();
+            raw.extend_from_slice(&span);
+            crate::trade_recorder::agg::keep(&source, span);
+        }
+        day += DAY_MS;
+    }
+    tokio::task::spawn_blocking(move || {
+        raw.sort_by_key(|trade| (trade.time, trade.id));
+        // Future trades must not crowd the replayed hour out of the render budget.
+        const MAX_TRADES: usize = 500_000;
+        let focus = raw.partition_point(|trade| trade.time < focus);
+        let start = focus
+            .saturating_sub(MAX_TRADES / 4)
+            .min(raw.len().saturating_sub(MAX_TRADES));
+        let end = (start + MAX_TRADES).min(raw.len());
+        aggtrades::to_trades(info, &raw[start..end])
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Recent executions for the live heatmap, kept separate from order-book snapshots.

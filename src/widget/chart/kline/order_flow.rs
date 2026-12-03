@@ -1402,10 +1402,22 @@ fn paint_divergence(
                 if price_further && delta_against {
                     let color = if high { bear } else { bull };
                     let (yj, yi) = (y_of(pj), y_of(pi));
-                    frame.stroke(
-                        &canvas::Path::line(Point::new(bars[j].x, yj), Point::new(bars[i].x, yi)),
-                        canvas::Stroke::default().with_color(color).with_width(1.4),
-                    );
+                    let axis = scene.x.axis;
+                    let crosses_gap =
+                        matches!(axis, data::chart::kline::viewport::XAxis::Time { .. })
+                            && axis
+                                .unit_from_time(exchange::UnixMs::new(bars[i].time))
+                                .abs_diff(axis.unit_from_time(exchange::UnixMs::new(bars[j].time)))
+                                > (i - j) as u64;
+                    if !crosses_gap {
+                        frame.stroke(
+                            &canvas::Path::line(
+                                Point::new(bars[j].x, yj),
+                                Point::new(bars[i].x, yi),
+                            ),
+                            canvas::Stroke::default().with_color(color).with_width(1.4),
+                        );
+                    }
                     let ty = if high { yi - 30.0 } else { yi + 30.0 };
                     if (plot.y..plot.y + plot.height).contains(&ty) {
                         register(

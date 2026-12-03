@@ -6469,7 +6469,7 @@ impl KlineWidget<'_> {
         let resist = iced::Color::from_rgb8(255, 120, 80);
         let em_color = iced::Color::from_rgb8(120, 170, 255);
         let label_x = plot.x + plot.width - 6.0;
-        let unit = walls.asset.unit();
+        let unit = walls.oi_unit();
         let oi_text = |oi: f64| {
             if oi >= 10_000.0 {
                 format!("{:.0}k {unit}", oi / 1000.0)

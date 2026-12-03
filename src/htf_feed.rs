@@ -446,15 +446,15 @@ fn store_broker_calendar(key: u64, now: u64) {
         ),
         Err(_) => return,
     };
-    if raw_days.is_empty() {
-        log::warn!("gold CFD calendar: no daily bars fetched yet");
+    let hours = data::htf::bars(key, HOUR_MS);
+    if raw_days.is_empty() && hours.as_deref().is_none_or(Vec::is_empty) {
         return;
     }
-    let hours = data::htf::bars(key, HOUR_MS);
     use data::htf::{GOLD_DAILY_GMT0, GOLD_DAILY_LONDON, GOLD_DAILY_NY, GOLD_DAILY_WEEKDAYS};
 
     let hours = hours.as_deref().map_or(&[][..], Vec::as_slice);
-    let days = broker_days(&raw_days, hours, broker_day());
+    let selected_day = broker_day();
+    let (days, incomplete_day) = broker_days(&raw_days, hours, selected_day, now);
     for (day, calendar) in [
         (BrokerDay::NewYorkClose, GOLD_DAILY_NY),
         (BrokerDay::London, GOLD_DAILY_LONDON),
@@ -468,10 +468,14 @@ fn store_broker_calendar(key: u64, now: u64) {
         } else {
             &[]
         };
-        let series = broker_days(source, hours, day);
+        let (series, _) = broker_days(source, hours, day, now);
         store_calendar_series(key, calendar, DAY_MS, now, series);
     }
-    let weeks = broker_weeks(&days, &raw_weeks);
+    let weeks = if days.is_empty() && selected_day != BrokerDay::Weekdays {
+        Vec::new()
+    } else {
+        broker_weeks_after_gap(&days, &raw_weeks, incomplete_day)
+    };
     log::debug!(
         "gold CFD calendar ({}): {} days (last {:?}), {} weeks, from {} raw days and {} hours",
         broker_preset(),
@@ -554,45 +558,102 @@ fn broker_days(
     raw_days: &[data::htf::HtfBar],
     hours: &[data::htf::HtfBar],
     day: BrokerDay,
-) -> Vec<data::htf::HtfBar> {
+    now: u64,
+) -> (Vec<data::htf::HtfBar>, Option<u64>) {
+    let initial_days = if day == BrokerDay::Weekdays {
+        raw_days
+    } else {
+        &[]
+    };
     if hours.len() < 48 {
-        return raw_days.to_vec();
+        return (initial_days.to_vec(), None);
     }
-    let mut built: Vec<(u64, data::htf::HtfBar)> = Vec::new();
+    let session = |time| {
+        trading_date(time, day).filter(|&date| {
+            let wd = weekday(date);
+            wd < 5 || (wd == 6 && day == BrokerDay::Gmt0)
+        })
+    };
+    let mut built = std::collections::BTreeMap::<u64, (data::htf::HtfBar, usize)>::new();
     for hour in hours {
-        let Some(date) = trading_date(hour.time.max(0) as u64, day) else {
+        let Some(date) = session(hour.time.max(0) as u64) else {
             continue;
         };
-        // Only the GMT+0 preset counts a short Sunday as a separate D1 candle.
-        let wd = weekday(date);
-        if wd == 5 || (wd == 6 && day != BrokerDay::Gmt0) {
-            continue;
-        }
-        match built.last_mut() {
-            Some((d, bar)) if *d == date => {
+        let (_, count) = built
+            .entry(date)
+            .and_modify(|(bar, _)| {
                 bar.high = bar.high.max(hour.high);
                 bar.low = bar.low.min(hour.low);
                 bar.close = hour.close;
                 bar.volume += hour.volume;
-            }
-            _ => built.push((date, *hour)),
+            })
+            .or_insert((*hour, 0));
+        *count += 1;
+    }
+    let Some((&first_date, _)) = built.first_key_value() else {
+        return (initial_days.to_vec(), None);
+    };
+    let mut expected = std::collections::BTreeMap::<u64, usize>::new();
+    // A late response can miss the newest closed hours as well as an interior
+    // day. Include a forming hour only if it was supplied by the exchange.
+    let first_hour = hours[0].time.max(0) as u64;
+    let last_fetched = hours[hours.len() - 1].time.max(0) as u64;
+    let last_closed = (now / HOUR_MS * HOUR_MS).saturating_sub(HOUR_MS);
+    let last_hour = last_fetched.max(last_closed);
+    for time in (first_hour..=last_hour).step_by(HOUR_MS as usize) {
+        if let Some(date) = session(time)
+            && date > first_date
+        {
+            *expected.entry(date).or_default() += 1;
         }
     }
-    // the first day may have started before the hours did: Binance's day stands in for it
-    if built.len() > 1 {
-        built.remove(0);
+    // Indicators use indices such as the previous day or the last 14 sessions.
+    // Only the continuous tail can be exposed after a genuine hole.
+    let latest_gap = expected.into_iter().rev().find_map(|(date, count)| {
+        (built.get(&date).map(|(_, seen)| *seen) != Some(count)).then_some(date)
+    });
+    built.remove(&first_date);
+    if let Some(gap) = latest_gap {
+        return (
+            built
+                .into_iter()
+                .filter(|(date, _)| *date > gap)
+                .map(|(_, (bar, _))| bar)
+                .collect(),
+            Some(gap),
+        );
     }
-    let Some(first_date) = built.first().map(|(date, _)| *date as i64) else {
-        return raw_days.to_vec();
+    let Some((&first_date, &(first, _))) = built.first_key_value() else {
+        return (initial_days.to_vec(), None);
     };
-    let first_open = built[0].1.time;
     let mut out: Vec<data::htf::HtfBar> = raw_days
         .iter()
         .copied()
-        .filter(|b| b.time < first_date.min(first_open))
+        .filter(|b| b.time < (first_date as i64).min(first.time))
         .collect();
-    out.extend(built.into_iter().map(|(_, bar)| bar));
-    out
+    out.extend(built.into_values().map(|(bar, _)| bar));
+    (out, None)
+}
+
+fn broker_week(time: u64) -> u64 {
+    // The Sunday evening open belongs to the following week.
+    let date = (time + 6 * HOUR_MS) / DAY_MS * DAY_MS;
+    let next = date + DAY_MS;
+    next - weekday(next) * DAY_MS
+}
+
+fn broker_weeks_after_gap(
+    days: &[data::htf::HtfBar],
+    raw_weeks: &[data::htf::HtfBar],
+    incomplete_day: Option<u64>,
+) -> Vec<data::htf::HtfBar> {
+    let Some(gap) = incomplete_day else {
+        return broker_weeks(days, raw_weeks);
+    };
+    let first_complete_week = broker_week(gap) + WEEK_MS;
+    let first =
+        days.partition_point(|bar| broker_week(bar.time.max(0) as u64) < first_complete_week);
+    broker_weeks(&days[first..], &[])
 }
 
 /// Weekly bars from the days (a broker's week has no weekend prices; a GMT+0 broker's opens with
@@ -603,12 +664,7 @@ fn broker_weeks(
 ) -> Vec<data::htf::HtfBar> {
     let mut built: Vec<(u64, data::htf::HtfBar)> = Vec::new();
     for bar in days {
-        let time = bar.time.max(0) as u64;
-        // the day's date (NY-close days open the evening before), then the Monday of its week;
-        // a Sunday belongs to the week it opens
-        let date = (time + 6 * HOUR_MS) / DAY_MS * DAY_MS;
-        let next = date + DAY_MS;
-        let monday = next - weekday(next) * DAY_MS;
+        let monday = broker_week(bar.time.max(0) as u64);
         match built.last_mut() {
             Some((week, w)) if *week == monday => {
                 w.high = w.high.max(bar.high);
@@ -642,30 +698,21 @@ fn merge_htf(
         return (fetched, true);
     };
     let closed = |bar: &data::htf::HtfBar| bar.time.max(0) as u64 + tf_ms <= now;
-    let first_fetched = fetched.first().map_or(i64::MAX, |b| b.time);
-    let mut out: Vec<data::htf::HtfBar> = previous
-        .iter()
-        .copied()
-        .filter(|b| b.time < first_fetched)
-        .collect();
+    // A partial response can omit bars in its middle or at its recent edge.
+    // Retain confirmed values already held and insert newly recovered bars.
+    let mut out: std::collections::BTreeMap<_, _> =
+        previous.iter().map(|bar| (bar.time, *bar)).collect();
+    let newest_stored = previous[previous.len() - 1].time;
     let mut changed = false;
     for bar in fetched {
-        match previous.binary_search_by_key(&bar.time, |b| b.time) {
-            // the newest stored bar was stored while it was forming: its final values replace it
-            Ok(i) if i + 1 < previous.len() && closed(&previous[i]) && closed(&bar) => {
-                out.push(previous[i])
-            }
-            Ok(_) => {
-                // the forming bar, or one that just closed: closing is news
-                changed |= closed(&bar);
-                out.push(bar);
-            }
-            Err(_) => {
-                changed |= closed(&bar);
-                out.push(bar);
-            }
+        let stored = out.get(&bar.time);
+        if bar.time < newest_stored && stored.is_some_and(closed) && closed(&bar) {
+            continue;
         }
+        changed |= closed(&bar);
+        out.insert(bar.time, bar);
     }
+    let out = out.into_values().collect();
     (out, changed)
 }
 
@@ -718,6 +765,71 @@ mod broker_day_tests {
     }
 
     #[test]
+    fn missing_open_hour_is_not_counted_as_a_complete_broker_day() {
+        let complete = hours();
+        let now = complete.last().unwrap().time as u64 + HOUR_MS;
+        for day in [
+            BrokerDay::NewYorkClose,
+            BrokerDay::London,
+            BrokerDay::Gmt0,
+            BrokerDay::Weekdays,
+        ] {
+            let (days, no_gap) = broker_days(&[], &complete, day, now);
+            assert_eq!(no_gap, None);
+            assert!(days.len() >= 3);
+            let before = days[1].time;
+            let missing_hour = days[days.len() - 2].time + HOUR_MS as i64;
+            let incomplete: Vec<_> = complete
+                .iter()
+                .copied()
+                .filter(|bar| bar.time != missing_hour)
+                .collect();
+            assert_eq!(incomplete.len() + 1, complete.len());
+            let (after, gap) = broker_days(&[], &incomplete, day, now);
+            assert!(gap.is_some());
+            assert!(broker_weeks_after_gap(&after, &[], gap).is_empty());
+            assert_eq!(after, days[days.len() - 1..]);
+            assert!(after.iter().all(|bar| bar.time > before));
+            assert_eq!(broker_days(&[], &complete, day, now), (days, None));
+        }
+    }
+
+    #[test]
+    fn broker_calendar_waits_for_its_own_sessions() {
+        let raw = vec![hour(1_795_046_400_000, 99.0)];
+        let now = 1_795_046_400_000;
+        assert_eq!(
+            broker_days(&raw, &[], BrokerDay::Weekdays, now),
+            (raw.clone(), None)
+        );
+        for day in [BrokerDay::NewYorkClose, BrokerDay::London, BrokerDay::Gmt0] {
+            assert!(broker_days(&raw, &[], day, now).0.is_empty());
+        }
+        let hours = hours();
+        let now = hours.last().unwrap().time as u64 + HOUR_MS;
+        assert!(
+            !broker_days(&[], &hours, BrokerDay::NewYorkClose, now)
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn late_response_cannot_pass_yesterdays_session_off_as_current() {
+        let complete = hours();
+        let published: Vec<_> = complete[..complete.len() - 2].to_vec();
+        let now = complete.last().unwrap().time as u64 + HOUR_MS;
+        let (days, gap) = broker_days(&[], &published, BrokerDay::NewYorkClose, now);
+        assert!(gap.is_some());
+        assert!(days.is_empty());
+        assert!(
+            broker_days(&[], &complete, BrokerDay::NewYorkClose, now)
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
     fn london_time_runs_an_hour_ahead_in_british_summer_time() {
         // 2026-07-15 12:00 UTC: summer; 2026-11-19 12:00 UTC: winter
         assert_eq!(london_lead(1_784_116_800_000), HOUR_MS);
@@ -738,14 +850,16 @@ mod broker_day_tests {
     #[test]
     fn gmt0_keeps_sundays_hour_as_a_day_and_new_york_folds_it_into_monday() {
         let raw = Vec::new();
-        let gmt0 = broker_days(&raw, &hours(), BrokerDay::Gmt0);
+        let hours = hours();
+        let now = hours.last().unwrap().time as u64 + HOUR_MS;
+        let (gmt0, _) = broker_days(&raw, &hours, BrokerDay::Gmt0, now);
         let wd: Vec<u64> = gmt0
             .iter()
             .map(|d| weekday(d.time as u64 / DAY_MS * DAY_MS))
             .collect();
         // Fri, Sun (the reopening hour), Mon, Tue (Thursday dropped: it may be partial)
         assert_eq!(wd, vec![4, 6, 0, 1]);
-        let ny = broker_days(&raw, &hours(), BrokerDay::NewYorkClose);
+        let (ny, _) = broker_days(&raw, &hours, BrokerDay::NewYorkClose, now);
         // NY-close days open the evening before (winter, after the 22:00 UTC break): Fri, Mon,
         // Tue and the Wednesday that opens at 23:00 UTC on Tuesday
         let dates: Vec<u64> = ny
@@ -775,6 +889,24 @@ mod tests {
             close,
             volume: 1.0,
         }
+    }
+
+    #[test]
+    fn incomplete_refresh_keeps_local_closed_bars_and_repairs_real_holes() {
+        let stored = [
+            bar(0, 100.0),
+            bar(10, 101.0),
+            bar(30, 103.0),
+            bar(40, 104.0),
+        ];
+        let (merged, changed) =
+            merge_htf(Some(&stored), vec![bar(20, 102.0), bar(40, 104.5)], 10, 41);
+        assert_eq!(
+            merged.iter().map(|b| b.time).collect::<Vec<_>>(),
+            [0, 10, 20, 30, 40]
+        );
+        assert_eq!(merged[3], stored[2]);
+        assert!(changed);
     }
 
     #[test]

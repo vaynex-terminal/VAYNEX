@@ -2124,7 +2124,13 @@ impl FootprintRenderer<'_> {
                 let y = poc.map(&y_of).filter(|y| y.is_finite());
                 match y {
                     Some(y) if on_screen(i) || (i + 1 < bars.len() && on_screen(i + 1)) => {
-                        if open {
+                        if open
+                            && i > 0
+                            && !super::painting::marks::chart_units_have_gap(
+                                bars[i - 1].0,
+                                bars[i].0,
+                            )
+                        {
                             path.line_to(Point::new(bars[i].1, y));
                         } else {
                             path.move_to(Point::new(bars[i].1, y));

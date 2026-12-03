@@ -438,6 +438,8 @@ pub fn set_view(next: OiView) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Walls {
     pub asset: Asset,
+    /// GoldFlow exports contract counts. Aggregated feeds use the asset unit.
+    contracts: bool,
     /// The OI Zones settings at the time the chart took the walls.
     pub view: OiView,
     /// The expiries these walls count, and for the nearest one its date ("20 Nov").
@@ -472,6 +474,14 @@ pub struct Walls {
 }
 
 impl Walls {
+    pub fn oi_unit(&self) -> &'static str {
+        if self.contracts {
+            "contracts"
+        } else {
+            self.asset.unit()
+        }
+    }
+
     /// Whether the OI Zones settings let this zone be drawn.
     pub fn zone_shown(&self, zone: &Zone) -> bool {
         match self.view.zones {
@@ -485,6 +495,7 @@ impl Walls {
     fn empty(asset: Asset) -> Self {
         Self {
             asset,
+            contracts: false,
             reference: None,
             em_day: None,
             vrp: None,
@@ -830,6 +841,10 @@ fn waiting_note(asset: Asset) -> String {
 /// Reads a GoldFlow / BTCFlow walls file into a snapshot with OI in the asset's unit.
 /// `oz_per_gld_share` converts GLD contracts (100 shares) to ounces.
 pub fn parse_file(asset: Asset, text: &str, oz_per_gld_share: f64) -> Snapshot {
+    parse_walls_file(asset, text, Some(oz_per_gld_share))
+}
+
+fn parse_walls_file(asset: Asset, text: &str, oz_per_gld_share: Option<f64>) -> Snapshot {
     let mut out = Snapshot {
         name: match asset {
             Asset::Gold => "GoldFlow file",
@@ -860,12 +875,12 @@ pub fn parse_file(asset: Asset, text: &str, oz_per_gld_share: f64) -> Snapshot {
             "src" => match price as i64 {
                 1 => {
                     out.name = "COMEX (GoldFlow)";
-                    scale = COMEX_OZ;
+                    scale = oz_per_gld_share.map_or(1.0, |_| COMEX_OZ);
                 }
                 2 => {
                     out.name = "GLD file";
                     out.proxy = true;
-                    scale = 100.0 * oz_per_gld_share;
+                    scale = oz_per_gld_share.map_or(1.0, |ounces| 100.0 * ounces);
                 }
                 3 => out.name = "Deribit (BTCFlow)",
                 // VAYNEX's own cache of its last good GLD fetch, already in ounces
@@ -1203,13 +1218,14 @@ fn goldflow_store() -> &'static RwLock<Option<Arc<Walls>>> {
 }
 
 fn exact_goldflow_levels(text: &str, now_s: f64) -> Option<Walls> {
-    let snapshot = parse_file(Asset::Gold, text, GLD_OZ_PER_SHARE_APPROX);
+    let snapshot = parse_walls_file(Asset::Gold, text, None);
     let timestamp = snapshot.updated_epoch_s?;
     let age = now_s - timestamp;
     if !(-60.0..=Asset::Gold.max_source_age_h() * 3600.0).contains(&age) {
         return None;
     }
     let mut walls = Walls::empty(Asset::Gold);
+    walls.contracts = true;
     walls.reference = snapshot.reference.filter(|v| v.is_finite() && *v > 0.0);
     walls.em_day = snapshot.em_day.filter(|v| v.is_finite() && *v > 0.0);
     walls.vrp = snapshot.vrp.filter(|v| v.is_finite());
@@ -1755,6 +1771,9 @@ mod tests {
     fn flow_tv_levels_keep_original_prices_even_when_strikes_are_close() {
         let text = "src,2,0\nupdated,1796138283,0\ngold_ref,3616.25,0\nem_day,72.40,0\ngamma_flip,3058.61,0\ncall,3703.10,2285\ncall,3704.10,1850\nput,3626.64,1626\ngex,3659.41,126747\ngex,3615.71,-97522\n";
         let walls = exact_goldflow_levels(text, 1796138290.0).unwrap();
+        assert_eq!(walls.oi_unit(), "contracts");
+        assert_eq!(walls.zones[0].oi, 2285.0);
+        assert_eq!(walls.zones[2].oi, 1626.0);
         assert_eq!(walls.reference, Some(3616.25));
         assert_eq!(walls.gamma_flip, Some(3058.61));
         assert_eq!(
