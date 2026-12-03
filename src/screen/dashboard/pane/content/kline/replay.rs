@@ -16,6 +16,8 @@ use iced::{Alignment, Element, Length};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+mod market;
+
 #[derive(Debug, Clone)]
 pub enum Message {
     PlayPause,
@@ -151,8 +153,10 @@ pub struct ClosedTrade {
     pub long: bool,
     pub pnl: f64,
     pub r: f64,
-    /// Bar time (ms) the trade closed on.
+    /// Trade timestamp when verified ticks were available, otherwise the bar time.
     pub closed_at: u64,
+    #[serde(default)]
+    pub recorded_exit: bool,
     #[serde(default)]
     pub opened_at: u64,
     #[serde(default)]
@@ -294,6 +298,12 @@ pub struct Replay {
     pub(super) archive_window: Option<(u64, u64)>,
     pub(super) archive_pending: bool,
     pub(super) archive_managed: bool,
+    pub(super) contiguous_trade_spans: Vec<(u64, u64)>,
+    pub(super) queued_archive_step: i64,
+    pub(super) depth_requested: bool,
+    pub(super) depth_history: Option<std::sync::Arc<data::chart::heatmap::HistoricalDepth>>,
+    execution_tick_count: usize,
+    depth_summary: String,
     /// A session asked to be resumed: the bar time the chart should move to.
     pub resume_at: Option<u64>,
     /// The active practice account's name, and the others (kept with their trades).
@@ -653,6 +663,12 @@ impl Replay {
             archive_window: None,
             archive_pending: false,
             archive_managed: false,
+            contiguous_trade_spans: Vec::new(),
+            queued_archive_step: 0,
+            depth_requested: false,
+            depth_history: None,
+            execution_tick_count: 0,
+            depth_summary: String::new(),
             resume_at: None,
             account_name: "Practice".to_owned(),
             other_accounts: Vec::new(),
@@ -1021,6 +1037,18 @@ impl Replay {
     }
 
     fn close_position(&mut self, id: u32, price: f64, why: &str) {
+        let closed_at = self.current().map_or(0, |k| k.time.as_u64());
+        self.close_position_at(id, price, why, closed_at, false);
+    }
+
+    fn close_position_at(
+        &mut self,
+        id: u32,
+        price: f64,
+        why: &str,
+        closed_at: u64,
+        recorded_exit: bool,
+    ) {
         let Some(at) = self.positions.iter().position(|p| p.id == id) else {
             return;
         };
@@ -1039,12 +1067,12 @@ impl Replay {
                 .max_drawdown
                 .max((self.peak - self.balance) / self.peak * 100.0);
         }
-        let closed_at = self.current().map_or(0, |k| k.time.as_u64());
         self.closed.push(ClosedTrade {
             long: p.long,
             pnl,
             r,
             closed_at,
+            recorded_exit,
             opened_at: p.opened_at,
             entry: p.entry,
             exit: price,
@@ -1862,6 +1890,8 @@ impl Replay {
                 .push(controls)
                 .push(timeline)
                 .push(tools)
+                .push(text(self.market_status()).size(11).color(DIM))
+                .push(text(self.book_status()).size(11).color(DIM))
                 .push(text(self.note.clone()).size(12).color(DIM))
                 .spacing(4)
                 .width(Length::Fill),
@@ -2607,7 +2637,14 @@ impl Replay {
                 text(format!(
                     "{} \u{2192} {}{}",
                     time_text(t.opened_at),
-                    time_text(t.closed_at),
+                    if t.recorded_exit {
+                        chrono::DateTime::from_timestamp_millis(t.closed_at as i64)
+                            .map_or_else(String::new, |dt| {
+                                dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+                            })
+                    } else {
+                        time_text(t.closed_at)
+                    },
                     if t.bars > 0 {
                         format!("  ({} bars)", t.bars)
                     } else {
@@ -2622,7 +2659,13 @@ impl Replay {
                 ))
                 .size(11),
                 row![
-                    text(t.reason.clone()).size(11).color(reason_color),
+                    text(if t.recorded_exit {
+                        format!("{} · recorded ticks", t.reason)
+                    } else {
+                        t.reason.clone()
+                    })
+                    .size(11)
+                    .color(reason_color),
                     iced::widget::space::horizontal(),
                     text(if t.risk > 0.0 {
                         format!(

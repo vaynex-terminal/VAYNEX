@@ -382,10 +382,10 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
             button(text("Data").size(12.5))
                 .padding([5, 10])
                 .style(|theme, status| {
-                    style::button::accent_toggle(theme, status, crate::widget::chart::kline::sync::data_window())
+                    style::button::top_bar(theme, status, false)
                 })
                 .on_press(Message::DataWindow),
-            container(text("Data Window: every value of the bar under the mouse (OHLC, volume, delta, all indicators)").size(11.5))
+            container(text("Data status: candle history, recorded ticks and order book coverage").size(11.5))
                 .padding([4, 8])
                 .style(style::tooltip),
             tooltip::Position::Bottom,

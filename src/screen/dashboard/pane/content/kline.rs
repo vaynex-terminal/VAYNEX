@@ -1,3 +1,4 @@
+mod data_status;
 mod drawing;
 mod fetch;
 mod history;
@@ -100,12 +101,21 @@ pub enum Action {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    ToggleDataStatus,
+    RefreshDataStatus,
+    ToggleBarValues,
+    DataStatusLoaded(Option<data_status::Coverage>),
+    ReplayDepthLoaded {
+        session: uuid::Uuid,
+        history: Option<std::sync::Arc<data::chart::heatmap::HistoricalDepth>>,
+    },
     /// Bar Replay's controls and practice account.
     Replay(replay::Message),
     ReplayArchiveLoaded {
         session: uuid::Uuid,
         window: (u64, u64),
         trades: std::sync::Arc<Vec<exchange::Trade>>,
+        contiguous_spans: Vec<(u64, u64)>,
     },
     /// Clean / Pro / Institutional / Custom footprint (the top bar's picker).
     FootprintMode(data::chart::kline::FootprintMode),
@@ -153,6 +163,11 @@ pub struct KlineChart {
     indicators: IndicatorState,
     fetch: FetchCoordinator,
     drawings: DrawingState,
+    live_drawings: Option<DrawingState>,
+    replay_live_quote: Option<(UnixMs, f64)>,
+    show_data_status: bool,
+    data_status_loading: bool,
+    data_status: Option<data_status::Coverage>,
     studies: StudyState,
     inspector: InspectorState,
     indicator_browser: indicator_browser::State,
@@ -364,6 +379,11 @@ impl KlineChart {
             indicators,
             fetch: FetchCoordinator::new(&[]),
             drawings: DrawingState::default(),
+            live_drawings: None,
+            replay_live_quote: None,
+            show_data_status: false,
+            data_status_loading: false,
+            data_status: None,
             studies: StudyState::default(),
             inspector: InspectorState::default(),
             indicator_browser: indicator_browser::State::default(),
@@ -556,6 +576,27 @@ impl KlineChart {
         };
         data::chart::kline::drawing::set_weekend_axis(weekend_axis);
         match message {
+            Message::ToggleDataStatus => {
+                self.show_data_status = !self.show_data_status;
+                if self.show_data_status {
+                    self.data_status = None;
+                }
+            }
+            Message::RefreshDataStatus => self.data_status = None,
+            Message::ToggleBarValues => {
+                crate::widget::chart::kline::sync::toggle_data_window();
+                self.render_invalidation.invalidate();
+            }
+            Message::DataStatusLoaded(coverage) => {
+                self.data_status_loading = false;
+                if let Some(coverage) =
+                    coverage.filter(|entry| entry.ticker == self.data.base_ticker())
+                {
+                    self.data_status = Some(coverage);
+                } else {
+                    self.show_data_status = false;
+                }
+            }
             Message::PriceChartType(kind) => {
                 return self.apply_inspector_effect(InspectorEffect::Command(
                     ChartCommand::SetPriceChartType { kind, period: None },
@@ -922,21 +963,41 @@ impl KlineChart {
                 let _ = self.apply_command(ChartCommand::SetFootprintConfig { config });
                 self.render_invalidation.invalidate();
             }
+            Message::ReplayDepthLoaded { session, history } => {
+                if let Basis::Time(tf) = self.basis
+                    && let Some(r) = self.replay.as_ref()
+                    && r.archive_session == session
+                    && let Some(key) = r.current().map(|bar| bar.time)
+                {
+                    let end = self.replay_bar_end(tf, key);
+                    if let Some(r) = self.replay.as_mut() {
+                        r.depth_history = history;
+                        r.update_book(end);
+                    }
+                }
+            }
             Message::ReplayArchiveLoaded {
                 session,
                 window,
                 trades,
+                contiguous_spans,
             } => {
+                let mut step = 0;
                 if let Some(replay) = self.replay.as_mut()
                     && replay.archive_session == session
                     && replay.archive_window == Some(window)
                 {
                     replay.archive_pending = false;
-                    if replay
-                        .current()
-                        .is_some_and(|bar| (window.0..window.1).contains(&bar.time.as_u64()))
+                    step = std::mem::take(&mut replay.queued_archive_step);
+                    if !trades.is_empty()
+                        && replay
+                            .full
+                            .get(replay.pos + 1)
+                            .or_else(|| replay.current())
+                            .is_some_and(|bar| (window.0..window.1).contains(&bar.time.as_u64()))
                     {
                         replay.trades = std::sync::Arc::unwrap_or_clone(trades);
+                        replay.contiguous_trade_spans = contiguous_spans;
                         log::debug!(
                             "Replay: using {} footprint trades from {:?}",
                             replay.trades.len(),
@@ -945,6 +1006,10 @@ impl KlineChart {
                         let shown = replay.full[..=replay.pos].to_vec();
                         self.replay_show(&shown);
                     }
+                }
+                if step > 0 {
+                    self.replay_step(step);
+                    self.sync_replay_marks();
                 }
             }
             Message::Replay(message) => {
@@ -1475,7 +1540,11 @@ impl KlineChart {
             .with_footprint_config(self.options.footprint)
             .with_trade_data_enabled(trade_data_enabled)
             .with_oi_walls(self.oi_walls())
-            .with_dom_book(self.dom_book.as_deref())
+            .with_dom_book(if self.replay.is_none() {
+                self.dom_book.as_deref()
+            } else {
+                None
+            })
             .with_alert_levels(crate::alerts_levels(&self.data.base_ticker().ticker));
             let chart = self
                 .studies
@@ -1737,6 +1806,41 @@ impl KlineChart {
             chart_stack.clip(true).into()
         };
 
+        let chart: iced::Element<'_, Message> = if self.show_data_status {
+            let loaded = self.data.series().first().and_then(|series| {
+                let mut bars = series.points();
+                let first = bars.next()?.kline.time.as_u64();
+                Some((
+                    first,
+                    bars.next_back()
+                        .map_or(first, |bar| bar.kline.time.as_u64()),
+                ))
+            });
+            let loading = self.awaiting_history()
+                || self.cache_gap_since.is_some()
+                || self
+                    .fetch
+                    .pending_activity()
+                    .iter()
+                    .any(|activity| matches!(activity, fetch::FetchActivity::Kline));
+            let panel = data_status::view(
+                self.data.base_ticker(),
+                self.basis.to_string(),
+                loaded,
+                loading,
+                self.data_status.as_ref(),
+            );
+            iced::widget::stack![
+                chart,
+                iced::widget::container(panel)
+                    .width(iced::Length::Fill)
+                    .align_x(iced::Alignment::End)
+                    .padding(8)
+            ]
+            .into()
+        } else {
+            chart
+        };
         let sidebar = if self.has_settings_target() {
             self.contextual_settings_sidebar(theme_accents)
         } else if self.drawing_sidebar_visible {
@@ -1831,10 +1935,29 @@ impl KlineChart {
     pub fn rebuild_indicators(&mut self) -> Option<iced::Task<Message>> {
         let archive = self.replay_archive_task();
         let indicators = self.rebuild_indicator_task();
-        match (archive, indicators) {
-            (Some(a), Some(b)) => Some(iced::Task::batch([a, b])),
-            (a, b) => a.or(b),
+        let status = self.data_status_task();
+        let depth = self.replay_depth_task();
+        let tasks: Vec<_> = [archive, indicators, status, depth]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!tasks.is_empty()).then(|| iced::Task::batch(tasks))
+    }
+
+    fn data_status_task(&mut self) -> Option<iced::Task<Message>> {
+        if !self.show_data_status || self.data_status_loading || self.data_status.is_some() {
+            return None;
         }
+        self.data_status_loading = true;
+        let ticker = self.data.base_ticker();
+        Some(iced::Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || data_status::load(ticker))
+                    .await
+                    .ok()
+            },
+            Message::DataStatusLoaded,
+        ))
     }
 
     fn rebuild_indicator_task(&mut self) -> Option<iced::Task<Message>> {
@@ -1991,6 +2114,14 @@ impl KlineChart {
         base.latest_point().map(|point| point.kline.close.to_f64())
     }
 
+    pub fn alert_price(&self) -> Option<f64> {
+        if self.replay.is_some() {
+            self.replay_live_quote.map(|(_, price)| price)
+        } else {
+            self.last_price()
+        }
+    }
+
     fn price_scale(
         &self,
     ) -> Option<(
@@ -2033,6 +2164,9 @@ impl KlineChart {
 
     /// This chart's alert lines: (drawing id, price, on).
     pub fn alert_lines(&self) -> Vec<(u64, f64, bool)> {
+        if self.replay.is_some() {
+            return Vec::new();
+        }
         use data::chart::kline::drawing::DrawingObject;
         let Some((_, scale, _)) = self.price_scale() else {
             return Vec::new();
@@ -2069,7 +2203,12 @@ impl KlineChart {
         let Some(panel) = self.indicators.composition.panels.first() else {
             return Vec::new();
         };
-        let Some(now) = self.last_bar_time() else {
+        let now = if self.replay.is_some() {
+            self.replay_live_quote.map(|(time, _)| time.as_u64() as f64)
+        } else {
+            self.last_bar_time()
+        };
+        let Some(now) = now else {
             return Vec::new();
         };
         let panel_id = panel.id;
@@ -2106,7 +2245,8 @@ impl KlineChart {
                 Some(p0 + (p1 - p0) * (now - t0) / (t1 - t0))
             };
         let mut targets = Vec::new();
-        for drawing in self.drawings.tools.alert_drawings() {
+        let drawings = self.live_drawings.as_ref().unwrap_or(&self.drawings);
+        for drawing in drawings.tools.alert_drawings() {
             let id = drawing.id.0;
             let shape = match &drawing.object {
                 DrawingObject::Trendline { start, end } if start.panel_id == panel_id => line_at(
@@ -2798,7 +2938,11 @@ impl KlineChart {
             replay.trade_next = 0;
         }
         if let Some(last) = bars.last() {
-            self.replay_feed_trades(self.replay_bar_end(timeframe, last.time), false);
+            let end = self.replay_bar_end(timeframe, last.time);
+            if let Some(replay) = self.replay.as_mut() {
+                replay.update_book(end);
+            }
+            self.replay_feed_trades(end, false);
         }
         self.render_invalidation.invalidate();
     }
@@ -2902,19 +3046,18 @@ impl KlineChart {
         trades: Vec<exchange::Trade>,
         pos: usize,
     ) {
+        if self.live_drawings.is_none() {
+            self.live_drawings = Some(std::mem::take(&mut self.drawings));
+            self.drawings.tools.set_basis(self.basis);
+        }
         let shown = full[..=pos].to_vec();
         let contract = replay::lot_units(&self.data.base_ticker().ticker.to_string());
         let mut replay = replay::Replay::new(full, pos, contract);
         replay.label = format!("{} {}", self.data.base_ticker().ticker, self.basis);
-        let selected = replay.full[pos].time;
+        let source = exchange::adapter::aggtrades::source_info(self.data.base_ticker()).ticker;
         replay.archive_managed = matches!(self.basis, Basis::Time(tf) if tf <= exchange::Timeframe::H1)
-            && trades
-                .first()
-                .zip(trades.last())
-                .is_none_or(|(first, last)| selected < first.time || selected > last.time);
-        if !replay.archive_managed {
-            replay.trades = trades;
-        }
+            && crate::trade_recorder::agg::covers(source.exchange);
+        replay.trades = trades;
         replay.warmup_bars = pos.min(replay::WARMUP_BARS);
         if exchange::adapter::convert::is_convert(&self.data.base_ticker().ticker) {
             replay.calendar_first_year = 2003;
@@ -2926,9 +3069,6 @@ impl KlineChart {
     }
 
     fn replay_archive_task(&mut self) -> Option<iced::Task<Message>> {
-        if !self.footprint_visible() {
-            return None;
-        }
         let ticker_info = self.data.base_ticker();
         let source = exchange::adapter::aggtrades::source_info(ticker_info).ticker;
         if !crate::trade_recorder::agg::covers(source.exchange) {
@@ -2938,7 +3078,12 @@ impl KlineChart {
             .replay
             .as_mut()
             .filter(|replay| replay.archive_managed)?;
-        let at = replay.current()?.time.as_u64();
+        let at = replay
+            .full
+            .get(replay.pos + 1)
+            .or_else(|| replay.current())?
+            .time
+            .as_u64();
         const HOUR: u64 = 3_600_000;
         let focus = at / HOUR * HOUR;
         let first_bar = replay.full.first()?.time.as_u64();
@@ -2950,13 +3095,36 @@ impl KlineChart {
         replay.archive_pending = true;
         let session = replay.archive_session;
         let work = crate::connector::fetcher::replay_footprint_trades(ticker_info, window, focus);
-        Some(iced::Task::perform(work, move |trades| {
+        Some(iced::Task::perform(work, move |batch| {
             Message::ReplayArchiveLoaded {
                 session,
                 window,
-                trades: std::sync::Arc::new(trades),
+                trades: std::sync::Arc::new(batch.trades),
+                contiguous_spans: batch.contiguous_spans,
             }
         }))
+    }
+
+    fn replay_depth_task(&mut self) -> Option<iced::Task<Message>> {
+        let ticker = self.data.base_ticker();
+        let replay = self.replay.as_mut()?;
+        if replay.depth_requested {
+            return None;
+        }
+        replay.depth_requested = true;
+        let session = replay.archive_session;
+        Some(iced::Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    crate::screen::dashboard::recorder::replay_depth(ticker)
+                })
+                .await
+                .ok()
+                .flatten()
+                .map(std::sync::Arc::new)
+            },
+            move |history| Message::ReplayDepthLoaded { session, history },
+        ))
     }
 
     fn replay_go_to(&mut self, at: UnixMs, typed: String) -> Option<FetchSpec> {
@@ -3084,6 +3252,7 @@ impl KlineChart {
 
     /// Moves the replay `n` bars forward (negative: back).
     fn replay_step(&mut self, n: i64) {
+        let ticker_info = self.data.base_ticker();
         let Some(replay) = self.replay.as_mut() else {
             return;
         };
@@ -3101,20 +3270,51 @@ impl KlineChart {
             return;
         }
         let start = replay.pos;
-        let target = start
+        let mut target = start
             .saturating_add(n as usize)
             .min(replay.full.len().saturating_sub(1));
         if target == start {
             return;
         }
+        let next_key = replay.full[start + 1].time.as_u64();
+        let requested_window = replay
+            .archive_window
+            .is_some_and(|(from, until)| (from..until).contains(&next_key));
+        if replay.archive_managed && (!requested_window || replay.archive_pending) {
+            replay.queued_archive_step = replay.queued_archive_step.max(n);
+            replay.set_note("Waiting for recorded trades before advancing.");
+            return;
+        }
+        if replay.archive_managed
+            && let Some((_, until)) = replay.archive_window
+        {
+            let last_ready = replay
+                .full
+                .partition_point(|bar| bar.time.as_u64() < until)
+                .saturating_sub(1);
+            let available = target.min(last_ready);
+            replay.queued_archive_step =
+                replay.queued_archive_step.max((target - available) as i64);
+            target = available;
+        }
         let started = Instant::now();
+        let end_of = |key: UnixMs| {
+            timeframe.bucket_open_in(
+                timeframe.next_bucket_start(key.as_u64()),
+                ticker_info.exchange().trading_day(),
+            )
+        };
+        let trades = std::mem::take(&mut replay.trades);
+        let tick = f64::from(ticker_info.min_ticksize.as_f32());
         // All intermediate prices still run through the order simulator in chronological order.
         while replay.pos < target {
             replay.pos += 1;
-            replay.on_bar();
+            let end = end_of(replay.full[replay.pos].time);
+            replay.on_market_bar(end, tick, &trades);
         }
+        replay.trades = trades;
         let last = replay.full[target];
-        let ticker_info = self.data.base_ticker();
+        replay.update_book(end_of(last.time));
         let incremental = target == start + 1;
         self.replay_feeding = true;
         if incremental {
@@ -3195,6 +3395,11 @@ impl KlineChart {
         crate::widget::chart::kline::sync::set_replay_marks(None);
         crate::widget::chart::kline::sync::set_replay_account(None);
         data::chart::kline::drawing::set_position_defaults(0, 0);
+        self.replay_live_quote = None;
+        if let Some(drawings) = self.live_drawings.take() {
+            self.drawings = drawings;
+            self.drawings.tools.set_basis(self.basis);
+        }
         if self.replay.take().is_some() {
             self.data.reset_for_basis(self.basis, false);
             self.indicators
@@ -3465,6 +3670,9 @@ impl KlineChart {
     }
 
     fn set_basis(&mut self, basis: Basis) {
+        if self.replay.is_some() && basis != self.basis {
+            self.replay_exit();
+        }
         self.drawings.finish_pending_edit();
         let previous_basis = self.basis;
         let basis_changed = previous_basis != basis;
@@ -3792,6 +4000,23 @@ impl KlineChart {
 
     pub fn apply_data(&mut self, update: DataUpdate<'_>) {
         if self.replay.is_some() && !self.replay_feeding {
+            let base = self.data.base_ticker();
+            match &update {
+                DataUpdate::LiveTrades {
+                    ticker_info,
+                    trades,
+                } if **ticker_info == base => {
+                    if let Some(last) = trades.last() {
+                        self.replay_live_quote = Some((last.time, last.price.to_f64()));
+                    }
+                }
+                DataUpdate::LiveKline {
+                    ticker_info, kline, ..
+                } if **ticker_info == base => {
+                    self.replay_live_quote = Some((UnixMs::now(), kline.close.to_f64()));
+                }
+                _ => {}
+            }
             self.apply_replay_history(&update);
             return;
         }
@@ -5326,12 +5551,13 @@ impl KlineChart {
     }
 
     pub fn serializable_config(&self) -> persisted::Config {
+        let drawings = self.live_drawings.as_ref().unwrap_or(&self.drawings);
         persisted::Config {
             selected_preset: self.selected_preset,
             settings: self.settings_snapshot(),
-            drawings: self.drawings.tools.time_drawings().to_vec(),
-            active_drawing_tool: self.drawings.tools.active_tool(),
-            floating_toolbar_position: self.drawings.floating_toolbar.position,
+            drawings: drawings.tools.time_drawings().to_vec(),
+            active_drawing_tool: drawings.tools.active_tool(),
+            floating_toolbar_position: drawings.floating_toolbar.position,
             drawing_sidebar_visible: self.drawing_sidebar_visible,
             series: self
                 .data

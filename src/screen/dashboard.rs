@@ -615,7 +615,7 @@ impl Dashboard {
                         return None;
                     }
                     chart
-                        .last_price()
+                        .alert_price()
                         .map(|p| (chart.base_ticker(), p, targets))
                 }
                 _ => None,
@@ -665,7 +665,7 @@ impl Dashboard {
             .filter_map(|(_, state)| match &state.content {
                 pane::Content::Kline {
                     chart: Some(chart), ..
-                } => chart.last_price().map(|p| (chart.base_ticker(), p)),
+                } => chart.alert_price().map(|p| (chart.base_ticker(), p)),
                 _ => None,
             })
             .collect()

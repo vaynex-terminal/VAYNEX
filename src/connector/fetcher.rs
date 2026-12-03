@@ -1255,11 +1255,17 @@ async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
 }
 
 /// Fill replay windows outside the recorder with the same trades used by live Footprint.
+#[derive(Debug, Default)]
+pub(crate) struct ReplayTrades {
+    pub(crate) trades: Vec<Trade>,
+    pub(crate) contiguous_spans: Vec<(u64, u64)>,
+}
+
 pub(crate) async fn replay_footprint_trades(
     info: TickerInfo,
     window: (u64, u64),
     focus: u64,
-) -> Vec<Trade> {
+) -> ReplayTrades {
     use exchange::adapter::{aggtrades, convert};
     let source = aggtrades::source_info(info).ticker;
     let mut raw = tokio::task::spawn_blocking(move || {
@@ -1288,6 +1294,7 @@ pub(crate) async fn replay_footprint_trades(
     }
     tokio::task::spawn_blocking(move || {
         raw.sort_by_key(|trade| (trade.time, trade.id));
+        raw.dedup_by_key(|trade| trade.id);
         // Future trades must not crowd the replayed hour out of the render budget.
         const MAX_TRADES: usize = 500_000;
         let focus = raw.partition_point(|trade| trade.time < focus);
@@ -1295,7 +1302,19 @@ pub(crate) async fn replay_footprint_trades(
             .saturating_sub(MAX_TRADES / 4)
             .min(raw.len().saturating_sub(MAX_TRADES));
         let end = (start + MAX_TRADES).min(raw.len());
-        aggtrades::to_trades(info, &raw[start..end])
+        let raw = &raw[start..end];
+        let mut contiguous_spans = Vec::new();
+        for span in raw.chunk_by(|a, b| a.id.checked_add(1) == Some(b.id)) {
+            if let Some((first, last)) = span.first().zip(span.last())
+                && first.time < last.time
+            {
+                contiguous_spans.push((first.time, last.time));
+            }
+        }
+        ReplayTrades {
+            trades: aggtrades::to_trades(info, raw),
+            contiguous_spans,
+        }
     })
     .await
     .unwrap_or_default()

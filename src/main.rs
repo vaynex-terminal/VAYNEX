@@ -342,6 +342,7 @@ impl Flowsurface {
                     "heatmap" => Message::TopBar(Top::Chart(ChartKind::Heatmap)),
                     "oizones" => Message::TopBar(Top::OiZones),
                     "oisettings" => Message::TopBar(Top::OiSettings),
+                    "datastatus" => Message::TopBar(Top::DataWindow),
                     "templates" => Message::TopBar(Top::Templates),
                     // the Templates menu on its Explore tab (templates_menu reads the same variable)
                     "explore" => Message::TopBar(Top::Templates),
@@ -2399,10 +2400,15 @@ impl Flowsurface {
                 ))),
                 None => Task::none(),
             },
-            Top::DataWindow => {
-                crate::widget::chart::kline::sync::toggle_data_window();
-                Task::none()
-            }
+            Top::DataWindow => match target {
+                Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(
+                    pane,
+                    dashboard::pane::Event::KlineInteraction(
+                        dashboard::pane::content::kline::Message::ToggleDataStatus,
+                    ),
+                ))),
+                None => Task::none(),
+            },
             Top::OiSettings => {
                 self.oi_settings_open = !self.oi_settings_open;
                 Task::none()

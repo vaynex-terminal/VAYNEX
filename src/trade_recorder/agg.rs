@@ -42,6 +42,26 @@ pub fn covers(exchange: Exchange) -> bool {
     exchange == Exchange::BinanceLinear
 }
 
+/// UTC days with a nonempty local trade file. A file can contain a partial day.
+pub(crate) fn cached_days(ticker: &Ticker) -> Vec<chrono::NaiveDate> {
+    let Ok(entries) = std::fs::read_dir(market_dir(ticker)) else {
+        return Vec::new();
+    };
+    let mut days: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            (path.extension()?.to_str()? == EXT && entry.metadata().ok()?.len() > 0)
+                .then(|| {
+                    chrono::NaiveDate::parse_from_str(path.file_stem()?.to_str()?, "%Y-%m-%d").ok()
+                })
+                .flatten()
+        })
+        .collect();
+    days.sort_unstable();
+    days
+}
+
 /// Trades not on disk yet, per market.
 fn pending() -> &'static Mutex<HashMap<Ticker, Vec<AggTrade>>> {
     static PENDING: OnceLock<Mutex<HashMap<Ticker, Vec<AggTrade>>>> = OnceLock::new();

@@ -500,6 +500,16 @@ fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
     klines
 }
 
+/// Exact on-disk candle coverage, excluding candles synthesized from finer caches.
+pub fn saved_coverage(info: &TickerInfo, timeframe: Timeframe) -> Option<(u64, u64, usize)> {
+    let bars = load_saved(info, timeframe);
+    Some((
+        bars.first()?.time.as_u64(),
+        bars.last()?.time.as_u64(),
+        bars.len(),
+    ))
+}
+
 fn writer() -> &'static Mutex<Sender<(PathBuf, Arc<[u8]>)>> {
     static WRITER: OnceLock<Mutex<Sender<(PathBuf, Arc<[u8]>)>>> = OnceLock::new();
     WRITER.get_or_init(|| {

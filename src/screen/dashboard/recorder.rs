@@ -250,6 +250,17 @@ pub fn book_stream(ticker_info: TickerInfo) -> StreamKind {
     }
 }
 
+pub(crate) fn replay_depth(ticker: TickerInfo) -> Option<HistoricalDepth> {
+    let setup = heatmap_setup(ticker);
+    let basis = setup.basis?;
+    if !matches!(basis, Basis::Time(_)) {
+        return None;
+    }
+    HistoryCache::new(ticker, basis, setup.price_step)
+        .load(ticker, basis, setup.price_step)
+        .map(|recording| recording.depth)
+}
+
 impl DepthRecorder {
     /// Records with exactly the stream, aggregation and price step a heatmap pane would
     /// open with, so its history can be handed over as-is.
