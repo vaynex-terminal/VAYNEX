@@ -54,11 +54,11 @@ pub(super) enum FetchCommand<M> {
         data_path: Option<PathBuf>,
         reply: ResponseTx<Vec<Trade>>,
     },
-    /// One page of raw aggregate trades (a trade-history page like `Trades`).
+    /// A bounded wave of independent pages, using the same venue limiter.
     AggTrades {
         ticker: TickerInfo,
-        from: crate::adapter::aggtrades::AggFrom,
-        reply: ResponseTx<Vec<crate::adapter::aggtrades::AggTrade>>,
+        cursors: Vec<crate::adapter::aggtrades::AggFrom>,
+        reply: ResponseTx<Vec<Vec<crate::adapter::aggtrades::AggTrade>>>,
     },
 }
 
@@ -126,6 +126,41 @@ impl<L: RateLimiter> HttpHub<L> {
         }
 
         Ok(response)
+    }
+
+    /// Fetch independent GETs under one reservation. Keeping the reservation in the
+    /// venue worker lets candles and depth requests retain priority between waves.
+    pub(super) async fn http_json_get_batch<V>(
+        &mut self,
+        urls: &[String],
+        weight: usize,
+    ) -> Result<Vec<V>, AdapterError>
+    where
+        V: DeserializeOwned,
+    {
+        let total_weight = weight * urls.len();
+        while let Some(wait) = self.limiter.prepare_request(total_weight) {
+            log::debug!("Waiting {wait:?} for a trade-history wave");
+            tokio::time::sleep(wait).await;
+        }
+
+        let client = &self.client;
+        let replies = futures::future::join_all(urls.iter().map(|url| async move {
+            let response = client.get(url).send().await;
+            response.map_err(|err| AdapterError::request_failed(&Method::GET, url, err))
+        }))
+        .await;
+        // Responses can arrive out of order. Record every usage header, including
+        // successful siblings of a failed request, before propagating a failure.
+        for response in replies.iter().filter_map(|reply| reply.as_ref().ok()) {
+            self.limiter.update_from_response(response, weight);
+        }
+        futures::future::try_join_all(urls.iter().zip(replies).map(|(url, reply)| async move {
+            let response = reply?;
+            let body = Self::read_response_body(&Method::GET, url, response).await?;
+            Self::parse_json_body(url, &body)
+        }))
+        .await
     }
 
     /// Text-response layer.
@@ -337,9 +372,9 @@ pub(super) trait FetchCommandHandler<M> {
     fn fetch_agg_trades(
         &mut self,
         ticker_info: TickerInfo,
-        from: crate::adapter::aggtrades::AggFrom,
-    ) -> BoxFuture<'_, Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError>> {
-        let _ = (ticker_info, from);
+        cursors: Vec<crate::adapter::aggtrades::AggFrom>,
+    ) -> BoxFuture<'_, Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError>> {
+        let _ = (ticker_info, cursors);
         Box::pin(async { Err(unsupported_fetch("Aggregate trades fetch")) })
     }
 }
@@ -362,6 +397,9 @@ where
         let mut held: Option<FetchCommand<M>> = None;
         loop {
             if let Some(command) = held.take() {
+                if command.receiver_closed() {
+                    continue;
+                }
                 let market = match &command {
                     FetchCommand::Trades { ticker, .. }
                     | FetchCommand::AggTrades { ticker, .. } => Some(ticker.market_type()),
@@ -407,6 +445,9 @@ async fn handle_fetch_command<H, M>(handler: &mut H, command: FetchCommand<M>)
 where
     H: FetchCommandHandler<M>,
 {
+    if command.receiver_closed() {
+        return;
+    }
     match command {
         FetchCommand::TickerMetadata {
             market_scope,
@@ -465,11 +506,26 @@ where
         }
         FetchCommand::AggTrades {
             ticker,
-            from,
+            cursors,
             reply,
         } => {
-            let result = handler.fetch_agg_trades(ticker, from).await;
+            let result = handler.fetch_agg_trades(ticker, cursors).await;
             let _ = reply.send(result);
+        }
+    }
+}
+
+impl<M> FetchCommand<M> {
+    fn receiver_closed(&self) -> bool {
+        match self {
+            Self::TickerMetadata { reply, .. } => reply.is_closed(),
+            Self::TickerStats { reply, .. } => reply.is_closed(),
+            Self::Klines { reply, .. } => reply.is_closed(),
+            Self::KlinePage { reply, .. } => reply.is_closed(),
+            Self::OpenInterest { reply, .. } => reply.is_closed(),
+            Self::DepthSnapshot { reply, .. } => reply.is_closed(),
+            Self::Trades { reply, .. } => reply.is_closed(),
+            Self::AggTrades { reply, .. } => reply.is_closed(),
         }
     }
 }

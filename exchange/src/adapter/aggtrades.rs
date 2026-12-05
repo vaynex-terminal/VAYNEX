@@ -22,7 +22,7 @@ pub struct AggTrade {
 }
 
 /// Where a page of aggregate trades starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AggFrom {
     /// The trade with this id and the next ones.
     Id(u64),
@@ -32,6 +32,8 @@ pub enum AggFrom {
 
 /// Max trades in one page (Binance's limit).
 pub const PAGE_LIMIT: usize = 1000;
+/// Small enough to yield the venue worker to candles between waves.
+pub const PAGE_WAVE: usize = 4;
 
 type Tap = fn(Ticker, Vec<AggTrade>);
 
@@ -79,6 +81,7 @@ pub fn to_trades(info: TickerInfo, raw: &[AggTrade]) -> Vec<Trade> {
         raw_unit(source.market_type()),
     );
     let trades = raw.iter().map(|t| Trade {
+        aggregate_id: t.id,
         time: t.time.into(),
         is_sell: t.is_sell,
         price: Price::from_f64(t.price).round_to_min_tick(source.min_ticksize),

@@ -1,11 +1,14 @@
 use super::IndicatorHistoryRequirement;
 use super::series::KlineSeries;
+use super::viewport::XAxis;
 use crate::chart::Basis;
 use exchange::adapter::Exchange;
 use exchange::{TickerInfo, Timeframe, UnixMs};
 
 const DEFAULT_FETCH_BARS: u64 = 500;
-const RECENT_INTRADAY_REPAIR_BARS: u64 = 3_000;
+/// Retain roughly 5.7 days at one minute so repaired gaps survive a restart.
+pub const CACHED_KLINE_BARS: usize = 8192;
+const REPAIRS_PER_PLAN: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchRange {
@@ -49,7 +52,10 @@ pub struct FetchPlanInput<'a> {
 }
 
 impl FetchPlanInput<'_> {
-    pub fn desired_fetch_batches(self) -> Vec<FetchBatch> {
+    pub fn desired_fetch_batches(
+        self,
+        can_repair: impl Fn(TickerInfo, FetchRange) -> bool,
+    ) -> Vec<FetchBatch> {
         let Basis::Time(timeframe) = self.basis else {
             return Vec::new();
         };
@@ -117,66 +123,76 @@ impl FetchPlanInput<'_> {
                 .map(|start| start.min(indicator_warmup_start))
                 .unwrap_or(indicator_warmup_start);
 
-            let mut base_boundary_fetch_pending = false;
+            let mut older_history = Vec::new();
             for series in self.series {
-                let (target_min, fetch_span, fetching_base_history) =
-                    if series.ticker_info == self.base_ticker {
-                        if window_min
-                            < series
-                                .first_point()
-                                .map(|point| point.kline.time)
-                                .unwrap_or(window_min)
-                        {
-                            (window_min, comparison_span, false)
-                        } else {
-                            (warmup_start, base_span, true)
-                        }
+                let (target_min, fetch_span) = if series.ticker_info == self.base_ticker {
+                    if window_min
+                        < series
+                            .first_point()
+                            .map(|point| point.kline.time)
+                            .unwrap_or(window_min)
+                    {
+                        (window_min, comparison_span)
                     } else {
-                        (window_min, comparison_span, false)
-                    };
+                        (warmup_start, base_span)
+                    }
+                } else {
+                    (window_min, comparison_span)
+                };
 
                 if let Some(series_min) = series.first_point().map(|point| point.kline.time)
                     && target_min < series_min
                 {
                     let end = series_min.floor_to(timeframe);
-                    batches.push(FetchBatch {
+                    older_history.push(FetchBatch {
                         range: FetchRange::Kline(end.saturating_sub(fetch_span), end),
                         tickers: vec![series.ticker_info],
                     });
-                    base_boundary_fetch_pending |= fetching_base_history;
                 }
             }
 
-            if !base_boundary_fetch_pending
-                && let Some(base_series) = self
-                    .series
-                    .iter()
-                    .find(|series| series.ticker_info == self.base_ticker)
-                && let Some(series_earliest) =
-                    base_series.first_point().map(|point| point.kline.time)
-                && let Some(series_latest) =
-                    base_series.latest_point().map(|point| point.kline.time)
-            {
-                let visible_span = window_max.as_u64().saturating_sub(window_min.as_u64());
-                let prefetch_earliest = window_min.saturating_sub(visible_span);
-                let check_latest = window_max.saturating_add(dt).min(series_latest);
-                let mut check_earliest = warmup_start.min(prefetch_earliest);
-                if timeframe <= Timeframe::M30 && check_latest == series_latest {
-                    // If the chart is following live, also repair holes in the recent
-                    // candle cache that a narrow viewport would otherwise never revisit.
-                    check_earliest = check_earliest
-                        .min(series_latest.saturating_sub(dt * RECENT_INTRADAY_REPAIR_BARS));
+            let visible_span = window_max.as_u64().saturating_sub(window_min.as_u64());
+            let prefetch_earliest = window_min.saturating_sub(visible_span);
+            let mut repairs_remaining = REPAIRS_PER_PLAN;
+            for series in self.series {
+                let is_base = series.ticker_info == self.base_ticker;
+                if repairs_remaining == 0 {
+                    break;
                 }
-                let check_earliest = check_earliest.max(series_earliest);
-
-                for (from, to) in base_series.newest_kline_gaps(check_earliest, check_latest) {
-                    batches.push(FetchBatch {
-                        range: FetchRange::Kline(from, to),
-                        tickers: vec![self.base_ticker],
-                    });
+                let Some(first) = series.first_point().map(|point| point.kline.time) else {
+                    continue;
+                };
+                let Some(last) = series.latest_point().map(|point| point.kline.time) else {
+                    continue;
+                };
+                let check_latest = window_max.saturating_add(dt).min(last);
+                let mut check_earliest = if is_base {
+                    warmup_start.min(prefetch_earliest)
+                } else {
+                    prefetch_earliest
+                };
+                if check_latest == last {
+                    // The gap scanner already bounds the work and pages each repair.
+                    // A fixed lookback here could hide gaps in the loaded backfill.
+                    check_earliest = first;
                 }
+                // Leave capacity for other comparison series and avoid a burst
+                // of repair requests for the same symbol.
+                let gaps = series.newest_kline_gaps(
+                    check_earliest.max(first),
+                    check_latest,
+                    |from, to| can_repair(series.ticker_info, FetchRange::Kline(from, to)),
+                    1,
+                );
+                repairs_remaining -= gaps.len();
+                batches.extend(gaps.into_iter().map(|(from, to)| FetchBatch {
+                    range: FetchRange::Kline(from, to),
+                    tickers: vec![series.ticker_info],
+                }));
             }
 
+            // Repair holes in the displayed candles before requesting older warm-up data.
+            batches.extend(older_history);
             if self.open_interest_required {
                 let Some(base_series) = self
                     .series
@@ -300,36 +316,16 @@ pub fn visible_window(
     timeframe: Timeframe,
     visible_points: u64,
 ) -> Option<(UnixMs, UnixMs)> {
-    let max_seen = series
-        .iter()
-        .filter_map(|series| series.latest_point().map(|point| point.kline.time))
-        .max()?;
-
-    let span_units = visible_points.saturating_sub(1);
+    let axis = XAxis::for_series(Basis::Time(timeframe), series)?;
+    let span = visible_points.saturating_sub(1);
     if timeframe.is_calendar() {
-        let right_units = f64::from(horizontal_offset)
-            .round()
-            .clamp(i64::MIN as f64, i64::MAX as f64) as i64;
-        let right = max_seen.offset_by_timeframe(timeframe, right_units);
-        let span = i64::try_from(span_units).unwrap_or(i64::MAX);
-        return Some((
-            right.offset_by_timeframe(timeframe, span.saturating_neg()),
-            right,
-        ));
+        let right = f64::from(horizontal_offset).round() as i64;
+        let left = right.saturating_sub(i64::try_from(span).unwrap_or(i64::MAX));
+        return axis.time_from_unit(left).zip(axis.time_from_unit(right));
     }
 
-    let dt = timeframe.to_milliseconds().max(1);
-    let right_offset = (f64::from(horizontal_offset) * dt as f64)
-        .round()
-        .clamp(i64::MIN as f64, i64::MAX as f64) as i64;
-    let right = super::ChartCoord::from_unix_ms(max_seen).saturating_add_i64(right_offset);
-    let span_offset = span_units.saturating_mul(dt);
-    let left = right.saturating_sub_i64(i64::try_from(span_offset).unwrap_or(i64::MAX));
-
-    Some((
-        left.to_unix_ms_non_negative(),
-        right.to_unix_ms_non_negative(),
-    ))
+    axis.time_from_unit_f32(horizontal_offset - span as f32)
+        .zip(axis.time_from_unit_f32(horizontal_offset))
 }
 
 /// Provider capability predicates shared by fetch planning and indicators.
@@ -364,5 +360,81 @@ pub fn open_interest_period(timeframe: Timeframe) -> Timeframe {
         Timeframe::H12 | Timeframe::D1 | Timeframe::W1 | Timeframe::MN1 => Timeframe::D1,
         other if other < Timeframe::M1 => Timeframe::M5,
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chart::kline::series::SeriesColor;
+    use exchange::unit::{PriceStep, Qty};
+    use exchange::{Kline, Ticker, Volume};
+
+    #[test]
+    fn visible_candle_holes_are_repaired_before_indicator_warmup_on_all_timeframes() {
+        let ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.1,
+            0.001,
+            None,
+        );
+        let now = UnixMs::now();
+        for timeframe in [
+            Timeframe::M1,
+            Timeframe::M3,
+            Timeframe::M5,
+            Timeframe::M15,
+            Timeframe::M30,
+            Timeframe::H1,
+            Timeframe::H2,
+            Timeframe::H4,
+            Timeframe::H12,
+            Timeframe::D1,
+            Timeframe::W1,
+            Timeframe::MN1,
+        ] {
+            let end = now.floor_to(timeframe);
+            let basis = Basis::Time(timeframe);
+            let mut series = KlineSeries::new_with_basis(
+                ticker,
+                SeriesColor::default(),
+                basis,
+                PriceStep::from(ticker.min_ticksize),
+            );
+            let candles = [-4, -3, -1].map(|offset| {
+                Kline::new(
+                    end.offset_by_timeframe(timeframe, offset),
+                    100.0,
+                    102.0,
+                    99.0,
+                    101.0,
+                    Volume::TotalOnly(Qty::from_f64(5.0)),
+                    ticker.min_ticksize,
+                )
+            });
+            series.insert_klines(&candles, basis);
+            let batches = FetchPlanInput {
+                basis,
+                horizontal_offset: 0.0,
+                base_ticker: ticker,
+                series: &[series],
+                open_interest_required: false,
+                trade_data_required: false,
+                trade_fetch_enabled: false,
+                visible_points: 3,
+                history_requirement: IndicatorHistoryRequirement::new(None, 500, 500),
+                now,
+            }
+            .desired_fetch_batches(|_, _| true);
+            let hole = end.offset_by_timeframe(timeframe, -2);
+            assert_eq!(
+                batches.first().map(|batch| batch.range),
+                Some(FetchRange::Kline(hole, hole)),
+                "{timeframe}"
+            );
+            assert!(batches.iter().skip(1).any(
+                |batch| matches!(batch.range, FetchRange::Kline(from, _) if from < candles[0].time)
+            ));
+        }
     }
 }

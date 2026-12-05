@@ -1,0 +1,33 @@
+language(1)
+indicator("Market Facilitation Index", id = "core.market-facilitation", sourceable = true, max_bars_back = 500, description = "Bill Williams' candle range per unit of volume with an optional smoothing line.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.00000001")
+
+smooth = input.int(3, "Signal SMA", min = 1, max = 100)
+show_signal = input.bool(false, "Show signal")
+value = select(chart.volume > 0, (chart.high - chart.low) / chart.volume, na)
+signal = select(show_signal, ta.sma(value, smooth), na)
+
+index_up = value > value[1]
+index_down = value < value[1]
+volume_up = chart.volume > chart.volume[1]
+volume_down = chart.volume < chart.volume[1]
+green = index_up && volume_up
+fade = index_down && volume_down
+fake = index_up && volume_down
+squat = index_down && volume_up
+
+plot(value, id = "value", title = "Market Facilitation Index", display = "none", overlay = false, layer = false)
+plot(select(green, value, na), id = "green", title = "Index and volume rise", style = "histogram", color_slot = "green")
+plot(select(fade, value, na), id = "fade", title = "Index and volume fall (Fade)", style = "histogram", color_slot = "fade")
+plot(select(fake, value, na), id = "fake", title = "Index rises, volume falls (Fake)", style = "histogram", color_slot = "fake")
+plot(select(squat, value, na), id = "squat", title = "Index falls, volume rises (Squat)", style = "histogram", color_slot = "squat")
+plot(select(na(value[1]) || !(green || fade || fake || squat), value, na), id = "unchanged", title = "Unchanged or first bar", style = "histogram", color_slot = "unchanged")
+style("green", title = "Green", role = "success")
+style("fade", title = "Fade", role = "warning")
+style("fake", title = "Fake", role = "primary")
+style("squat", title = "Squat", role = "danger")
+style("unchanged", title = "Unchanged", role = "neutral")
+
+plot(signal, id = "signal", title = "Signal", color_slot = "signal", width = 1.3)
+style("signal", title = "Signal", role = "warning")

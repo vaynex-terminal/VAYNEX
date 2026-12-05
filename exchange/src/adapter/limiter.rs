@@ -83,8 +83,7 @@ pub enum DynamicLimitReason {
 /// Can fallback to fixed window bucket
 pub struct DynamicBucket {
     max_weight: usize,
-    current_used_weight: usize,
-    last_updated: Instant,
+    header_usage: Option<(u64, usize)>,
     refill_rate: Duration,
     fallback_bucket: FixedWindowBucket,
 }
@@ -93,29 +92,27 @@ impl DynamicBucket {
     pub fn new(max_weight: usize, refill_rate: Duration) -> Self {
         Self {
             max_weight,
-            current_used_weight: 0,
-            last_updated: Instant::now(),
+            header_usage: None,
             refill_rate,
             fallback_bucket: FixedWindowBucket::new(max_weight, refill_rate),
         }
     }
 
     pub fn update_weight(&mut self, new_weight: usize) {
-        if new_weight > 0 {
-            self.current_used_weight = new_weight;
-            self.last_updated = Instant::now();
-        }
+        let now = Self::wall_seconds();
+        let used = self
+            .header_weight_at(now)
+            .map_or(new_weight, |old| old.max(new_weight));
+        self.header_usage = Some((self.window_at(now), used));
     }
 
     pub fn prepare_request(
         &mut self,
         weight: usize,
     ) -> (Option<Duration>, Option<DynamicLimitReason>) {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last_updated);
-
-        if elapsed <= self.refill_rate && self.current_used_weight > 0 {
-            self.prepare_with_header_data(weight)
+        let now = Self::wall_seconds();
+        if let Some(used) = self.header_weight_at(now) {
+            self.prepare_with_header_data(weight, used, now)
         } else {
             self.prepare_with_fallback(weight)
         }
@@ -123,38 +120,46 @@ impl DynamicBucket {
 
     /// Share (0..1) of the window's weight already used, from the last response header.
     pub fn used_share(&self) -> f32 {
-        if self.last_updated.elapsed() > self.refill_rate || self.max_weight == 0 {
+        if self.max_weight == 0 {
             return 0.0;
         }
-        self.current_used_weight as f32 / self.max_weight as f32
+        self.header_weight_at(Self::wall_seconds()).unwrap_or(0) as f32 / self.max_weight as f32
+    }
+
+    fn wall_seconds() -> u64 {
+        crate::clock::now_ms() / 1_000
+    }
+
+    fn window_at(&self, now: u64) -> u64 {
+        now / self.refill_rate.as_secs().max(1)
+    }
+
+    fn header_weight_at(&self, now: u64) -> Option<usize> {
+        let (window, weight) = self.header_usage?;
+        (window == self.window_at(now)).then_some(weight)
     }
 
     /// Time until the current weight window resets.
     pub fn until_window_reset(&self) -> Duration {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
         let period = self.refill_rate.as_secs().max(1);
-        Duration::from_secs(period - now.as_secs() % period)
+        Duration::from_secs(period - Self::wall_seconds() % period)
             .saturating_add(Duration::from_millis(300))
     }
 
     fn prepare_with_header_data(
         &self,
         weight: usize,
+        used: usize,
+        now: u64,
     ) -> (Option<Duration>, Option<DynamicLimitReason>) {
-        let available = self.max_weight.saturating_sub(self.current_used_weight);
+        let available = self.max_weight.saturating_sub(used);
 
         if available >= weight {
             return (None, None);
         }
 
-        let current_time = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-
-        let period_seconds = self.refill_rate.as_secs();
-        let seconds_in_period = current_time.as_secs() % period_seconds;
+        let period_seconds = self.refill_rate.as_secs().max(1);
+        let seconds_in_period = now % period_seconds;
         let wait_time = Duration::from_secs(period_seconds - seconds_in_period)
             .saturating_add(Duration::from_millis(500));
 
@@ -302,5 +307,27 @@ impl RateLimiter for HeaderDynamicRateLimiter {
 
     fn background_wait(&self, share: f32) -> Option<Duration> {
         (self.bucket.used_share() >= share).then(|| self.bucket.until_window_reset())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchange_weight_expires_at_the_next_wall_clock_window() {
+        let mut bucket = DynamicBucket::new(2_400, Duration::from_secs(60));
+        bucket.header_usage = Some((bucket.window_at(119), 2_399));
+
+        let used = bucket.header_weight_at(119).unwrap();
+        assert_eq!(
+            bucket.prepare_with_header_data(5, used, 119),
+            (
+                Some(Duration::from_millis(1_500)),
+                Some(DynamicLimitReason::HeaderRate)
+            ),
+        );
+        assert_eq!(bucket.header_weight_at(120), None);
+        assert_eq!(bucket.header_weight_at(121), None);
     }
 }

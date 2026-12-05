@@ -32,31 +32,57 @@ fn matches_candle(trades: &[Trade], bar: &Kline, tick: f64) -> bool {
 }
 
 impl Replay {
+    pub(in super::super) fn clear_execution_status(&mut self) {
+        self.execution_tick_count = 0;
+        self.execution_ohlc_reason = None;
+    }
+
     /// A trade archive only drives execution when it reconciles to the independent candle.
     /// Partial history retains the existing, conservative OHLC simulation.
-    pub(in super::super) fn on_market_bar(&mut self, end: u64, tick: f64, trades: &[Trade]) {
-        self.execution_tick_count = 0;
+    pub(in super::super) fn on_market_bar(
+        &mut self,
+        end: u64,
+        tick: f64,
+        trades: &[Trade],
+    ) -> bool {
+        self.clear_execution_status();
         let Some(bar) = self.current().copied() else {
-            return;
+            return false;
         };
         let start = trades.partition_point(|trade| trade.time < bar.time);
         let stop = start + trades[start..].partition_point(|trade| trade.time.as_u64() < end);
         let trades = &trades[start..stop];
-        let verified_range = !self.archive_managed
+        let verified_range = (!self.archive_managed && !self.verified_ticks_only)
             || self
                 .contiguous_trade_spans
                 .iter()
                 .any(|&(first, last)| first <= bar.time.as_u64() && end <= last);
-        if !verified_range || !matches_candle(trades, &bar, tick) {
+        let fallback = if self.archive_over_budget && trades.is_empty() {
+            Some("tick window exceeds the replay budget")
+        } else if trades.is_empty() {
+            Some("no recorded trades in this bar")
+        } else if !verified_range {
+            Some("recorded trades cover only part of this bar")
+        } else if !matches_candle(trades, &bar, tick) {
+            Some("recorded trades do not match the candle prices and volume")
+        } else {
+            None
+        };
+        if let Some(reason) = fallback {
+            self.execution_ohlc_reason = Some(reason);
+            if self.verified_ticks_only {
+                self.pause_unverified(reason);
+                return false;
+            }
             self.on_bar();
-            return;
+            return true;
         }
         self.execution_tick_count = trades.len();
         for position in &mut self.positions {
             position.bars += 1;
         }
         if self.positions.is_empty() && self.pending.is_empty() {
-            return;
+            return true;
         }
         let mut exits = Vec::new();
         for trade in trades {
@@ -111,10 +137,20 @@ impl Replay {
                 };
                 if reached {
                     self.pending.remove(index);
+                    let execution_price = if order.kind == OrderKind::Market {
+                        price
+                            + if order.long {
+                                self.spread / 2.0
+                            } else {
+                                -self.spread / 2.0
+                            }
+                    } else {
+                        order.price
+                    };
                     self.fill_as(
                         order.id,
                         order.long,
-                        order.price,
+                        execution_price,
                         order.stop_dist,
                         order.target_dist,
                         at,
@@ -127,51 +163,93 @@ impl Replay {
                 break;
             }
         }
+        true
     }
 
     pub(super) fn market_status(&self) -> String {
         if self.archive_pending {
             "Execution · Loading recorded trades…".into()
-        } else if self.execution_tick_count == 0 {
-            "Execution · Candle simulation when a complete trade sequence is unavailable".into()
-        } else {
+        } else if let Some(reason) = self.execution_ohlc_reason {
+            if self.verified_ticks_only {
+                format!("Execution · Unverified ({reason})")
+            } else {
+                format!("Execution · OHLC simulation ({reason})")
+            }
+        } else if self.execution_tick_count > 0 {
             format!(
                 "Execution · {} recorded trade ticks in the last bar",
                 self.execution_tick_count
             )
+        } else {
+            "Execution · Advance one bar to check its recorded trades".into()
         }
     }
 
     pub(in super::super) fn update_book(&mut self, end: u64) {
         self.depth_summary.clear();
-        let Some(history) = &self.depth_history else {
-            return;
-        };
         let Some(bar) = self.current() else {
             return;
         };
         if end <= bar.time.as_u64() {
             return;
         }
-        let Some((at, bid, ask)) = history
-            .best_quotes(bar.time, UnixMs::new(end - 1))
-            .next_back()
-        else {
-            return;
-        };
+        let recent = self
+            .depth_history
+            .recent
+            .iter()
+            .filter_map(|history| {
+                history
+                    .best_quotes(bar.time, UnixMs::new(end - 1))
+                    .next_back()
+                    .map(|quote| (history, quote))
+            })
+            .max_by_key(|(history, (at, ..))| (*at, std::cmp::Reverse(history.aggr_time_ms())));
+        let archived = self
+            .depth_history
+            .latest_sample(bar.time, UnixMs::new(end - 1));
+        let use_archive =
+            archived.is_some_and(|sample| recent.is_none_or(|(_, (at, ..))| sample.time > at));
+        let (at, bid, ask, bids, asks, sampled) =
+            if let Some(sample) = archived.filter(|_| use_archive) {
+                (
+                    sample.time,
+                    sample.bids[0].0,
+                    sample.asks[0].0,
+                    sample.bids.to_vec(),
+                    sample.asks.to_vec(),
+                    true,
+                )
+            } else if let Some((history, (at, bid, ask))) = recent {
+                let book = history.depth_at(at);
+                (
+                    at,
+                    bid,
+                    ask,
+                    book.bids.into_iter().rev().take(3).collect(),
+                    book.asks.into_iter().take(3).collect(),
+                    false,
+                )
+            } else {
+                return;
+            };
         let stamp = chrono::DateTime::from_timestamp_millis(at.as_u64() as i64)
             .map_or_else(String::new, |time| time.format("%H:%M:%S%.3f").to_string());
-        let book = history.depth_at(at);
         let levels = |side: Vec<(Price, Qty)>| {
             side.into_iter()
+                .filter(|(_, qty)| qty.to_f64() > 0.0)
                 .map(|(price, qty)| format!("{:.2}×{:.2}", price.to_f64(), qty.to_f64()))
                 .collect::<Vec<_>>()
                 .join("  ")
         };
-        let bids = levels(book.bids.into_iter().rev().take(3).collect());
-        let asks = levels(book.asks.into_iter().take(3).collect());
+        let bids = levels(bids);
+        let asks = levels(asks);
+        let label = if sampled {
+            "Sampled book"
+        } else {
+            "Recorded book"
+        };
         self.depth_summary = format!(
-            "Recorded book {stamp} UTC · Bid {:.2} / Ask {:.2} · Bids {bids} · Asks {asks}",
+            "{label} {stamp} UTC · Bid {:.2} / Ask {:.2} · Bids {bids} · Asks {asks} · Queue position unavailable",
             bid.to_f64(),
             ask.to_f64()
         );
@@ -209,6 +287,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, &price)| Trade {
+                aggregate_id: 0,
                 time: UnixMs::new(60_000 + index as u64 + 1),
                 is_sell: false,
                 price: Price::from_f64(price),
@@ -240,6 +319,30 @@ mod tests {
     }
 
     #[test]
+    fn complete_four_hour_archive_can_determine_the_first_exit() {
+        let duration = 4 * 3_600_000;
+        let mut replay = Replay::new(
+            vec![
+                bar(0, 100., 100., 100., 1.),
+                bar(duration, 103., 97., 100., 4.),
+            ],
+            0,
+            1.,
+        );
+        replay.archive_managed = true;
+        replay.contiguous_trade_spans = vec![(duration - 1, duration * 2)];
+        replay.fill(true, 100., 2., 2., 0);
+        replay.pos = 1;
+        let mut archive = ticks(&[100., 103., 97., 100.]);
+        for (index, trade) in archive.iter_mut().enumerate() {
+            trade.time = UnixMs::new(duration + index as u64 * 3_600_000 + 1);
+        }
+        replay.on_market_bar(duration * 2, 0.01, &archive);
+        assert_eq!(replay.closed[0].reason, "take profit");
+        assert!(replay.closed[0].recorded_exit);
+    }
+
+    #[test]
     fn verified_ticks_can_fill_and_exit_a_pending_order_in_the_same_bar() {
         let mut replay = Replay::new(
             vec![
@@ -265,6 +368,34 @@ mod tests {
     }
 
     #[test]
+    fn verified_mode_leaves_orders_untouched_until_the_whole_bar_is_verified() {
+        let mut replay = Replay::new(
+            vec![
+                bar(0, 100., 100., 100., 1.),
+                bar(60_000, 103., 97., 100., 4.),
+            ],
+            0,
+            1.,
+        );
+        replay.archive_managed = true;
+        replay.update(&super::super::Message::VerifiedTicksOnly(true));
+        replay.stop_text = "2".to_owned();
+        replay.tp_text = "2".to_owned();
+        replay.place();
+        assert_eq!(replay.pending.len(), 1);
+        assert!(replay.positions.is_empty());
+        replay.pos = 1;
+        let prints = ticks(&[100., 103., 97., 100.]);
+        assert!(!replay.on_market_bar(120_000, 0.01, &prints));
+        assert_eq!(replay.pending.len(), 1);
+        assert!(replay.closed.is_empty());
+        replay.contiguous_trade_spans = vec![(59_999, 120_000)];
+        assert!(replay.on_market_bar(120_000, 0.01, &prints));
+        assert!(replay.pending.is_empty());
+        assert_eq!(replay.execution_tick_count, 4);
+    }
+
+    #[test]
     fn partial_ticks_do_not_override_the_candle_simulator() {
         let mut replay = Replay::new(
             vec![
@@ -277,7 +408,10 @@ mod tests {
         replay.fill(true, 100., 2., 2., 0);
         replay.pos = 1;
         replay.on_market_bar(120_000, 0.01, &ticks(&[100., 103., 97., 100.]));
-        assert_eq!(replay.closed[0].reason, "stop loss");
+        assert_eq!(
+            replay.closed[0].reason,
+            "stop loss (OHLC: TP/SL order unknown)"
+        );
         assert_eq!(replay.closed[0].closed_at, 60_000);
         assert!(!replay.closed[0].recorded_exit);
         assert_eq!(replay.execution_tick_count, 0);
@@ -299,6 +433,106 @@ mod tests {
         replay.pos = 1;
         replay.on_market_bar(120_000, 0.01, &ticks(&[100., 103., 97., 100.]));
         assert!(!replay.closed[0].recorded_exit);
-        assert_eq!(replay.closed[0].reason, "stop loss");
+        assert_eq!(
+            replay.closed[0].reason,
+            "stop loss (OHLC: TP/SL order unknown)"
+        );
+        assert!(replay.market_status().contains("only part of this bar"));
+    }
+
+    #[test]
+    fn equal_timestamp_short_trades_follow_the_archive_order() {
+        for (prices, reason) in [
+            ([100., 103., 97., 105., 100.], "take profit"),
+            ([100., 103., 105., 97., 100.], "stop loss"),
+        ] {
+            let mut replay = Replay::new(
+                vec![
+                    bar(0, 100., 100., 100., 1.),
+                    bar(60_000, 105., 97., 100., 5.),
+                ],
+                0,
+                1.,
+            );
+            replay.archive_managed = true;
+            replay.contiguous_trade_spans = vec![(59_999, 120_000)];
+            replay.pending.push(Pending {
+                id: 1,
+                long: false,
+                kind: OrderKind::Limit,
+                price: 103.,
+                stop_dist: 2.,
+                target_dist: 2.,
+            });
+            replay.pos = 1;
+            let mut archive = ticks(&prices);
+            for trade in &mut archive[1..4] {
+                trade.time = UnixMs::new(60_003);
+            }
+            replay.on_market_bar(120_000, 0.01, &archive);
+            assert_eq!(replay.closed[0].reason, reason);
+            assert_eq!(replay.closed[0].opened_at, 60_003);
+            assert_eq!(replay.closed[0].closed_at, 60_003);
+            assert!(replay.closed[0].recorded_exit);
+            replay.clear_execution_status();
+            assert!(replay.market_status().contains("Advance one bar"));
+        }
+    }
+
+    #[test]
+    fn recorded_book_never_uses_the_next_bar_or_carries_through_a_gap() {
+        use data::chart::{Basis, heatmap::HistoricalDepth};
+        use exchange::{Timeframe, depth::Depth, unit::price::PriceStep};
+
+        let mut depth = HistoricalDepth::new(
+            0.001_f32.into(),
+            PriceStep {
+                units: 1_000_000_000,
+            },
+            Basis::Time(Timeframe::MS1000),
+        );
+        let mut book = Depth::default();
+        book.bids.insert(Price::from_f64(99.), Qty::from_f64(1.));
+        book.asks.insert(Price::from_f64(101.), Qty::from_f64(1.));
+        depth.insert_latest_depth(&book, UnixMs::new(61_000));
+        book.asks.clear();
+        book.asks.insert(Price::from_f64(202.), Qty::from_f64(1.));
+        depth.insert_latest_depth(&book, UnixMs::new(180_000));
+        let bars = (0..4)
+            .map(|index| bar(index * 60_000, 100., 100., 100., 1.))
+            .collect();
+        let mut replay = Replay::new(bars, 1, 1.);
+        let mut alternate = HistoricalDepth::new(
+            0.001_f32.into(),
+            PriceStep {
+                units: 1_000_000_000,
+            },
+            Basis::Time(Timeframe::MS500),
+        );
+        book.asks.clear();
+        book.asks.insert(Price::from_f64(103.), Qty::from_f64(1.));
+        alternate.insert_latest_depth(&book, UnixMs::new(3_000));
+        replay.depth_history = crate::screen::dashboard::recorder::ReplayDepth {
+            recent: vec![depth, alternate],
+            archive: vec![crate::screen::dashboard::recorder::ReplayBookSample {
+                time: UnixMs::new(119_999),
+                bids: [(Price::from_f64(97.), Qty::from_f64(1.)); 3],
+                asks: [(Price::from_f64(104.), Qty::from_f64(1.)); 3],
+            }],
+        }
+        .into();
+        replay.pos = 0;
+        replay.update_book(60_000);
+        assert!(replay.book_status().contains("Ask 103.00"));
+        replay.pos = 1;
+        replay.update_book(120_000);
+        assert!(replay.book_status().contains("Sampled book"));
+        assert!(replay.book_status().contains("Ask 104.00"));
+        replay.pos = 2;
+        replay.update_book(180_000);
+        assert!(replay.book_status().contains("No snapshot"));
+        replay.pos = 3;
+        replay.update_book(240_000);
+        assert!(replay.book_status().contains("Ask 202.00"));
     }
 }

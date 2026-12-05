@@ -101,7 +101,10 @@ pub fn default_size() -> Size {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
-    Opened(window::Id),
+    Opened(window::Id, Option<Point>, Size),
+    Moved(window::Id, Point),
+    Resized(window::Id, Size),
+    Closed(window::Id),
     Rescaled(window::Id, WindowScaleFactor),
     CloseRequested(window::Id),
 }
@@ -116,7 +119,16 @@ fn filtered_events(
     window: window::Id,
 ) -> Option<Event> {
     match &event {
-        iced::Event::Window(iced::window::Event::Opened { .. }) => Some(Event::Opened(window)),
+        iced::Event::Window(iced::window::Event::Opened { position, size }) => {
+            Some(Event::Opened(window, *position, *size))
+        }
+        iced::Event::Window(iced::window::Event::Moved(position)) => {
+            Some(Event::Moved(window, *position))
+        }
+        iced::Event::Window(iced::window::Event::Resized(size)) => {
+            Some(Event::Resized(window, *size))
+        }
+        iced::Event::Window(iced::window::Event::Closed) => Some(Event::Closed(window)),
         iced::Event::Window(iced::window::Event::Rescaled(scale_factor)) => Some(Event::Rescaled(
             window,
             WindowScaleFactor::new(*scale_factor),
@@ -137,49 +149,190 @@ where
         .map(move |value| message(window_id, WindowScaleFactor::new(value)))
 }
 
-pub fn collect_window_specs<M, F>(window_ids: Vec<window::Id>, message: F) -> Task<M>
-where
-    F: Fn(HashMap<window::Id, WindowSpec>) -> M + Send + 'static,
-    M: Send + 'static,
-{
-    // Create a task that collects specs for each window
-    let window_spec_tasks = window_ids
-        .into_iter()
-        .map(|window_id| {
-            // Map both tasks to produce an enum or tuple to distinguish them
-            let pos_task: Task<(Option<Point>, Option<Size>)> =
-                iced::window::position(window_id).map(|pos| (pos, None));
+/// Windows reports special geometry while a window is minimized or maximized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    Normal,
+    Minimized,
+    Maximized,
+}
 
-            let size_task: Task<(Option<Point>, Option<Size>)> =
-                iced::window::size(window_id).map(|size| (None, Some(size)));
+#[cfg(target_os = "windows")]
+pub fn placement(handle: Option<u64>) -> Placement {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsZoomed(hwnd: isize) -> i32;
+    }
+    let Some(hwnd) = handle.map(|value| value as isize) else {
+        return Placement::Normal;
+    };
+    // The handle is supplied by iced's window event for one of our own windows.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            Placement::Minimized
+        } else if IsZoomed(hwnd) != 0 {
+            Placement::Maximized
+        } else {
+            Placement::Normal
+        }
+    }
+}
 
-            Task::batch(vec![pos_task, size_task])
-                .collect()
-                .map(move |results| {
-                    let position = results.iter().find_map(|(pos, _)| *pos);
-                    let size = results
-                        .iter()
-                        .find_map(|(_, size)| *size)
-                        .unwrap_or_else(|| Size::new(1024.0, 768.0));
+#[cfg(not(target_os = "windows"))]
+pub fn placement(_: Option<u64>) -> Placement {
+    Placement::Normal
+}
 
-                    (window_id, (position, size))
-                })
+#[cfg(any(target_os = "windows", test))]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ScreenRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl ScreenRect {
+    fn visible_title(self, work: Self, title_height: i32, minimum_width: i32) -> bool {
+        let width = self.right.min(work.right) - self.left.max(work.left);
+        let height = (self.top + title_height).min(work.bottom) - self.top.max(work.top);
+        width >= minimum_width && height >= title_height / 2
+    }
+
+    fn fit_in(self, work: Self) -> Self {
+        let width = (self.right - self.left).min(work.right - work.left);
+        let height = (self.bottom - self.top).min(work.bottom - work.top);
+        let left = self.left.clamp(work.left, work.right - width);
+        let top = self.top.clamp(work.top, work.bottom - height);
+        Self {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+}
+
+/// Keep a saved title bar reachable when Windows starts on a different monitor setup.
+#[cfg(target_os = "windows")]
+pub fn recover_window_position(handle: u64) {
+    #[repr(C)]
+    struct MonitorInfo {
+        size: u32,
+        monitor: ScreenRect,
+        work: ScreenRect,
+        flags: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowRect(hwnd: isize, rect: *mut ScreenRect) -> i32;
+        fn GetDpiForWindow(hwnd: isize) -> u32;
+        fn MonitorFromRect(rect: *const ScreenRect, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    const NEAREST_MONITOR: u32 = 2;
+    const KEEP_Z_ORDER_AND_FOCUS: u32 = 0x0004 | 0x0010;
+    if placement(Some(handle)) != Placement::Normal {
+        return;
+    }
+    let hwnd = handle as isize;
+    let mut rect = ScreenRect::default();
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as u32,
+        monitor: ScreenRect::default(),
+        work: ScreenRect::default(),
+        flags: 0,
+    };
+    // All bounds come from Win32 in the same coordinate space. The handle
+    // belongs to the window that just reported its creation or scale change.
+    unsafe {
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        let title_height = 28 * dpi / 96;
+        let title = ScreenRect {
+            bottom: (rect.top + title_height).min(rect.bottom),
+            ..rect
+        };
+        let monitor = MonitorFromRect(&title, NEAREST_MONITOR);
+        if monitor == 0
+            || GetMonitorInfoW(monitor, &mut info) == 0
+            || rect.visible_title(info.work, title_height, dpi)
+        {
+            return;
+        }
+        let fitted = rect.fit_in(info.work);
+        SetWindowPos(
+            hwnd,
+            0,
+            fitted.left,
+            fitted.top,
+            fitted.right - fitted.left,
+            fitted.bottom - fitted.top,
+            KEEP_Z_ORDER_AND_FOCUS,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn recover_window_position(_: u64) {}
+
+pub fn valid_geometry(spec: WindowSpec) -> bool {
+    spec.width.is_finite()
+        && spec.height.is_finite()
+        && spec.width >= 800.0
+        && spec.height >= 600.0
+        && spec.pos_x.is_finite()
+        && spec.pos_y.is_finite()
+        && spec.pos_x > -30_000.0
+        && spec.pos_y > -30_000.0
+}
+
+pub fn record_geometry(
+    spec: &mut WindowSpec,
+    position: Option<Point>,
+    size: Option<Size>,
+    placement: Placement,
+) {
+    match placement {
+        Placement::Minimized => {}
+        Placement::Maximized => spec.maximized = true,
+        Placement::Normal => {
+            let position = position.unwrap_or_else(|| spec.position());
+            let size = size.unwrap_or_else(|| spec.size());
+            let candidate = WindowSpec::from((&position, &size));
+            if valid_geometry(candidate) {
+                *spec = candidate;
+            }
+        }
+    }
+}
+
+pub fn restored_position(spec: Option<WindowSpec>) -> Position {
+    spec.filter(|spec| valid_geometry(*spec))
+        .map_or(Position::Centered, |spec| {
+            Position::Specific(spec.position())
         })
-        .collect::<Vec<_>>();
+}
 
-    // Batch all window tasks together and collect results
-    Task::batch(window_spec_tasks)
-        .collect()
-        .map(move |results| {
-            let specs: HashMap<window::Id, WindowSpec> = results
-                .into_iter()
-                .filter_map(|(id, (pos, size))| {
-                    pos.map(|position| (id, WindowSpec::from((&position, &size))))
-                })
-                .collect();
-
-            message(specs)
-        })
+pub fn restored_size(spec: Option<WindowSpec>) -> Size {
+    spec.filter(|spec| valid_geometry(*spec))
+        .map_or_else(default_size, |spec| spec.size())
 }
 
 #[cfg(target_os = "linux")]
@@ -222,5 +375,109 @@ pub fn settings() -> Settings {
         ),
         min_size: Some(Size::new(800.0, 600.0)),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_monitor_and_clipped_title_fit_the_work_area() {
+        let work = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let detached = ScreenRect {
+            left: 2420,
+            top: -240,
+            right: 3620,
+            bottom: 560,
+        };
+        assert!(!detached.visible_title(work, 28, 96));
+        let recovered = detached.fit_in(work);
+        assert!(recovered.visible_title(work, 28, 96));
+        assert_eq!(
+            (
+                recovered.left,
+                recovered.top,
+                recovered.right,
+                recovered.bottom
+            ),
+            (720, 0, 1920, 800)
+        );
+        let left_monitor = ScreenRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        let reachable = ScreenRect {
+            left: -1600,
+            top: 140,
+            right: -400,
+            bottom: 940,
+        };
+        assert!(reachable.visible_title(left_monitor, 42, 144));
+        let oversized = ScreenRect {
+            left: -3000,
+            top: -200,
+            right: 2600,
+            bottom: 1500,
+        }
+        .fit_in(work);
+        assert_eq!(
+            (
+                oversized.left,
+                oversized.top,
+                oversized.right,
+                oversized.bottom
+            ),
+            (0, 0, 1920, 1040)
+        );
+    }
+
+    #[test]
+    fn minimized_and_maximized_events_keep_the_restore_rectangle() {
+        let mut spec = WindowSpec::default();
+        let restore = Size::new(1120.0, 760.0);
+        let position = Point::new(-240.0, 55.0);
+        record_geometry(&mut spec, Some(position), Some(restore), Placement::Normal);
+        record_geometry(
+            &mut spec,
+            Some(Point::new(-8.0, -8.0)),
+            Some(Size::new(1920.0, 1040.0)),
+            Placement::Maximized,
+        );
+        assert!(spec.maximized);
+        record_geometry(
+            &mut spec,
+            Some(Point::new(-32000.0, -32000.0)),
+            Some(Size::ZERO),
+            Placement::Minimized,
+        );
+        assert!(spec.maximized);
+        assert_eq!(spec.size(), restore);
+        assert_eq!(spec.position(), position);
+        record_geometry(&mut spec, None, Some(restore), Placement::Normal);
+        assert!(!spec.maximized);
+        assert_eq!(spec.position(), position);
+    }
+
+    #[test]
+    fn older_layouts_read_as_normal_and_invalid_restore_bounds_are_ignored() {
+        let mut spec: WindowSpec =
+            serde_json::from_str(r#"{"width":1024,"height":768,"pos_x":20,"pos_y":30}"#).unwrap();
+        assert!(!spec.maximized);
+        record_geometry(
+            &mut spec,
+            Some(Point::new(-32000.0, -32000.0)),
+            Some(Size::ZERO),
+            Placement::Normal,
+        );
+        assert_eq!(spec.size(), Size::new(1024.0, 768.0));
+        assert_eq!(spec.position(), Point::new(20.0, 30.0));
     }
 }

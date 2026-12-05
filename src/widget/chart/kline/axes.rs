@@ -445,12 +445,12 @@ impl AxisView<'_> {
                 };
                 // Calendar bars (weeks / months) are not equally long in time, so a
                 // linear time-to-unit interpolation would drift off the candles.
-                // (and an axis without weekends is not linear in time either)
+                // (and an axis that omits closed sessions is not linear in time either)
                 let label_time = exchange::UnixMs::new(label.time_ms);
                 if scene.x.axis.in_skipped_gap(label_time) {
                     continue;
                 }
-                let tick_unit = if timeframe.is_calendar() || scene.x.axis.skips_weekends() {
+                let tick_unit = if timeframe.is_calendar() || scene.x.axis.skips_closed_sessions() {
                     match scene.x.axis.unit_from_time_f32(label_time) {
                         Some(unit) => unit,
                         None => continue,

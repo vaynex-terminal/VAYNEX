@@ -624,6 +624,7 @@ pub enum Event {
     DepthReceived(StreamKind, UnixMs, Arc<Depth>),
     TradesReceived(StreamKind, UnixMs, Box<[Trade]>),
     KlineReceived(StreamKind, Kline),
+    FinalKlineReceived(StreamKind, Kline),
 }
 
 #[derive(Debug, Clone, Hash)]

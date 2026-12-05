@@ -14,6 +14,7 @@ pub(super) struct RebuildSnapshot {
     pub(super) instances: Arc<IndicatorInstanceStore>,
     pub(super) basis: Option<Basis>,
     pub(super) base_ticker: TickerInfo,
+    pub(super) profile: bool,
 }
 
 impl RebuildSnapshot {
@@ -51,6 +52,7 @@ struct RebuildWork {
     ids: Vec<IndicatorInstanceId>,
     frames: Arc<[IndicatorFrame]>,
     instances: Arc<IndicatorInstanceStore>,
+    profile: bool,
 }
 
 impl RebuildWork {
@@ -61,6 +63,7 @@ impl RebuildWork {
             ids: snapshot.plan.replay_ids.clone(),
             frames: Arc::clone(&snapshot.frames),
             instances: Arc::clone(&snapshot.instances),
+            profile: snapshot.profile,
         }
     }
 }
@@ -115,6 +118,9 @@ impl RebuildCoordinator {
         self.job.launch(|work, cancelled| {
             let continuing = work.host.is_some();
             let mut host = work.host.map(|host| *host).unwrap_or_default();
+            if work.profile {
+                host.profile_rebuild();
+            }
             let control = || cancelled.check();
             let result = if continuing {
                 host.replay_closed_interruptible(&work.frames[work.start..], control)

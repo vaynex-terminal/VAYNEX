@@ -1,10 +1,10 @@
 pub mod circle;
 pub mod rectangle;
 
-use super::HeatmapColumnCpu;
 use super::camera::CameraUniform;
 use super::drain_dropped_scene_ids;
 use super::uniform::{GpuUniforms, ParamsUniform};
+use super::{HeatmapBand, HeatmapColumnCpu};
 use circle::{CIRCLE_INDICES, CIRCLE_VERTICES, CircleInstance};
 use rectangle::{RECT_INDICES, RECT_VERTICES, RectInstance};
 
@@ -13,6 +13,7 @@ use iced::wgpu::PipelineCompilationOptions;
 use iced::wgpu::util::DeviceExt;
 
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 pub(super) const RECT_SHADER_SRC: &str = concat!(
     include_str!("../shaders/common.wgsl"),
@@ -97,6 +98,16 @@ struct PerSceneGpu {
     heatmap_tex_bind_group: wgpu::BindGroup,
     heatmap_tex_size: (u32, u32),
     heatmap_uploaded_gen: u64,
+    historical_upload: Option<HistoricalUpload>,
+}
+
+struct HistoricalUpload {
+    bands: Arc<Vec<HeatmapBand>>,
+    next: usize,
+    live_columns: FxHashMap<u32, HeatmapColumnCpu>,
+    written_bytes: usize,
+    total_bytes: u64,
+    started: std::time::Instant,
 }
 
 pub struct Pipeline {
@@ -118,7 +129,6 @@ pub struct Pipeline {
     camera_bind_group_layout: wgpu::BindGroupLayout,
 
     per_scene: FxHashMap<u64, PerSceneGpu>,
-    heatmap_upload_scratch: Vec<u8>,
 
     rect_num_indices: u32,
     circle_num_indices: u32,
@@ -333,7 +343,6 @@ impl Pipeline {
             circle_index_buffer,
             camera_bind_group_layout,
             per_scene: FxHashMap::default(),
-            heatmap_upload_scratch: Vec::new(),
             rect_num_indices: RECT_INDICES.len() as u32,
             circle_num_indices: CIRCLE_INDICES.len() as u32,
             heatmap_pipeline,
@@ -425,6 +434,7 @@ impl Pipeline {
                 heatmap_tex_bind_group,
                 heatmap_tex_size: (1, 1),
                 heatmap_uploaded_gen: 0,
+                historical_upload: None,
             }
         })
     }
@@ -437,11 +447,6 @@ impl Pipeline {
 
     pub fn trim_pipeline_cache(&mut self) {
         self.cleanup_dropped_scenes();
-
-        if self.per_scene.is_empty() {
-            self.heatmap_upload_scratch.clear();
-            self.heatmap_upload_scratch.shrink_to_fit();
-        }
     }
 
     pub fn update_rect_instances(
@@ -530,7 +535,7 @@ impl Pipeline {
     ) {
         {
             let gpu = self.ensure_scene(id, device);
-            if generation == gpu.heatmap_uploaded_gen {
+            if generation <= gpu.heatmap_uploaded_gen {
                 return;
             }
             if width == 0 || height == 0 {
@@ -549,23 +554,16 @@ impl Pipeline {
         let heatmap_tex = self.per_scene.get(&id).unwrap().heatmap_tex.clone();
 
         for col in heatmap_cols {
-            let x = col.x;
-            debug_assert!(x < width);
-            debug_assert_eq!(col.bid_col.len(), height as usize);
-            debug_assert_eq!(col.ask_col.len(), height as usize);
-
-            Self::write_rg32u_texture_column(
-                queue,
-                &heatmap_tex,
-                x,
-                height,
-                col.bid_col.as_ref(),
-                col.ask_col.as_ref(),
-                &mut self.heatmap_upload_scratch,
-            );
+            debug_assert!(col.x < width);
+            Self::write_heatmap_region(queue, &heatmap_tex, col.x, 0, 1, height, &col.texels);
         }
 
         let gpu = self.per_scene.get_mut(&id).unwrap();
+        if let Some(history) = &mut gpu.historical_upload {
+            for column in heatmap_cols {
+                history.live_columns.insert(column.x, column.clone());
+            }
+        }
         gpu.heatmap_uploaded_gen = generation;
     }
 
@@ -576,146 +574,106 @@ impl Pipeline {
         queue: &wgpu::Queue,
         width: u32,
         height: u32,
-        bid_col_u32: &[u32], // len == width*height
-        ask_col_u32: &[u32], // len == width*height
+        bands: Arc<Vec<HeatmapBand>>,
         generation: u64,
     ) {
-        {
-            let gpu = self.ensure_scene(id, device);
-            if generation == gpu.heatmap_uploaded_gen {
-                return;
-            }
-            if width == 0 || height == 0 {
-                return;
-            }
+        let gpu = self.ensure_scene(id, device);
+        if generation <= gpu.heatmap_uploaded_gen || width == 0 || height == 0 {
+            return;
         }
 
-        debug_assert_eq!(bid_col_u32.len(), (width * height) as usize);
-        debug_assert_eq!(ask_col_u32.len(), (width * height) as usize);
-
-        let needs_resize = {
-            let gpu = self.per_scene.get(&id).unwrap();
-            gpu.heatmap_tex_size != (width, height)
-        };
-        if needs_resize {
-            self.resize_heatmap_textures_u32(id, device, width, height);
-        }
-
-        let heatmap_tex = self.per_scene.get(&id).unwrap().heatmap_tex.clone();
-
-        Self::write_rg32u_texture_full(
-            queue,
-            &heatmap_tex,
-            width,
-            height,
-            bid_col_u32,
-            ask_col_u32,
-            &mut self.heatmap_upload_scratch,
-        );
-
+        // The new mapping starts with an empty texture. A previous mapping may
+        // have put different prices at these coordinates.
+        self.resize_heatmap_textures_u32(id, device, width, height);
         let gpu = self.per_scene.get_mut(&id).unwrap();
         gpu.heatmap_uploaded_gen = generation;
+        gpu.historical_upload = Some(HistoricalUpload {
+            bands,
+            next: 0,
+            live_columns: FxHashMap::default(),
+            written_bytes: 0,
+            total_bytes: u64::from(width) * u64::from(height) * 8,
+            started: std::time::Instant::now(),
+        });
     }
 
-    #[inline]
-    fn put_u32_le(dst: &mut [u8], off: usize, v: u32) {
-        dst[off..off + 4].copy_from_slice(&v.to_le_bytes());
-    }
-
-    fn write_rg32u_texture_column(
-        queue: &wgpu::Queue,
-        tex: &wgpu::Texture,
-        origin_x: u32,
-        height: u32,
-        bid_col: &[u32], // len == height
-        ask_col: &[u32], // len == height
-        scratch: &mut Vec<u8>,
-    ) {
-        // 1 texel wide, RG32Uint => 8 bytes per row minimum.
-        let unpadded_bpr: usize = 8;
-        let padded_bpr = (unpadded_bpr + 255) & !255;
-
-        let needed = padded_bpr * (height as usize);
-        if scratch.len() < needed {
-            scratch.resize(needed, 0u8);
+    pub fn advance_heatmap_history(&mut self, id: u64, queue: &wgpu::Queue) {
+        const BYTES_PER_FRAME: usize = 4 * 1024 * 1024;
+        let Some(gpu) = self.per_scene.get_mut(&id) else {
+            return;
+        };
+        let Some(history) = &mut gpu.historical_upload else {
+            return;
+        };
+        let mut bytes = 0;
+        for band in &history.bands[history.next..] {
+            let size = band.texels.len() * 8;
+            if bytes > 0 && bytes + size > BYTES_PER_FRAME {
+                break;
+            }
+            Self::write_heatmap_region(
+                queue,
+                &gpu.heatmap_tex,
+                band.x,
+                band.y,
+                band.width,
+                band.height,
+                &band.texels,
+            );
+            // A later live column always wins over its historical snapshot.
+            for x in band.x..band.x + band.width {
+                if let Some(col) = history.live_columns.get(&x) {
+                    Self::write_heatmap_region(
+                        queue,
+                        &gpu.heatmap_tex,
+                        x,
+                        0,
+                        1,
+                        gpu.heatmap_tex_size.1,
+                        &col.texels,
+                    );
+                }
+            }
+            history.next += 1;
+            bytes += size;
         }
-        let staging = &mut scratch[..needed];
-
-        for y in 0..(height as usize) {
-            let dst_off = y * padded_bpr;
-            Self::put_u32_le(staging, dst_off, bid_col[y]);
-            Self::put_u32_le(staging, dst_off + 4, ask_col[y]);
+        history.written_bytes += bytes;
+        if history.next == history.bands.len() {
+            if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                log::info!(
+                    "perf: Bookmap texture wrote {} bytes of {} in {} ms",
+                    history.written_bytes,
+                    history.total_bytes,
+                    history.started.elapsed().as_millis()
+                );
+            }
+            gpu.historical_upload = None;
         }
-
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: origin_x,
-                    y: 0,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            staging,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_bpr as u32),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width: 1,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
     }
 
-    fn write_rg32u_texture_full(
+    fn write_heatmap_region(
         queue: &wgpu::Queue,
-        tex: &wgpu::Texture,
+        texture: &wgpu::Texture,
+        x: u32,
+        y: u32,
         width: u32,
         height: u32,
-        bid: &[u32], // len == width*height
-        ask: &[u32], // len == width*height
-        scratch: &mut Vec<u8>,
+        texels: &[[u32; 2]],
     ) {
-        let w = width as usize;
-        let h = height as usize;
-
-        // Each texel is 8 bytes (bid u32 + ask u32).
-        let unpadded_bpr: usize = w * 8;
-        let padded_bpr: usize = (unpadded_bpr + 255) & !255;
-
-        let needed = padded_bpr * h;
-        if scratch.len() < needed {
-            scratch.resize(needed, 0u8);
-        }
-        let staging = &mut scratch[..needed];
-
-        for y in 0..h {
-            let row_dst = y * padded_bpr;
-            let row_src = y * w;
-            for x in 0..w {
-                let i = row_src + x;
-                let dst_off = row_dst + x * 8;
-                Self::put_u32_le(staging, dst_off, bid[i]);
-                Self::put_u32_le(staging, dst_off + 4, ask[i]);
-            }
-        }
-
+        debug_assert_eq!(texels.len(), width as usize * height as usize);
+        // Queue writes accept a tight row pitch. The 256-byte pitch is required
+        // for encoder copies from an explicit staging buffer.
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: tex,
+                texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            staging,
+            bytemuck::cast_slice(texels),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(padded_bpr as u32),
+                bytes_per_row: Some(width * 8),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d {

@@ -15,6 +15,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod archive;
+pub(crate) use archive::Sample as ReplayBookSample;
+
 /// Buckets kept: what the heatmap's texture ring can show (8 minutes at 100 ms).
 const KEEP_BUCKETS: u64 = 4800;
 
@@ -30,6 +33,8 @@ pub struct DepthRecorder {
     first_update: Option<UnixMs>,
     keep_ms: u64,
     cache: HistoryCache,
+    last_archive_bucket: Option<u64>,
+    pending_history: Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>>,
 }
 
 /// What a heatmap needs to start with history.
@@ -133,16 +138,29 @@ impl HistoryCache {
         Some(history)
     }
 
-    pub(super) fn load_worker_until(
-        &self,
+    pub(super) fn load_background(
         ticker: TickerInfo,
         basis: Basis,
         step: PriceStep,
-        until: UnixMs,
-    ) -> Option<RecordedHistory> {
-        let path = self.worker_path();
-        Self::last_snapshot(&path).filter(|snapshot| *snapshot >= until)?;
-        Self::load_path(&path, ticker, basis, step)
+        worker_until: Option<UnixMs>,
+    ) -> Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("vaynex-bookmap-load".into())
+            .spawn(move || {
+                let cache = Self::new(ticker, basis, step);
+                let history = if let Some(until) = worker_until {
+                    let path = cache.worker_path();
+                    Self::last_snapshot(&path)
+                        .filter(|snapshot| *snapshot >= until)
+                        .and_then(|_| Self::load_path(&path, ticker, basis, step))
+                } else {
+                    cache.load(ticker, basis, step)
+                };
+                let _ = send.send(history);
+            })
+            .ok()?;
+        Some(receive)
     }
 
     fn load_path(
@@ -177,7 +195,6 @@ impl HistoryCache {
         force: bool,
         synchronous: bool,
     ) {
-        use data::chart::heatmap::saved;
         if depth.is_empty()
             || (!force
                 && self
@@ -187,38 +204,95 @@ impl HistoryCache {
             return;
         }
         self.last_save = Some(Instant::now());
-        let bytes = saved::encode(depth, trades);
-        let path = self.path.clone();
-        let write = move || {
-            // Recorder-to-chart handoff can queue writes in either order. Keep the newer book.
-            static WRITE_LOCK: Mutex<()> = Mutex::new(());
-            let Ok(_guard) = WRITE_LOCK.lock() else {
-                return;
-            };
-            let mut header = [0; 30];
-            if let Ok(mut existing) = std::fs::File::open(&path)
-                && existing.read_exact(&mut header).is_ok()
-                && saved::last_snapshot(&header) > saved::last_snapshot(&bytes)
-            {
-                return;
-            }
-            let result = (|| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                let tmp = path.with_extension("tmp");
-                std::fs::write(&tmp, bytes)?;
-                std::fs::rename(tmp, &path)
-            })();
-            if let Err(error) = result {
-                log::warn!("Bookmap history write failed: {error}");
-            }
-        };
         if synchronous {
-            write();
+            write_history(&self.path, depth, trades);
         } else {
-            std::thread::spawn(write);
+            let started = Instant::now();
+            let snapshot = RecordedHistory {
+                depth: depth.clone(),
+                trades: trades.clone(),
+            };
+            queue_history(self.path.clone(), snapshot);
+            if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                log::info!(
+                    "perf: Bookmap save snapshot {} us",
+                    started.elapsed().as_micros()
+                );
+            }
         }
+    }
+}
+
+type HistoryQueue = std::sync::Arc<(
+    Mutex<std::collections::HashMap<PathBuf, RecordedHistory>>,
+    std::sync::Condvar,
+)>;
+
+fn queue_history(path: PathBuf, snapshot: RecordedHistory) {
+    static QUEUE: std::sync::OnceLock<HistoryQueue> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let queue: HistoryQueue = Default::default();
+        let worker = queue.clone();
+        std::thread::Builder::new()
+            .name("vaynex-bookmap-cache".into())
+            .spawn(move || {
+                loop {
+                    let (lock, wake) = &*worker;
+                    let Ok(mut pending) =
+                        wake.wait_while(lock.lock().unwrap(), |pending| pending.is_empty())
+                    else {
+                        break;
+                    };
+                    let Some(path) = pending.keys().next().cloned() else {
+                        continue;
+                    };
+                    let snapshot = pending.remove(&path).unwrap();
+                    drop(pending);
+                    write_history(&path, &snapshot.depth, &snapshot.trades);
+                }
+            })
+            .expect("start Bookmap history writer");
+        queue
+    });
+    if let Ok(mut pending) = queue.0.lock() {
+        if pending
+            .get(&path)
+            .is_none_or(|old| old.depth.latest_time() <= snapshot.depth.latest_time())
+        {
+            pending.insert(path, snapshot);
+        }
+        queue.1.notify_one();
+    }
+}
+
+fn write_history(
+    path: &std::path::Path,
+    depth: &HistoricalDepth,
+    trades: &TimeSeries<HeatmapDataPoint>,
+) {
+    use data::chart::heatmap::saved;
+    static WRITE_LOCK: Mutex<()> = Mutex::new(());
+    let started = Instant::now();
+    let bytes = saved::encode(depth, trades);
+    if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+        log::info!(
+            "perf: Bookmap encode {} bytes in {} us",
+            bytes.len(),
+            started.elapsed().as_micros()
+        );
+    }
+    let Ok(_guard) = WRITE_LOCK.lock() else {
+        return;
+    };
+    let mut header = [0; 30];
+    if let Ok(mut existing) = std::fs::File::open(path)
+        && existing.read_exact(&mut header).is_ok()
+        && saved::last_snapshot(&header) > saved::last_snapshot(&bytes)
+    {
+        return;
+    }
+    if let Err(error) = data::write_atomic(path, &bytes) {
+        log::warn!("Bookmap history write failed: {error}");
     }
 }
 
@@ -250,15 +324,100 @@ pub fn book_stream(ticker_info: TickerInfo) -> StreamKind {
     }
 }
 
-pub(crate) fn replay_depth(ticker: TickerInfo) -> Option<HistoricalDepth> {
-    let setup = heatmap_setup(ticker);
-    let basis = setup.basis?;
-    if !matches!(basis, Basis::Time(_)) {
-        return None;
+#[derive(Debug, Default)]
+pub(crate) struct ReplayDepth {
+    pub(crate) recent: Vec<HistoricalDepth>,
+    pub(crate) archive: Vec<ReplayBookSample>,
+}
+
+impl ReplayDepth {
+    pub(crate) fn has_quotes(&self, from: UnixMs, to: UnixMs) -> bool {
+        self.latest_sample(from, to).is_some()
+            || self
+                .recent
+                .iter()
+                .any(|depth| depth.best_quotes(from, to).next().is_some())
     }
-    HistoryCache::new(ticker, basis, setup.price_step)
-        .load(ticker, basis, setup.price_step)
-        .map(|recording| recording.depth)
+
+    pub(crate) fn latest_sample(&self, from: UnixMs, to: UnixMs) -> Option<ReplayBookSample> {
+        let end = self.archive.partition_point(|sample| sample.time <= to);
+        end.checked_sub(1)
+            .map(|index| self.archive[index])
+            .filter(|sample| sample.time >= from)
+    }
+}
+
+pub(crate) fn replay_depth(ticker: TickerInfo) -> ReplayDepth {
+    let setup = heatmap_setup(ticker);
+    let archive = archive::load(ticker);
+    let Some(basis @ Basis::Time(_)) = setup.basis else {
+        return ReplayDepth {
+            recent: Vec::new(),
+            archive,
+        };
+    };
+    let default = HistoryCache::new(ticker, basis, setup.price_step);
+    let worker = default.worker_path();
+    let mut candidates = std::collections::BTreeMap::new();
+    for folder in [default.path.parent(), worker.parent()]
+        .into_iter()
+        .flatten()
+    {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let filename = entry.file_name();
+            let Some((timeframe, step)) = replay_book_config(
+                default
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default(),
+                filename.to_str().unwrap_or_default(),
+            ) else {
+                continue;
+            };
+            let Some(stamp) = HistoryCache::last_snapshot(&entry.path()) else {
+                continue;
+            };
+            candidates
+                .entry((timeframe, step))
+                .and_modify(|previous: &mut UnixMs| *previous = (*previous).max(stamp))
+                .or_insert(stamp);
+        }
+    }
+    let mut candidates: Vec<_> = candidates.into_iter().collect();
+    candidates.sort_unstable_by_key(|&((timeframe, step), stamp)| {
+        let preferred = basis == Basis::Time(timeframe) && step == setup.price_step.units;
+        (std::cmp::Reverse(preferred), std::cmp::Reverse(stamp))
+    });
+    let recent = candidates
+        .into_iter()
+        .filter_map(|((timeframe, units), _)| {
+            let basis = Basis::Time(timeframe);
+            let step = PriceStep { units };
+            HistoryCache::new(ticker, basis, step)
+                .load(ticker, basis, step)
+                .map(|history| history.depth)
+        })
+        .take(3)
+        .collect();
+    ReplayDepth { recent, archive }
+}
+
+fn replay_book_config(
+    default_filename: &str,
+    filename: &str,
+) -> Option<(exchange::Timeframe, i64)> {
+    let (market_and_interval, _) = default_filename.rsplit_once('_')?;
+    let (market, _) = market_and_interval.rsplit_once('_')?;
+    let rest = filename
+        .strip_suffix(".bin")?
+        .strip_prefix(market)?
+        .strip_prefix('_')?;
+    let (interval, step) = rest.rsplit_once('_')?;
+    let timeframe =
+        exchange::Timeframe::try_from(interval.strip_suffix("ms")?.parse::<u64>().ok()?).ok()?;
+    let step = step.parse::<i64>().ok()?;
+    (step > 0).then_some((timeframe, step))
 }
 
 impl DepthRecorder {
@@ -271,12 +430,15 @@ impl DepthRecorder {
             return None;
         };
         let cache = HistoryCache::new(ticker_info, basis, setup.price_step);
-        Some(Self::from_setup(
+        let mut recorder = Self::from_setup(
             setup,
             basis,
             cache,
             KEEP_BUCKETS * interval.to_milliseconds(),
-        ))
+        );
+        recorder.pending_history =
+            HistoryCache::load_background(ticker_info, basis, recorder.step, None);
+        Some(recorder)
     }
 
     pub(super) fn for_worker(ticker: TickerInfo, basis: Basis, step: PriceStep) -> Option<Self> {
@@ -306,7 +468,9 @@ impl DepthRecorder {
         let ticker_info = setup.ticker_info;
         let step = setup.price_step;
         let history = cache
-            .load(ticker_info, basis, step)
+            .worker
+            .then(|| cache.load(ticker_info, basis, step))
+            .flatten()
             .unwrap_or_else(|| RecordedHistory {
                 depth: HistoricalDepth::new(ticker_info.min_qty, step, basis),
                 trades: TimeSeries::<HeatmapDataPoint>::new(basis, step),
@@ -327,6 +491,47 @@ impl DepthRecorder {
             first_update: None,
             keep_ms,
             cache,
+            last_archive_bucket: None,
+            pending_history: None,
+        }
+    }
+
+    pub(super) fn poll_saved_history(&mut self) {
+        let Some(pending) = &self.pending_history else {
+            return;
+        };
+        let saved = match pending.try_recv() {
+            Ok(saved) => saved,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.pending_history = None;
+        let Some(mut saved) = saved else { return };
+        if let Some(boundary) = self.first_update {
+            self.depth.prepend_before(saved.depth, boundary);
+        } else {
+            self.depth = saved.depth;
+        }
+        if let Some((&boundary, _)) = self.trades.datapoints.first_key_value() {
+            drop(saved.trades.datapoints.split_off(&boundary));
+        }
+        saved.trades.datapoints.append(&mut self.trades.datapoints);
+        self.trades = saved.trades;
+        self.prune();
+    }
+
+    pub(super) fn sample_for_replay(
+        ticker: TickerInfo,
+        worker: bool,
+        last_bucket: &mut Option<u64>,
+        time: UnixMs,
+        depth: &Depth,
+    ) {
+        let bucket = time.as_u64() / archive::PERIOD_MS;
+        if last_bucket.is_none_or(|last| bucket > last)
+            && archive::record(ticker, worker, time, depth)
+        {
+            *last_bucket = Some(bucket);
         }
     }
 
@@ -364,6 +569,7 @@ impl DepthRecorder {
     }
 
     pub(super) fn record_depth(&mut self, depth: &Depth, update_t: UnixMs) {
+        self.poll_saved_history();
         if matches!(
             self.depth.insert_latest_depth(depth, update_t),
             DepthSnapshotUpdate::Stale
@@ -375,27 +581,33 @@ impl DepthRecorder {
         if self.updates == 1 || self.updates % 64 == 0 {
             self.prune();
         }
-        self.cache.save(&self.depth, &self.trades, false);
+        Self::sample_for_replay(
+            self.ticker_info,
+            self.cache.worker,
+            &mut self.last_archive_bucket,
+            update_t,
+            depth,
+        );
+        if self.pending_history.is_none() {
+            self.cache.save(&self.depth, &self.trades, false);
+        }
     }
 
     pub fn insert_trades(
         &mut self,
         stream: &StreamKind,
         trades: &[Trade],
-        update_t: UnixMs,
+        _update_t: UnixMs,
     ) -> bool {
         if *stream != self.trades_stream {
             return false;
         }
-        self.record_trades(trades, update_t);
+        self.record_trades(trades);
         true
     }
 
-    pub(super) fn record_trades(&mut self, trades: &[Trade], update_t: UnixMs) {
-        if !trades.is_empty() {
-            let rounded = update_t.floor_to(self.depth.aggr_time);
-            self.trades.ingest_trades_bucket(rounded, trades, self.step);
-        }
+    pub(super) fn record_trades(&mut self, trades: &[Trade]) {
+        self.trades.ingest_timed_trades(trades);
     }
 
     fn prune(&mut self) {
@@ -423,7 +635,8 @@ impl DepthRecorder {
     }
 
     pub fn flush(&mut self) {
-        if self.updates > 0 {
+        self.poll_saved_history();
+        if self.updates > 0 && self.pending_history.is_none() {
             self.cache.save(&self.depth, &self.trades, true);
         }
     }

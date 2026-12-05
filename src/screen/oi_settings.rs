@@ -84,17 +84,8 @@ pub fn view<'a>() -> Element<'a, Message> {
         ]
         .align_y(Alignment::Center),
         text("Gold options source").size(12.5).style(style::text_color::title),
-        toggle("Binance XAU options", v.binance_gold && !v.goldflow_prices, |v, b| {
-            v.binance_gold = b;
-            v.goldflow_prices = false;
-        }),
-        toggle("GoldFlow / MT5 export", v.goldflow_prices, |v, b| {
-            v.goldflow_prices = b;
-            if !b {
-                v.binance_gold = true;
-            }
-        }),
-        muted("Turn both off for GLD / IAU ETF estimates. The Binance source covers XAUUSDT and XAUUSD CFD."),
+        toggle("Binance XAU options", v.binance_gold, |v, b| v.binance_gold = b),
+        muted("XAUUSDT and XAUUSD CFD show the chart price with the original Binance strike (K). Turn off to see the GLD / IAU ETF estimate."),
         toggle("BTC options from chart exchange", v.btc_same_venue, |v, b| v.btc_same_venue = b),
         muted("Binance, Bybit and OKX use their own option strikes. Turn off to see the combined market."),
         text("Expiry (which options count)").size(12.5).style(style::text_color::title),
@@ -104,7 +95,7 @@ pub fn view<'a>() -> Element<'a, Message> {
             expiry_button("All ≤ 35 days", ExpiryPick::All),
         ]
         .spacing(4),
-        muted("Nearest: what pins price today (as on MT5 GoldFlow). 35 days: the big structural walls."),
+        muted("Nearest uses the first expiry. The 35-day view sums open interest across expiries."),
         text("Zones (the merged walls)").size(12.5).style(style::text_color::title),
         row![
             filter_button("All", ZoneFilter::All),
@@ -150,8 +141,8 @@ pub fn view<'a>() -> Element<'a, Message> {
         toggle("Expected move 1SD / 2SD", v.expected_move, |v, b| v.expected_move = b),
         toggle("Expected-move cone (day / week ±1σ)", v.em_cone, |v, b| v.em_cone = b),
         muted("From the live bar forward: 1σ = daily move × √days, from the options' IV."),
-        toggle("Dealer-flow flip (zero gamma)", v.gamma_flip, |v, b| v.gamma_flip = b),
-        muted("Where dealers' net gamma changes sign: above it they damp moves, below it they chase them."),
+        toggle("Gamma Flip (estimated)", v.gamma_flip, |v, b| v.gamma_flip = b),
+        muted("Estimated sign change using a model for dealer positioning."),
         toggle("Max pain", v.max_pain, |v, b| v.max_pain = b),
         toggle("Call wall / Put wall", v.call_put_walls, |v, b| v.call_put_walls = b),
         toggle("Net GEX in the status line", v.net_gex, |v, b| v.net_gex = b),

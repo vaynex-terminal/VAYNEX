@@ -1,0 +1,17 @@
+language(1)
+indicator("Chande Momentum Oscillator", id = "core.chande-momentum", sourceable = true, max_bars_back = 500, description = "Difference between rolling gains and losses divided by total absolute movement.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.01")
+
+source = input.source(chart.close, "Source")
+length = input.int(9, "Length", min = 1, max = 300)
+move = source - source[1]
+up = ta.sma(math.max(move, 0), length)
+down = ta.sma(math.max(0 - move, 0), length)
+upper = input.float(50.0, "Upper level", min = 0.0, max = 100.0)
+lower = input.float(-50.0, "Lower level", min = -100.0, max = 0.0)
+plot(select(up + down > 0, 100 * (up - down) / (up + down), na), id = "value", title = "CMO", color_slot = "main")
+plot(upper, id = "upper", title = "Upper", color_slot = "band")
+plot(lower, id = "lower", title = "Lower", color_slot = "band")
+style("main", title = "CMO", role = "primary")
+style("band", title = "Levels", role = "neutral")

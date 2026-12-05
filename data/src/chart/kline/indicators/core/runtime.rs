@@ -121,9 +121,22 @@ pub struct IndicatorHost {
     graph_diagnostics: FxHashMap<IndicatorInstanceId, IndicatorGraphDiagnostic>,
     runtime_diagnostics: FxHashMap<IndicatorInstanceId, IndicatorConfigError>,
     blocked_nodes: FxHashSet<IndicatorInstanceId>,
+    rebuild_times: Option<FxHashMap<IndicatorInstanceId, std::time::Duration>>,
 }
 
 impl IndicatorHost {
+    pub fn profile_rebuild(&mut self) {
+        self.rebuild_times.get_or_insert_with(FxHashMap::default);
+    }
+
+    pub fn rebuild_times(
+        &self,
+    ) -> impl Iterator<Item = (IndicatorInstanceId, std::time::Duration)> + '_ {
+        self.rebuild_times
+            .iter()
+            .flat_map(|times| times.iter().map(|(&id, &time)| (id, time)))
+    }
+
     fn record_runtime_diagnostic(
         &mut self,
         instance: &IndicatorInstance,
@@ -250,6 +263,14 @@ impl IndicatorHost {
         let replaced = replaced_ids.iter().copied().collect::<FxHashSet<_>>();
         self.entries.retain(|entry| !replaced.contains(&entry.id));
         self.entries.append(&mut rebuilt.entries);
+        if let Some(times) = &mut self.rebuild_times {
+            times.retain(|id, _| !replaced.contains(id));
+        }
+        if let Some(times) = rebuilt.rebuild_times.take() {
+            self.rebuild_times
+                .get_or_insert_with(FxHashMap::default)
+                .extend(times);
+        }
 
         self.runtime_diagnostics
             .retain(|id, _| !replaced.contains(id));
@@ -273,6 +294,9 @@ impl IndicatorHost {
         mut control: impl FnMut() -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         let mut rebuilt = Self::default();
+        if self.rebuild_times.is_some() {
+            rebuilt.profile_rebuild();
+        }
         for instance in active.iter().filter_map(|id| instances.get(*id)) {
             control()?;
             match IndicatorRuntimeEntry::new(instance) {
@@ -299,7 +323,16 @@ impl IndicatorHost {
                 control()?;
                 for &id in &order {
                     control()?;
+                    let started = self
+                        .rebuild_times
+                        .as_ref()
+                        .map(|_| std::time::Instant::now());
                     self.evaluate_entry(id, frame, false);
+                    if let Some(started) = started
+                        && let Some(times) = &mut self.rebuild_times
+                    {
+                        *times.entry(id).or_default() += started.elapsed();
+                    }
                 }
             }
             std::thread::yield_now();

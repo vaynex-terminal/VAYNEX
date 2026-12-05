@@ -335,6 +335,7 @@ mod event_tests {
             .iter()
             .enumerate()
             .map(|(index, &(price, qty))| Trade {
+                aggregate_id: 0,
                 time: UnixMs::new(index as u64 + 1),
                 price: Price::from_units(price),
                 qty: Qty::from_f64(qty),

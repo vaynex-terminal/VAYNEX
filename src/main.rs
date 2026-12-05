@@ -59,7 +59,7 @@ use iced::{
     },
 };
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn main() {
@@ -117,6 +117,8 @@ fn main() {
         logger::report_stderr(&message);
     }
     dashboard::bookmap_worker::shutdown();
+    // Keep the final backfill wave even if the window closes before the recorder's next tick.
+    trade_recorder::agg::flush();
 }
 
 /// The time frame of the chart the Bookmap workspace replaced, to go back to it.
@@ -132,6 +134,7 @@ static PANES_BEFORE_BOOKMAP: std::sync::Mutex<
 
 struct Flowsurface {
     main_window: window::Window,
+    window_geometry: HashMap<window::Id, WindowSpec>,
     /// A tab or pane header being dragged (docking.rs).
     dock: Option<docking::Drag>,
     /// Native handles of our windows, to tell which one the cursor is over during a drag.
@@ -158,7 +161,7 @@ struct Flowsurface {
     history_started: bool,
     alert_dialog: Option<screen::alert_dialog::State>,
     /// Streams that dropped and have not come back yet (their debug form).
-    dropped_streams: std::collections::HashSet<String>,
+    dropped_streams: HashSet<exchange::adapter::StreamKind>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,8 +178,6 @@ enum Message {
     /// The chart history download finished: (markets loaded, failed).
     HistoryReady((usize, usize)),
     WindowEvent(window::Event),
-    ExitRequested(HashMap<window::Id, WindowSpec>),
-    SaveStateRequested(HashMap<window::Id, WindowSpec>),
     GoBack,
     RemoveNotification(usize),
     WindowScaleFactorUpdated {
@@ -227,6 +228,11 @@ impl Flowsurface {
             saved_state.volume_size_unit,
         );
 
+        let saved_geometry = saved_state
+            .main_window
+            .filter(|spec| window::valid_geometry(*spec));
+        let start_maximized = saved_geometry.is_some_and(|spec| spec.maximized);
+
         let (main_window_id, open_main_window) = {
             let (position, size) = saved_state.window();
             let config = window::Settings {
@@ -258,6 +264,7 @@ impl Flowsurface {
 
         let mut state = Self {
             main_window: window::Window::new(main_window_id),
+            window_geometry: HashMap::from([(main_window_id, saved_geometry.unwrap_or_default())]),
             dock: None,
             window_handles: HashMap::new(),
             layout_manager: saved_state.layout_manager,
@@ -316,13 +323,18 @@ impl Flowsurface {
                 Task::none()
             });
 
-        let open_main_window = open_main_window.then(|window_id| {
-            window::scale_factor(window_id, |window, scale_factor| {
+        let open_main_window = open_main_window.then(move |window_id| {
+            let maximize = if start_maximized {
+                iced::window::maximize(window_id, true)
+            } else {
+                Task::none()
+            };
+            maximize.chain(window::scale_factor(window_id, |window, scale_factor| {
                 Message::WindowScaleFactorUpdated {
                     window,
                     scale_factor,
                 }
-            })
+            }))
         });
 
         // Test hook: VAYNEX_DEBUG_OPEN=indicators|layouts|settings|footprint|heatmap opens that view
@@ -588,11 +600,30 @@ impl Flowsurface {
         if !perf_timing() {
             return self.update_inner(message);
         }
-        let label: String = format!("{message:?}").chars().take(90).collect();
+        use std::fmt::Write as _;
+        struct Preview(String);
+        impl std::fmt::Write for Preview {
+            fn write_str(&mut self, value: &str) -> std::fmt::Result {
+                let remaining = 90usize.saturating_sub(self.0.len());
+                if value.len() <= remaining {
+                    self.0.push_str(value);
+                    return Ok(());
+                }
+                let mut end = remaining;
+                while !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                self.0.push_str(&value[..end]);
+                Err(std::fmt::Error)
+            }
+        }
+        let mut label = Preview(String::with_capacity(90));
+        let _ = write!(label, "{message:?}");
         let started = std::time::Instant::now();
         let task = self.update_inner(message);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         if ms > 30.0 {
+            let label = label.0;
             log::info!("perf slow update {ms:.0} ms: {label}");
         }
         perf_note(&PERF_UPDATE, "update", started);
@@ -606,6 +637,27 @@ impl Flowsurface {
                 let Some(active) = self.layout_manager.active_layout_id().map(|l| l.unique) else {
                     return Task::none();
                 };
+                if let exchange::Event::TradesReceived(stream, ..) = &event {
+                    match debug_drop::phase(*stream) {
+                        debug_drop::Phase::Started => {
+                            log::info!("debug drop: pausing live trades");
+                            self.on_streams_disconnected(
+                                std::slice::from_ref(stream),
+                                main_window_id,
+                            );
+                            return Task::none();
+                        }
+                        debug_drop::Phase::Dropped => return Task::none(),
+                        debug_drop::Phase::Reconnect => {
+                            log::info!("debug drop: trades are back, the charts refill");
+                            self.on_streams_connected(std::slice::from_ref(stream), main_window_id);
+                        }
+                        debug_drop::Phase::Check => self
+                            .active_dashboard_mut()
+                            .debug_footprint_check(main_window_id),
+                        debug_drop::Phase::Normal => {}
+                    }
+                }
                 // the other tabs keep their candles and footprints live
                 for layout in self
                     .layout_manager
@@ -631,43 +683,50 @@ impl Flowsurface {
                         _ => {}
                     }
                 }
-                let dashboard = self.active_dashboard_mut();
-
                 match event {
+                    exchange::Event::FinalKlineReceived(
+                        exchange::adapter::StreamKind::Kline {
+                            ticker_info,
+                            timeframe,
+                        },
+                        kline,
+                    ) => {
+                        return Task::perform(
+                            async move {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::kline_cache::remember_confirmed(
+                                        &ticker_info,
+                                        timeframe,
+                                        kline,
+                                    );
+                                })
+                                .await;
+                            },
+                            |()| Message::HtfLoaded,
+                        );
+                    }
+                    exchange::Event::FinalKlineReceived(..) => {}
                     exchange::Event::Connected(streams) => {
-                        // back after a drop: the charts on these streams fetch their last bars
-                        // again (the ones built while the connection was down are fixed at once)
-                        if self.dropped_streams.remove(&format!("{streams:?}")) {
-                            log::info!("a stream reconnected: its charts top up their last bars");
-                            self.active_dashboard_mut()
-                                .on_streams_reconnected(&streams, main_window_id);
-                        }
+                        self.on_streams_connected(&streams, main_window_id);
                     }
                     exchange::Event::Disconnected(streams, reason) => {
                         log::info!("a stream disconnected from WS: {reason:?}");
-                        self.dropped_streams.insert(format!("{streams:?}"));
+                        self.on_streams_disconnected(&streams, main_window_id);
                     }
                     exchange::Event::DepthReceived(stream, update_t, depth) => {
-                        let task =
-                            dashboard.ingest_live_depth(&stream, update_t, depth, main_window_id);
+                        let task = self.active_dashboard_mut().ingest_live_depth(
+                            &stream,
+                            update_t,
+                            depth,
+                            main_window_id,
+                        );
                         return self.map_dashboard_task(task, None);
                     }
                     exchange::Event::TradesReceived(stream, update_t, buffer) => {
-                        match debug_drop::phase() {
-                            debug_drop::Phase::Dropped => return Task::none(),
-                            debug_drop::Phase::Reconnect => {
-                                log::info!("debug drop: trades are back, the charts refill");
-                                self.active_dashboard_mut().on_streams_reconnected(
-                                    std::slice::from_ref(&stream),
-                                    main_window_id,
-                                );
-                            }
-                            debug_drop::Phase::Check => self
-                                .active_dashboard_mut()
-                                .debug_footprint_check(main_window_id),
-                            debug_drop::Phase::Normal => {}
-                        }
                         let ticker_info = stream.ticker_info();
+                        self.sidebar
+                            .tickers_table
+                            .receive_last_trade(ticker_info.ticker, &buffer);
                         if !self
                             .sidebar
                             .tickers_table
@@ -691,12 +750,17 @@ impl Flowsurface {
                         return self.map_dashboard_task(task, None);
                     }
                     exchange::Event::KlineReceived(stream, kline) => {
-                        let task = dashboard.ingest_live_kline(&stream, &kline, main_window_id);
+                        let task = self.active_dashboard_mut().ingest_live_kline(
+                            &stream,
+                            &kline,
+                            main_window_id,
+                        );
                         return self.map_dashboard_task(task, None);
                     }
                 }
             }
             Message::Tick(now) => {
+                self.sidebar.tickers_table.flush_last_trades(now);
                 if perf_timing() {
                     static LAST: std::sync::Mutex<Option<std::time::Instant>> =
                         std::sync::Mutex::new(None);
@@ -796,6 +860,20 @@ impl Flowsurface {
             }
             Message::WindowHandle(window, handle) => {
                 self.window_handles.insert(window, handle);
+                window::recover_window_position(handle);
+                if let Some(spec) = self
+                    .active_dashboard()
+                    .popout
+                    .get(&window)
+                    .map(|(_, spec)| *spec)
+                    && spec.maximized
+                    && window::valid_geometry(spec)
+                {
+                    // The raw handle is now known, so resize events can distinguish
+                    // the maximized dimensions from the saved restore rectangle.
+                    self.window_geometry.insert(window, spec);
+                    return iced::window::maximize(window, true);
+                }
             }
             Message::TabPopout(id) => return self.tab_popout(id),
             Message::TabSelect(id) => {
@@ -855,13 +933,6 @@ impl Flowsurface {
                 scale_factor,
             } => {
                 self.window_scale_factors.set(window, scale_factor);
-            }
-            Message::ExitRequested(windows) => {
-                self.save_state_to_disk(&windows);
-                return iced::exit();
-            }
-            Message::SaveStateRequested(windows) => {
-                self.save_state_to_disk(&windows);
             }
             Message::GoBack => {
                 let main_window = self.main_window.id;
@@ -1134,37 +1205,7 @@ impl Flowsurface {
                         return task;
                     }
                     Some(modal::layout_manager::Action::Select(layout)) => {
-                        let active_popout_keys = self
-                            .active_dashboard()
-                            .popout
-                            .keys()
-                            .copied()
-                            .collect::<Vec<_>>();
-
-                        let window_tasks = Task::batch(
-                            active_popout_keys
-                                .iter()
-                                .map(|&popout_id| window::close::<window::Id>(popout_id))
-                                .collect::<Vec<_>>(),
-                        )
-                        .discard();
-
-                        let old_layout_id = self
-                            .layout_manager
-                            .active_layout_id()
-                            .map(|layout| layout.unique)
-                            .expect("No active layout");
-
-                        return self
-                            .map_dashboard_task(
-                                window::collect_window_specs(
-                                    active_popout_keys,
-                                    dashboard::Message::SavePopoutSpecs,
-                                ),
-                                Some(old_layout_id),
-                            )
-                            .chain(window_tasks)
-                            .chain(self.load_layout(layout, self.main_window.id));
+                        return self.load_layout(layout, self.main_window.id);
                     }
                     Some(modal::layout_manager::Action::Clone(id)) => {
                         let manager = &mut self.layout_manager;
@@ -1203,6 +1244,9 @@ impl Flowsurface {
                 }
             }
             Message::RecorderTrades(stream, trades) => {
+                self.sidebar
+                    .tickers_table
+                    .receive_last_trade(stream.ticker_info().ticker, &trades);
                 // Binance's are kept by the aggregate-trade tap of the stream itself
                 if trade_recorder::needs_recording(stream.ticker_info().exchange()) {
                     trade_recorder::record(&stream.ticker_info(), &trades);
@@ -1328,7 +1372,7 @@ impl Flowsurface {
                     }
                     updater::Effect::Exit => {
                         // the installer is running: leave so it can replace the program
-                        let _ = self.save_now();
+                        self.save_window_state();
                         iced::exit()
                     }
                 };
@@ -1691,12 +1735,14 @@ impl Flowsurface {
         Task::none()
     }
 
-    fn save_now(&self) -> Task<Message> {
-        let mut active_windows: Vec<window::Id> =
-            self.active_dashboard().popout.keys().copied().collect();
-        active_windows.push(self.main_window.id);
+    fn save_now(&mut self) -> Task<Message> {
+        self.save_window_state();
+        Task::none()
+    }
 
-        window::collect_window_specs(active_windows, Message::SaveStateRequested)
+    fn save_window_state(&mut self) {
+        let windows = self.window_geometry.clone();
+        self.save_state_to_disk(&windows);
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
@@ -2094,8 +2140,8 @@ impl Flowsurface {
             }
         });
 
-        // the watchlist's markets without exchange trade history, recorded in the background
-        let recorder = if trade_recorder::enabled() {
+        // Use the watchlist stream for prices and for background history when enabled.
+        let recorder = if self.sidebar.tickers_table.is_shown || trade_recorder::enabled() {
             let infos = self.sidebar.tickers_info();
             let mut by_exchange: std::collections::BTreeMap<
                 String,
@@ -2115,7 +2161,13 @@ impl Flowsurface {
                 // watchlist symbol's footprint opens from disk at once instead of paging
                 // through today's trades
                 let binance_kept = trade_recorder::agg::covers(ticker.exchange);
-                if !trade_recorder::needs_recording(ticker.exchange) && !binance_kept {
+                if matches!(
+                    ticker.exchange.venue(),
+                    exchange::adapter::Venue::Mt5 | exchange::adapter::Venue::Dukascopy
+                ) || (!self.sidebar.tickers_table.is_shown
+                    && !trade_recorder::needs_recording(ticker.exchange)
+                    && !binance_kept)
+                {
                     continue;
                 }
                 if let Some(Some(info)) = infos.get(&ticker) {
@@ -2215,7 +2267,7 @@ impl Flowsurface {
             .layout_manager
             .layouts
             .iter()
-            .filter(|l| l.id.unique != active)
+            .filter(|layout| layout.id.unique != active)
         {
             streams.extend(
                 layout.dashboard.streams.iter().filter(|stream| {
@@ -2691,18 +2743,55 @@ impl Flowsurface {
 
     fn handle_window_event(&mut self, event: window::Event) -> Task<Message> {
         match event {
-            window::Event::Opened(window_id) => Task::batch([
-                window::scale_factor(window_id, |window, scale_factor| {
-                    Message::WindowScaleFactorUpdated {
-                        window,
-                        scale_factor,
-                    }
-                }),
-                iced::window::raw_id::<Message>(window_id)
-                    .map(move |handle| Message::WindowHandle(window_id, handle)),
-            ]),
+            window::Event::Opened(window_id, position, size) => {
+                let spec = self.window_geometry.entry(window_id).or_default();
+                let maximized = spec.maximized;
+                window::record_geometry(spec, position, Some(size), window::Placement::Normal);
+                spec.maximized = maximized;
+                Task::batch([
+                    window::scale_factor(window_id, |window, scale_factor| {
+                        Message::WindowScaleFactorUpdated {
+                            window,
+                            scale_factor,
+                        }
+                    }),
+                    iced::window::raw_id::<Message>(window_id)
+                        .map(move |handle| Message::WindowHandle(window_id, handle)),
+                ])
+            }
+            window::Event::Moved(window_id, position) => {
+                let placement = window::placement(self.window_handles.get(&window_id).copied());
+                window::record_geometry(
+                    self.window_geometry.entry(window_id).or_default(),
+                    Some(position),
+                    None,
+                    placement,
+                );
+                Task::none()
+            }
+            window::Event::Resized(window_id, size) => {
+                let placement = window::placement(self.window_handles.get(&window_id).copied());
+                window::record_geometry(
+                    self.window_geometry.entry(window_id).or_default(),
+                    None,
+                    Some(size),
+                    placement,
+                );
+                if let Some(&handle) = self.window_handles.get(&window_id) {
+                    window::recover_window_position(handle);
+                }
+                Task::none()
+            }
+            window::Event::Closed(window_id) => {
+                self.window_geometry.remove(&window_id);
+                self.window_handles.remove(&window_id);
+                Task::none()
+            }
             window::Event::Rescaled(window_id, scale_factor) => {
                 self.window_scale_factors.set(window_id, scale_factor);
+                if let Some(&handle) = self.window_handles.get(&window_id) {
+                    window::recover_window_position(handle);
+                }
                 Task::none()
             }
             window::Event::CloseRequested(window_id) => {
@@ -2714,16 +2803,10 @@ impl Flowsurface {
                     return self.dock_window_closed(window_id);
                 }
 
-                let dashboard = self.active_dashboard_mut();
-
-                let mut active_windows = dashboard
-                    .popout
-                    .keys()
-                    .copied()
-                    .collect::<Vec<window::Id>>();
-                active_windows.push(main_window);
-
-                window::collect_window_specs(active_windows, Message::ExitRequested)
+                // A closing or already-disposed pop-out may never answer a native
+                // geometry query. Save observed geometry and complete shutdown now.
+                self.save_window_state();
+                iced::exit()
             }
         }
     }
@@ -3006,10 +3089,7 @@ impl Flowsurface {
                 .clone(),
         };
 
-        let main_window_spec = windows
-            .iter()
-            .find(|(id, _)| **id == self.main_window.id)
-            .map(|(_, spec)| *spec);
+        let main_window_spec = self.window_geometry.get(&self.main_window.id).copied();
 
         let audio_cfg = data::AudioStream::from(&self.audio_stream);
 
@@ -3108,31 +3188,73 @@ fn perf_note_ms(acc: &std::sync::Mutex<(u32, f64, f64)>, what: &str, ms: f64) {
     }
 }
 
-/// Test hook (VAYNEX_DEBUG_DROP="start:secs"): live trades are dropped for `secs` from `start`
+impl Flowsurface {
+    fn on_streams_disconnected(
+        &mut self,
+        streams: &[exchange::adapter::StreamKind],
+        main_window: iced::window::Id,
+    ) {
+        self.dropped_streams.extend(streams.iter().copied());
+        for layout in &mut self.layout_manager.layouts {
+            layout
+                .dashboard
+                .on_streams_disconnected(streams, main_window);
+        }
+    }
+
+    fn on_streams_connected(
+        &mut self,
+        streams: &[exchange::adapter::StreamKind],
+        main_window: iced::window::Id,
+    ) {
+        let restored: Vec<_> = streams
+            .iter()
+            .copied()
+            .filter(|stream| self.dropped_streams.remove(stream))
+            .collect();
+        if !restored.is_empty() {
+            log::info!(
+                "{} live streams reconnected: matching charts top up their last bars",
+                restored.len()
+            );
+            for layout in &mut self.layout_manager.layouts {
+                layout
+                    .dashboard
+                    .on_streams_reconnected(&restored, main_window);
+            }
+        }
+    }
+}
+
+/// Test hook (VAYNEX_DEBUG_DROP="start:secs"): one live trade stream is dropped for `secs` from `start`
 /// seconds after launch, as a broken connection would; then the reconnect path runs, and 60 s
 /// later each chart logs its last bars' footprint volume against the bar volume.
 mod debug_drop {
+    use exchange::adapter::StreamKind;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     pub enum Phase {
         Normal,
+        Started,
         Dropped,
         Reconnect,
         Check,
     }
 
     struct State {
+        stream: StreamKind,
         started: Instant,
         from: Duration,
         until: Duration,
+        dropped: bool,
         reconnected: bool,
         checked: bool,
     }
 
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-    pub fn phase() -> Phase {
+    pub fn phase(stream: StreamKind) -> Phase {
         let Ok(mut guard) = STATE.lock() else {
             return Phase::Normal;
         };
@@ -3144,9 +3266,11 @@ mod debug_drop {
                 return Phase::Normal;
             };
             *guard = Some(State {
+                stream,
                 started: Instant::now(),
                 from: Duration::from_secs(a),
                 until: Duration::from_secs(a + b),
+                dropped: false,
                 reconnected: false,
                 checked: false,
             });
@@ -3154,9 +3278,17 @@ mod debug_drop {
         let Some(state) = guard.as_mut() else {
             return Phase::Normal;
         };
+        if stream != state.stream {
+            return Phase::Normal;
+        }
         let t = state.started.elapsed();
         if t >= state.from && t < state.until {
-            Phase::Dropped
+            if state.dropped {
+                Phase::Dropped
+            } else {
+                state.dropped = true;
+                Phase::Started
+            }
         } else if t >= state.until && !state.reconnected {
             state.reconnected = true;
             Phase::Reconnect

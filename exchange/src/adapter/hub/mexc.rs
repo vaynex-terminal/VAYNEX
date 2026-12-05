@@ -106,6 +106,47 @@ fn convert_to_mexc_timeframe(timeframe: Timeframe, market: MarketKind) -> Option
     }
 }
 
+fn kline_source(target: Timeframe) -> Timeframe {
+    match target {
+        Timeframe::M3 => Timeframe::M1,
+        Timeframe::H2 => Timeframe::H1,
+        Timeframe::H12 => Timeframe::H4,
+        _ => target,
+    }
+}
+
+/// Build a bucket only if every expected source bar is present. The forming
+/// bucket may contain fewer bars, through the current source interval.
+fn complete_kline_bucket(
+    bars: &[crate::Kline],
+    target: Timeframe,
+    source: Timeframe,
+    through: crate::UnixMs,
+) -> Option<crate::Kline> {
+    let first = *bars.first()?;
+    let start = first.time.floor_to(target);
+    let step = source.to_milliseconds();
+    let last = start
+        .next_bucket(target)
+        .saturating_sub(step)
+        .min(through.floor_to(source));
+    if first.time != start
+        || last < start
+        || bars.last()?.time != last
+        || bars.len() as u64 != last.saturating_diff(start) / step + 1
+        || bars
+            .windows(2)
+            .any(|pair| pair[0].time.next_bucket(source) != pair[1].time)
+    {
+        return None;
+    }
+    Some(
+        bars[1..]
+            .iter()
+            .fold(first, |merged, bar| merged.merged_with(bar)),
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct MexcConfig {
     pub limit: usize,
@@ -341,5 +382,57 @@ impl super::FetchCommandHandler<MexcMarketScope> for Worker {
         ticker: Ticker,
     ) -> futures::future::BoxFuture<'_, Result<DepthPayload, AdapterError>> {
         Box::pin(async move { fetch::fetch_depth_snapshot(&mut self.hub, ticker).await })
+    }
+}
+
+#[cfg(test)]
+mod candle_aggregation_tests {
+    use super::{complete_kline_bucket, kline_source};
+    use crate::{Kline, Qty, Timeframe, UnixMs, Volume, unit::MinTicksize};
+
+    #[test]
+    fn unsupported_intervals_build_only_from_contiguous_native_candles() {
+        for (target, source) in [
+            (Timeframe::M3, Timeframe::M1),
+            (Timeframe::H2, Timeframe::H1),
+            (Timeframe::H12, Timeframe::H4),
+        ] {
+            assert_eq!(kline_source(target), source);
+            let step = source.to_milliseconds();
+            let width = target.to_milliseconds();
+            let start = 1_796_256_000_000u64.div_euclid(width) * width;
+            let bars: Vec<_> = (0..width / step)
+                .map(|i| {
+                    let price = 100.0 + i as f64;
+                    Kline::new(
+                        start + i * step,
+                        price,
+                        price + 1.5,
+                        price - 1.5,
+                        price + 0.5,
+                        Volume::TotalOnly(Qty::from_f64(7.0)),
+                        MinTicksize::new(-2),
+                    )
+                })
+                .collect();
+            let last = *bars.last().unwrap();
+            let merged = complete_kline_bucket(&bars, target, source, last.time).unwrap();
+            assert_eq!(merged.time, UnixMs::new(start));
+            assert_eq!(merged.open, bars[0].open);
+            assert_eq!(merged.low, bars[0].low);
+            assert_eq!(merged.high, last.high);
+            assert_eq!(merged.close, last.close);
+            assert!(
+                matches!(merged.volume, Volume::TotalOnly(qty) if qty == Qty::from_f64(7.0 * bars.len() as f64))
+            );
+            assert!(complete_kline_bucket(&bars[1..], target, source, last.time).is_none());
+            assert!(complete_kline_bucket(&bars[..1], target, source, last.time).is_none());
+            assert_eq!(
+                complete_kline_bucket(&bars[..1], target, source, bars[0].time)
+                    .unwrap()
+                    .time,
+                bars[0].time
+            );
+        }
     }
 }

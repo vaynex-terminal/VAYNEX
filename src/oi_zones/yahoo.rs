@@ -6,7 +6,7 @@
 //!   expiry whose OI has been wiped on expiry day; strikes within ±35 % of GLD; each strike keeps
 //!   its expiry, so the OI Zones expiry choice (nearest / 1 week / 35 days) needs no refetch;
 //! - a GLD strike maps to gold with the gold / GLD ratio (GC=F and GLD at the same time), moved
-//!   onto the user's broker price when the GoldFlow MT5 indicator publishes it;
+//!   onto the CFD reference used by VAYNEX when available;
 //! - OI is converted to ounces: one contract is 100 shares of about (GLD / gold) oz each;
 //! - 1 sd daily move from GVZ (CBOE gold vol index), ATM IV as fallback; VRP = GVZ - 20-day
 //!   realised vol of GC=F; gamma flip from the chain's per-strike IV.

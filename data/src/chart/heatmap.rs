@@ -9,7 +9,7 @@ use exchange::{Timeframe, UnixMs, adapter::MarketKind, depth::Depth};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, ops::ControlFlow};
+use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
 
 pub const CLEANUP_THRESHOLD: usize = 4800;
 
@@ -284,9 +284,9 @@ pub struct SettingsSnapshot {
     pub indicators: indicators::HeatmapIndicatorConfig,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct HeatmapDataPoint {
-    pub grouped_trades: Box<[GroupedTrade]>,
+    pub grouped_trades: Arc<[GroupedTrade]>,
     pub buy_sell: (Qty, Qty),
 }
 
@@ -298,7 +298,7 @@ impl DataPoint for HeatmapDataPoint {
             .grouped_trades
             .binary_search_by(|probe| probe.compare_with(grouped_price, trade.is_sell))
         {
-            Ok(index) => self.grouped_trades[index].qty += trade.qty,
+            Ok(index) => Arc::make_mut(&mut self.grouped_trades)[index].qty += trade.qty,
             Err(index) => {
                 let mut trades = self.grouped_trades.to_vec();
                 trades.insert(
@@ -309,7 +309,7 @@ impl DataPoint for HeatmapDataPoint {
                         qty: trade.qty,
                     },
                 );
-                self.grouped_trades = trades.into_boxed_slice();
+                self.grouped_trades = trades.into();
             }
         }
 
@@ -321,7 +321,7 @@ impl DataPoint for HeatmapDataPoint {
     }
 
     fn clear_trades(&mut self) {
-        self.grouped_trades = Box::new([]);
+        self.grouped_trades = Arc::default();
         self.buy_sell = (Qty::default(), Qty::default());
     }
 }
@@ -355,7 +355,7 @@ impl OrderRun {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoricalDepth {
-    price_levels: BTreeMap<Price, Vec<OrderRun>>,
+    price_levels: BTreeMap<Price, Arc<Vec<OrderRun>>>,
     pub aggr_time: Timeframe,
     tick_size: PriceStep,
     min_order_qty: MinQtySize,
@@ -407,7 +407,17 @@ pub mod saved {
         depth: &HistoricalDepth,
         trades: &crate::aggr::time::TimeSeries<HeatmapDataPoint>,
     ) -> Vec<u8> {
-        let mut out = Vec::with_capacity(1 << 20);
+        let orders: usize = depth
+            .price_levels
+            .values()
+            .map(|runs| 12 + 25 * runs.len())
+            .sum();
+        let tape: usize = trades
+            .datapoints
+            .values()
+            .map(|point| 12 + 17 * point.grouped_trades.len())
+            .sum();
+        let mut out = Vec::with_capacity(42 + orders + tape + 24 * depth.best_quotes.len());
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&depth.aggr_time_ms().to_le_bytes());
         out.extend_from_slice(&depth.tick_size.units.to_le_bytes());
@@ -421,7 +431,7 @@ pub mod saved {
         for (price, runs) in &depth.price_levels {
             out.extend_from_slice(&price.units.to_le_bytes());
             out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
-            for run in runs {
+            for run in runs.iter() {
                 out.extend_from_slice(&run.start_time.as_u64().to_le_bytes());
                 out.extend_from_slice(&run.until_time.as_u64().to_le_bytes());
                 out.extend_from_slice(&run.qty.units_i64_saturating().to_le_bytes());
@@ -474,7 +484,7 @@ pub mod saved {
                     is_bid: r.u8()? != 0,
                 });
             }
-            depth.price_levels.insert(price, runs);
+            depth.price_levels.insert(price, Arc::new(runs));
         }
         let mut trades = Vec::new();
         for _ in 0..r.u32()? {
@@ -485,6 +495,7 @@ pub mod saved {
                 let price = Price { units: r.i64()? };
                 let qty = Qty::from_units(r.i64()?.into());
                 column.push(exchange::Trade {
+                    aggregate_id: 0,
                     time,
                     is_sell: r.u8()? != 0,
                     price,
@@ -604,6 +615,29 @@ mod saved_tests {
     }
 
     #[test]
+    fn depth_snapshot_keeps_its_original_runs_when_the_live_book_moves() {
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
+        let mut depth = HistoricalDepth::new(
+            MinQtySize::from(0.001_f32),
+            tick,
+            Basis::Time(Timeframe::MS100),
+        );
+        let price = Price::from_f64(100.0);
+        depth.update_price_level(UnixMs::new(1_000), price, Qty::from_units(42), true);
+        let snapshot = depth.clone();
+        assert!(Arc::ptr_eq(
+            &depth.price_levels[&price],
+            &snapshot.price_levels[&price]
+        ));
+        depth.update_price_level(UnixMs::new(1_100), price, Qty::from_units(55), true);
+        assert_eq!(snapshot.price_levels[&price].len(), 1);
+        assert_eq!(depth.price_levels[&price].len(), 2);
+        assert_eq!(snapshot.price_levels[&price][0].qty, Qty::from_units(42));
+    }
+
+    #[test]
     fn saved_history_round_trips() {
         let tick = PriceStep {
             units: 1_000_000_000,
@@ -615,12 +649,12 @@ mod saved_tests {
             Price {
                 units: 3_870_000_000_000_00,
             },
-            vec![OrderRun {
+            Arc::new(vec![OrderRun {
                 start_time: UnixMs::new(1_000),
                 until_time: UnixMs::new(1_200),
                 qty: Qty { units: 42 },
                 is_bid: true,
-            }],
+            }]),
         );
         let time = UnixMs::new(1_200);
         let bid = Price {
@@ -636,6 +670,7 @@ mod saved_tests {
         assert_eq!(depth.best_quotes(time, time).next(), Some((time, bid, ask)));
         let mut trades = crate::aggr::time::TimeSeries::<HeatmapDataPoint>::new(basis, tick);
         let trade = exchange::Trade {
+            aggregate_id: 0,
             time: UnixMs::new(1_100),
             is_sell: true,
             price: Price {
@@ -743,7 +778,15 @@ impl HistoricalDepth {
 
     fn update_price_level(&mut self, time: UnixMs, price: Price, qty: Qty, is_bid: bool) {
         let aggr_time = self.aggr_time;
-        let price_level = self.price_levels.entry(price).or_default();
+        let runs = self.price_levels.entry(price).or_default();
+        if runs.last().is_some_and(|last| {
+            last.is_bid == is_bid
+                && last.qty == qty
+                && time.saturating_add(aggr_time.to_milliseconds()) <= last.until_time
+        }) {
+            return;
+        }
+        let price_level = Arc::make_mut(runs);
 
         match price_level.last_mut() {
             Some(last_run) if last_run.is_bid == is_bid => {
@@ -786,12 +829,14 @@ impl HistoricalDepth {
         latest: UnixMs,
         highest: Price,
         lowest: Price,
-    ) -> impl Iterator<Item = (&Price, &Vec<OrderRun>)> {
+    ) -> impl Iterator<Item = (&Price, &[OrderRun])> {
         self.price_levels
             .range(lowest..=highest)
-            .filter(move |(_, runs)| {
-                runs.iter()
-                    .any(|run| run.until_time >= earliest && run.start_time <= latest)
+            .filter_map(move |(price, runs)| {
+                // Runs at each price are chronological and non-overlapping.
+                let start = runs.partition_point(|run| run.until_time < earliest);
+                let end = start + runs[start..].partition_point(|run| run.start_time <= latest);
+                (start < end).then_some((price, &runs[start..end]))
             })
     }
 
@@ -990,7 +1035,7 @@ impl HistoricalDepth {
             if replacements.is_empty() {
                 continue;
             }
-            let existing = self.price_levels.entry(price).or_default();
+            let existing = Arc::make_mut(self.price_levels.entry(price).or_default());
             let first = existing.partition_point(|run| run.until_time <= from);
             let last = first + existing[first..].partition_point(|run| run.start_time < until);
             let left = existing
@@ -1022,7 +1067,8 @@ impl HistoricalDepth {
         older.best_quotes.append(&mut self.best_quotes);
         self.best_quotes = older.best_quotes;
 
-        for (price, mut old_runs) in older.price_levels {
+        for (price, old_runs) in older.price_levels {
+            let mut old_runs = Arc::unwrap_or_clone(old_runs);
             old_runs.truncate(old_runs.partition_point(|run| run.start_time < boundary));
             if let Some(last) = old_runs.last_mut() {
                 last.until_time = last.until_time.min(boundary);
@@ -1037,15 +1083,17 @@ impl HistoricalDepth {
             if let Some(last) = old_runs.last_mut() {
                 last.until_time = last.until_time.min(overlap_end);
             }
-            old_runs.append(newer);
-            *newer = old_runs;
+            old_runs.extend_from_slice(newer);
+            *newer = Arc::new(old_runs);
         }
     }
 
     pub fn cleanup_old_price_levels(&mut self, oldest_time: UnixMs) {
         self.best_quotes = self.best_quotes.split_off(&oldest_time);
         self.price_levels.iter_mut().for_each(|(_, runs)| {
-            runs.retain(|run| run.until_time >= oldest_time);
+            if runs.first().is_some_and(|run| run.until_time < oldest_time) {
+                Arc::make_mut(runs).retain(|run| run.until_time >= oldest_time);
+            }
         });
 
         self.price_levels.retain(|_, runs| !runs.is_empty());
@@ -1071,9 +1119,6 @@ impl HistoricalDepth {
             let candidate_runs = runs_at_price_level
                 .iter()
                 .filter(|run_ref| {
-                    if !(run_ref.until_time >= earliest && run_ref.start_time <= latest) {
-                        return false;
-                    }
                     let order_size = market_type.qty_in_quote_value(
                         run_ref.qty,
                         *price_at_level,
@@ -1453,6 +1498,42 @@ mod color_cutoff_tests {
 
     fn q(v: f64) -> Qty {
         Qty::from_f64(v)
+    }
+
+    #[test]
+    fn bookmap_query_keeps_overlapping_runs_and_omits_the_other_buckets() {
+        let price = Price::from_f64(100.0);
+        let min = exchange::unit::MinQtySize::from(0.001_f32);
+        let mut depth = HistoricalDepth::new(
+            min,
+            PriceStep::from(exchange::unit::MinTicksize::new(-1)),
+            Basis::Time(Timeframe::MS1000),
+        );
+        depth.price_levels.insert(
+            price,
+            Arc::new(
+                [1000, 3000, 4000, 8000]
+                    .map(|time| OrderRun::new(UnixMs::new(time), Timeframe::MS1000, q(1.0), true))
+                    .to_vec(),
+            ),
+        );
+        let runs = depth
+            .iter_time_filtered(UnixMs::new(3000), UnixMs::new(4000), price, price)
+            .next()
+            .unwrap()
+            .1;
+        assert_eq!(
+            runs.iter()
+                .map(|run| run.start_time.as_u64())
+                .collect::<Vec<_>>(),
+            vec![3000, 4000]
+        );
+        assert!(
+            depth
+                .order_runs_at(price, price, UnixMs::new(2_500))
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

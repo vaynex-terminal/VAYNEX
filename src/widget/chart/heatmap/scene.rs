@@ -20,6 +20,7 @@ use iced::mouse;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -30,9 +31,17 @@ const MAX_ABS_NOTCHES_PER_EVENT: f32 = 6.0;
 
 #[derive(Clone, Debug)]
 pub struct HeatmapColumnCpu {
-    pub x: u32,              // ring x index to update
-    pub bid_col: Arc<[u32]>, // len == height
-    pub ask_col: Arc<[u32]>, // len == height
+    pub x: u32,
+    pub texels: Arc<Vec<[u32; 2]>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HeatmapBand {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub texels: Vec<[u32; 2]>,
 }
 
 #[derive(Clone, Debug)]
@@ -40,14 +49,86 @@ pub enum HeatmapUpload {
     Full {
         width: u32,
         height: u32,
-        bid: Arc<[u32]>, // len == width*height
-        ask: Arc<[u32]>, // len == width*height
+        bands: Arc<Vec<HeatmapBand>>,
     },
     Cols {
         width: u32,
         height: u32,
         cols: Arc<[HeatmapColumnCpu]>,
     },
+}
+
+#[derive(Default)]
+struct PendingHeatmap {
+    acknowledged: Arc<AtomicU64>,
+    full: Option<(u64, HeatmapUpload)>,
+    columns: BTreeMap<u32, (u64, HeatmapColumnCpu)>,
+    size: (u32, u32),
+}
+
+impl PendingHeatmap {
+    fn clear(&mut self) {
+        self.full = None;
+        self.columns.clear();
+    }
+
+    fn schedule(&mut self, generation: u64, upload: HeatmapUpload) {
+        let applied = self.acknowledged.load(Ordering::Relaxed);
+        if self
+            .full
+            .as_ref()
+            .is_some_and(|&(queued, _)| queued <= applied)
+        {
+            self.full = None;
+        }
+        self.columns.retain(|_, (queued, _)| *queued > applied);
+        match upload {
+            HeatmapUpload::Full { .. } => {
+                self.columns.clear();
+                self.full = Some((generation, upload));
+            }
+            HeatmapUpload::Cols {
+                width,
+                height,
+                cols,
+            } => {
+                self.size = (width, height);
+                self.columns.extend(
+                    cols.iter()
+                        .map(|column| (column.x, (generation, column.clone()))),
+                );
+            }
+        }
+    }
+
+    fn pending(&self) -> Vec<(u64, HeatmapUpload)> {
+        let applied = self.acknowledged.load(Ordering::Relaxed);
+        let mut pending = Vec::new();
+        if let Some((generation, upload)) = &self.full
+            && *generation > applied
+        {
+            pending.push((*generation, upload.clone()));
+        }
+        let mut columns = Vec::new();
+        let mut latest = applied;
+        for (generation, column) in self.columns.values() {
+            if *generation > applied {
+                columns.push(column.clone());
+                latest = latest.max(*generation);
+            }
+        }
+        if !columns.is_empty() {
+            pending.push((
+                latest,
+                HeatmapUpload::Cols {
+                    width: self.size.0,
+                    height: self.size.1,
+                    cols: Arc::from(columns),
+                },
+            ));
+        }
+        pending
+    }
 }
 
 impl Default for Scene {
@@ -71,7 +152,7 @@ pub struct Scene {
     pub params: ParamsUniform,
 
     pub heatmap_tex_gen: u64,
-    heatmap_upload: Option<(u64, HeatmapUpload)>,
+    heatmap_upload: PendingHeatmap,
 
     pub cell: cell::Cell,
 }
@@ -117,7 +198,7 @@ impl Scene {
             camera: camera::Camera::default(),
             params,
             heatmap_tex_gen: 1,
-            heatmap_upload: None,
+            heatmap_upload: PendingHeatmap::default(),
             cell,
         }
     }
@@ -126,7 +207,7 @@ impl Scene {
         self.set_rectangles(vec![]);
         self.set_circles(vec![]);
         self.set_draw_list(vec![DrawItem::new(DrawLayer::HEATMAP, DrawOp::Heatmap)]);
-        self.heatmap_upload = None;
+        self.heatmap_upload.clear();
     }
 
     pub fn set_rectangles(&mut self, rectangles: Vec<RectInstance>) {
@@ -152,7 +233,7 @@ impl Scene {
 
     fn schedule_heatmap_upload(&mut self, upload: HeatmapUpload) {
         let generation = self.bump_heatmap_gen();
-        self.heatmap_upload = Some((generation, upload));
+        self.heatmap_upload.schedule(generation, upload);
     }
 
     /// Is the *profile start boundary* (world x=0) visible on screen?
@@ -345,7 +426,8 @@ impl shader::Program<Message> for Scene {
             self.draw_list.clone(),
             self.camera,
             self.params,
-            self.heatmap_upload.clone(),
+            self.heatmap_upload.pending(),
+            self.heatmap_upload.acknowledged.clone(),
         )
     }
 
@@ -374,7 +456,8 @@ pub struct Primitive {
 
     draw_list: Arc<[DrawItem]>,
 
-    heatmap_upload: Option<(u64, HeatmapUpload)>,
+    heatmap_upload: Vec<(u64, HeatmapUpload)>,
+    heatmap_acknowledged: Arc<AtomicU64>,
 }
 
 impl Primitive {
@@ -387,7 +470,8 @@ impl Primitive {
         draw_list: Arc<[DrawItem]>,
         camera: camera::Camera,
         params: ParamsUniform,
-        heatmap_upload: Option<(u64, HeatmapUpload)>,
+        heatmap_upload: Vec<(u64, HeatmapUpload)>,
+        heatmap_acknowledged: Arc<AtomicU64>,
     ) -> Self {
         Self {
             id,
@@ -399,6 +483,7 @@ impl Primitive {
             camera,
             params,
             heatmap_upload,
+            heatmap_acknowledged,
         }
     }
 }
@@ -438,13 +523,12 @@ impl shader::Primitive for Primitive {
             self.circles_gen,
         );
 
-        if let Some((generation, upload)) = &self.heatmap_upload {
+        for (generation, upload) in &self.heatmap_upload {
             match upload {
                 HeatmapUpload::Full {
                     width,
                     height,
-                    bid,
-                    ask,
+                    bands,
                 } => {
                     pipeline.update_heatmap_textures_u32(
                         self.id,
@@ -452,8 +536,7 @@ impl shader::Primitive for Primitive {
                         queue,
                         *width,
                         *height,
-                        bid.as_ref(),
-                        ask.as_ref(),
+                        bands.clone(),
                         *generation,
                     );
                 }
@@ -473,7 +556,10 @@ impl shader::Primitive for Primitive {
                     );
                 }
             }
+            self.heatmap_acknowledged
+                .fetch_max(*generation, Ordering::Relaxed);
         }
+        pipeline.advance_heatmap_history(self.id, queue);
     }
 
     fn draw(&self, pipeline: &Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -516,4 +602,50 @@ pub enum InteractionKind {
     Panning {
         last_position: iced::Point,
     },
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn gpu_gets_the_reset_and_each_latest_column_even_if_the_ui_redraws_late() {
+        let mut pending = PendingHeatmap::default();
+        let full = || HeatmapUpload::Full {
+            width: 10,
+            height: 1,
+            bands: Arc::new(vec![]),
+        };
+        let col = |x, qty| HeatmapUpload::Cols {
+            width: 10,
+            height: 1,
+            cols: Arc::from([HeatmapColumnCpu {
+                x,
+                texels: Arc::new(vec![[qty, 0]]),
+            }]),
+        };
+        pending.schedule(2, full());
+        pending.schedule(3, col(1, 20));
+        pending.schedule(4, col(2, 40));
+        pending.schedule(5, col(1, 0));
+        let uploads = pending.pending();
+        assert!(matches!(&uploads[0], (2, HeatmapUpload::Full { .. })));
+        let (5, HeatmapUpload::Cols { cols, .. }) = &uploads[1] else {
+            panic!("missing live columns")
+        };
+        assert_eq!(
+            cols.iter()
+                .map(|col| (col.x, col.texels[0]))
+                .collect::<Vec<_>>(),
+            vec![(1, [0, 0]), (2, [40, 0])]
+        );
+        pending.acknowledged.store(5, Ordering::Relaxed);
+        assert!(pending.pending().is_empty());
+        pending.schedule(6, col(3, 9));
+        pending.schedule(7, full());
+        assert!(matches!(
+            pending.pending().as_slice(),
+            [(7, HeatmapUpload::Full { .. })]
+        ));
+    }
 }

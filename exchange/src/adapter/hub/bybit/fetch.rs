@@ -29,22 +29,18 @@ struct DeOpenInterest {
     pub timestamp: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct ApiResponse {
     #[serde(rename = "retCode")]
     ret_code: u32,
     #[serde(rename = "retMsg")]
     ret_msg: String,
-    result: ApiResult,
+    result: Option<ApiResult>,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct ApiResult {
-    symbol: String,
-    category: String,
-    list: Vec<Vec<Value>>,
+    list: Option<Vec<Vec<Value>>>,
 }
 
 fn parse_kline_field<T: std::str::FromStr>(field: Option<&str>) -> Result<T, AdapterError> {
@@ -238,7 +234,15 @@ pub(super) async fn fetch_klines(
         url.push_str(&format!("&start={start}&end={end}&limit={num_intervals}"));
     }
 
-    let response: ApiResponse = hub.http_json_with_limiter(&url, 1, None, None).await?;
+    let mut response: ApiResponse = hub.http_json_with_limiter(&url, 1, None, None).await?;
+    for delay_ms in [1_200, 2_500] {
+        if response.ret_code != 10006 {
+            break;
+        }
+        log::debug!("Bybit rate-limited {symbol_str} {timeframe}; retrying in {delay_ms} ms");
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        response = hub.http_json_with_limiter(&url, 1, None, None).await?;
+    }
 
     if response.ret_code != 0 {
         return Err(AdapterError::ParseError(format!(
@@ -254,9 +258,11 @@ pub(super) async fn fetch_klines(
         raw_qty_unit_from_market_type(*market_type),
     );
 
-    let klines: Result<Vec<Kline>, AdapterError> = response
+    let rows = response
         .result
-        .list
+        .and_then(|result| result.list)
+        .ok_or_else(|| AdapterError::ParseError("Bybit kline response has no list".to_string()))?;
+    let klines: Result<Vec<Kline>, AdapterError> = rows
         .iter()
         .map(|kline| {
             if kline.len() < 6 {
@@ -290,6 +296,20 @@ pub(super) async fn fetch_klines(
         .collect();
 
     klines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApiResponse;
+
+    #[test]
+    fn candle_rate_limit_response_has_an_empty_result_object() {
+        let response: ApiResponse =
+            serde_json::from_str(r#"{"retCode":10006,"retMsg":"Too many visits","result":{}}"#)
+                .unwrap();
+        assert_eq!(response.ret_code, 10006);
+        assert!(response.result.unwrap().list.is_none());
+    }
 }
 
 pub(super) async fn fetch_klines_page(

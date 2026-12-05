@@ -906,6 +906,7 @@ impl IndicatorState {
         data: &KlineData,
         fetch: &FetchCoordinator,
         trade_data_enabled: bool,
+        profile: bool,
     ) -> Option<impl std::future::Future<Output = u64> + Send + 'static + use<>> {
         let active_ids = self.selected_indicators();
         if let Some(snapshot) = self.rebuild.snapshot_mut() {
@@ -933,6 +934,7 @@ impl IndicatorState {
                 instances: std::sync::Arc::new(self.instances.clone()),
                 basis: data.base_series().map(|series| series.basis()),
                 base_ticker: data.base_ticker(),
+                profile,
             });
         }
         self.rebuild.launch()

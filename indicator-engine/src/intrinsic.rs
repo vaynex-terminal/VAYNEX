@@ -23,6 +23,9 @@ pub enum IntrinsicState {
     Sma {
         values: VecDeque<Option<f64>>,
     },
+    Wma {
+        values: VecDeque<Option<f64>>,
+    },
     Vwma {
         values: VecDeque<Option<(f64, f64)>>,
     },
@@ -69,6 +72,7 @@ impl IntrinsicState {
     pub(crate) fn copy_work(&self) -> usize {
         match self {
             Self::Sma { values }
+            | Self::Wma { values }
             | Self::Window { values, .. }
             | Self::Pivot { values, .. }
             | Self::Stdev { values }
@@ -98,6 +102,7 @@ impl IntrinsicState {
                     .unwrap_or(0),
             ),
             Self::Sma { values }
+            | Self::Wma { values }
             | Self::Window { values, .. }
             | Self::Pivot { values, .. }
             | Self::Stdev { values }
@@ -356,6 +361,20 @@ impl IntrinsicRegistry {
             IntrinsicEffects::STATEFUL,
             eval_previous_when,
         );
+        registry.register(
+            "ta.wma",
+            signature(
+                vec![
+                    number("source", Qualifier::Series),
+                    number("length", Qualifier::Series),
+                ],
+                Type::series(ValueType::Float),
+                false,
+            )
+            .windowed(1),
+            IntrinsicEffects::STATEFUL,
+            eval_wma,
+        );
         registry.register("ta.vwma", ta_vwma(), IntrinsicEffects::STATEFUL, eval_vwma);
         registry.register(
             "ta.highest",
@@ -400,6 +419,18 @@ impl IntrinsicRegistry {
             ta_window(),
             IntrinsicEffects::STATEFUL,
             eval_lowest_bars,
+        );
+        registry.register(
+            "ta.highestbars_recent",
+            ta_window(),
+            IntrinsicEffects::STATEFUL,
+            |context, site, args| eval_extreme_bars(context, site, args, true, true),
+        );
+        registry.register(
+            "ta.lowestbars_recent",
+            ta_window(),
+            IntrinsicEffects::STATEFUL,
+            |context, site, args| eval_extreme_bars(context, site, args, false, true),
         );
         registry.register(
             "ta.tr",
@@ -2566,6 +2597,47 @@ fn check_collection_limits(
     Ok(())
 }
 
+fn eval_wma(
+    context: &mut IntrinsicEvalContext<'_>,
+    site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    if args
+        .get(1)
+        .and_then(Value::as_float)
+        .is_none_or(|n| n.fract() != 0.0)
+    {
+        return Err(IntrinsicError::InvalidArguments(
+            "window length must be an integer",
+        ));
+    }
+    let length = window_length(context, args, 1)?;
+    let state = context
+        .states
+        .entry(site)
+        .or_insert_with(|| IntrinsicState::Wma {
+            values: VecDeque::new(),
+        });
+    let IntrinsicState::Wma { values } = state else {
+        return Err(IntrinsicError::InvalidState(
+            "ta.wma call site has incompatible state",
+        ));
+    };
+    push_window(values, args.first().and_then(Value::as_float), length);
+    charge_intrinsic_work(context.executed_work, context.max_work, values.len() * 2)?;
+    if values.len() != length || values.iter().any(Option::is_none) {
+        return Ok(Value::Na);
+    }
+    let weighted: f64 = values
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, value)| (index + 1) as f64 * value)
+        .sum();
+    let n = length as f64;
+    Ok(float_value(weighted / (n * (n + 1.0) / 2.0)))
+}
+
 fn eval_sma(
     context: &mut IntrinsicEvalContext<'_>,
     site: CallSiteId,
@@ -3146,7 +3218,7 @@ fn eval_highest_bars(
     site: CallSiteId,
     args: &[Value],
 ) -> Result<Value, IntrinsicError> {
-    eval_extreme_bars(context, site, args, true)
+    eval_extreme_bars(context, site, args, true, false)
 }
 
 fn eval_lowest_bars(
@@ -3154,7 +3226,7 @@ fn eval_lowest_bars(
     site: CallSiteId,
     args: &[Value],
 ) -> Result<Value, IntrinsicError> {
-    eval_extreme_bars(context, site, args, false)
+    eval_extreme_bars(context, site, args, false, false)
 }
 
 fn eval_extreme_bars(
@@ -3162,6 +3234,7 @@ fn eval_extreme_bars(
     site: CallSiteId,
     args: &[Value],
     maximum: bool,
+    prefer_recent_tie: bool,
 ) -> Result<Value, IntrinsicError> {
     let length = window_length(context, args, 1)?;
     let source = args.first().and_then(Value::as_float);
@@ -3211,7 +3284,7 @@ fn eval_extreme_bars(
         } else {
             candidate.0 < best.0
         };
-        if better {
+        if better || (prefer_recent_tie && candidate.0 == best.0) {
             best = candidate;
         }
     }

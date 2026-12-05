@@ -670,7 +670,7 @@ impl KlineData {
             return true;
         }
         if !trades.is_empty() {
-            series.insert_time_trades(trades);
+            series.insert_historical_time_trades(trades);
         }
         !trades.is_empty() || is_batches_done
     }

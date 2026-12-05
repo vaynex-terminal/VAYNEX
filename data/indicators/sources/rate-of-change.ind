@@ -1,0 +1,13 @@
+language(1)
+indicator("Rate of Change (ROC)", id = "core.rate-of-change", sourceable = true, max_bars_back = 500, description = "Percentage price change over the selected lookback.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.01")
+
+source = input.source(chart.close, "Source")
+period = input.int(10, "Length", min = 1, max = 400)
+value = select(source[period] != 0, 100 * (source / source[period] - 1), na)
+plot(0, id = "zero", title = "Zero", color_slot = "zero", width = 1.3)
+style("zero", title = "Zero", role = "neutral")
+
+plot(value, id = "value", title = "Value", color_slot = "value", width = 1.3)
+style("value", title = "Value", role = "primary")

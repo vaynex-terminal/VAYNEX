@@ -89,6 +89,20 @@ struct SonicKline {
     taker_buy_base_asset_volume: f64,
     #[serde(rename = "i")]
     interval: String,
+    #[serde(rename = "x", default)]
+    closed: bool,
+}
+
+#[cfg(test)]
+#[test]
+fn binance_stream_distinguishes_final_candles() {
+    let raw = r#"{"t":60000,"o":"1","h":"2","l":"1","c":"2","v":"10","V":"3","i":"1m","x":true}"#;
+    assert!(sonic_rs::from_str::<SonicKline>(raw).unwrap().closed);
+    assert!(
+        !sonic_rs::from_str::<SonicKline>(&raw.replace("true", "false"))
+            .unwrap()
+            .closed
+    );
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -361,6 +375,10 @@ struct TradeAdapter {
 }
 
 impl WsAdapter for TradeAdapter {
+    fn tick_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(16_667)
+    }
+
     fn heartbeat_policy(&self) -> HeartbeatPolicy {
         binance_heartbeat_policy(self.market)
     }
@@ -399,6 +417,7 @@ impl WsAdapter for TradeAdapter {
                     Price::from_f64(de_trade.price).round_to_min_tick(ticker_info.min_ticksize);
 
                 let trade = Trade {
+                    aggregate_id: de_trade.id,
                     time: de_trade.time.into(),
                     is_sell: de_trade.is_sell,
                     price,
@@ -815,13 +834,15 @@ impl WsAdapter for KlineAdapter {
                     ticker_info.min_ticksize,
                 );
 
-                return Ok(vec![Event::KlineReceived(
-                    StreamKind::Kline {
-                        ticker_info,
-                        timeframe: *timeframe,
-                    },
-                    kline,
-                )]);
+                let stream = StreamKind::Kline {
+                    ticker_info,
+                    timeframe: *timeframe,
+                };
+                let mut events = vec![Event::KlineReceived(stream, kline)];
+                if de_kline.closed {
+                    events.push(Event::FinalKlineReceived(stream, kline));
+                }
+                return Ok(events);
             } else {
                 log::error!("Ticker info not found for ticker: {ticker}");
                 return Err("Received kline for unknown ticker".to_string());

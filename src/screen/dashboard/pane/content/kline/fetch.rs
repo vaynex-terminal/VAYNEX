@@ -20,7 +20,7 @@ pub enum FetchUpdate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FetchActivity {
     Kline,
-    Trades { fetched: usize },
+    Trades { fetched: usize, waiting: bool },
     OpenInterest,
 }
 
@@ -217,10 +217,32 @@ impl FetchCoordinator {
         }
     }
 
+    pub(super) fn can_repair_klines(
+        &self,
+        ticker: TickerInfo,
+        range: FetchRange,
+        now: u64,
+    ) -> bool {
+        self.request_handlers
+            .get(&ticker)
+            .is_none_or(|handler| handler.can_repair_klines(range, now))
+    }
+
     pub(super) fn checked_trade_range(&self, ticker: TickerInfo, from: UnixMs, to: UnixMs) -> bool {
         self.request_handlers
             .get(&ticker)
             .is_some_and(|handler| handler.checked_trade_range(from, to))
+    }
+
+    pub(super) fn failed_trade_range(
+        &self,
+        ticker: TickerInfo,
+        from: UnixMs,
+        to: UnixMs,
+    ) -> Option<FetchRange> {
+        self.request_handlers
+            .get(&ticker)?
+            .failed_trade_range(from, to)
     }
 
     pub(super) fn pending_requests(&self) -> impl Iterator<Item = (TickerInfo, FetchRange)> + '_ {
@@ -233,9 +255,21 @@ impl FetchCoordinator {
             })
     }
 
+    pub(super) fn candle_request_statuses(
+        &self,
+        ticker: TickerInfo,
+    ) -> impl Iterator<Item = (UnixMs, UnixMs, &'static str)> + '_ {
+        let now = UnixMs::now().as_u64();
+        self.request_handlers
+            .get(&ticker)
+            .into_iter()
+            .flat_map(move |handler| handler.candle_request_statuses(now))
+    }
+
     pub(super) fn pending_activity(&self) -> Vec<FetchActivity> {
         let mut has_klines = false;
         let mut trade_count: Option<usize> = None;
+        let mut waiting_for_trades = true;
         let mut has_open_interest = false;
 
         for handler in self.request_handlers.values() {
@@ -247,8 +281,9 @@ impl FetchCoordinator {
                 }
             }
 
-            if let Some(count) = handler.pending_trade_count() {
+            if let Some((count, elapsed)) = handler.pending_trade_progress() {
                 trade_count = Some(trade_count.unwrap_or_default().saturating_add(count));
+                waiting_for_trades &= elapsed.as_secs() >= 5;
             }
         }
 
@@ -257,7 +292,10 @@ impl FetchCoordinator {
             activity.push(FetchActivity::Kline);
         }
         if let Some(fetched) = trade_count {
-            activity.push(FetchActivity::Trades { fetched });
+            activity.push(FetchActivity::Trades {
+                fetched,
+                waiting: waiting_for_trades,
+            });
         }
         if has_open_interest {
             activity.push(FetchActivity::OpenInterest);
@@ -284,7 +322,13 @@ impl FetchCoordinator {
             match range {
                 FetchRange::Trades(..) => {
                     for ticker_info in tickers {
-                        self.queue_trade_fetch(ticker_info, range, &mut requests);
+                        requests.extend(self.queue_trade_fetch(
+                            ticker_info,
+                            range,
+                            basis,
+                            false,
+                            None,
+                        ));
                     }
                 }
                 FetchRange::Kline(..)
@@ -335,25 +379,40 @@ impl FetchCoordinator {
         }
     }
 
-    fn queue_trade_fetch(
+    pub(super) fn queue_trade_fetch(
         &mut self,
         ticker_info: TickerInfo,
         range: FetchRange,
-        out: &mut Vec<FetchSpec>,
-    ) {
+        basis: Basis,
+        reconnect: bool,
+        reconnect_ids: Option<(u64, u64)>,
+    ) -> Option<FetchSpec> {
+        let FetchRange::Trades(from, to) = range else {
+            return None;
+        };
         let handler = self.request_handlers.entry(ticker_info).or_default();
-
-        if handler.has_pending_trade_fetch() {
-            return;
+        let overlaps = if reconnect && basis.is_time() {
+            // A recent hole can be repaired while older history loads. Never apply
+            // two overlapping spans, since their volume would be counted twice.
+            handler.has_pending_trade_overlap(from, to)
+        } else {
+            handler.has_pending_trade_fetch()
+        };
+        if overlaps {
+            return None;
         }
 
-        if let Ok(Some(req_id)) = handler.add_request(range) {
-            out.push(FetchSpec::from((
-                req_id,
-                range,
-                Some(StreamKind::Trades { ticker_info }),
-            )));
+        let req_id = handler.add_request(range).ok()??;
+        let mut spec = FetchSpec::from((req_id, range, Some(StreamKind::Trades { ticker_info })));
+        if basis.is_time()
+            && crate::trade_recorder::agg::covers(
+                exchange::adapter::aggtrades::source_info(ticker_info).exchange(),
+            )
+        {
+            spec.trade_delivery = handler.trade_delivery(req_id);
+            spec.reconnect_ids = handler.reconnect_ids(req_id, reconnect_ids);
         }
+        Some(spec)
     }
 
     fn clear_fetch_state(&mut self) {

@@ -1,0 +1,111 @@
+language(1)
+indicator("Pivot Points Standard", id = "core.pivot-points-standard", sourceable = true, max_bars_back = 2, description = "Previous completed exchange or configured CFD calendar bars. Daily, weekly or monthly pivots, with six formula choices.")
+display(view = "plot", attachment = "overlay", layer_name = "Pivots")
+format(precision = "base_ticker_min_tick")
+
+formula = input.string("Traditional", "Formula", options = ["Traditional", "Fibonacci", "Woodie", "Classic", "DeMark", "Camarilla"])
+period = input.string("Daily", "Pivot timeframe", options = ["Daily", "Weekly", "Monthly"])
+show_p = input.bool(true, "Pivot (P)", group = "Levels")
+show_1 = input.bool(true, "R1 / S1", group = "Levels")
+show_2 = input.bool(true, "R2 / S2", group = "Levels")
+show_3 = input.bool(true, "R3 / S3", group = "Levels")
+show_4 = input.bool(false, "R4 / S4", group = "Levels")
+show_5 = input.bool(false, "R5 / S5", group = "Levels")
+break_lines = input.bool(false, "Break lines at a new period", group = "Levels")
+tf = switch period {
+    "Weekly" => "W",
+    "Monthly" => "M",
+    default => "D"
+}
+h = htf.value(tf, "high", 1)
+l = htf.value(tf, "low", 1)
+c = htf.value(tf, "close", 1)
+o = htf.value(tf, "open", 1)
+current_open = htf.value(tf, "open", 0)
+stamp = htf.value(tf, "time", 0)
+span = h - l
+demark = select(c == o, h + l + 2 * c, select(c > o, 2 * h + l + c, h + 2 * l + c))
+pp = switch formula {
+    "Woodie" => (h + l + 2 * current_open) / 4,
+    "DeMark" => demark / 4,
+    default => (h + l + c) / 3
+}
+r1 = switch formula {
+    "Fibonacci" => pp + 0.382 * span,
+    "DeMark" => demark / 2 - l,
+    "Camarilla" => c + 1.1 * span / 12,
+    default => 2 * pp - l
+}
+s1 = switch formula {
+    "Fibonacci" => pp - 0.382 * span,
+    "DeMark" => demark / 2 - h,
+    "Camarilla" => c - 1.1 * span / 12,
+    default => 2 * pp - h
+}
+r2 = switch formula {
+    "Fibonacci" => pp + 0.618 * span,
+    "DeMark" => na,
+    "Camarilla" => c + 1.1 * span / 6,
+    default => pp + span
+}
+s2 = switch formula {
+    "Fibonacci" => pp - 0.618 * span,
+    "DeMark" => na,
+    "Camarilla" => c - 1.1 * span / 6,
+    default => pp - span
+}
+r3 = switch formula {
+    "Fibonacci" => pp + span,
+    "Woodie" => h + 2 * (pp - l),
+    "Classic" => pp + 2 * span,
+    "DeMark" => na,
+    "Camarilla" => c + 1.1 * span / 4,
+    default => 2 * pp + h - 2 * l
+}
+s3 = switch formula {
+    "Fibonacci" => pp - span,
+    "Woodie" => l - 2 * (h - pp),
+    "Classic" => pp - 2 * span,
+    "DeMark" => na,
+    "Camarilla" => c - 1.1 * span / 4,
+    default => 2 * pp - (2 * h - l)
+}
+r4 = switch formula {
+    "Traditional" => 3 * pp + h - 3 * l,
+    "Woodie" => r3 + span,
+    "Classic" => pp + 3 * span,
+    "Camarilla" => c + 1.1 * span / 2,
+    default => na
+}
+s4 = switch formula {
+    "Traditional" => 3 * pp - (3 * h - l),
+    "Woodie" => s3 - span,
+    "Classic" => pp - 3 * span,
+    "Camarilla" => c - 1.1 * span / 2,
+    default => na
+}
+r5 = switch formula {
+    "Traditional" => 4 * pp + h - 4 * l,
+    "Camarilla" => select(l != 0, h / l * c, na),
+    default => na
+}
+s5 = switch formula {
+    "Traditional" => 4 * pp - (4 * h - l),
+    "Camarilla" => 2 * c - r5,
+    default => na
+}
+visible = !break_lines || !coalesce(stamp != stamp[1], false)
+plot(select(visible && show_p, pp, na), id = "value", title = "Pivot", style = "step", color_slot = "pivot", pane = "main")
+plot(select(visible && show_1, r1, na), id = "r1", title = "R1", style = "step", color_slot = "resistance", pane = "main")
+plot(select(visible && show_1, s1, na), id = "s1", title = "S1", style = "step", color_slot = "support", pane = "main")
+plot(select(visible && show_2, r2, na), id = "r2", title = "R2", style = "step", color_slot = "resistance", pane = "main")
+plot(select(visible && show_2, s2, na), id = "s2", title = "S2", style = "step", color_slot = "support", pane = "main")
+plot(select(visible && show_3, r3, na), id = "r3", title = "R3", style = "step", color_slot = "resistance", pane = "main")
+plot(select(visible && show_3, s3, na), id = "s3", title = "S3", style = "step", color_slot = "support", pane = "main")
+plot(select(visible && show_4, r4, na), id = "r4", title = "R4", style = "step", color_slot = "resistance", pane = "main")
+plot(select(visible && show_4, s4, na), id = "s4", title = "S4", style = "step", color_slot = "support", pane = "main")
+plot(select(visible && show_5, r5, na), id = "r5", title = "R5", style = "step", color_slot = "resistance", pane = "main")
+plot(select(visible && show_5, s5, na), id = "s5", title = "S5", style = "step", color_slot = "support", pane = "main")
+style("pivot", title = "Pivot", role = "warning")
+style("resistance", title = "Resistance", role = "danger")
+style("support", title = "Support", role = "success")

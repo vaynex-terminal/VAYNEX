@@ -1,0 +1,13 @@
+language(1)
+indicator("Ease of Movement (EOM)", id = "core.ease-of-movement", sourceable = true, max_bars_back = 500, description = "Change in midpoint weighted by candle range and divided by volume, with SMA smoothing.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.01")
+
+length = input.int(14, "Smoothing length", min = 1, max = 300)
+scale = input.float(10000.0, "Volume scale", min = 1.0, max = 1000000000.0)
+span = chart.high - chart.low
+raw = select(chart.volume > 0, (chart.hl2 - chart.hl2[1]) * span * scale / chart.volume, na)
+plot(ta.sma(raw, length), id = "value", title = "EOM", color_slot = "main")
+plot(0, id = "zero", title = "Zero", color_slot = "zero")
+style("main", title = "EOM", role = "primary")
+style("zero", title = "Zero", role = "neutral")

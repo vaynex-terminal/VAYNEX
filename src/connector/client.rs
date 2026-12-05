@@ -404,6 +404,7 @@ fn parse_arrow_trades(
                 }
                 let ts = ts_col.value(i).max(0) as u64;
                 trades.push(Trade {
+                    aggregate_id: 0,
                     time: UnixMs::new(ts),
                     is_sell: is_sell_col.value(i),
                     price: Price::from_f64(price_col.value(i)),
@@ -416,6 +417,7 @@ fn parse_arrow_trades(
             for i in 0..batch.num_rows() {
                 let ts = ts_col.value(i).max(0) as u64;
                 trades.push(Trade {
+                    aggregate_id: 0,
                     time: UnixMs::new(ts),
                     is_sell: is_sell_col.value(i),
                     price: Price::from_f64(price_col.value(i)),

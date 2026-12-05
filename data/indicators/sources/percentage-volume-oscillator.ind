@@ -1,0 +1,27 @@
+language(1)
+indicator("Percentage Volume Oscillator (PVO)", id = "core.percentage-volume-oscillator", sourceable = true, max_bars_back = 500, description = "Percentage difference between fast and slow EMAs, with signal and histogram.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.01")
+
+volume = chart.volume
+source = volume
+fast = input.int(12, "Fast EMA", min = 1, max = 100)
+slow = input.int(26, "Slow EMA", min = 1, max = 200)
+signal_length = input.int(9, "Signal EMA", min = 1, max = 100)
+base = ta.ema(source, slow)
+quick = ta.ema(source, fast)
+value = select(base != 0, 100 * (quick - base) / base, na)
+signal = ta.ema(value, signal_length)
+hist = value - signal
+hist_up = hist >= 0
+plot(hist_up, id = "hist_up", title = "Positive state", display = "none", overlay = false, layer = false)
+show_hist = input.bool(true, "Show histogram")
+plot(select(show_hist, hist, na), id = "hist", title = "Histogram", style = "histogram", style_by = "hist_up", true_color_slot = "up", false_color_slot = "down")
+style("up", title = "Positive histogram", role = "success")
+style("down", title = "Negative histogram", role = "danger")
+
+plot(value, id = "value", title = "Value", color_slot = "value", width = 1.3)
+style("value", title = "Value", role = "primary")
+
+plot(signal, id = "signal", title = "Signal", color_slot = "signal", width = 1.3)
+style("signal", title = "Signal", role = "warning")

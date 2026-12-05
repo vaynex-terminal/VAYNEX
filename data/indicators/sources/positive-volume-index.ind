@@ -1,0 +1,16 @@
+language(1)
+indicator("Positive Volume Index (PVI)", id = "core.positive-volume-index", sourceable = true, max_bars_back = 500, description = "The index updates with percentage price changes only when volume moves in the selected direction.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.01")
+
+source = input.source(chart.close, "Source")
+initial = input.float(1000.0, "Starting value", min = 1.0, max = 1000000.0)
+signal_len = input.int(255, "Signal EMA length", min = 1, max = 500)
+show_signal = input.bool(true, "Show signal")
+state index = initial
+index := select(bar_index > 0 && chart.volume > chart.volume[1] && source[1] > 0, index * source / source[1], index)
+signal = ta.ema(index, signal_len)
+plot(index, id = "value", title = "Index", color_slot = "main")
+plot(select(show_signal, signal, na), id = "signal", title = "Signal", color_slot = "signal")
+style("main", title = "Index", role = "primary")
+style("signal", title = "Signal", role = "warning")

@@ -265,12 +265,15 @@ impl Content {
         None
     }
 
-    pub(super) fn background_task(&mut self) -> Option<iced::Task<Event>> {
+    pub(super) fn background_task(
+        &mut self,
+        exchange: &exchange::adapter::AdapterHandles,
+    ) -> Option<iced::Task<Event>> {
         match self {
             Content::Kline {
                 chart: Some(chart), ..
             } => chart
-                .rebuild_indicators()
+                .rebuild_indicators(exchange)
                 .map(|task| task.map(Event::KlineInteraction)),
             Content::ShaderHeatmap(HeatmapContent::Active(chart)) => chart
                 .rebuild_indicators()
@@ -291,6 +294,15 @@ impl Content {
         } = self
         {
             chart.redraw_data_if_due(now);
+        }
+    }
+
+    pub fn on_stream_disconnected(&mut self, stream: &StreamKind) {
+        if let Self::Kline {
+            chart: Some(chart), ..
+        } = self
+        {
+            chart.on_stream_disconnected(stream);
         }
     }
 

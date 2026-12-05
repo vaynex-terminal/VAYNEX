@@ -85,8 +85,12 @@ impl AxisBadgeFilter {
             return false;
         }
 
-        self.occupied.push(bounds);
+        self.occupy(bounds);
         true
+    }
+
+    fn occupy(&mut self, bounds: Rectangle) {
+        self.occupied.push(bounds);
     }
 }
 
@@ -1979,9 +1983,8 @@ impl DrawingView<'_> {
                 .layout
                 .y_axis_badge_bounds(y_label_y, y_label_h, value_width.max(timer_width));
 
-        if !filter.reserve(label_bounds) {
-            return None;
-        }
+        // The current price and timer remain visible outside the overlap.
+        filter.occupy(label_bounds);
 
         frame.fill_rectangle(
             label_bounds.position(),

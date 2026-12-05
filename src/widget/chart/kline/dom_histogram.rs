@@ -1032,6 +1032,7 @@ mod tests {
             );
         }
         dom.on_trades(&[Trade {
+            aggregate_id: 0,
             time: UnixMs::new(6_000),
             is_sell: false,
             price: Price::from_f64(wall.0),
@@ -1052,6 +1053,7 @@ mod tests {
             );
         }
         dom.on_trades(&[Trade {
+            aggregate_id: 0,
             time: UnixMs::new(8_000),
             is_sell: true,
             price: Price::from_f64(wall.0),

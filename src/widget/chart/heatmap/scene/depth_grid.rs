@@ -157,7 +157,8 @@ impl GridRing {
             return;
         }
 
-        let w = self.tex_w as i64;
+        let width = self.tex_w as usize;
+        let mask = width - 1;
 
         for (price, runs) in hist.iter_time_filtered(
             oldest_time_unix,
@@ -172,6 +173,8 @@ impl GridRing {
                 continue;
             };
             let y = y as usize;
+            let row_offset = y * width;
+            let block_offset = (y / Y_MAX_BLOCK_HEIGHT_BINS as usize) * width;
 
             for run in runs.iter() {
                 // Overlap run with [oldest_time, latest_time+aggr)
@@ -212,28 +215,27 @@ impl GridRing {
                     continue;
                 }
 
-                // Fill each bucket column this run covers.
+                let (grid, columns, blocks) = if run.is_bid {
+                    (
+                        &mut self.bid,
+                        &mut self.col_max_bid,
+                        &mut self.block_max_bid,
+                    )
+                } else {
+                    (
+                        &mut self.ask,
+                        &mut self.col_max_ask,
+                        &mut self.block_max_ask,
+                    )
+                };
+                let row = &mut grid[row_offset..row_offset + width];
+                let block = &mut blocks[block_offset..block_offset + width];
+                // Layout always uses a power-of-two width. Pick a side and row once per run.
                 for bucket in b0..=b1 {
-                    let x = (bucket.rem_euclid(w)) as usize;
-                    let idx = y * (self.tex_w as usize) + x;
-
-                    if run.is_bid {
-                        self.bid[idx] = self.bid[idx].max(q_u32);
-                        self.col_max_bid[x] = self.col_max_bid[x].max(q_u32);
-                        let by = (y as u32) / Y_MAX_BLOCK_HEIGHT_BINS;
-                        let bidx = (by as usize) * (self.tex_w as usize) + x;
-                        if bidx < self.block_max_bid.len() {
-                            self.block_max_bid[bidx] = self.block_max_bid[bidx].max(q_u32);
-                        }
-                    } else {
-                        self.ask[idx] = self.ask[idx].max(q_u32);
-                        self.col_max_ask[x] = self.col_max_ask[x].max(q_u32);
-                        let by = (y as u32) / Y_MAX_BLOCK_HEIGHT_BINS;
-                        let bidx = (by as usize) * (self.tex_w as usize) + x;
-                        if bidx < self.block_max_ask.len() {
-                            self.block_max_ask[bidx] = self.block_max_ask[bidx].max(q_u32);
-                        }
-                    }
+                    let x = (bucket as usize) & mask;
+                    row[x] = row[x].max(q_u32);
+                    columns[x] = columns[x].max(q_u32);
+                    block[x] = block[x].max(q_u32);
                 }
             }
         }
@@ -637,14 +639,6 @@ impl GridRing {
         }
     }
 
-    fn extract_bid_column(&self, x: u32) -> Vec<u32> {
-        self.extract_column_impl(x, true)
-    }
-
-    fn extract_ask_column(&self, x: u32) -> Vec<u32> {
-        self.extract_column_impl(x, false)
-    }
-
     fn clear_column(&mut self, x: u32) {
         let w = self.tex_w as usize;
         let x_usize = x as usize;
@@ -688,22 +682,66 @@ impl GridRing {
         self.mark_full_dirty();
     }
 
-    fn extract_column_impl(&self, x: u32, is_bid: bool) -> Vec<u32> {
-        let w = self.tex_w as usize;
-        let h = self.tex_h as usize;
+    fn extract_column(&self, x: u32) -> Vec<[u32; 2]> {
+        let width = self.tex_w as usize;
         let x = x as usize;
+        (0..self.tex_h as usize)
+            .map(|y| {
+                let index = y * width + x;
+                [self.bid[index], self.ask[index]]
+            })
+            .collect()
+    }
 
-        let grid = if is_bid { &self.bid } else { &self.ask };
-
-        let mut out = vec![0u32; h];
-        if w == 0 || h == 0 || grid.len() != w * h || x >= w {
-            return out;
+    fn occupied_bands(&self) -> Vec<super::HeatmapBand> {
+        const BAND_COLUMNS: usize = 128;
+        let width = self.tex_w as usize;
+        let mut bands = Vec::new();
+        for start in (0..width).step_by(BAND_COLUMNS) {
+            let end = (start + BAND_COLUMNS).min(width);
+            let active = |x: &usize| self.col_max_bid[*x] != 0 || self.col_max_ask[*x] != 0;
+            let Some(left) = (start..end).find(active) else {
+                continue;
+            };
+            let right = (left..end).rfind(active).unwrap_or(left) + 1;
+            let occupied = |block: &usize| {
+                let offset = block * width;
+                (left..right).any(|x| {
+                    self.block_max_bid[offset + x] != 0 || self.block_max_ask[offset + x] != 0
+                })
+            };
+            let blocks = self.y_block_count() as usize;
+            let Some(top) = (0..blocks).find(occupied) else {
+                continue;
+            };
+            let bottom = (top..blocks).rfind(occupied).unwrap_or(top) + 1;
+            let row = top * Y_MAX_BLOCK_HEIGHT_BINS as usize;
+            let row_end = (bottom * Y_MAX_BLOCK_HEIGHT_BINS as usize).min(self.tex_h as usize);
+            let mut texels = Vec::with_capacity((right - left) * (row_end - row));
+            for y in row..row_end {
+                let offset = y * width;
+                texels.extend((left..right).map(|x| [self.bid[offset + x], self.ask[offset + x]]));
+            }
+            bands.push(super::HeatmapBand {
+                x: left as u32,
+                y: row as u32,
+                width: (right - left) as u32,
+                height: (row_end - row) as u32,
+                texels,
+            });
         }
-
-        for y in 0..h {
-            out[y] = grid[y * w + x];
+        if let Some(bucket) = self.last_bucket {
+            let newest = self.ring_x_for_bucket(bucket);
+            bands.sort_unstable_by_key(|band| {
+                let end = band.x + band.width;
+                if (band.x..end).contains(&newest) {
+                    0
+                } else {
+                    newest.wrapping_sub(end - 1) & (self.tex_w - 1)
+                }
+            });
         }
-        out
+        bands
     }
 
     fn advance_to_bucket(&mut self, bucket: i64) {
@@ -730,8 +768,7 @@ impl GridRing {
             return Some(super::HeatmapUpload::Full {
                 width: self.tex_w,
                 height: self.tex_h,
-                bid: Arc::from(self.bid.clone()),
-                ask: Arc::from(self.ask.clone()),
+                bands: Arc::new(self.occupied_bands()),
             });
         }
 
@@ -744,8 +781,7 @@ impl GridRing {
         for x in xs {
             cols.push(super::HeatmapColumnCpu {
                 x,
-                bid_col: Arc::from(self.extract_bid_column(x)),
-                ask_col: Arc::from(self.extract_ask_column(x)),
+                texels: Arc::new(self.extract_column(x)),
             });
         }
 
@@ -809,5 +845,40 @@ impl HeatmapPalette {
             Self::srgb_to_linear_channel(rgb[1]),
             Self::srgb_to_linear_channel(rgb[2]),
         ]
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_full_upload_preserves_both_sides_wrap_and_zeros() {
+        let mut grid = GridRing {
+            tex_w: 256,
+            tex_h: 32,
+            ..GridRing::new()
+        };
+        grid.bid = vec![0; 256 * 32];
+        grid.ask = vec![0; 256 * 32];
+        grid.col_max_bid = vec![0; 256];
+        grid.col_max_ask = vec![0; 256];
+        grid.block_max_bid = vec![0; 512];
+        grid.block_max_ask = vec![0; 512];
+        assert!(grid.occupied_bands().is_empty());
+        grid.bid[31 * 256 + 255] = u32::MAX;
+        grid.col_max_bid[255] = u32::MAX;
+        grid.block_max_bid[511] = u32::MAX;
+        grid.ask[256] = 50_000_003;
+        grid.col_max_ask[0] = 50_000_003;
+        grid.block_max_ask[0] = 50_000_003;
+        let bands = grid.occupied_bands();
+        assert_eq!(bands.len(), 2);
+        assert_eq!((bands[0].x, bands[0].y, bands[0].width), (0, 0, 1));
+        assert_eq!(bands[0].texels[1], [0, 50_000_003]);
+        assert_eq!((bands[1].x, bands[1].y, bands[1].width), (255, 16, 1));
+        assert_eq!(bands[1].texels[15], [u32::MAX, 0]);
+        assert_eq!(grid.extract_column(255)[31], [u32::MAX, 0]);
+        assert_eq!(grid.extract_column(1)[31], [0, 0]);
     }
 }

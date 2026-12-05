@@ -12,8 +12,7 @@ pub mod stream;
 pub mod tickers_table;
 pub mod util;
 
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 pub use audio::AudioStream;
@@ -72,79 +71,95 @@ pub enum InternalError {
     Layout(String),
 }
 
-pub fn write_json_to_file(json: &str, file_name: &str) -> std::io::Result<()> {
-    let path = data_path(Some(file_name));
-
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid state file path")
-    })?;
-
-    if !parent.exists() {
+/// Replace a file only after its complete replacement has been written.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-
-    // Write to a temp file and rename so the previous good state survives a
-    // crash or partial write.
-    let tmp_path = path.with_extension("tmp");
-
-    let write_result = File::create(&tmp_path).and_then(|mut file| {
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp_path, &path)
-    });
-
-    if let Err(e) = write_result {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e);
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
     }
-    Ok(())
+    result
+}
+
+pub fn write_json_to_file(json: &str, file_name: &str) -> std::io::Result<()> {
+    save_state_document(&data_path(Some(file_name)), json.as_bytes())
+}
+
+fn save_state_document(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let backup = path.with_extension("previous.json");
+    let previous = std::fs::read(path)
+        .ok()
+        .filter(|previous| serde_json::from_slice::<State>(previous).is_ok());
+    if let Some(previous) = previous.as_deref().filter(|previous| *previous != bytes) {
+        write_atomic(&backup, previous)?;
+    } else if !backup.exists() {
+        write_atomic(&backup, previous.as_deref().unwrap_or(bytes))?;
+    }
+    write_atomic(path, bytes)
 }
 
 pub fn read_from_file(file_name: &str) -> Result<State, Box<dyn std::error::Error>> {
-    let path = data_path(Some(file_name));
+    read_state_document(&data_path(Some(file_name)))
+}
 
-    let file_open_result = File::open(&path);
-    let mut file = match file_open_result {
-        Ok(file) => file,
-        Err(e) => return Err(Box::new(e)),
+fn read_state_document(path: &std::path::Path) -> Result<State, Box<dyn std::error::Error>> {
+    let read = |path: &std::path::Path| -> Result<State, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
     };
-
-    let mut contents = String::new();
-    if let Err(e) = file.read_to_string(&mut contents) {
-        return Err(Box::new(e));
-    }
-
-    match serde_json::from_str(&contents) {
+    match read(path) {
         Ok(state) => Ok(state),
-        Err(e) => {
-            // If parsing fails, backup the file
-            drop(file); // Close the file before renaming
-
-            // Create backup file with different name to prevent overwriting it
-            let backup_file_name = if let Some(pos) = file_name.rfind('.') {
-                format!("{}_old{}", &file_name[..pos], &file_name[pos..])
+        Err(error) => {
+            let backup = path.with_extension("previous.json");
+            if let Ok(state) = read(&backup) {
+                warn!("Recovered workspace from '{}': {error}", backup.display());
+                Ok(state)
             } else {
-                format!("{}_old", file_name)
-            };
-
-            let backup_path = data_path(Some(&backup_file_name));
-
-            if let Err(rename_err) = std::fs::rename(&path, &backup_path) {
-                warn!(
-                    "Failed to backup corrupted state file '{}' to '{}': {}",
-                    path.display(),
-                    backup_path.display(),
-                    rename_err
-                );
-            } else {
-                info!(
-                    "Backed up corrupted state file to '{}'. It can be restored manually.",
-                    backup_path.display()
-                );
+                Err(error)
             }
-
-            Err(Box::new(e))
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_workspace_recovers_the_last_valid_predecessor() {
+        let path = std::env::temp_dir().join(format!("vaynex-state-{}.json", uuid::Uuid::new_v4()));
+        let mut state = State {
+            cache_market_metadata: true,
+            ..State::default()
+        };
+        save_state_document(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+        state.cache_market_metadata = false;
+        save_state_document(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(!read_state_document(&path).unwrap().cache_market_metadata);
+        std::fs::write(&path, b"{").unwrap();
+        assert!(read_state_document(&path).unwrap().cache_market_metadata);
+        save_state_document(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(!read_state_document(&path).unwrap().cache_market_metadata);
+        std::fs::remove_file(path.with_extension("previous.json")).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 }
 

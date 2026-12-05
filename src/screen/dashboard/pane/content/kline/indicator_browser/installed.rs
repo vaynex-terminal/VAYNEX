@@ -178,6 +178,7 @@ enum Category {
     Vaynex,
     Trend,
     Oscillators,
+    BillWilliams,
     Volatility,
     VolumeFlow,
     Levels,
@@ -186,13 +187,14 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Pine,
         Self::Gold,
         Self::Bitcoin,
         Self::Vaynex,
         Self::Trend,
         Self::Oscillators,
+        Self::BillWilliams,
         Self::Volatility,
         Self::VolumeFlow,
         Self::Levels,
@@ -225,6 +227,50 @@ impl Category {
                 .unwrap_or(Self::Vaynex);
         }
         match name {
+            "linear-regression-channel"
+            | "hull-ma"
+            | "weighted-ma"
+            | "double-ema"
+            | "triple-ema" => Self::Trend,
+            "fisher-transform"
+            | "coppock-curve"
+            | "stochastic-momentum"
+            | "chande-momentum"
+            | "vortex"
+            | "stochastic-rsi"
+            | "momentum"
+            | "rate-of-change"
+            | "aroon"
+            | "demarker"
+            | "relative-vigor"
+            | "ultimate-oscillator"
+            | "bull-bear-power"
+            | "percentage-price-oscillator"
+            | "trix"
+            | "true-strength-index"
+            | "balance-of-power" => Self::Oscillators,
+            "gator-oscillator"
+            | "awesome-oscillator"
+            | "accelerator-oscillator"
+            | "market-facilitation"
+            | "williams-alligator"
+            | "williams-fractals" => Self::BillWilliams,
+            "mass-index"
+            | "choppiness-index"
+            | "bollinger-percent-b"
+            | "bollinger-bandwidth"
+            | "historical-volatility"
+            | "envelopes" => Self::Volatility,
+            "positive-volume-index"
+            | "negative-volume-index"
+            | "ease-of-movement"
+            | "percentage-volume-oscillator"
+            | "accumulation-distribution"
+            | "chaikin-money-flow"
+            | "chaikin-oscillator"
+            | "force-index"
+            | "price-volume-trend"
+            | "relative-volume" => Self::VolumeFlow,
             "moving-averages"
             | "ema-ribbon"
             | "supertrend"
@@ -253,9 +299,11 @@ impl Category {
             | "open-interest"
             | "vwap"
             | "anchored-vwap" => Self::VolumeFlow,
-            "pivot-points" | "sr-multitime" | "smart-money-concepts" | "critical-zones" => {
-                Self::Levels
-            }
+            "pivot-points-standard"
+            | "pivot-points"
+            | "sr-multitime"
+            | "smart-money-concepts"
+            | "critical-zones" => Self::Levels,
             _ => Self::Other,
         }
     }
@@ -267,6 +315,7 @@ impl Category {
             Self::Vaynex => "VAYNEX tools",
             Self::Trend => "Trend",
             Self::Oscillators => "Oscillators",
+            Self::BillWilliams => "Bill Williams",
             Self::Volatility => "Volatility & Channels",
             Self::VolumeFlow => "Volume & Order Flow",
             Self::Levels => "Levels",

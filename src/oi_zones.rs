@@ -6,8 +6,6 @@
 //!   Bybit and OKX fetched every 60 s, Binance (one request per expiry) every 2 min. OKX is unreachable from some countries (DNS-blocked in Thailand); it is
 //!   then skipped and retried every 10 min.
 //!
-//! VAYNEX fetches its built-in feeds independently. On XAUUSD CFD, it prefers a fresh local
-//! GoldFlow export shared by Flow TV and MT5 when matching is enabled.
 //! - Gold: GLD and IAU ETF options from CBOE's delayed quotes (Yahoo's cookie + crumb flow as
 //!   GLD's fallback), every 5 min, strikes mapped to gold with the live
 //!   gold / GLD ratio and OI converted to ounces of gold. GLD is a proxy for COMEX positioning and
@@ -35,8 +33,7 @@ mod deribit;
 mod okx;
 mod yahoo;
 
-use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, Write};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
@@ -77,13 +74,6 @@ impl Asset {
             Some(Self::Bitcoin)
         } else {
             None
-        }
-    }
-
-    fn file_name(self) -> &'static str {
-        match self {
-            Self::Gold => "goldflow_walls.csv",
-            Self::Bitcoin => "btcflow_walls.csv",
         }
     }
 
@@ -352,7 +342,6 @@ pub enum ZoneFilter {
 #[serde(default)]
 pub struct OiView {
     pub zones: ZoneFilter,
-    pub goldflow_prices: bool,
     pub binance_gold: bool,
     pub btc_same_venue: bool,
     pub strikes: bool,
@@ -387,7 +376,6 @@ impl Default for OiView {
     fn default() -> Self {
         Self {
             zones: ZoneFilter::All,
-            goldflow_prices: false,
             binance_gold: true,
             btc_same_venue: true,
             strikes: true,
@@ -411,12 +399,22 @@ impl Default for OiView {
 
 const VIEW_FILE: &str = "oi-settings.json";
 
+fn saved_view(bytes: &[u8]) -> Option<OiView> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let used_legacy_export = json.get("goldflow_prices").and_then(|v| v.as_bool()) == Some(true);
+    let mut settings: OiView = serde_json::from_value(json).ok()?;
+    if used_legacy_export {
+        settings.binance_gold = true;
+    }
+    Some(settings)
+}
+
 fn view_store() -> &'static std::sync::RwLock<OiView> {
     static VIEW: OnceLock<std::sync::RwLock<OiView>> = OnceLock::new();
     VIEW.get_or_init(|| {
         let saved = std::fs::read(data::data_path(Some(VIEW_FILE)))
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| saved_view(&bytes))
             .unwrap_or_default();
         std::sync::RwLock::new(saved)
     })
@@ -467,8 +465,7 @@ impl OiVenue {
 pub struct Walls {
     pub asset: Asset,
     venue: Option<OiVenue>,
-    /// GoldFlow exports contract counts. Aggregated feeds use the asset unit.
-    contracts: bool,
+    binance_gold_offset: Option<f64>,
     /// The OI Zones settings at the time the chart took the walls.
     pub view: OiView,
     /// The expiries these walls count, and for the nearest one its date ("20 Nov").
@@ -511,6 +508,11 @@ impl Walls {
         self.asset == Asset::Gold && self.venue == Some(OiVenue::Binance)
     }
 
+    /// Undo the chart projection to report the contract's published strike.
+    pub fn source_strike(&self, chart_price: f64) -> Option<f64> {
+        self.binance_gold_offset.map(|offset| chart_price - offset)
+    }
+
     pub fn shift_price_levels(&mut self, offset: f64) {
         for zone in &mut self.zones {
             zone.price += offset;
@@ -531,11 +533,7 @@ impl Walls {
     }
 
     pub fn oi_unit(&self) -> &'static str {
-        if self.contracts {
-            "contracts"
-        } else {
-            self.asset.unit()
-        }
+        self.asset.unit()
     }
 
     /// Whether the OI Zones settings let this zone be drawn.
@@ -551,8 +549,8 @@ impl Walls {
     fn empty(asset: Asset) -> Self {
         Self {
             asset,
-            contracts: false,
             venue: None,
+            binance_gold_offset: None,
             reference: None,
             em_day: None,
             vrp: None,
@@ -598,6 +596,7 @@ impl Walls {
     pub fn project_binance_gold(mut self, projection: Option<(f64, f64)>) -> Self {
         if let Some((offset, index)) = projection {
             self.reference = Some(index);
+            self.binance_gold_offset = Some(offset);
             self.shift_price_levels(offset);
             return self;
         }
@@ -873,12 +872,17 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
         strikes.retain(|(k, _)| (k.price - r).abs() <= BAND * r);
     }
     // every strike, the sources' OI at the same price and side summed
+    let native = out.has_native_strikes();
     let mut all: Vec<(f64, f64, bool)> = Vec::new();
     for (k, _) in &strikes {
-        match all
-            .iter_mut()
-            .find(|s| s.2 == k.is_put && (s.0 - k.price).abs() < 0.05)
-        {
+        match all.iter_mut().find(|s| {
+            let same_strike = if native {
+                s.0 == k.price
+            } else {
+                (s.0 - k.price).abs() < 0.05
+            };
+            s.2 == k.is_put && same_strike
+        }) {
             Some(s) => s.1 += k.oi,
             None => all.push((k.price, k.oi, k.is_put)),
         }
@@ -1066,30 +1070,6 @@ fn cache_text(s: &Snapshot) -> String {
 
 fn gld_cache_path() -> PathBuf {
     data::data_path(Some("oi_zones_gld.csv"))
-}
-
-/// Walls files of the GoldFlow / BTCFlow pipelines, only where a test points to them
-/// (VAYNEX_WALLS_DIR). VAYNEX does not read MetaTrader's folder or anything else another program
-/// writes: every copy shows the zones from the sources above, the same on every computer.
-fn common_files_dir() -> Option<PathBuf> {
-    std::env::var("VAYNEX_WALLS_DIR").ok().map(PathBuf::from)
-}
-
-fn read_file(asset: Asset, oz_per_gld_share: f64) -> Result<Snapshot, String> {
-    let dir = common_files_dir().ok_or("no MetaQuotes folder")?;
-    let text = std::fs::read_to_string(dir.join(asset.file_name()))
-        .map_err(|_| "no walls file".to_string())?;
-    Ok(parse_file(asset, &text, oz_per_gld_share))
-}
-
-/// The live broker gold price the GoldFlow MT5 indicator publishes (`symbol,price,epoch`), if
-/// it is under 12 h old, so gold zones line up with the user's own feed.
-fn broker_gold_price(now_s: f64) -> Option<f64> {
-    let text = std::fs::read_to_string(common_files_dir()?.join("goldflow_price.csv")).ok()?;
-    let mut fields = text.lines().last()?.split(',').skip(1);
-    let price: f64 = fields.next()?.trim().parse().ok()?;
-    let epoch: f64 = fields.next()?.trim().parse().ok()?;
-    (price > 0.0 && now_s - epoch <= 12.0 * 3600.0).then_some(price)
 }
 
 /// Gold prices of the charts at one moment, from Binance: the XAUUSD CFD (XAUUSDT + VAYNEX
@@ -1320,234 +1300,13 @@ fn store() -> &'static Store {
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn goldflow_store() -> &'static RwLock<Option<Arc<Walls>>> {
-    static GOLDFLOW: OnceLock<RwLock<Option<Arc<Walls>>>> = OnceLock::new();
-    GOLDFLOW.get_or_init(Default::default)
-}
-
-fn exact_goldflow_levels(text: &str, now_s: f64) -> Option<Walls> {
-    let snapshot = parse_walls_file(Asset::Gold, text, None);
-    let timestamp = snapshot.updated_epoch_s?;
-    let age = now_s - timestamp;
-    if !(-60.0..=Asset::Gold.max_source_age_h() * 3600.0).contains(&age) {
-        return None;
-    }
-    let mut walls = Walls::empty(Asset::Gold);
-    walls.contracts = true;
-    walls.reference = snapshot.reference.filter(|v| v.is_finite() && *v > 0.0);
-    walls.em_day = snapshot.em_day.filter(|v| v.is_finite() && *v > 0.0);
-    walls.vrp = snapshot.vrp.filter(|v| v.is_finite());
-    walls.gamma_flip = snapshot.gamma_flip.filter(|v| v.is_finite() && *v > 0.0);
-    walls.zones = snapshot
-        .strikes
-        .iter()
-        .filter(|strike| strike.oi.is_finite() && strike.oi > 0.0)
-        .map(|strike| Zone {
-            price: strike.price,
-            lo: strike.price,
-            hi: strike.price,
-            oi: strike.oi,
-            is_put: strike.is_put,
-            strikes: 1,
-            sources: 1,
-        })
-        .collect();
-    if walls.zones.is_empty() {
-        return None;
-    }
-    walls.gex_strikes = text
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.trim().split(',');
-            if fields.next()?.trim() != "gex" {
-                return None;
-            }
-            let price: f64 = fields.next()?.trim().parse().ok()?;
-            let gex: f64 = fields.next()?.trim().parse().ok()?;
-            (price.is_finite() && price > 0.0 && gex.is_finite()).then_some((price, gex))
-        })
-        .collect();
-    walls.sources.push(SourceStatus {
-        name: "GoldFlow / Flow TV",
-        proxy: snapshot.proxy,
-        updated_epoch_s: Some(timestamp),
-        used: true,
-        error: None,
-    });
-    Some(walls)
-}
-
-const GOLDFLOW_DAY_S: u64 = 86_400;
-const GOLDFLOW_HISTORY_DAYS: u64 = 30;
-const GOLDFLOW_SAMPLE_S: u64 = 300;
-
-type GoldflowHistory = BTreeMap<u64, Arc<Walls>>;
-
-fn goldflow_history() -> &'static RwLock<GoldflowHistory> {
-    static HISTORY: OnceLock<RwLock<GoldflowHistory>> = OnceLock::new();
-    HISTORY.get_or_init(Default::default)
-}
-
-fn lookup_goldflow(history: &GoldflowHistory, at: u64) -> Option<Arc<Walls>> {
-    let (_, walls) = history.range(..=at).next_back()?;
-    walls.available_at(at as f64).then(|| Arc::clone(walls))
-}
-
-/// Archived local GoldFlow prices are already on the converted chart's CFD scale.
-pub fn goldflow_at(at: u64) -> Option<Arc<Walls>> {
-    if !view().goldflow_prices {
-        return None;
-    }
-    let history = goldflow_history().read().ok()?;
-    lookup_goldflow(&history, at)
-}
-
-fn load_goldflow_history(dir: &std::path::Path, today: u64) -> GoldflowHistory {
-    let mut history = BTreeMap::new();
-    let Ok(files) = std::fs::read_dir(dir) else {
-        return history;
-    };
-    let first_day = today.saturating_sub(GOLDFLOW_HISTORY_DAYS - 1);
-    for entry in files.flatten() {
-        let file = entry.path();
-        let Some(day) = file
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse::<u64>().ok())
-            .filter(|_| file.extension().is_some_and(|ext| ext == "jsonl"))
-        else {
-            continue;
-        };
-        if day < first_day {
-            let _ = std::fs::remove_file(file);
-            continue;
-        }
-        if day > today {
-            continue;
-        }
-        let Ok(input) = std::fs::File::open(file) else {
-            continue;
-        };
-        for line in std::io::BufReader::new(input).lines().map_while(Result::ok) {
-            let Ok((timestamp, text)) = serde_json::from_str::<(u64, String)>(&line) else {
-                continue;
-            };
-            if timestamp / GOLDFLOW_DAY_S == day
-                && let Some(walls) = exact_goldflow_levels(&text, timestamp as f64)
-                && walls.sources[0].updated_epoch_s == Some(timestamp as f64)
-            {
-                history.entry(timestamp).or_insert_with(|| Arc::new(walls));
-            }
-        }
-    }
-    history
-}
-
-fn refresh_goldflow_levels(archive_dir: &std::path::Path, now: u64, today: u64) {
-    let dir = common_files_dir().or_else(|| {
-        Some(
-            PathBuf::from(std::env::var_os("APPDATA")?)
-                .join("MetaQuotes")
-                .join("Terminal")
-                .join("Common")
-                .join("Files"),
-        )
-    });
-    let local = dir
-        .and_then(|dir| std::fs::read_to_string(dir.join(Asset::Gold.file_name())).ok())
-        .and_then(|text| {
-            exact_goldflow_levels(&text, now as f64).map(|walls| (text, Arc::new(walls)))
-        });
-    if let Ok(mut cached) = goldflow_store().write() {
-        if let Some((_, walls)) = &local {
-            *cached = Some(Arc::clone(walls));
-        } else if cached
-            .as_ref()
-            .is_some_and(|walls| !walls.available_at(now as f64))
-        {
-            *cached = None;
-        }
-    }
-    let Some((text, walls)) = local else { return };
-    let Some(timestamp) = walls.sources[0]
-        .updated_epoch_s
-        .map(|stamp| stamp as u64)
-        .filter(|&stamp| stamp <= now)
-    else {
-        return;
-    };
-    let path = archive_dir.join(format!("{}.jsonl", timestamp / GOLDFLOW_DAY_S));
-    if let Ok(history) = goldflow_history().read()
-        && history
-            .range(timestamp / GOLDFLOW_SAMPLE_S * GOLDFLOW_SAMPLE_S..)
-            .next()
-            .is_some_and(|(&time, _)| time / GOLDFLOW_SAMPLE_S == timestamp / GOLDFLOW_SAMPLE_S)
-    {
-        return;
-    }
-    let Ok(record) = serde_json::to_vec(&(timestamp, text)) else {
-        return;
-    };
-    // A previous interrupted append can leave an incomplete last record.
-    let mut line = Vec::with_capacity(record.len() + 2);
-    line.push(b'\n');
-    line.extend(record);
-    line.push(b'\n');
-    let saved = std::fs::create_dir_all(archive_dir).and_then(|()| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?
-            .write_all(&line)
-    });
-    if saved.is_err() {
-        log::warn!("Could not save the local GoldFlow snapshot");
-        return;
-    }
-    if let Ok(mut history) = goldflow_history().write() {
-        let keep_from = today.saturating_sub(GOLDFLOW_HISTORY_DAYS - 1) * GOLDFLOW_DAY_S;
-        history.retain(|&time, _| time >= keep_from);
-        history.insert(timestamp, walls);
-    }
-}
-
-fn start_goldflow() {
-    let _ = std::thread::Builder::new()
-        .name("vaynex-goldflow".into())
-        .spawn(|| {
-            let dir = data::data_path(Some("goldflow_history"));
-            let mut loaded_day = None;
-            loop {
-                let now = (now_ms() / 1000.0) as u64;
-                let today = now / GOLDFLOW_DAY_S;
-                if loaded_day != Some(today) {
-                    let loaded = load_goldflow_history(&dir, today);
-                    if let Ok(mut history) = goldflow_history().write() {
-                        *history = loaded;
-                    }
-                    loaded_day = Some(today);
-                }
-                if view().goldflow_prices {
-                    refresh_goldflow_levels(&dir, now, today);
-                }
-                std::thread::sleep(Duration::from_secs(15));
-            }
-        });
-}
-
 /// The latest zones in their source price coordinates. The chart projects gold when needed.
 pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     use exchange::adapter::convert;
     let asset = Asset::for_symbol(&ticker.to_string())?;
     let view = view();
-    if view.goldflow_prices
-        && (convert::is_convert(ticker) || convert::is_source(ticker))
-        && let Some(walls) = goldflow_store().read().ok().and_then(|walls| walls.clone())
-    {
-        return Some(walls);
-    }
     let native = match asset {
-        Asset::Gold if view.binance_gold && !view.goldflow_prices => {
+        Asset::Gold if view.binance_gold => {
             (convert::is_convert(ticker) || convert::is_source(ticker)).then_some(OiVenue::Binance)
         }
         Asset::Bitcoin if view.btc_same_venue => OiVenue::for_btc_chart(ticker),
@@ -1624,7 +1383,6 @@ struct Refresher {
     bybit: Feed,
     okx: Feed,
     binance: Feed,
-    btc_file: Feed,
     gld: Feed,
     iau: Feed,
     binance_gold: Feed,
@@ -1638,7 +1396,6 @@ impl Refresher {
             bybit: Feed::new("Bybit", false),
             okx: Feed::new("OKX", false),
             binance: Feed::new("Binance", false),
-            btc_file: Feed::new("BTCFlow file", false),
             gld: Feed::new("GLD", true),
             iau: Feed::new("IAU", true),
             binance_gold: Feed::new(binance::GOLD_SOURCE, false),
@@ -1646,20 +1403,10 @@ impl Refresher {
         }
     }
 
-    fn read_files(&mut self) {
-        if let Ok(s) = read_file(Asset::Bitcoin, 1.0) {
-            self.btc_file.update(Ok(s));
-        }
-    }
-
     fn publish(&self) {
         let now_s = now_ms() / 1000.0;
         let binance_now_s = exchange::clock::now_ms() as f64 / 1000.0;
-        // the BTCFlow file is Deribit data: only while Deribit itself is down
-        let mut btc = vec![&self.deribit, &self.bybit, &self.okx, &self.binance];
-        if self.deribit.fresh(Asset::Bitcoin, now_s).is_none() && self.btc_file.last.is_some() {
-            btc.push(&self.btc_file);
-        }
+        let btc = [&self.deribit, &self.bybit, &self.okx, &self.binance];
         // every expiry choice is merged, so switching it in the settings redraws at once
         for pick in ExpiryPick::ALL {
             publish(merge(Asset::Bitcoin, &btc, now_s, pick));
@@ -1683,7 +1430,6 @@ impl Refresher {
 pub fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        start_goldflow();
         let _ = std::thread::Builder::new()
             .name("vaynex-oi-zones".into())
             .spawn(|| {
@@ -1694,7 +1440,6 @@ pub fn start() {
                         r.gld.last = Some(cached);
                     }
                 }
-                r.read_files();
                 r.publish();
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -1737,8 +1482,7 @@ pub fn start() {
                         // the zones sit on the XAUUSD CFD (spot) price, not on the futures
                         let broker = runtime
                             .block_on(spot_gold(&client))
-                            .or_else(|| exchange::adapter::convert::reference_before(now as u64))
-                            .or_else(|| broker_gold_price(now / 1000.0));
+                            .or_else(|| exchange::adapter::convert::reference_before(now as u64));
                         let result = runtime.block_on(r.yahoo.fetch(&client, now, broker));
                         if let Ok(snap) = &result {
                             let _ = std::fs::write(gld_cache_path(), cache_text(snap));
@@ -1758,7 +1502,6 @@ pub fn start() {
                         r.iau
                             .update(runtime.block_on(r.yahoo.fetch_iau(&client, now, spot)));
                     }
-                    r.read_files();
                     r.publish();
                     tick += 1;
                     std::thread::sleep(Duration::from_secs(60));
@@ -1886,13 +1629,42 @@ mod tests {
         let v: OiView = serde_json::from_str(r#"{"zones":"Heavy","strikes":false}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::All);
         assert_eq!(v.zones, ZoneFilter::Heavy);
-        assert!(!v.goldflow_prices);
         assert!(v.binance_gold);
         assert!(v.btc_same_venue);
-        let v: OiView =
-            serde_json::from_str(r#"{"expiry":"Nearest","goldflow_prices":false}"#).unwrap();
-        assert_eq!(v.expiry, ExpiryPick::Nearest);
-        assert!(!v.goldflow_prices);
+        let legacy =
+            saved_view(br#"{"expiry":"Nearest","goldflow_prices":true,"binance_gold":false}"#)
+                .unwrap();
+        assert_eq!(legacy.expiry, ExpiryPick::Nearest);
+        assert!(legacy.binance_gold);
+        let proxy = saved_view(br#"{"binance_gold":false}"#).unwrap();
+        assert!(!proxy.binance_gold);
+    }
+
+    #[test]
+    fn native_oi_combines_expiries_at_the_same_strike_only() {
+        let now = 1_796_279_709.0;
+        let mut feed = Feed::new(binance::GOLD_SOURCE, false);
+        feed.update(Ok(Snapshot {
+            name: binance::GOLD_SOURCE,
+            proxy: false,
+            updated_epoch_s: Some(now),
+            reference: Some(3720.0),
+            em_day: None,
+            vrp: None,
+            gamma_flip: None,
+            strikes: vec![
+                StrikeOi::new(3725.0, 20.0, false),
+                StrikeOi::new(3725.0, 30.0, false),
+                StrikeOi::new(3725.02, 60.0, false),
+            ],
+        }));
+
+        let walls = merge(Asset::Gold, &[&feed], now, ExpiryPick::All);
+        assert_eq!(
+            walls.strikes,
+            [(3725.0, 50.0, false), (3725.02, 60.0, false)]
+        );
+        assert_eq!(walls.call_wall, Some((3725.02, 60.0)));
     }
 
     #[test]
@@ -1917,74 +1689,13 @@ mod tests {
         assert_eq!(before.call_wall, Some((3719.07, 55.07)));
         assert!(during.zones.is_empty() && during.strikes.is_empty());
         assert_eq!(during.call_wall, None);
-        assert!(during.note.unwrap().contains("synchronized"));
+        assert!(during.note.as_deref().unwrap().contains("synchronized"));
         assert_eq!(after.call_wall, Some((3719.25, 55.07)));
         assert_eq!(after.zones[0].price, 3719.25);
+        assert_eq!(after.source_strike(3719.25), Some(3725.0));
+        assert_eq!(during.source_strike(3725.0), None);
+        assert_eq!(raw.source_strike(3725.0), None);
         assert_eq!(raw.call_wall, Some((3725.0, 55.07)));
-    }
-
-    #[test]
-    fn replay_rejects_future_and_expired_oi() {
-        let timestamp = 1_794_755_882.0;
-        let mut walls = exact_goldflow_levels(SAMPLE, timestamp).unwrap();
-        let history = BTreeMap::from([(timestamp as u64, Arc::new(walls.clone()))]);
-        assert!(lookup_goldflow(&history, timestamp as u64 - 1).is_none());
-        assert!(lookup_goldflow(&history, timestamp as u64).is_some());
-        assert!(lookup_goldflow(&history, timestamp as u64 + 73 * 3600).is_none());
-        assert!(!walls.available_at(timestamp - 1.0));
-        assert!(walls.available_at(timestamp));
-        assert!(!walls.available_at(timestamp + 73.0 * 3600.0));
-        walls.sources[0].updated_epoch_s = None;
-        assert!(!walls.available_at(timestamp));
-    }
-
-    #[test]
-    fn flow_tv_levels_keep_original_prices_even_when_strikes_are_close() {
-        let text = "src,2,0\nupdated,1796138283,0\ngold_ref,3616.25,0\nem_day,72.40,0\ngamma_flip,3058.61,0\ncall,3703.10,2285\ncall,3704.10,1850\nput,3626.64,1626\ngex,3659.41,126747\ngex,3615.71,-97522\n";
-        let walls = exact_goldflow_levels(text, 1796138290.0).unwrap();
-        assert_eq!(walls.oi_unit(), "contracts");
-        assert_eq!(walls.zones[0].oi, 2285.0);
-        assert_eq!(walls.zones[2].oi, 1626.0);
-        assert_eq!(walls.reference, Some(3616.25));
-        assert_eq!(walls.gamma_flip, Some(3058.61));
-        assert_eq!(
-            walls.gex_strikes,
-            [(3659.41, 126747.0), (3615.71, -97522.0)]
-        );
-        assert_eq!(
-            walls
-                .zones
-                .iter()
-                .map(|zone| zone.price)
-                .collect::<Vec<_>>(),
-            [3703.10, 3704.10, 3626.64]
-        );
-        assert!(exact_goldflow_levels(text, 1796138283.0 + 73.0 * 3600.0).is_none());
-    }
-
-    #[test]
-    fn goldflow_archive_reloads_valid_snapshots_after_a_partial_append() {
-        let dir = std::env::temp_dir().join(format!("vaynex-goldflow-test-{}", now_ms()));
-        std::fs::create_dir(&dir).unwrap();
-        let timestamp = 1_794_755_882_u64;
-        let day = timestamp / GOLDFLOW_DAY_S;
-        let old = dir.join(format!("{}.jsonl", day - GOLDFLOW_HISTORY_DAYS));
-        std::fs::write(&old, "").unwrap();
-        let record = serde_json::to_string(&(timestamp, SAMPLE)).unwrap();
-        let current = dir.join(format!("{day}.jsonl"));
-        std::fs::write(&current, format!("partial append\n{record}\n")).unwrap();
-
-        let history = load_goldflow_history(&dir, day);
-        assert_eq!(history.len(), 1);
-        assert_eq!(
-            lookup_goldflow(&history, timestamp).unwrap().reference,
-            exact_goldflow_levels(SAMPLE, timestamp as f64)
-                .unwrap()
-                .reference,
-        );
-        assert!(!old.exists());
-        std::fs::remove_file(current).unwrap();
-        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -2270,6 +1981,13 @@ mod live {
             assert_eq!(source.oi, displayed.oi);
             assert!((displayed.price - source.price + 6.65).abs() < 1e-8);
         }
+        if let Some(flip) = raw.gamma_flip {
+            assert!((cfd.gamma_flip.expect("projected flip") - flip + 6.65).abs() < 1e-8);
+        }
+        println!(
+            "XAU reference {:?}, native gamma flip {:?}, example CFD gamma flip {:?}",
+            raw.reference, raw.gamma_flip, cfd.gamma_flip
+        );
         println!(
             "XAU real API: {} strikes, raw call {:?}, raw put {:?}, converted call {:?}, converted put {:?}",
             raw.strikes.len(),

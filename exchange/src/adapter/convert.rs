@@ -955,22 +955,20 @@ fn earlier_history_end(source: &[Kline], end: UnixMs) -> UnixMs {
     source.first().map_or(end, |bar| bar.time.min(end))
 }
 
-async fn earlier_history(timeframe: Timeframe, from: u64, until: u64) -> Vec<Kline> {
+pub async fn gold_archive_klines(
+    timeframe: Timeframe,
+    from: u64,
+    until: u64,
+) -> Result<Vec<Kline>, AdapterError> {
     // only before the listing: a later hole in Binance's bars is not refilled
     let until = until.min(LISTED_BY_MS);
     if until <= from {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    match super::dukascopy::klines_in(timeframe, from, until, crate::TradingDay::Utc).await {
-        Ok(bars) => bars
-            .into_iter()
-            .filter(|k| !cfd_bar_closed(k.time.as_u64(), timeframe))
-            .collect(),
-        Err(err) => {
-            log::warn!("XAUUSD CFD: earlier history from Dukascopy failed: {err}");
-            Vec::new()
-        }
-    }
+    let mut bars =
+        super::dukascopy::klines_in(timeframe, from, until, crate::TradingDay::Utc).await?;
+    bars.retain(|k| !cfd_bar_closed(k.time.as_u64(), timeframe));
+    Ok(bars)
 }
 
 /// A Binance market listed only recently (see `dukascopy::earlier_market`): before its first
@@ -1297,6 +1295,11 @@ impl AdapterHandles {
         let mut page = self
             .fetch_klines_page_inner(primary_ticker, timeframe, from, to)
             .await?;
+        if converted && timeframe <= Timeframe::D1 {
+            // XAUUSDT already traded in December, before the CFD chart's spot-archive handoff.
+            // Keep that exchange data out of archive ranges even when a page crosses the date.
+            page.data.retain(|k| k.time.as_u64() >= LISTED_BY_MS);
+        }
         let earlier_until = earlier_history_end(&page.data, page.next_from);
         if converted {
             page.data.retain(|k| {
@@ -1325,7 +1328,12 @@ impl AdapterHandles {
         let from = from.as_u64();
         let until = until.as_u64();
         if is_convert(&ticker_info.ticker) {
-            earlier_history(timeframe, from, until).await
+            gold_archive_klines(timeframe, from, until)
+                .await
+                .unwrap_or_else(|err| {
+                    log::warn!("XAUUSD CFD: earlier history from Dukascopy failed: {err}");
+                    Vec::new()
+                })
         } else {
             listed_late_history(&ticker_info.ticker, timeframe, from, until).await
         }

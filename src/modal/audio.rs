@@ -53,7 +53,20 @@ impl AudioStream {
                 .insert(ticker, stream_cfg);
         }
 
-        let volume = cfg.volume;
+        let volume = cfg.volume.filter(|&value| value > 0.0);
+        if volume.is_none() {
+            // Do not open an output device or decode samples for muted audio.
+            return (
+                Self {
+                    cache: None,
+                    volume,
+                    init_error: None,
+                    streams,
+                    expanded_card: None,
+                },
+                None,
+            );
+        }
 
         match SoundCache::with_default_sounds(volume) {
             Ok(cache) => (
@@ -94,6 +107,11 @@ impl AudioStream {
 
                 if let Some(cache) = &mut self.cache {
                     cache.set_volume(value);
+                } else if self.volume.is_some()
+                    && self.init_error.is_none()
+                    && let Some(UpdateEvent::RetryFailed(message)) = self.update(Message::RetryInit)
+                {
+                    return Some(UpdateEvent::RetryFailed(message));
                 }
             }
             Message::ToggleStream(is_checked, (exchange, ticker)) => {
@@ -435,5 +453,21 @@ impl From<&AudioStream> for data::AudioStream {
             volume: audio_stream.volume,
             streams,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn muted_audio_starts_without_an_output_device() {
+        let (audio, error) = AudioStream::new(data::AudioStream {
+            volume: None,
+            streams: FxHashMap::default(),
+        });
+        assert!(error.is_none());
+        assert!(audio.cache.is_none());
+        assert!(audio.init_error.is_none());
     }
 }

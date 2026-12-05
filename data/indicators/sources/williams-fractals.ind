@@ -1,0 +1,17 @@
+language(1)
+indicator("Williams Fractals", id = "core.williams-fractals", max_bars_back = 500, description = "Confirmed local high or low, marked on the original pivot bar after the specified confirmation bars.")
+display(view = "primary_overlay")
+format(precision = "base_ticker_min_tick")
+
+left = input.int(2, "Bars on left", min = 1, max = 25)
+right = input.int(2, "Confirmation bars", min = 1, max = 25)
+show_highs = input.bool(true, "Show highs")
+show_lows = input.bool(true, "Show lows")
+pivot_high = ta.pivothigh(chart.high, left, right)
+pivot_low = ta.pivotlow(chart.low, left, right)
+origin = bar_index - right
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+segment(start_value = pivot_high, end_value = pivot_high, start_index = origin, end_index = origin, id = "high_mark", title = "High fractal", color_slot = "high", visible = show_highs && !na(pivot_high), text = "▼")
+segment(start_value = pivot_low, end_value = pivot_low, start_index = origin, end_index = origin, id = "low_mark", title = "Low fractal", color_slot = "low", visible = show_lows && !na(pivot_low), text = "▲")
+style("high", title = "High fractal", role = "danger")
+style("low", title = "Low fractal", role = "success")

@@ -6,7 +6,17 @@ use crate::{
 };
 
 use super::{AdapterError, HttpHub, RequestPort};
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use crate::adapter::aggtrades::{AggFrom, AggTrade, PAGE_LIMIT};
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 pub mod fetch;
 pub mod stream;
@@ -108,9 +118,99 @@ impl BinanceMarketScope {
 
 type BinanceCommand = super::FetchCommand<BinanceMarketScope>;
 
+type TradePages = Vec<Vec<AggTrade>>;
+type TradePageFuture = Shared<BoxFuture<'static, Result<TradePage, AdapterError>>>;
+
+#[derive(Clone)]
+struct TradePage {
+    received: Instant,
+    reusable: bool,
+    trades: Arc<Vec<AggTrade>>,
+}
+
+#[derive(Default)]
+struct TradeWaves {
+    pages: Mutex<HashMap<(Ticker, AggFrom), (Instant, TradePageFuture)>>,
+}
+
+impl TradeWaves {
+    fn register(
+        &self,
+        ticker: Ticker,
+        cursors: &[AggFrom],
+        fetch: impl FnOnce(Vec<AggFrom>) -> BoxFuture<'static, Result<TradePages, AdapterError>>,
+    ) -> (Vec<TradePageFuture>, usize) {
+        const MAX_CACHED_PAGES: usize = 96;
+        let now = Instant::now();
+        let mut entries = self.pages.lock().unwrap_or_else(|err| err.into_inner());
+        entries.retain(|_, (created, page)| match page.peek() {
+            None => now.saturating_duration_since(*created) < Duration::from_secs(90),
+            Some(Ok(page)) => {
+                page.reusable
+                    && now.saturating_duration_since(page.received) < Duration::from_secs(20)
+            }
+            Some(Err(_)) => false,
+        });
+        let missing: Vec<_> = cursors
+            .iter()
+            .copied()
+            .filter(|cursor| !entries.contains_key(&(ticker, *cursor)))
+            .collect();
+        if !missing.is_empty() {
+            let expired: Vec<_> = entries
+                .iter()
+                .filter_map(|(key, (_, future))| {
+                    let page = future.peek()?.as_ref().ok()?;
+                    (!cursors.contains(&key.1) || key.0 != ticker).then_some((*key, page.received))
+                })
+                .collect();
+            let free = entries
+                .len()
+                .saturating_add(missing.len())
+                .saturating_sub(MAX_CACHED_PAGES);
+            let mut expired = expired;
+            expired.sort_unstable_by_key(|(_, received)| *received);
+            for (key, _) in expired.into_iter().take(free) {
+                entries.remove(&key);
+            }
+            let batch = fetch(missing.clone())
+                .map(move |result| {
+                    let pages = result?;
+                    Ok::<_, AdapterError>(pages.into_iter().map(Arc::new).collect::<Vec<_>>())
+                })
+                .shared();
+            for (index, &cursor) in missing.iter().enumerate() {
+                let batch = batch.clone();
+                let page = async move {
+                    let trades = batch.await?.get(index).cloned().ok_or_else(|| {
+                        AdapterError::ParseError("Missing aggregate trade page".into())
+                    })?;
+                    let reusable = matches!(cursor, AggFrom::Id(id) if trades.len() == PAGE_LIMIT
+                        && trades.iter().enumerate().all(|(offset, trade)|
+                            id.checked_add(offset as u64) == Some(trade.id)));
+                    Ok(TradePage {
+                        received: Instant::now(),
+                        reusable,
+                        trades,
+                    })
+                }
+                .boxed()
+                .shared();
+                entries.insert((ticker, cursor), (now, page));
+            }
+        }
+        let futures = cursors
+            .iter()
+            .map(|cursor| entries[&(ticker, *cursor)].1.clone())
+            .collect();
+        (futures, cursors.len() - missing.len())
+    }
+}
+
 #[derive(Clone)]
 pub struct BinanceHandle {
     request_port: RequestPort<BinanceCommand>,
+    trade_waves: Arc<TradeWaves>,
     proxy_cfg: Option<crate::proxy::Proxy>,
 }
 
@@ -124,6 +224,7 @@ impl BinanceHandle {
 
         Ok(Self {
             request_port,
+            trade_waves: Arc::default(),
             proxy_cfg: proxy_cfg.cloned(),
         })
     }
@@ -221,15 +322,36 @@ impl BinanceHandle {
     pub async fn fetch_agg_trades(
         &self,
         ticker: TickerInfo,
-        from: crate::adapter::aggtrades::AggFrom,
-    ) -> Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError> {
-        self.request_port
-            .request(move |reply| BinanceCommand::AggTrades {
-                ticker,
-                from,
-                reply,
-            })
-            .await
+        cursors: Vec<AggFrom>,
+    ) -> Result<TradePages, AdapterError> {
+        let request_port = self.request_port.clone();
+        let (pages, reused) = self
+            .trade_waves
+            .register(ticker.ticker, &cursors, |missing| {
+                async move {
+                    request_port
+                        .request(move |reply| BinanceCommand::AggTrades {
+                            ticker,
+                            cursors: missing,
+                            reply,
+                        })
+                        .await
+                }
+                .boxed()
+            });
+        // Poll every requested page even if one fails. This settles the shared
+        // futures so a retry can replace failures while keeping successful pages.
+        let pages = futures::future::join_all(pages).await;
+        if reused > 0 && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            log::info!(
+                "perf: {} shared {reused} aggregate trade pages",
+                ticker.ticker
+            );
+        }
+        pages
+            .into_iter()
+            .map(|page| page.map(|page| (*page.trades).clone()))
+            .collect()
     }
 
     pub async fn fetch_depth_snapshot(&self, ticker: Ticker) -> Result<DepthPayload, AdapterError> {
@@ -415,14 +537,50 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
     fn fetch_agg_trades(
         &mut self,
         ticker_info: TickerInfo,
-        from: crate::adapter::aggtrades::AggFrom,
+        cursors: Vec<crate::adapter::aggtrades::AggFrom>,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError>,
+        Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError>,
     > {
         let market = ticker_info.market_type();
         Box::pin(async move {
-            fetch::fetch_agg_trades(self.hub_for_market(market), ticker_info, from).await
+            fetch::fetch_agg_trades(self.hub_for_market(market), ticker_info, &cursors).await
         })
+    }
+}
+
+#[cfg(test)]
+mod trade_wave_tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_waves_only_request_new_pages_and_short_pages_are_rechecked() {
+        let waves = TradeWaves::default();
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceLinear);
+        let first = [AggFrom::Id(1000), AggFrom::Id(2000)];
+        let second = [AggFrom::Id(2000), AggFrom::Id(3000)];
+        let (a, reused) = waves.register(ticker, &first, |missing| {
+            assert_eq!(missing, first);
+            async { Ok(vec![vec![]; 2]) }.boxed()
+        });
+        assert_eq!(reused, 0);
+        let (b, reused) = waves.register(ticker, &second, |missing| {
+            assert_eq!(missing, second[1..]);
+            async { Ok(vec![vec![]]) }.boxed()
+        });
+        assert_eq!(reused, 1);
+        futures::executor::block_on(async {
+            assert!(
+                futures::future::join_all(a.into_iter().chain(b))
+                    .await
+                    .iter()
+                    .all(Result::is_ok)
+            );
+        });
+        let (_, reused) = waves.register(ticker, &first, |missing| {
+            assert_eq!(missing, first);
+            async { Ok(vec![vec![]; 2]) }.boxed()
+        });
+        assert_eq!(reused, 0);
     }
 }

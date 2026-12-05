@@ -1,0 +1,24 @@
+language(1)
+indicator("Moving Average Envelopes", id = "core.envelopes", sourceable = true, max_bars_back = 500, description = "Percentage bands above and below a selected moving average.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+source = input.source(chart.close, "Source")
+period = input.int(20, "Length", min = 1, max = 300)
+method = input.string("SMA", "Average type", options = ["SMA", "EMA", "RMA", "WMA", "VWMA"])
+pct = input.float(1.0, "Band distance (%)", min = 0.0, max = 30.0, step = 0.1)
+basis = switch method {
+    "EMA" => ta.ema(source, period),
+    "RMA" => ta.rma(source, period),
+    "WMA" => ta.wma(source, period),
+    "VWMA" => ta.vwma(source, chart.volume, period),
+    default => ta.sma(source, period)
+}
+plot(basis, id = "value", title = "Basis", color_slot = "value", width = 1.3, pane = "main")
+style("value", title = "Basis", role = "primary")
+plot(basis * (1 + pct / 100), id = "upper", title = "Upper", color_slot = "upper", width = 1.0, pane = "main")
+style("upper", title = "Upper", role = "success")
+plot(basis * (1 - pct / 100), id = "lower", title = "Lower", color_slot = "lower", width = 1.0, pane = "main")
+style("lower", title = "Lower", role = "danger")
+style("fill", title = "Band fill", role = "primary", shade = "faint")
+fill(upper = "upper", lower = "lower", geometry = "series_band", color_slot = "fill", opacity = 0.12)

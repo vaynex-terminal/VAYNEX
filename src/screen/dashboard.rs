@@ -46,7 +46,6 @@ use std::{collections::HashMap, time::Instant, vec};
 #[derive(Debug, Clone)]
 pub enum Message {
     Pane(window::Id, pane::Message),
-    SavePopoutSpecs(HashMap<window::Id, WindowSpec>),
     ErrorOccurred(Option<uuid::Uuid>, DashboardError),
     Notification(Toast),
     DistributeFetchedData {
@@ -151,8 +150,8 @@ impl Dashboard {
         // remove keys and open new windows
         for (old_window_id, window_spec) in keys_to_remove {
             let (window, task) = window::open(window::Settings {
-                position: window::Position::Specific(window_spec.position()),
-                size: window_spec.size(),
+                position: window::restored_position(Some(window_spec)),
+                size: window::restored_size(Some(window_spec)),
                 exit_on_close_request: false,
                 ..window::settings()
             });
@@ -180,13 +179,6 @@ impl Dashboard {
         chart_resources: &SharedChartResources,
     ) -> (Task<Message>, Option<Event>) {
         match message {
-            Message::SavePopoutSpecs(specs) => {
-                for (window_id, new_spec) in specs {
-                    if let Some((_, spec)) = self.popout.get_mut(&window_id) {
-                        *spec = new_spec;
-                    }
-                }
-            }
             Message::ErrorOccurred(pane_id, err) => match pane_id {
                 Some(id) => {
                     if let Some(state) = self.get_mut_pane_state_by_uuid(main_window.id, id) {
@@ -1489,6 +1481,16 @@ impl Dashboard {
             });
     }
 
+    pub fn on_streams_disconnected(&mut self, streams: &[StreamKind], main_window: window::Id) {
+        for (_, _, pane_state) in self.iter_all_panes_mut(main_window) {
+            for stream in streams {
+                if pane_state.matches_stream(stream) {
+                    pane_state.content.on_stream_disconnected(stream);
+                }
+            }
+        }
+    }
+
     pub fn on_streams_reconnected(&mut self, streams: &[StreamKind], main_window: window::Id) {
         self.iter_all_panes_mut(main_window)
             .for_each(|(_, _, pane_state)| {
@@ -1602,12 +1604,15 @@ impl Dashboard {
         main_window: window::Id,
     ) -> Task<Message> {
         self.sync_depth_recorder(main_window);
+        if let Some(recorder) = &mut self.depth_recorder {
+            recorder.poll_saved_history();
+        }
         let mut tasks = vec![];
 
         let mut tick_state = |window: window::Id,
                               pane_id: pane_grid::Pane,
                               state: &mut pane::State| {
-            let (action, indicator_task) = state.tick(now, pane_id);
+            let (action, indicator_task) = state.tick(now, pane_id, &data_sources.exchange);
             if let pane::Content::ShaderHeatmap(pane::HeatmapContent::Active(chart)) =
                 &mut state.content
                 && let Some(task) = chart.trade_backfill(&data_sources.exchange)

@@ -199,6 +199,7 @@ fn close_sample(kline: &Kline, timeframe: Timeframe, from: UnixMs, to: UnixMs) -
         return None;
     }
     Some(Trade {
+        aggregate_id: 0,
         time,
         price: kline.close,
         qty: Qty::ZERO,

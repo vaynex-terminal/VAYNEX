@@ -1936,11 +1936,12 @@ impl State {
         &mut self,
         now: Instant,
         pane: pane_grid::Pane,
+        exchange: &exchange::adapter::AdapterHandles,
     ) -> (Option<Action>, iced::Task<Message>) {
         let action = self.tick_action(now);
         let task = self
             .content
-            .background_task()
+            .background_task(exchange)
             .map(|task| task.map(move |event| Message::PaneEvent(pane, event)))
             .unwrap_or_else(iced::Task::none);
         (action, task)

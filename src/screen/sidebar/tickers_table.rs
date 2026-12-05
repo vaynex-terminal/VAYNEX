@@ -116,6 +116,9 @@ pub struct TickersTable {
     ticker_rows: Vec<TickerRowData>,
     pub favorited_tickers: FxHashSet<Ticker>,
     display_cache: FxHashMap<Ticker, TickerDisplayData>,
+    live_last: FxHashMap<Ticker, (exchange::UnixMs, exchange::unit::price::Price)>,
+    dirty_live_last: FxHashSet<Ticker>,
+    next_live_refresh: Instant,
     pub expand_ticker_card: Option<Ticker>,
     scroll_offset: AbsoluteOffset,
     pub is_shown: bool,
@@ -164,6 +167,9 @@ impl TickersTable {
                 metadata,
                 ticker_rows: Vec::new(),
                 display_cache: FxHashMap::default(),
+                live_last: FxHashMap::default(),
+                dirty_live_last: FxHashSet::default(),
+                next_live_refresh: Instant::now(),
                 favorited_tickers: settings
                     .favorited_tickers
                     .iter()
@@ -624,6 +630,61 @@ impl TickersTable {
                 self.favorited_tickers.insert(ticker);
             } else {
                 self.favorited_tickers.remove(&ticker);
+                self.live_last.remove(&ticker);
+                self.dirty_live_last.remove(&ticker);
+            }
+        }
+    }
+
+    pub fn receive_last_trade(&mut self, ticker: Ticker, trades: &[exchange::Trade]) {
+        if self.favorited_tickers.contains(&ticker)
+            && let Some(trade) = trades.iter().max_by_key(|trade| trade.time)
+            && self
+                .live_last
+                .get(&ticker)
+                .is_none_or(|&(time, _)| trade.time >= time)
+        {
+            self.live_last.insert(ticker, (trade.time, trade.price));
+            self.dirty_live_last.insert(ticker);
+        }
+    }
+
+    pub fn flush_last_trades(&mut self, now: Instant) {
+        if !self.is_shown || self.dirty_live_last.is_empty() || now < self.next_live_refresh {
+            return;
+        }
+        self.next_live_refresh = now + Duration::from_millis(50);
+        let profile = std::env::var_os("VAYNEX_PROFILE_WATCHLIST").is_some();
+        for ticker in self.dirty_live_last.drain() {
+            let Some(&idx) = self.row_index.get(&ticker) else {
+                continue;
+            };
+            let Some(&(at, price)) = self.live_last.get(&ticker) else {
+                continue;
+            };
+            if exchange::adapter::convert::is_convert(&ticker)
+                && exchange::adapter::convert::closed_price().is_some()
+            {
+                continue;
+            }
+            let row = &mut self.ticker_rows[idx];
+            let previous = row.stats.mark_price;
+            if previous != price {
+                row.previous_stats = Some(row.stats);
+                set_last_trade_price(&mut row.stats, price);
+                let precision = self
+                    .metadata
+                    .tickers()
+                    .get(&ticker)
+                    .and_then(|info| info.as_ref().map(|info| info.min_ticksize));
+                self.display_cache.insert(
+                    ticker,
+                    compute_display_data(&ticker, &row.stats, Some(previous), precision),
+                );
+                if profile {
+                    let elapsed = exchange::UnixMs::now().as_u64().saturating_sub(at.as_u64());
+                    log::info!("perf: Watchlist {} Last ready in {elapsed} ms", ticker);
+                }
             }
         }
     }
@@ -638,6 +699,8 @@ impl TickersTable {
                 && let Some(close) = exchange::adapter::convert::closed_price()
             {
                 new_stats.mark_price = exchange::unit::price::Price::from_f64(close);
+            } else if let Some(&(_, price)) = self.live_last.get(&ticker) {
+                set_last_trade_price(&mut new_stats, price);
             }
             let precision = self
                 .metadata
@@ -687,6 +750,14 @@ impl TickersTable {
             self.row_index.insert(row.ticker, i);
         }
     }
+}
+
+fn set_last_trade_price(stats: &mut TickerStats, price: exchange::unit::price::Price) {
+    let open = stats.mark_price.to_f64() / (1.0 + f64::from(stats.daily_price_chg) / 100.0);
+    if open.is_finite() && open > 0.0 {
+        stats.daily_price_chg = ((price.to_f64() / open - 1.0) * 100.0) as f32;
+    }
+    stats.mark_price = price;
 }
 
 impl TickersTable {
@@ -818,6 +889,7 @@ impl TickersTable {
         }
 
         let mut list = column![].spacing(0);
+        let profile_frames = watchlist_frame_profiling();
         for (category, rows) in groups {
             let folded = self.folded_groups.contains(&category);
             list = list.push(
@@ -852,12 +924,26 @@ impl TickersTable {
             }
             for row in rows {
                 if let Some(display_data) = self.display_cache.get(&row.ticker) {
-                    list = list.push(Self::watch_row(
+                    let widget = Self::watch_row(
                         row,
                         display_data,
                         self.active_ticker.get() == Some(row.ticker),
                         wide,
-                    ));
+                    );
+                    if profile_frames
+                        && let Some(&(time, price)) = self.live_last.get(&row.ticker)
+                        && row.stats.mark_price == price
+                    {
+                        let marker = iced::widget::canvas(WatchlistFrame {
+                            ticker: row.ticker,
+                            time,
+                        })
+                        .width(2)
+                        .height(2);
+                        list = list.push(iced::widget::stack![widget, marker]);
+                    } else {
+                        list = list.push(widget);
+                    }
                 }
             }
         }
@@ -1843,6 +1929,40 @@ impl TickersTable {
         .padding(padding::top(8).right(16).left(16).bottom(16))
         .spacing(12)
         .into()
+    }
+}
+
+fn watchlist_frame_profiling() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("VAYNEX_PROFILE_WATCHLIST_FRAME").is_some())
+}
+
+struct WatchlistFrame {
+    ticker: Ticker,
+    time: exchange::UnixMs,
+}
+
+impl iced::widget::canvas::Program<Message> for WatchlistFrame {
+    type State = std::cell::Cell<Option<(Ticker, exchange::UnixMs)>>;
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        _renderer: &Renderer,
+        _theme: &Theme,
+        _bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        let sample = Some((self.ticker, self.time));
+        if state.replace(sample) != sample {
+            let now = exchange::UnixMs::now().as_u64();
+            log::info!(
+                "perf: Watchlist {} Last drawn in {} ms",
+                self.ticker,
+                now.saturating_sub(self.time.as_u64())
+            );
+        }
+        Vec::new()
     }
 }
 

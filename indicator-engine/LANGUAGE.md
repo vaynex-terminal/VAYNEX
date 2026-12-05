@@ -494,6 +494,7 @@ follow the scheduling rules above.
 | `ta.stdev(source, length)` | Full-window population standard deviation, dividing variance by `length` |
 | `ta.dev(source, length)` | Full-window mean absolute deviation from the mean |
 | `ta.highestbars(source, length)` / `ta.lowestbars(source, length)` | Nonnegative bars-back offset as a float; ties select the oldest extreme in the window |
+| `ta.highestbars_recent(source, length)` / `ta.lowestbars_recent(source, length)` | Nonnegative bars-back offset as a float; ties select the newest extreme in the window |
 | `ta.tr(high, low, close)` | True range using previous valid close; first valid bar returns `high - low` |
 | `ta.avwap(source, volume, anchor)` | Anchored volume-weighted mean; `anchor` is a simple string: `Day`, `Week`, or `Month`, case-insensitive |
 

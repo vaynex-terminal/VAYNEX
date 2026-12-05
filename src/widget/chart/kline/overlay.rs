@@ -26,12 +26,14 @@ pub(super) struct CountdownVariant {
     pub(super) timer_length: usize,
     pub(super) other: PreparedChrome,
     pub(super) live_price: PreparedChrome,
+    pub(super) cursor_price: PreparedChrome,
     pub(super) timer: Option<canvas::Text>,
 }
 
 pub(super) struct ResolvedAxisBadges {
     pub(super) other: PreparedChrome,
     pub(super) live_price: PreparedChrome,
+    pub(super) cursor_price: PreparedChrome,
 }
 
 impl AxisBadgeInputs {
@@ -79,6 +81,7 @@ impl CountdownVariant {
         ResolvedAxisBadges {
             other: self.other.clone(),
             live_price,
+            cursor_price: self.cursor_price.clone(),
         }
     }
 }
@@ -298,16 +301,10 @@ impl OverlayView<'_> {
         timer_text: Option<&str>,
     ) -> CountdownVariant {
         let mut live_price = PreparedChrome::new(bounds);
+        let mut cursor_price = PreparedChrome::new(bounds);
         let mut other = PreparedChrome::new(bounds);
         let frame = &mut other;
         let mut badge_filter = AxisBadgeFilter::default();
-        let timer = self.fill_last_price_axis_badge(
-            &mut live_price,
-            scene,
-            palette,
-            &mut badge_filter,
-            timer_text,
-        );
 
         if scene.interaction.readouts_visible()
             && let Some(cursor) = scene.interaction.cursor
@@ -347,7 +344,7 @@ impl OverlayView<'_> {
                     .panel_plot_bounds_in_overlay(cursor.panel_index)
                     .unwrap_or_else(|| self.drawing.plot_bounds_in_overlay());
                 self.drawing.draw_y_axis_badge(
-                    frame,
+                    &mut cursor_price,
                     palette,
                     gy,
                     &y_text,
@@ -366,6 +363,15 @@ impl OverlayView<'_> {
             );
         }
 
+        // Keep both price badges at their coordinates. The cursor paints above live price.
+        let timer = self.fill_last_price_axis_badge(
+            &mut live_price,
+            scene,
+            palette,
+            &mut badge_filter,
+            timer_text,
+        );
+
         self.drawing
             .fill_active_drawing_axis_labels(frame, palette, &mut badge_filter, pixels);
         self.drawing
@@ -376,6 +382,7 @@ impl OverlayView<'_> {
             timer_length: timer_text.map_or(0, str::len),
             other,
             live_price,
+            cursor_price,
             timer,
         }
     }

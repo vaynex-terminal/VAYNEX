@@ -103,7 +103,7 @@ pub const MIN_FULL_CACHE_REFRESH_INTERVAL: Duration = Duration::from_micros(33_3
 ///
 /// Keep plot, widget, and legend passes separate because `iced_wgpu` renders
 /// quads before meshes and text within each renderer layer.
-const PAINT_ORDER: [PaintStep; 16] = [
+const PAINT_ORDER: [PaintStep; 17] = [
     PaintStep::Canvas(CanvasLayer::PlotUnderlay),
     PaintStep::Canvas(CanvasLayer::StudyUnderlay),
     PaintStep::Canvas(CanvasLayer::SeriesPlots),
@@ -120,14 +120,17 @@ const PAINT_ORDER: [PaintStep; 16] = [
     PaintStep::ChartSeparators,
     PaintStep::PanelControls,
     PaintStep::LivePriceBadge,
+    PaintStep::CursorPriceBadge,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaintStep {
-    /// Crosshair and drawing readouts above the selection marquee.
+    /// Time and drawing readouts above the selection marquee.
     AxisBadges,
-    /// The live price and timer sit above all indicator and drawing tags.
+    /// The live price and timer sit above indicator and drawing tags.
     LivePriceBadge,
+    /// The price under the crosshair has priority on the right axis.
+    CursorPriceBadge,
     /// Ticker, footprint, study, and indicator legend rows, including their actions.
     Legends,
     /// Panel splitters and the plot's axis boundaries.
@@ -2905,6 +2908,9 @@ where
                         static FRAMES: std::sync::Mutex<(u32, f64, f64)> =
                             std::sync::Mutex::new((0, 0.0, 0.0));
                         let ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+                        if ms >= 25.0 {
+                            log::info!("perf slow chart preparation {ms:.1} ms");
+                        }
                         if let Ok(mut f) = FRAMES.lock() {
                             f.0 += 1;
                             f.1 += ms;
@@ -2985,7 +2991,12 @@ where
                 }
                 PaintStep::LivePriceBadge => {
                     if let Some(badges) = &state.axis_badges {
-                        badges.live_price.draw(renderer);
+                        badges.live_price.draw_badge(renderer);
+                    }
+                }
+                PaintStep::CursorPriceBadge => {
+                    if let Some(badges) = &state.axis_badges {
+                        badges.cursor_price.draw_badge(renderer);
                     }
                 }
                 PaintStep::StudyChrome => {
@@ -6199,7 +6210,7 @@ fn price_badges_stay_at_their_price_even_when_they_overlap() {
             None
         ],
     );
-    assert_eq!(PAINT_ORDER.last(), Some(&PaintStep::LivePriceBadge));
+    assert!(PAINT_ORDER.ends_with(&[PaintStep::LivePriceBadge, PaintStep::CursorPriceBadge]));
 }
 
 impl KlineWidget<'_> {
@@ -6401,7 +6412,7 @@ impl KlineWidget<'_> {
         });
     }
 
-    /// OI Zones: put zones (support) and call zones (resistance) as shaded bands across the price
+    /// OI Zones: put and call open-interest concentrations as shaded bands across the price
     /// plot with a line at each zone's OI-weighted centre and a label at the right edge, the 1 sd
     /// expected-move band, and every source with its age.
     fn paint_oi_walls(
@@ -6481,21 +6492,25 @@ impl KlineWidget<'_> {
                 format!("{oi:.0} {unit}")
             }
         };
-        // put OI under the price acts as support, call OI over it as resistance; open interest
-        // on the far side of the price (in the money) is named for what it is
-        let side = |z: &crate::oi_zones::Zone| match (z.is_put, walls.reference) {
-            (true, Some(reference)) if z.price > reference => "PUT OI",
-            (false, Some(reference)) if z.price < reference => "CALL OI",
-            (true, _) => "SUPPORT",
-            (false, _) => "RESIST",
+        let chart_strike = |price: f64| {
+            walls.source_strike(price).map_or_else(
+                || format!("{price:.2}"),
+                |strike| format!("{price:.2} (K {strike:.2})"),
+            )
         };
+        let side = |zone: &crate::oi_zones::Zone| if zone.is_put { "PUT OI" } else { "CALL OI" };
 
         frame.with_clip(plot, |frame| {
             // Zones outside the visible range: the nearest three above and below are listed at
             // the top / bottom edge, so nothing important is hidden.
             let mut above: Vec<&crate::oi_zones::Zone> = Vec::new();
             let mut below: Vec<&crate::oi_zones::Zone> = Vec::new();
-            for (_, zone) in walls.zones.iter().enumerate().filter(|(i, z)| view.offscreen && shown(*i, z)) {
+            for (_, zone) in walls
+                .zones
+                .iter()
+                .enumerate()
+                .filter(|(i, z)| view.offscreen && shown(*i, z))
+            {
                 if y_of(zone.lo) < plot.y {
                     above.push(zone);
                 } else if y_of(zone.hi) > plot.y + plot.height {
@@ -6545,10 +6560,18 @@ impl KlineWidget<'_> {
                 }
                 if view.call_put_walls {
                     if let Some((price, oi)) = walls.call_wall {
-                        levels.push((format!("Call wall {price:.2}  {}", oi_text(oi)), price, resist));
+                        levels.push((
+                            format!("Call wall {}  {}", chart_strike(price), oi_text(oi)),
+                            price,
+                            resist,
+                        ));
                     }
                     if let Some((price, oi)) = walls.put_wall {
-                        levels.push((format!("Put wall {price:.2}  {}", oi_text(oi)), price, support));
+                        levels.push((
+                            format!("Put wall {}  {}", chart_strike(price), oi_text(oi)),
+                            price,
+                            support,
+                        ));
                     }
                 }
                 let (mut up, mut down) = (1.0_f32, 1.0_f32);
@@ -6559,7 +6582,10 @@ impl KlineWidget<'_> {
                         (plot.y + 16.0 + 14.0 * (up - 1.0), format!("▲ {name}"))
                     } else if y > plot.y + plot.height {
                         down += 1.0;
-                        (plot.y + plot.height - 38.0 - 14.0 * (down - 1.0), format!("▼ {name}"))
+                        (
+                            plot.y + plot.height - 38.0 - 14.0 * (down - 1.0),
+                            format!("▼ {name}"),
+                        )
                     } else {
                         continue;
                     };
@@ -6577,7 +6603,7 @@ impl KlineWidget<'_> {
             }
 
             // Lines like the GoldFlow Pine: from 90 bars back to 8 bars past the live bar, the
-            // label at the line's end ("◆◆ SUPPORT 3912.00  OI 1.2k oz"). No filled boxes.
+            // label at the line's end ("◆◆ PUT OI 3912.00  OI 1.2k oz"). No filled boxes.
             // TradingView / GoldFlow style: the lines run from 90 bars before the live bar to 8
             // after it, and each label sits right after its line's end, in the chart's own
             // coordinates: scrolling moves line and label together, and past the edge they are
@@ -6588,10 +6614,19 @@ impl KlineWidget<'_> {
             let x0 = latest - 90.0 * spacing;
             let x1 = painting::marks::live_zone_endpoint(latest, spacing);
             let label_left = x1 + painting::marks::ZONE_LABEL_GAP;
-            let label_at = |frame: &mut painting::PaintInputs, y: f32, content: String, color: iced::Color, size: f32| {
+            let label_at = |frame: &mut painting::PaintInputs,
+                            y: f32,
+                            content: String,
+                            color: iced::Color,
+                            size: f32| {
                 let width = content.chars().count() as f32 * size * 0.6;
                 // only stacked out of each other's way, never moved sideways
-                let centre = painting::marks::reserve_label_slot(label_left, label_left + width, y, size + 2.0);
+                let centre = painting::marks::reserve_label_slot(
+                    label_left,
+                    label_left + width,
+                    y,
+                    size + 2.0,
+                );
                 frame.fill_text(canvas::Text {
                     content,
                     position: Point::new(label_left, centre),
@@ -6604,7 +6639,10 @@ impl KlineWidget<'_> {
                 });
             };
             let dashed = |segments: &'static [f32]| canvas::Stroke {
-                line_dash: canvas::LineDash { segments, offset: 0 },
+                line_dash: canvas::LineDash {
+                    segments,
+                    offset: 0,
+                },
                 ..Default::default()
             };
 
@@ -6656,12 +6694,21 @@ impl KlineWidget<'_> {
                     // every strike is named (like the MT5 walls); a crowded one gives way
                     if view.strike_labels && !(last_label_y - y).abs().lt(&11.0) {
                         last_label_y = y;
-                        label_at(frame, y, format!("{price:.2}  OI {}", oi_text(oi)), color.scale_alpha(0.45 + 0.55 * weight), 9.5);
+                        label_at(
+                            frame,
+                            y,
+                            format!("{}  OI {}", chart_strike(price), oi_text(oi)),
+                            color.scale_alpha(0.45 + 0.55 * weight),
+                            9.5,
+                        );
                     }
                 }
             }
             for (zi, zone) in walls.zones.iter().enumerate().filter(|(i, z)| shown(*i, z)) {
-                let state = states.get(zi).copied().unwrap_or(crate::oi_zones::ZoneState::Fresh);
+                let state = states
+                    .get(zi)
+                    .copied()
+                    .unwrap_or(crate::oi_zones::ZoneState::Fresh);
                 let broken = matches!(state, crate::oi_zones::ZoneState::Broken(_));
                 let y = y_of(zone.price);
                 if !in_view(y) {
@@ -6677,13 +6724,19 @@ impl KlineWidget<'_> {
                 } else {
                     1.0
                 };
-                let color = if broken { color.scale_alpha(0.45) } else { color };
+                let color = if broken {
+                    color.scale_alpha(0.45)
+                } else {
+                    color
+                };
                 frame.stroke(
                     &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
                     if broken {
                         dashed(&[7.0, 5.0]).with_color(color).with_width(width)
                     } else {
-                        canvas::Stroke::default().with_color(color).with_width(width)
+                        canvas::Stroke::default()
+                            .with_color(color)
+                            .with_width(width)
                     },
                 );
                 let status = match state {
@@ -6703,10 +6756,10 @@ impl KlineWidget<'_> {
                     frame,
                     y,
                     format!(
-                        "{}{} {:.2}  OI {}{span}{status}",
+                        "{}{} {}  OI {}{span}{status}",
                         if confluence { "◆◆ " } else { "" },
                         side(zone),
-                        zone.price,
+                        chart_strike(zone.price),
                         oi_text(zone.oi),
                     ),
                     color,
@@ -6716,7 +6769,9 @@ impl KlineWidget<'_> {
 
             // the options' expected range (CME Vol2Vol style): 1 and 2 standard deviations of
             // the day around the reference, from the implied volatility
-            if let (Some(reference), Some(em), true) = (walls.reference, walls.em_day, view.expected_move) {
+            if let (Some(reference), Some(em), true) =
+                (walls.reference, walls.em_day, view.expected_move)
+            {
                 for (sds, alpha) in [(1.0, 1.0), (2.0, 0.6)] {
                     for (sign, name) in [(1.0, "+"), (-1.0, "-")] {
                         let y = y_of(reference + sign * sds * em);
@@ -6725,7 +6780,9 @@ impl KlineWidget<'_> {
                         }
                         frame.stroke(
                             &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
-                            dashed(&[6.0, 4.0]).with_color(em_color.scale_alpha(alpha)).with_width(1.0),
+                            dashed(&[6.0, 4.0])
+                                .with_color(em_color.scale_alpha(alpha))
+                                .with_width(1.0),
                         );
                         label_at(
                             frame,
@@ -6749,7 +6806,7 @@ impl KlineWidget<'_> {
                     label_at(
                         frame,
                         y,
-                        format!("◆ Dealer-flow flip {flip:.2} (above: dealers long gamma, pin / below: short gamma, trend)"),
+                        format!("◆ Estimated gamma flip {flip:.2}"),
                         flip_color,
                         11.0,
                     );
@@ -6762,14 +6819,25 @@ impl KlineWidget<'_> {
                 if in_view(y) {
                     frame.stroke(
                         &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
-                        dashed(&[8.0, 3.0, 2.0, 3.0]).with_color(OI_MAX_PAIN_COLOR).with_width(1.5),
+                        dashed(&[8.0, 3.0, 2.0, 3.0])
+                            .with_color(OI_MAX_PAIN_COLOR)
+                            .with_width(1.5),
                     );
-                    label_at(frame, y, format!("Max pain {pain:.2}"), OI_MAX_PAIN_COLOR, 10.5);
+                    label_at(
+                        frame,
+                        y,
+                        format!("Max pain {pain:.2}"),
+                        OI_MAX_PAIN_COLOR,
+                        10.5,
+                    );
                 }
             }
             // call wall / put wall: the single strikes holding the most call / put OI
             if view.call_put_walls {
-                for (wall, name, color) in [(walls.call_wall, "Call wall", resist), (walls.put_wall, "Put wall", support)] {
+                for (wall, name, color) in [
+                    (walls.call_wall, "Call wall", resist),
+                    (walls.put_wall, "Put wall", support),
+                ] {
                     let Some((price, oi)) = wall else { continue };
                     let y = y_of(price);
                     if !in_view(y) {
@@ -6779,14 +6847,25 @@ impl KlineWidget<'_> {
                         &canvas::Path::line(Point::new(x0, y), Point::new(x1, y)),
                         canvas::Stroke::default().with_color(color).with_width(3.0),
                     );
-                    label_at(frame, y, format!("{name} {price:.2}  OI {}", oi_text(oi)), color, 11.0);
+                    label_at(
+                        frame,
+                        y,
+                        format!("{name} {price:.2}  OI {}", oi_text(oi)),
+                        color,
+                        11.0,
+                    );
                 }
             }
 
             // the expected-move cone: from the live bar into the future, the 1 sd move after t
             // days is em_day * sqrt(t) (trading days for gold), with the day and week marks
-            if let (Some(em), true, Basis::Time(timeframe)) = (walls.em_day, view.em_cone, self.basis)
-                && let Some(last) = self.series.first().and_then(|s| s.latest_point()).map(|p| *p.kline)
+            if let (Some(em), true, Basis::Time(timeframe)) =
+                (walls.em_day, view.em_cone, self.basis)
+                && let Some(last) = self
+                    .series
+                    .first()
+                    .and_then(|s| s.latest_point())
+                    .map(|p| *p.kline)
             {
                 let start_price = last.close.to_f64();
                 let spacing = scene.logical_bar_spacing().max(0.01);
@@ -6802,15 +6881,25 @@ impl KlineWidget<'_> {
                         let steps = 60;
                         for i in 1..=steps {
                             let days = max_days * f64::from(i) / f64::from(steps);
-                            let price = start_price + sign * crate::oi_zones::expected_move(walls.asset, em, days);
-                            path.line_to(Point::new(x_live + days as f32 * px_per_day, y_of(price)));
+                            let price = start_price
+                                + sign * crate::oi_zones::expected_move(walls.asset, em, days);
+                            path.line_to(Point::new(
+                                x_live + days as f32 * px_per_day,
+                                y_of(price),
+                            ));
                         }
-                        frame.stroke(&path.build(), canvas::Stroke::default().with_color(cone_color).with_width(1.3));
+                        frame.stroke(
+                            &path.build(),
+                            canvas::Stroke::default()
+                                .with_color(cone_color)
+                                .with_width(1.3),
+                        );
                     }
                     for (days, name) in [(1.0, "Day"), (7.0, "Week")] {
                         let x = x_live + days as f32 * px_per_day;
                         for (sign, mark) in [(1.0, "+"), (-1.0, "-")] {
-                            let price = start_price + sign * crate::oi_zones::expected_move(walls.asset, em, days);
+                            let price = start_price
+                                + sign * crate::oi_zones::expected_move(walls.asset, em, days);
                             let y = y_of(price);
                             if !in_view(y) {
                                 continue;
@@ -6820,7 +6909,9 @@ impl KlineWidget<'_> {
                             frame.fill(&canvas::Path::circle(Point::new(x, y), 2.5), cone_color);
                             frame.stroke(
                                 &canvas::Path::line(Point::new(x, y), Point::new(right, y)),
-                                dashed(&[4.0, 4.0]).with_color(cone_color.scale_alpha(0.7)).with_width(1.0),
+                                dashed(&[4.0, 4.0])
+                                    .with_color(cone_color.scale_alpha(0.7))
+                                    .with_width(1.0),
                             );
                             frame.fill_text(canvas::Text {
                                 content: format!("{name} {mark}1σ {price:.2}"),
@@ -6871,7 +6962,9 @@ impl KlineWidget<'_> {
                         .unwrap_or_default();
                     match (s.used, s.updated_epoch_s) {
                         (true, Some(t)) => format!("{name} {}{why}", age((now - t) / 3600.0)),
-                        (false, Some(t)) => format!("{name} stale {}{why}", age((now - t) / 3600.0)),
+                        (false, Some(t)) => {
+                            format!("{name} stale {}{why}", age((now - t) / 3600.0))
+                        }
                         _ if why.is_empty() => format!("{name} …"),
                         _ => format!("{name}{why}"),
                     }
@@ -6888,9 +6981,9 @@ impl KlineWidget<'_> {
                 .vrp
                 .map(|v| {
                     if v > 0.0 {
-                        format!("IV rich → reversal (VRP {v:+.1})")
+                        format!("IV above realised vol (VRP {v:+.1})")
                     } else {
-                        format!("IV cheap → trend (VRP {v:+.1})")
+                        format!("IV below realised vol (VRP {v:+.1})")
                     }
                 })
                 .unwrap_or_default();
@@ -6902,10 +6995,9 @@ impl KlineWidget<'_> {
             };
             let mut footer = format!("OI ZONES{expiries} · {sources}");
             if let (Some(gex), true) = (walls.net_gex, view.net_gex) {
-                let side = if gex >= 0.0 { "dealers long gamma" } else { "dealers short gamma" };
                 let amount = money_label(gex.abs());
                 let sign = if gex < 0.0 { "-" } else { "+" };
-                footer = format!("{footer} · Net GEX {sign}{amount} per 1% ({side})");
+                footer = format!("{footer} · Est. net GEX {sign}{amount} per 1%");
             }
             if let Some(note) = &walls.note {
                 footer = if sources.is_empty() {
@@ -6915,6 +7007,18 @@ impl KlineWidget<'_> {
                 };
             }
             // one status line, bottom-left, moved up past any level label in the way
+            if view.gamma_flip && walls.note.is_none() && walls.sources.iter().any(|s| s.used) {
+                match walls.gamma_flip {
+                    Some(flip) if !in_view(y_of(flip)) => {
+                        let direction = if y_of(flip) < plot.y { "↑" } else { "↓" };
+                        footer.push_str(&format!(
+                            " · Est. Gamma Flip {flip:.2} {direction} off-screen"
+                        ));
+                    }
+                    None => footer.push_str(" · Gamma Flip unavailable for these expiries"),
+                    _ => {}
+                }
+            }
             if !vrp.is_empty() {
                 footer = format!("{footer} · {vrp}");
             }

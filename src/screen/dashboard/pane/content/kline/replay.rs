@@ -21,6 +21,7 @@ mod market;
 #[derive(Debug, Clone)]
 pub enum Message {
     PlayPause,
+    VerifiedTicksOnly(bool),
     Step,
     StepTen,
     Back,
@@ -108,14 +109,14 @@ pub enum Mode {
     Futures,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum OrderKind {
     Market,
     Limit,
     Stop,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Position {
     /// Its number, shared with the order it came from (#3).
     id: u32,
@@ -138,7 +139,7 @@ struct Position {
 }
 
 /// A limit or stop order waiting for price to come to it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Pending {
     id: u32,
     long: bool,
@@ -220,11 +221,11 @@ fn accounts_path() -> std::path::PathBuf {
 
 /// A saved replay session (data folder, `replay-sessions/*.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Session {
+pub(super) struct Session {
     label: String,
     saved: String,
     /// The bar the replay stood on (open time, ms).
-    at: u64,
+    pub(super) at: u64,
     start_balance: f64,
     balance: f64,
     peak: f64,
@@ -233,6 +234,22 @@ struct Session {
     reward_risk: f64,
     mode: Mode,
     closed: Vec<ClosedTrade>,
+    #[serde(default)]
+    open: Option<OpenSessionState>,
+    #[serde(default)]
+    market: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OpenSessionState {
+    positions: Vec<Position>,
+    pending: Vec<Pending>,
+    next_id: u32,
+    leverage: f64,
+    spread: f64,
+    auto_be: bool,
+    #[serde(default)]
+    account: Option<String>,
 }
 
 pub(super) struct HistoryRequest {
@@ -297,15 +314,19 @@ pub struct Replay {
     pub(super) archive_session: uuid::Uuid,
     pub(super) archive_window: Option<(u64, u64)>,
     pub(super) archive_pending: bool,
+    pub(super) archive_over_budget: bool,
     pub(super) archive_managed: bool,
     pub(super) contiguous_trade_spans: Vec<(u64, u64)>,
     pub(super) queued_archive_step: i64,
     pub(super) depth_requested: bool,
-    pub(super) depth_history: Option<std::sync::Arc<data::chart::heatmap::HistoricalDepth>>,
+    pub(super) depth_history: std::sync::Arc<crate::screen::dashboard::recorder::ReplayDepth>,
     execution_tick_count: usize,
+    pub(super) verified_ticks_only: bool,
+    execution_ohlc_reason: Option<&'static str>,
     depth_summary: String,
     /// A session asked to be resumed: the bar time the chart should move to.
-    pub resume_at: Option<u64>,
+    pub(super) resume_session: Option<Session>,
+    pub(super) market: Option<String>,
     /// The active practice account's name, and the others (kept with their trades).
     account_name: String,
     other_accounts: Vec<StoredAccount>,
@@ -662,14 +683,18 @@ impl Replay {
             archive_session: uuid::Uuid::new_v4(),
             archive_window: None,
             archive_pending: false,
+            archive_over_budget: false,
             archive_managed: false,
             contiguous_trade_spans: Vec::new(),
             queued_archive_step: 0,
             depth_requested: false,
-            depth_history: None,
+            depth_history: Default::default(),
             execution_tick_count: 0,
+            verified_ticks_only: false,
+            execution_ohlc_reason: None,
             depth_summary: String::new(),
-            resume_at: None,
+            resume_session: None,
+            market: None,
             account_name: "Practice".to_owned(),
             other_accounts: Vec::new(),
             new_account_name: String::new(),
@@ -744,7 +769,9 @@ impl Replay {
             accounts,
         };
         if let Ok(json) = serde_json::to_string_pretty(&file) {
-            let _ = std::fs::write(accounts_path(), json);
+            if let Err(error) = data::write_atomic(&accounts_path(), json.as_bytes()) {
+                log::warn!("Replay account save failed: {error}");
+            }
         }
     }
 
@@ -913,6 +940,16 @@ impl Replay {
         self.pos + 1 >= self.full.len()
     }
 
+    fn can_change_execution_mode(&self) -> bool {
+        self.positions.is_empty() && self.pending.is_empty() && self.closed.is_empty()
+    }
+
+    pub(super) fn pause_unverified(&mut self, reason: &str) {
+        self.playing = false;
+        self.queued_archive_step = 0;
+        self.note = format!("Replay paused · {reason}. No execution result.");
+    }
+
     /// While playing: whether the next bar is due.
     pub fn due(&mut self, now: Instant) -> bool {
         if !self.playing || self.at_end() || self.scrub.is_some() {
@@ -984,10 +1021,11 @@ impl Replay {
                 low <= p.target
             };
             if stop_hit {
-                let why = if (p.stop - p.entry).abs() < 1e-9 {
-                    "break-even"
-                } else {
-                    "stop loss"
+                let why = match ((p.stop - p.entry).abs() < 1e-9, target_hit) {
+                    (true, true) => "break-even (OHLC: TP/SL order unknown)",
+                    (false, true) => "stop loss (OHLC: TP/SL order unknown)",
+                    (true, false) => "break-even",
+                    (false, false) => "stop loss",
                 };
                 exits.push((p.id, p.stop, why));
             } else if target_hit {
@@ -1000,10 +1038,15 @@ impl Replay {
                 }
             }
         }
+        let ambiguous = exits
+            .iter()
+            .any(|(_, _, why)| why.contains("TP/SL order unknown"));
         for (id, price, why) in exits {
             self.close_position(id, price, why);
         }
-        if moved_to_entry > 0 {
+        if ambiguous {
+            self.note = "Both TP and SL were touched in one OHLC bar. The order is unknown; the simulation used SL first.".to_owned();
+        } else if moved_to_entry > 0 {
             self.note = "Price went 1R: the stop moved to the entry (break-even).".to_owned();
         }
     }
@@ -1141,6 +1184,19 @@ impl Replay {
             }
         };
         let long = self.long_side;
+        if self.kind == OrderKind::Market && self.verified_ticks_only {
+            let id = self.take_id();
+            self.pending.push(Pending {
+                id,
+                long,
+                kind: OrderKind::Market,
+                price: k.close.to_f64(),
+                stop_dist,
+                target_dist,
+            });
+            self.note = format!("#{id} waiting for the next verified trade");
+            return;
+        }
         if self.kind != OrderKind::Market {
             let Ok(price) = self.price_text.trim().parse::<f64>() else {
                 self.note = "Type the order's price.".to_owned();
@@ -1390,12 +1446,11 @@ impl Replay {
         }
     }
 
-    fn save_session(&mut self) {
-        let at = self.current().map_or(0, |k| k.time.as_u64());
-        let session = Session {
+    fn session_snapshot(&self) -> Session {
+        Session {
             label: self.label.clone(),
             saved: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-            at,
+            at: self.current().map_or(0, |k| k.time.as_u64()),
             start_balance: self.start_balance,
             balance: self.balance,
             peak: self.peak,
@@ -1404,7 +1459,21 @@ impl Replay {
             reward_risk: self.reward_risk,
             mode: self.mode,
             closed: self.closed.clone(),
-        };
+            open: Some(OpenSessionState {
+                positions: self.positions.clone(),
+                pending: self.pending.clone(),
+                next_id: self.next_id,
+                leverage: self.leverage,
+                spread: self.spread,
+                auto_be: self.auto_be,
+                account: Some(self.account_name.clone()),
+            }),
+            market: self.market.clone(),
+        }
+    }
+
+    fn save_session(&mut self) {
+        let session = self.session_snapshot();
         let dir = sessions_dir();
         let _ = std::fs::create_dir_all(&dir);
         let safe: String = self
@@ -1414,10 +1483,10 @@ impl Replay {
             .collect();
         let name = format!(
             "{safe}_{}.json",
-            chrono::Local::now().format("%Y%m%d_%H%M%S")
+            chrono::Local::now().format("%Y%m%d_%H%M%S%3f")
         );
         self.note = match serde_json::to_string_pretty(&session)
-            .map(|json| std::fs::write(dir.join(&name), json))
+            .map(|json| data::write_atomic(&dir.join(&name), json.as_bytes()))
         {
             Ok(Ok(())) => format!("Session saved: {name} (resume it from Journal > Sessions)."),
             _ => "The session could not be saved.".to_owned(),
@@ -1425,6 +1494,7 @@ impl Replay {
     }
 
     fn load_session(&mut self, name: &str) {
+        self.resume_session = None;
         let Some(session) = std::fs::read_to_string(sessions_dir().join(name))
             .ok()
             .and_then(|json| serde_json::from_str::<Session>(&json).ok())
@@ -1432,6 +1502,32 @@ impl Replay {
             self.note = "That session could not be read.".to_owned();
             return;
         };
+        if session.label != self.label
+            || session
+                .market
+                .as_ref()
+                .is_some_and(|market| Some(market) != self.market.as_ref())
+        {
+            self.note = format!(
+                "Open {} on its original feed before resuming this session.",
+                session.label
+            );
+            return;
+        }
+        if let Some(account) = session
+            .open
+            .as_ref()
+            .and_then(|open| open.account.as_deref())
+            && account != self.account_name
+        {
+            self.note = format!("Select practice account {account} before resuming this session.");
+            return;
+        }
+        self.playing = false;
+        self.resume_session = Some(session);
+    }
+
+    pub(super) fn restore_session(&mut self, session: Session) {
         self.start_balance = session.start_balance;
         self.balance_text = format!("{:.0}", session.start_balance);
         self.balance = session.balance;
@@ -1441,20 +1537,24 @@ impl Replay {
         self.reward_risk = session.reward_risk;
         self.mode = session.mode;
         self.closed = session.closed;
-        self.positions.clear();
-        self.pending.clear();
-        self.resume_at = Some(session.at);
+        if let Some(open) = session.open {
+            self.positions = open.positions;
+            self.pending = open.pending;
+            self.next_id = open.next_id.max(1);
+            self.leverage = open.leverage;
+            self.spread = open.spread;
+            self.auto_be = open.auto_be;
+        } else {
+            self.positions.clear();
+            self.pending.clear();
+        }
         self.note = format!(
-            "Session resumed ({} trades, saved {}).",
+            "Session resumed ({} closed, {} open, {} waiting, saved {}).",
             self.closed.len(),
+            self.positions.len(),
+            self.pending.len(),
             session.saved
         );
-        if session.label != self.label {
-            self.note.push_str(&format!(
-                " It was saved on {}: open that chart for its bars.",
-                session.label
-            ));
-        }
     }
 
     /// The chart handles the moves (step / back / seek / exit / random); this answers the
@@ -1466,6 +1566,14 @@ impl Replay {
                 self.next_at = Instant::now();
             }
             Message::Speed(s) => self.speed = pct(s) as f32,
+            Message::VerifiedTicksOnly(value) => {
+                if self.can_change_execution_mode() {
+                    self.verified_ticks_only = *value;
+                    self.playing = false;
+                    self.queued_archive_step = 0;
+                    self.clear_execution_status();
+                }
+            }
             Message::Scrub(v) => {
                 self.scrub = Some((*v as usize).min(self.full.len().saturating_sub(1)))
             }
@@ -1609,7 +1717,12 @@ impl Replay {
         }
     }
 
-    fn calendar_view(&self, month: NaiveDate) -> Option<Element<'_, Message>> {
+    fn calendar_view(
+        &self,
+        month: NaiveDate,
+        timeframe: Timeframe,
+        coverage: Option<&super::data_status::Coverage>,
+    ) -> Option<Element<'_, Message>> {
         const MONTHS: [&str; 12] = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
@@ -1669,7 +1782,20 @@ impl Replay {
             }),
         )
         .spacing(3);
-        let mut grid = column![header, weekdays].spacing(4);
+        const DAY: u64 = 86_400_000;
+        let cached = coverage.map_or(&[][..], |data| data.candle_days(timeframe));
+        let first_available = cached
+            .first()
+            .map(|day| day * DAY)
+            .into_iter()
+            .chain(playable.first().map(|bar| bar.time.as_u64()))
+            .min();
+        let mut grid = column![
+            header,
+            button("First local day").on_press_maybe(first_available.map(Message::CalendarDay)),
+            weekdays,
+        ]
+        .spacing(4);
         let selected = self.current().and_then(|bar| utc_day(bar.time.as_u64()));
         let offset = i64::from(month.weekday().num_days_from_monday());
         for week in 0..6 {
@@ -1681,22 +1807,41 @@ impl Replay {
                     cells = cells.push(iced::widget::space::horizontal().width(34));
                     continue;
                 }
-                let action = (day <= today)
-                    .then(|| {
-                        first_bar_on_day(playable, day).or_else(|| {
-                            u64::try_from(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
-                                .ok()
-                        })
-                    })
-                    .flatten()
-                    .map(Message::CalendarDay);
+                let start =
+                    u64::try_from(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis()).ok();
+                let loaded = first_bar_on_day(playable, day);
+                let action = if day <= today {
+                    loaded.or(start).map(Message::CalendarDay)
+                } else {
+                    None
+                };
+                let mut marks = String::new();
+                if loaded.is_some()
+                    || start.is_some_and(|ms| cached.binary_search(&(ms / DAY)).is_ok())
+                {
+                    marks.push('C');
+                }
+                if coverage.is_some_and(|data| data.trade_days.binary_search(&day).is_ok()) {
+                    marks.push('T');
+                }
+                if let Some(start) = start
+                    && self
+                        .depth_history
+                        .has_quotes(UnixMs::new(start), UnixMs::new(start + DAY - 1))
+                {
+                    marks.push('B');
+                }
                 cells = cells.push(
-                    button(
+                    button(column![
                         text(day.day())
                             .size(12)
                             .width(Length::Fill)
                             .align_x(Alignment::Center),
-                    )
+                        text(marks)
+                            .size(9)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center),
+                    ])
                     .width(34)
                     .padding([4, 0])
                     .style(if selected == Some(day) {
@@ -1711,7 +1856,7 @@ impl Replay {
         }
         let calendar = container(
             grid.push(
-                text("UTC · Selecting a date loads its candles")
+                text("UTC · C Candles · T Tick file · B Order Book\nUnmarked date: check source on click")
                     .size(11)
                     .color(DIM),
             ),
@@ -1742,7 +1887,112 @@ impl Replay {
     }
 
     /// The bar under the chart: playback, the timeline, the account, the panels.
-    pub fn bottom_view(&self) -> Element<'_, Message> {
+    fn coverage_strip(
+        &self,
+        first: usize,
+        timeframe: Timeframe,
+        trading_day: exchange::TradingDay,
+    ) -> Element<'_, Message> {
+        use iced::widget::{space, tooltip};
+        let count = self.full.len().saturating_sub(first);
+        let cells = count.min(48);
+        let mut ticks = row![].spacing(1).width(Length::Fill);
+        let mut book = row![].spacing(1).width(Length::Fill);
+        let cell = |color| {
+            container(space().width(Length::Fill).height(5))
+                .width(Length::Fill)
+                .style(move |_| container::Style::default().background(color))
+        };
+        let off = iced::Color::from_rgb8(79, 83, 92);
+        for segment in 0..cells {
+            let start_index = first + count * segment / cells;
+            let end_index = first + count * (segment + 1) / cells - 1;
+            let from = self.full[start_index].time.as_u64();
+            let to = timeframe
+                .bucket_open_in(
+                    timeframe.next_bucket_start(self.full[end_index].time.as_u64()),
+                    trading_day,
+                )
+                .max(from.saturating_add(1));
+            let (tick_color, tick_label) = if self
+                .contiguous_trade_spans
+                .iter()
+                .any(|&(a, b)| a <= from && to <= b)
+            {
+                (
+                    iced::Color::from_rgb8(37, 163, 140),
+                    "Tick archive covers this range. Each bar is reconciled at playback.",
+                )
+            } else if self
+                .contiguous_trade_spans
+                .iter()
+                .any(|&(a, b)| a < to && from < b)
+            {
+                (
+                    iced::Color::from_rgb8(201, 154, 68),
+                    "Mixed range. Only a portion has verified tick archive coverage.",
+                )
+            } else {
+                (
+                    off,
+                    "OHLC available. Tick archive coverage has not been verified here.",
+                )
+            };
+            let has_book = self
+                .depth_history
+                .has_quotes(UnixMs::new(from), UnixMs::new(to - 1));
+            let (book_color, book_label) = if has_book {
+                (
+                    iced::Color::from_rgb8(78, 146, 199),
+                    "This range contains recorded order-book samples. Snapshots can have gaps.",
+                )
+            } else {
+                (
+                    off,
+                    "No recorded order-book snapshots loaded for this range.",
+                )
+            };
+            let hover = |label| {
+                container(
+                    text(format!(
+                        "{} – {} UTC\n{label}",
+                        time_text(from),
+                        time_text(to)
+                    ))
+                    .size(11),
+                )
+                .padding(6)
+                .style(crate::style::chart_modal)
+            };
+            ticks = ticks.push(tooltip(
+                cell(tick_color),
+                hover(tick_label),
+                tooltip::Position::Top,
+            ));
+            book = book.push(tooltip(
+                cell(book_color),
+                hover(book_label),
+                tooltip::Position::Top,
+            ));
+        }
+        column![
+            row![text("Ticks / OHLC").size(10).color(DIM).width(66), ticks]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            row![text("Order book").size(10).color(DIM).width(66), book]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(2)
+        .into()
+    }
+
+    pub fn bottom_view(
+        &self,
+        timeframe: Timeframe,
+        trading_day: exchange::TradingDay,
+        coverage: Option<&super::data_status::Coverage>,
+    ) -> Element<'_, Message> {
         let shown = self.scrub.unwrap_or(self.pos);
         let when = self.full.get(shown).map_or_else(String::new, |k| {
             format!("{} UTC", time_text(k.time.as_u64()))
@@ -1788,6 +2038,14 @@ impl Replay {
             pick_list(SPEEDS, speed_label, Message::Speed)
                 .text_size(12)
                 .padding([2, 6]),
+            iced::widget::checkbox(self.verified_ticks_only)
+                .label("Verified ticks only")
+                .size(14)
+                .text_size(11)
+                .on_toggle_maybe(
+                    self.can_change_execution_mode()
+                        .then_some(Message::VerifiedTicksOnly as fn(bool) -> Message)
+                ),
             button(text("\u{2197} Long").size(12))
                 .padding([3, 10])
                 .style(iced::widget::button::success)
@@ -1870,10 +2128,18 @@ impl Replay {
         });
         let timeline = row![
             text(first_label).size(11).color(DIM),
-            slider(first as f32..=last, shown as f32, Message::Scrub)
-                .on_release(Message::ScrubDone)
-                .step(1.0)
-                .width(Length::Fill),
+            column![
+                row![
+                    iced::widget::space().width(70),
+                    slider(first as f32..=last, shown as f32, Message::Scrub)
+                        .on_release(Message::ScrubDone)
+                        .step(1.0)
+                        .width(Length::Fill),
+                ],
+                self.coverage_strip(first, timeframe, trading_day),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
             small(format!("{} / {}", shown + 1, self.full.len())),
         ]
         .spacing(8)
@@ -1881,7 +2147,7 @@ impl Replay {
         let mut replay_bar = column![];
         if let Some(calendar) = self
             .calendar_month
-            .and_then(|month| self.calendar_view(month))
+            .and_then(|month| self.calendar_view(month, timeframe, coverage))
         {
             replay_bar = replay_bar.push(calendar);
         }
@@ -2569,7 +2835,17 @@ impl Replay {
     fn history_view(&self) -> Element<'_, Message> {
         let mut col = column![].spacing(6);
         // the exits at a glance
-        let count = |why: &str| self.closed.iter().filter(|t| t.reason == why).count();
+        let count = |why: &str| {
+            self.closed
+                .iter()
+                .filter(|t| {
+                    t.reason
+                        .split_once(" (OHLC:")
+                        .map_or(t.reason.as_str(), |(reason, _)| reason)
+                        == why
+                })
+                .count()
+        };
         let net: f64 = self.closed.iter().map(|t| t.pnl).sum();
         col = col.push(Self::section(
             "SUMMARY",
@@ -2585,6 +2861,21 @@ impl Replay {
                     None
                 ),
                 Self::kv("Net", signed_money(net), Some(pnl_color(net))),
+                Self::kv(
+                    "Exit data",
+                    format!(
+                        "{} tick · {} ambiguous OHLC",
+                        self.closed
+                            .iter()
+                            .filter(|trade| trade.recorded_exit)
+                            .count(),
+                        self.closed
+                            .iter()
+                            .filter(|trade| trade.reason.contains("TP/SL order unknown"))
+                            .count(),
+                    ),
+                    None,
+                ),
                 Self::kv(
                     "Exits",
                     format!(
@@ -2661,8 +2952,10 @@ impl Replay {
                 row![
                     text(if t.recorded_exit {
                         format!("{} · recorded ticks", t.reason)
-                    } else {
+                    } else if t.reason == "closed by hand" || t.reason.contains("OHLC:") {
                         t.reason.clone()
+                    } else {
+                        format!("{} · OHLC", t.reason)
                     })
                     .size(11)
                     .color(reason_color),
@@ -3054,6 +3347,48 @@ mod tests {
         assert_eq!(t.bars, 2);
         assert!((t.worst_r + 0.75).abs() < 1e-9, "{}", t.worst_r);
         assert!((t.best_r - 2.0).abs() < 1e-9, "{}", t.best_r);
+    }
+
+    #[test]
+    fn replay_session_round_trips_live_positions_and_pending_orders() {
+        let full = vec![bar(0, 100.0, 101.0, 99.0, 100.0)];
+        let mut replay = Replay::new(full.clone(), 0, 1.0);
+        replay.update(&Message::Buy);
+        replay.pending.push(Pending {
+            id: 2,
+            long: false,
+            kind: OrderKind::Limit,
+            price: 103.0,
+            stop_dist: 4.0,
+            target_dist: 8.0,
+        });
+        replay.next_id = 3;
+        let snapshot = serde_json::to_vec(&replay.session_snapshot()).unwrap();
+        let mut restored = Replay::new(full, 0, 1.0);
+        restored.restore_session(serde_json::from_slice(&snapshot).unwrap());
+        assert_eq!(restored.positions.len(), 1);
+        assert_eq!(restored.positions[0].stop, replay.positions[0].stop);
+        assert_eq!(restored.positions[0].target, replay.positions[0].target);
+        assert_eq!(restored.pending[0].price, 103.0);
+        assert_eq!(restored.take_id(), 3);
+    }
+
+    #[test]
+    fn same_bar_stop_and_target_reports_unknown_order() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 105.0, 97.0, 101.0),
+        ];
+        let mut replay = Replay::new(full, 0, 100.0);
+        replay.stop_text = "2".to_owned();
+        replay.update(&Message::RewardRisk("2R"));
+        replay.update(&Message::Buy);
+        replay.pos = 1;
+        replay.on_bar();
+        assert_eq!(replay.closed[0].exit, 98.0);
+        assert!(!replay.closed[0].recorded_exit);
+        assert!(replay.closed[0].reason.contains("order unknown"));
+        assert!(replay.note.contains("SL first"));
     }
 
     #[test]

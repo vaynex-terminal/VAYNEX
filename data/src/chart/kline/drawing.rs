@@ -973,17 +973,13 @@ impl DrawingX {
 
     fn translated(self, origin: Self, current: Self) -> Option<Self> {
         match (self, origin, current) {
-            // an axis that leaves the weekend close out (broker CFDs): moved by the bars the
-            // mouse crossed, not by clock time, or a drawing dragged across the close is
-            // squeezed into it and stretched out again
             (Self::Time(time), Self::Time(origin), Self::Time(current))
-                if WEEKEND_AXIS.with(std::cell::Cell::get).is_some() =>
+                if SESSION_AXIS.with(std::cell::Cell::get).is_some() =>
             {
-                let tf = WEEKEND_AXIS.with(std::cell::Cell::get)?;
-                let gap = super::viewport::WeekendGap::new(tf);
-                let c = |t: UnixMs| gap.compress(t.as_u64() as i64);
-                let moved = c(time) + (c(current) - c(origin));
-                Some(Self::Time(UnixMs::new(gap.expand(moved).max(0) as u64)))
+                let (timeframe, sessions) = SESSION_AXIS.with(std::cell::Cell::get)?;
+                Some(Self::Time(
+                    sessions.translate(timeframe, time, origin, current),
+                ))
             }
             (Self::Time(time), Self::Time(origin), Self::Time(current)) => {
                 Some(Self::Time(if current >= origin {
@@ -1004,15 +1000,13 @@ impl DrawingX {
 }
 
 thread_local! {
-    /// The time frame of the chart whose drawings are being edited when its axis leaves the
-    /// weekend close out (set by the chart before it handles a message).
-    static WEEKEND_AXIS: std::cell::Cell<Option<exchange::Timeframe>> =
+    /// Drawings move by displayed bars when their chart compresses closed sessions.
+    static SESSION_AXIS: std::cell::Cell<Option<(exchange::Timeframe, super::viewport::AxisSessions)>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// The chart about to edit its drawings: its time frame when its axis skips the weekend close.
-pub fn set_weekend_axis(timeframe: Option<exchange::Timeframe>) {
-    WEEKEND_AXIS.with(|axis| axis.set(timeframe));
+pub fn set_session_axis(axis: Option<(exchange::Timeframe, super::viewport::AxisSessions)>) {
+    SESSION_AXIS.with(|cell| cell.set(axis));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

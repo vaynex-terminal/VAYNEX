@@ -602,6 +602,7 @@ async fn fetch_intraday_trades(
     let trades = de_trades
         .into_iter()
         .map(|de_trade| Trade {
+            aggregate_id: 0,
             time: de_trade.time.into(),
             is_sell: de_trade.is_sell,
             price: Price::from_f64(de_trade.price).round_to_min_tick(ticker_info.min_ticksize),
@@ -616,29 +617,38 @@ async fn fetch_intraday_trades(
 pub(super) async fn fetch_agg_trades(
     hub: &mut HttpHub<BinanceLimiter>,
     ticker_info: TickerInfo,
-    from: AggFrom,
-) -> Result<Vec<AggTrade>, AdapterError> {
+    cursors: &[AggFrom],
+) -> Result<Vec<Vec<AggTrade>>, AdapterError> {
     let (symbol_str, market_type) = ticker_info.ticker.to_full_symbol_and_type();
     let (base_url, weight) = match market_type {
         MarketKind::Spot => (format!("{SPOT_DOMAIN}/api/v3/aggTrades"), 4),
         MarketKind::LinearPerps => (format!("{LINEAR_PERP_DOMAIN}/fapi/v1/aggTrades"), 20),
         MarketKind::InversePerps => (format!("{INVERSE_PERP_DOMAIN}/dapi/v1/aggTrades"), 20),
     };
-    let url = match from {
-        AggFrom::Id(id) => format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&fromId={id}"),
-        AggFrom::Time(ms) => {
-            format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&startTime={ms}")
-        }
-    };
-    let de_trades: Vec<DeTrade> = hub.http_json_with_limiter(&url, weight, None, None).await?;
-    Ok(de_trades
+    let urls: Vec<_> = cursors
+        .iter()
+        .map(|cursor| match cursor {
+            AggFrom::Id(id) => {
+                format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&fromId={id}")
+            }
+            AggFrom::Time(ms) => {
+                format!("{base_url}?symbol={symbol_str}&limit={PAGE_LIMIT}&startTime={ms}")
+            }
+        })
+        .collect();
+    let pages: Vec<Vec<DeTrade>> = hub.http_json_get_batch(&urls, weight).await?;
+    Ok(pages
         .into_iter()
-        .map(|t| AggTrade {
-            id: t.id,
-            time: t.time,
-            price: t.price,
-            qty: t.qty,
-            is_sell: t.is_sell,
+        .map(|page| {
+            page.into_iter()
+                .map(|t| AggTrade {
+                    id: t.id,
+                    time: t.time,
+                    price: t.price,
+                    qty: t.qty,
+                    is_sell: t.is_sell,
+                })
+                .collect()
         })
         .collect())
 }
@@ -728,6 +738,7 @@ async fn get_hist_trades_with_client(
                 let qty = qty_norm.normalize_qty(record.get(2)?.parse::<f64>().ok()?, price_f64);
 
                 Some(Trade {
+                    aggregate_id: 0,
                     time: time.into(),
                     is_sell,
                     price,

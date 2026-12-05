@@ -96,6 +96,11 @@ enum RequestStatus {
     Completed,
     /// The source returned an empty result for this range.
     NoData,
+    /// The candle endpoint answered. The chart may still find an unresolved gap.
+    KlineFinished {
+        retry_at: u64,
+        empty: bool,
+    },
     /// The fetch failed (network error, parse error, etc.).
     Failed(u64),
 }
@@ -107,8 +112,34 @@ pub struct RequestHandler {
 
 impl RequestHandler {
     const RETRY_AFTER_MS: u64 = 30_000;
+    const PARTIAL_KLINE_RETRY_MS: u64 = 120_000;
+    const EMPTY_KLINE_RETRY_MS: u64 = 60 * 60_000;
+
+    pub fn can_repair_klines(&self, range: FetchRange, now: u64) -> bool {
+        self.requests.values().all(|existing| {
+            if !matches!(existing.fetch_type, FetchRange::Kline(..)) {
+                return true;
+            }
+            match existing.status {
+                RequestStatus::Pending => false,
+                RequestStatus::KlineFinished { retry_at, .. } => {
+                    !existing.same_with_range(&range) || now >= retry_at
+                }
+                RequestStatus::Failed(at) => {
+                    !existing.overlaps(&range) || now.saturating_sub(at) > Self::RETRY_AFTER_MS
+                }
+                _ => true,
+            }
+        })
+    }
 
     pub fn add_request(&mut self, fetch: FetchRange) -> Result<Option<Uuid>, ReqError> {
+        if matches!(fetch, FetchRange::Kline(..)) {
+            let now = exchange::clock::now_ms();
+            self.requests.retain(|_, previous| {
+                !matches!(previous.status, RequestStatus::KlineFinished { retry_at, .. } if now >= retry_at)
+            });
+        }
         let request = FetchRequest::new(fetch);
         let id = Uuid::new_v4();
 
@@ -120,7 +151,7 @@ impl RequestHandler {
             }
         }) {
             match status {
-                RequestStatus::Completed => return Ok(None),
+                RequestStatus::Completed | RequestStatus::KlineFinished { .. } => return Ok(None),
                 RequestStatus::NoData => return Err(ReqError::NoData),
                 RequestStatus::Pending if !is_history_fetch(&fetch) => {
                     return Err(ReqError::Overlaps);
@@ -130,7 +161,7 @@ impl RequestHandler {
                     if now_ms.saturating_sub(ts) > Self::RETRY_AFTER_MS {
                         if let Some(existing) = self.requests.get_mut(&existing_id) {
                             existing.status = RequestStatus::Pending;
-                            existing.received_trades = 0;
+                            existing.last_trade_progress = std::time::Instant::now();
                         }
                         return Ok(Some(existing_id));
                     }
@@ -194,11 +225,48 @@ impl RequestHandler {
         })
     }
 
+    pub(crate) fn trade_delivery(&mut self, id: Uuid) -> Option<TradeDelivery> {
+        let request = self.requests.get_mut(&id)?;
+        Some(
+            request
+                .trade_delivery
+                .get_or_insert_with(TradeDelivery::default)
+                .clone(),
+        )
+    }
+
+    pub fn reconnect_ids(&mut self, id: Uuid, new: Option<(u64, u64)>) -> Option<(u64, u64)> {
+        let request = self.requests.get_mut(&id)?;
+        request.reconnect_ids = new.or(request.reconnect_ids);
+        request.reconnect_ids
+    }
+
+    pub fn failed_trade_range(&self, from: UnixMs, to: UnixMs) -> Option<FetchRange> {
+        self.requests
+            .values()
+            .filter_map(|request| match (request.fetch_type, &request.status) {
+                (FetchRange::Trades(start, end), RequestStatus::Failed(_))
+                    if start < to && from < end =>
+                {
+                    Some((end, request.fetch_type))
+                }
+                _ => None,
+            })
+            .max_by_key(|(end, _)| *end)
+            .map(|(_, range)| range)
+    }
+
     pub fn has_pending_trade_fetch(&self) -> bool {
         self.requests.values().any(|request| {
             request.status == RequestStatus::Pending
                 && matches!(request.fetch_type, FetchRange::Trades(..))
         })
+    }
+
+    pub fn has_pending_trade_overlap(&self, from: UnixMs, to: UnixMs) -> bool {
+        self.pending_ranges().any(
+            |range| matches!(range, FetchRange::Trades(start, end) if start < to && from < end),
+        )
     }
 
     pub fn has_pending_profile_fetch(&self) -> bool {
@@ -215,11 +283,42 @@ impl RequestHandler {
             .map(|request| request.fetch_type)
     }
 
-    pub fn pending_trade_count(&self) -> Option<usize> {
+    pub(crate) fn candle_request_statuses(
+        &self,
+        now: u64,
+    ) -> impl Iterator<Item = (UnixMs, UnixMs, &'static str)> + '_ {
+        self.requests.values().filter_map(move |request| {
+            let FetchRange::Kline(from, until) = request.fetch_type else {
+                return None;
+            };
+            let status = match request.status {
+                RequestStatus::Pending => "Repairing",
+                RequestStatus::KlineFinished { retry_at, empty } if now < retry_at => {
+                    if empty {
+                        "Source returned no candles"
+                    } else {
+                        "Partial reply · waiting to retry"
+                    }
+                }
+                RequestStatus::Failed(at) if now.saturating_sub(at) <= Self::RETRY_AFTER_MS => {
+                    "Request failed · waiting to retry"
+                }
+                _ => return None,
+            };
+            Some((from, until, status))
+        })
+    }
+
+    pub fn pending_trade_progress(&self) -> Option<(usize, std::time::Duration)> {
         self.requests.values().find_map(|request| {
             (request.status == RequestStatus::Pending
                 && matches!(request.fetch_type, FetchRange::Trades(..)))
-            .then_some(request.received_trades)
+            .then(|| {
+                (
+                    request.received_trades,
+                    request.last_trade_progress.elapsed(),
+                )
+            })
         })
     }
 
@@ -234,7 +333,16 @@ impl RequestHandler {
             return false;
         }
 
-        request.received_trades = request.received_trades.saturating_add(count);
+        if count > 0 {
+            if request.received_trades == 0 && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                log::info!(
+                    "perf: Footprint first trade batch ({count} trades) applied in {} ms",
+                    request.last_trade_progress.elapsed().as_millis()
+                );
+            }
+            request.received_trades = request.received_trades.saturating_add(count);
+            request.last_trade_progress = std::time::Instant::now();
+        }
         true
     }
 
@@ -250,7 +358,15 @@ impl RequestHandler {
             return false;
         }
 
-        request.status = RequestStatus::Completed;
+        request.status = if matches!(request.fetch_type, FetchRange::Kline(..)) {
+            RequestStatus::KlineFinished {
+                retry_at: exchange::clock::now_ms().saturating_add(Self::PARTIAL_KLINE_RETRY_MS),
+                empty: false,
+            }
+        } else {
+            RequestStatus::Completed
+        };
+        request.trade_delivery = None;
         true
     }
 
@@ -265,7 +381,7 @@ impl RequestHandler {
     }
 
     /// Mark a request as completed with no data — the source returned an
-    /// empty result.  The range will never be retried.
+    /// empty result. Candle ranges can be checked again after their cooldown.
     pub fn mark_no_data(&mut self, id: Uuid) -> bool {
         if self.is_profile_request(id) {
             self.requests.remove(&id);
@@ -278,7 +394,15 @@ impl RequestHandler {
         if request.status != RequestStatus::Pending {
             return false;
         }
-        request.status = RequestStatus::NoData;
+        request.status = if matches!(request.fetch_type, FetchRange::Kline(..)) {
+            RequestStatus::KlineFinished {
+                retry_at: exchange::clock::now_ms().saturating_add(Self::EMPTY_KLINE_RETRY_MS),
+                empty: true,
+            }
+        } else {
+            RequestStatus::NoData
+        };
+        request.trade_delivery = None;
         true
     }
 
@@ -351,6 +475,9 @@ struct FetchRequest {
     fetch_type: FetchRange,
     status: RequestStatus,
     received_trades: usize,
+    last_trade_progress: std::time::Instant,
+    trade_delivery: Option<TradeDelivery>,
+    reconnect_ids: Option<(u64, u64)>,
 }
 
 impl FetchRequest {
@@ -359,6 +486,9 @@ impl FetchRequest {
             fetch_type,
             status: RequestStatus::Pending,
             received_trades: 0,
+            last_trade_progress: std::time::Instant::now(),
+            trade_delivery: None,
+            reconnect_ids: None,
         }
     }
 
@@ -429,6 +559,10 @@ pub struct FetchSpec {
     /// Kline fetch that also returns the forming candle (background prefetch of a time
     /// frame that is not shown, so its cache is live the moment the user switches to it).
     pub include_forming: bool,
+    pub prefer_cached_trades: bool,
+    pub(crate) trade_delivery: Option<TradeDelivery>,
+    pub(crate) reconnect_ids: Option<(u64, u64)>,
+    background_warmup: bool,
 }
 
 impl FetchSpec {
@@ -447,6 +581,10 @@ impl FetchSpec {
                 timeframe,
             }),
             include_forming: true,
+            prefer_cached_trades: false,
+            trade_delivery: None,
+            reconnect_ids: None,
+            background_warmup: true,
         }
     }
 }
@@ -458,6 +596,10 @@ impl From<(uuid::Uuid, FetchRange, Option<StreamKind>)> for FetchSpec {
             fetch: t.1,
             stream: t.2,
             include_forming: false,
+            prefer_cached_trades: false,
+            trade_delivery: None,
+            reconnect_ids: None,
+            background_warmup: false,
         }
     }
 }
@@ -479,6 +621,10 @@ impl Clone for FetchSpec {
             fetch: self.fetch,
             stream: self.stream,
             include_forming: self.include_forming,
+            prefer_cached_trades: self.prefer_cached_trades,
+            trade_delivery: self.trade_delivery.clone(),
+            reconnect_ids: self.reconnect_ids,
+            background_warmup: self.background_warmup,
         }
     }
 }
@@ -501,12 +647,19 @@ pub fn request_fetch(
     sources: &DataSources,
     pane_id: Uuid,
     ready_streams: &[StreamKind],
-    req_id: Uuid,
-    fetch: FetchRange,
-    stream: Option<StreamKind>,
-    include_forming: bool,
+    spec: FetchSpec,
     on_fetch_handle: &mut impl FnMut(Uuid, Handle),
 ) -> Task<FetchUpdate> {
+    let FetchSpec {
+        req_id,
+        fetch,
+        stream,
+        include_forming,
+        prefer_cached_trades,
+        trade_delivery,
+        reconnect_ids,
+        background_warmup,
+    } = spec;
     let handles = sources.exchange.clone();
 
     match fetch {
@@ -561,6 +714,7 @@ pub fn request_fetch(
                         from,
                         to,
                         include_forming && matches!(fetch, FetchRange::Kline(..)),
+                        background_warmup,
                     ),
                     move |batch| FetchUpdate::Data {
                         pane_id: pane_uid,
@@ -693,7 +847,17 @@ pub fn request_fetch(
                 }
 
                 let (task, handle) = Task::sip(
-                    fetch_trades_paged(server, handles, ticker_info, from_time, to_time, data_path),
+                    fetch_trades_paged(
+                        server,
+                        handles,
+                        ticker_info,
+                        from_time,
+                        to_time,
+                        data_path,
+                        prefer_cached_trades,
+                        trade_delivery,
+                        reconnect_ids,
+                    ),
                     move |batch| {
                         let data = FetchedData::Trades {
                             batch,
@@ -765,18 +929,10 @@ pub fn request_fetch_many(
     reqs: impl IntoIterator<Item = FetchSpec>,
     mut on_fetch_handle: impl FnMut(Uuid, Handle),
 ) -> Task<FetchUpdate> {
-    Task::batch(reqs.into_iter().map(|spec| {
-        request_fetch(
-            sources,
-            pane_id,
-            ready_streams,
-            spec.req_id,
-            spec.fetch,
-            spec.stream,
-            spec.include_forming,
-            &mut on_fetch_handle,
-        )
-    }))
+    Task::batch(
+        reqs.into_iter()
+            .map(|spec| request_fetch(sources, pane_id, ready_streams, spec, &mut on_fetch_handle)),
+    )
 }
 
 pub fn open_interest_fetch_task(
@@ -873,8 +1029,14 @@ async fn shared_primary_page(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             pages.retain(|_, (created, slot)| {
+                // A tab opened a few seconds later can reuse the same successful tail.
+                // The live stream keeps its forming candle current.
+                let reuse = match slot.get() {
+                    Some((page, _)) if !page.data.is_empty() => Duration::from_secs(20),
+                    _ => Duration::from_secs(4),
+                };
                 slot.get().is_none() && Arc::strong_count(slot) > 1
-                    || now.saturating_duration_since(*created) < Duration::from_secs(4)
+                    || now.saturating_duration_since(*created) < reuse
             });
             // Keep an exact entry when one exists. Otherwise a slightly wider page
             // reaching the same end can serve a second chart requesting the same tail.
@@ -906,6 +1068,9 @@ async fn shared_primary_page(
         };
         let result = page
             .get_or_try_init(|| async {
+                if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                    log::info!("perf: candle upstream {timeframe} {from:?}..{end:?}");
+                }
                 let (result, earlier_until) = handles
                     .fetch_primary_klines_page(ticker, timeframe, page_from, end)
                     .await?;
@@ -914,6 +1079,9 @@ async fn shared_primary_page(
             })
             .await
             .cloned();
+        if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            log::info!("perf: candle consumer {timeframe} {from:?}..{end:?}");
+        }
         if page_from == from {
             return result;
         }
@@ -964,7 +1132,8 @@ async fn recover_cfd_partial_bars(
         let last = (group[group.len() - 1].0 + width).min(now.saturating_add(1));
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            handles.fetch_primary_klines_page(
+            shared_primary_page(
+                handles,
                 ticker,
                 Timeframe::H1,
                 UnixMs::new(first),
@@ -978,7 +1147,6 @@ async fn recover_cfd_partial_bars(
                     recovered.push(bar);
                 }
             }
-            crate::kline_cache::remember_page(&ticker, Timeframe::H1, &page.data);
         }
     }
     recovered
@@ -991,6 +1159,7 @@ fn fetch_klines_paged(
     from_time: UnixMs,
     to_time: UnixMs,
     refresh_live_edge: bool,
+    background_warmup: bool,
 ) -> impl Straw<bool, Vec<Kline>, AdapterError> {
     sipper(async move |mut progress| {
         // A stale cache may need several provider pages. Refresh its live edge before
@@ -1004,34 +1173,27 @@ fn fetch_klines_paged(
         let mut had_data = false;
         for (mut cursor, end) in [(split, to_time), (from_time, split)] {
             while cursor < end {
-                let (page, earlier_until) = match shared_primary_page(
-                    &handles,
-                    ticker_info,
-                    timeframe,
-                    cursor,
-                    end,
-                )
-                .await
+                if !background_warmup
+                    && exchange::adapter::convert::is_convert(&ticker_info.ticker)
+                    && end.as_u64() <= exchange::adapter::convert::binance_bars_from()
                 {
-                    Ok(page) => page,
-                    Err(error)
-                        if exchange::adapter::convert::is_convert(&ticker_info.ticker)
-                            && end.as_u64() <= exchange::adapter::convert::binance_bars_from() =>
-                    {
-                        // An older gold range can still be served by the spot history source.
-                        let earlier = handles
-                            .fetch_earlier_klines(ticker_info, timeframe, cursor, end)
-                            .await;
-                        if earlier.is_empty() {
-                            return Err(error);
-                        }
+                    // Before the handoff this chart uses spot bid candles. Reading the
+                    // archive directly also avoids a network request for a local repair.
+                    let earlier = exchange::adapter::convert::gold_archive_klines(
+                        timeframe,
+                        cursor.as_u64(),
+                        end.as_u64(),
+                    )
+                    .await?;
+                    if !earlier.is_empty() {
                         crate::kline_cache::remember_page(&ticker_info, timeframe, &earlier);
                         progress.send(earlier).await;
                         had_data = true;
-                        break;
                     }
-                    Err(error) => return Err(error),
-                };
+                    break;
+                }
+                let (page, earlier_until) =
+                    shared_primary_page(&handles, ticker_info, timeframe, cursor, end).await?;
                 let next_cursor = advance_kline_page(cursor, end, &page)?;
                 // Deliver the exchange's bars before retrieving optional pre-listing history.
                 if !page.data.is_empty() {
@@ -1056,13 +1218,17 @@ fn fetch_klines_paged(
                         progress.send(recovered).await;
                     }
                 }
-                let earlier = handles
-                    .fetch_earlier_klines(ticker_info, timeframe, cursor, earlier_until)
-                    .await;
-                if !earlier.is_empty() {
-                    had_data = true;
-                    crate::kline_cache::remember_page(&ticker_info, timeframe, &earlier);
-                    progress.send(earlier).await;
+                // Other timeframes only need their recent exchange candles. Archived
+                // history is loaded when requested by the active chart or Replay.
+                if !background_warmup && cursor < earlier_until {
+                    let earlier = handles
+                        .fetch_earlier_klines(ticker_info, timeframe, cursor, earlier_until)
+                        .await;
+                    if !earlier.is_empty() {
+                        had_data = true;
+                        crate::kline_cache::remember_page(&ticker_info, timeframe, &earlier);
+                        progress.send(earlier).await;
+                    }
                 }
                 cursor = next_cursor;
             }
@@ -1159,6 +1325,19 @@ struct TradeGap {
     after: Option<(u64, u64)>,
     /// The kept trade just after (id, time), if any.
     before: Option<(u64, u64)>,
+}
+
+impl TradeGap {
+    fn page_ids(self, from: u64, to: u64) -> (Option<u64>, Option<u64>) {
+        // Keep an ID boundary only inside the requested time interval. In particular,
+        // a live trade after the requested end cannot provide the exclusive end ID.
+        (
+            self.after
+                .filter(|&(_, time)| time >= from)
+                .map(|(id, _)| id),
+            self.before.filter(|&(_, time)| time < to).map(|(id, _)| id),
+        )
+    }
 }
 
 /// A gap's part in an earlier day from 3 hours on (or busy, see ARCHIVE_TRADES) comes from that
@@ -1259,44 +1438,167 @@ async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
 pub(crate) struct ReplayTrades {
     pub(crate) trades: Vec<Trade>,
     pub(crate) contiguous_spans: Vec<(u64, u64)>,
+    pub(crate) over_budget: bool,
+}
+
+fn replay_trade_range_complete<'a>(
+    mut trades: impl Iterator<Item = &'a exchange::adapter::aggtrades::AggTrade>,
+    start: u64,
+    end: u64,
+) -> bool {
+    let Some(first) = trades.next() else {
+        return false;
+    };
+    let mut previous = first;
+    first.time <= start
+        && trades.all(|trade| {
+            let adjacent =
+                previous.id.checked_add(1) == Some(trade.id) && previous.time <= trade.time;
+            previous = trade;
+            adjacent
+        })
+        && previous.time >= end
 }
 
 pub(crate) async fn replay_footprint_trades(
+    handles: AdapterHandles,
     info: TickerInfo,
     window: (u64, u64),
     focus: u64,
+    full_bar: bool,
 ) -> ReplayTrades {
     use exchange::adapter::{aggtrades, convert};
+    const MAX_TRADES: usize = 500_000;
     let source = aggtrades::source_info(info).ticker;
-    let mut raw = tokio::task::spawn_blocking(move || {
-        crate::trade_recorder::agg::load(&source, window.0, window.1)
+    let loaded = tokio::task::spawn_blocking(move || {
+        let limit = if full_bar { MAX_TRADES } else { usize::MAX };
+        crate::trade_recorder::agg::load_bounded(&source, window.0, window.1, limit)
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    let mut raw = match loaded {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
+            return ReplayTrades {
+                over_budget: true,
+                ..ReplayTrades::default()
+            };
+        }
+        Err(_) => return ReplayTrades::default(),
+    };
     let today = UnixMs::now().as_u64() / DAY_MS * DAY_MS;
     let mut day = window.0 / DAY_MS * DAY_MS;
     while is_trade_fetch_enabled() && day < window.1.min(today) {
         let end = (day + DAY_MS).min(window.1);
         let start = day.max(window.0);
+        let local = raw
+            .iter()
+            .filter(|trade| (start..end).contains(&trade.time));
+        // Adjacent days prove the midnight boundary together. For this day's slice,
+        // look one minute inward only at the outer edges of the requested window.
+        let required_start = window.0.saturating_add(60_000).max(start);
+        let required_end = window.1.saturating_sub(60_000).min(end.saturating_sub(1));
+        let locally_complete =
+            replay_trade_range_complete(local.clone(), required_start, required_end);
         if (!convert::is_convert(&info.ticker) || end > convert::binance_bars_from())
-            && !raw.iter().any(|trade| (start..end).contains(&trade.time))
+            && !locally_complete
             && let Some(archive) = archive_day(info, day).await
         {
-            let span = archive
+            let mut span = archive
                 .iter()
                 .filter(|trade| (start..end).contains(&trade.time))
-                .copied()
-                .collect::<Vec<_>>();
-            raw.extend_from_slice(&span);
-            crate::trade_recorder::agg::keep(&source, span);
+                .copied();
+            let fetched: Vec<_> = if full_bar {
+                span.by_ref().take(MAX_TRADES + 1).collect()
+            } else {
+                span.collect()
+            };
+            if full_bar && fetched.len() > MAX_TRADES {
+                return ReplayTrades {
+                    over_budget: true,
+                    ..ReplayTrades::default()
+                };
+            }
+            if !fetched.is_empty() {
+                let recorded_ids: rustc_hash::FxHashSet<_> = local.map(|trade| trade.id).collect();
+                // Retain legitimate local prints if the venue file is itself partial.
+                let missing: Vec<_> = fetched
+                    .into_iter()
+                    .filter(|trade| !recorded_ids.contains(&trade.id))
+                    .collect();
+                if full_bar && raw.len().saturating_add(missing.len()) > MAX_TRADES {
+                    return ReplayTrades {
+                        over_budget: true,
+                        ..ReplayTrades::default()
+                    };
+                }
+                raw.extend_from_slice(&missing);
+                crate::trade_recorder::agg::keep(&source, missing);
+            }
         }
         day += DAY_MS;
     }
+    let mut recent_start = window.0.max(today);
+    if convert::is_convert(&info.ticker) {
+        recent_start = recent_start.max(convert::binance_bars_from());
+    }
+    let now = exchange::clock::now_ms();
+    let recent_end = window.1.min(now);
+    if is_trade_fetch_enabled()
+        && recent_start < recent_end
+        && !replay_trade_range_complete(
+            raw.iter().filter(|trade| trade.time >= recent_start),
+            window.0.saturating_add(60_000).max(recent_start),
+            recent_end.saturating_sub(60_000),
+        )
+    {
+        use exchange::adapter::aggtrades::AggFrom;
+        let mut cursor = AggFrom::Time(recent_start);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+        let mut fetched = Vec::new();
+        // Bound REST catch-up while a daily file is still being published. Verified
+        // spans are calculated below from what was actually returned.
+        for _ in 0..20 {
+            let Ok(Ok(page)) =
+                tokio::time::timeout_at(deadline, handles.fetch_agg_trades(info, cursor)).await
+            else {
+                break;
+            };
+            let Some(last) = page.last() else { break };
+            if matches!(cursor, AggFrom::Id(id) if last.id < id) {
+                break;
+            }
+            let finished = last.time >= recent_end || page.len() < aggtrades::PAGE_LIMIT;
+            cursor = AggFrom::Id(last.id.saturating_add(1));
+            fetched.extend(
+                page.into_iter()
+                    .filter(|trade| (recent_start..recent_end).contains(&trade.time)),
+            );
+            if finished {
+                break;
+            }
+        }
+        if !fetched.is_empty() {
+            let recorded_ids: rustc_hash::FxHashSet<_> = raw.iter().map(|trade| trade.id).collect();
+            fetched.retain(|trade| !recorded_ids.contains(&trade.id));
+            log::info!(
+                "Replay {} filled {} recent trades from Binance REST",
+                source,
+                fetched.len()
+            );
+            raw.extend_from_slice(&fetched);
+            crate::trade_recorder::agg::keep(&source, fetched);
+        }
+    }
     tokio::task::spawn_blocking(move || {
+        if full_bar && raw.len() > MAX_TRADES {
+            return ReplayTrades {
+                over_budget: true,
+                ..ReplayTrades::default()
+            };
+        }
         raw.sort_by_key(|trade| (trade.time, trade.id));
         raw.dedup_by_key(|trade| trade.id);
         // Future trades must not crowd the replayed hour out of the render budget.
-        const MAX_TRADES: usize = 500_000;
         let focus = raw.partition_point(|trade| trade.time < focus);
         let start = focus
             .saturating_sub(MAX_TRADES / 4)
@@ -1314,6 +1616,7 @@ pub(crate) async fn replay_footprint_trades(
         ReplayTrades {
             trades: aggtrades::to_trades(info, raw),
             contiguous_spans,
+            over_budget: false,
         }
     })
     .await
@@ -1369,6 +1672,140 @@ pub(crate) async fn bookmap_recent_trades(
     aggtrades::to_trades(ticker, &raw)
 }
 
+/// IDs already applied by this chart request, compacted into inclusive spans.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TradeDelivery(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>);
+
+impl PartialEq for TradeDelivery {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl TradeDelivery {
+    fn unseen(
+        &self,
+        raw: &[exchange::adapter::aggtrades::AggTrade],
+    ) -> Vec<exchange::adapter::aggtrades::AggTrade> {
+        let mut delivered = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let mut fresh = Vec::with_capacity(raw.len());
+        let mut spans = Vec::<(u64, u64)>::new();
+        let mut previous_span = 0;
+        for &trade in raw {
+            let id = trade.id;
+            while delivered
+                .get(previous_span)
+                .is_some_and(|&(_, end)| end < id)
+            {
+                previous_span += 1;
+            }
+            if delivered
+                .get(previous_span)
+                .is_some_and(|&(start, _)| start <= id)
+            {
+                continue;
+            }
+            fresh.push(trade);
+            if let Some((_, end)) = spans.last_mut()
+                && end.saturating_add(1) == id
+            {
+                *end = id;
+            } else {
+                spans.push((id, id));
+            }
+        }
+        if !spans.is_empty() {
+            spans.append(&mut delivered);
+            spans.sort_unstable_by_key(|&(start, _)| start);
+            for (start, end) in spans {
+                if let Some((_, prev_end)) = delivered.last_mut()
+                    && prev_end.saturating_add(1) >= start
+                {
+                    *prev_end = (*prev_end).max(end);
+                } else {
+                    delivered.push((start, end));
+                }
+            }
+        }
+        fresh
+    }
+}
+
+struct BinanceTradeProgress<'a> {
+    progress: &'a mut sipper::Sender<Vec<Trade>>,
+    delivery: Option<&'a TradeDelivery>,
+}
+
+impl BinanceTradeProgress<'_> {
+    async fn send(
+        &mut self,
+        ticker: TickerInfo,
+        raw: &[exchange::adapter::aggtrades::AggTrade],
+    ) -> usize {
+        use exchange::adapter::aggtrades;
+        let trades = if let Some(delivery) = self.delivery {
+            aggtrades::to_trades(ticker, &delivery.unseen(raw))
+        } else {
+            aggtrades::to_trades(ticker, raw)
+        };
+        let count = trades.len();
+        if count > 0 {
+            self.progress.send(trades).await;
+        }
+        count
+    }
+}
+
+fn checked_trade_wave(
+    spans: &[std::ops::Range<u64>],
+    pages: Vec<Vec<exchange::adapter::aggtrades::AggTrade>>,
+) -> Result<Vec<exchange::adapter::aggtrades::AggTrade>, AdapterError> {
+    let expected = spans
+        .iter()
+        .map(|span| (span.end - span.start) as usize)
+        .sum();
+    let mut trades = Vec::with_capacity(expected);
+    if pages.len() != spans.len() {
+        return Err(AdapterError::ParseError(
+            "Missing aggregate trade page".into(),
+        ));
+    }
+    // Each page is ascending. Reverse the page order so the whole batch is ascending.
+    for (span, page) in spans.iter().zip(pages).rev() {
+        let required = (span.end - span.start) as usize;
+        let page = &page[..page.len().min(required)];
+        if page.len() != required || !span.clone().zip(page).all(|(id, trade)| id == trade.id) {
+            return Err(AdapterError::ParseError(format!(
+                "Incomplete aggregate trade page [{}, {})",
+                span.start, span.end,
+            )));
+        }
+        trades.extend_from_slice(page);
+    }
+    Ok(trades)
+}
+
+fn retry_trade_wave_after(err: &AdapterError, attempt: u32) -> Option<std::time::Duration> {
+    let seconds = match err {
+        AdapterError::ParseError(_) => 2 * attempt,
+        AdapterError::FetchError(error) => match error.ui_message() {
+            "Rate limited. Check logs for details." if attempt == 1 => 65,
+            "Server error. Check logs for details."
+            | "Request timed out. Check logs for details."
+            | "Connection failed. Check logs for details." => 2 * attempt,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(seconds.into()))
+}
+
+/// Page starts are anchored to Binance IDs so overlapping chart windows reuse pages.
+fn aligned_trade_page_start(exclusive_end: u64, lower_bound: u64) -> u64 {
+    let size = exchange::adapter::aggtrades::PAGE_LIMIT as u64;
+    ((exclusive_end.saturating_sub(1) / size) * size).max(lower_bound)
+}
+
 /// Trade pages from `cursor` up to the trade `stop_id` (else the time `stop_time`), kept and
 /// sent (those from `shown_from` on). Returns where it stopped, the trades and pages fetched,
 /// and whether any were sent.
@@ -1382,7 +1819,7 @@ async fn page_walk(
     start_time: u64,
     stop_time: u64,
     shown_from: u64,
-    progress: &mut sipper::Sender<Vec<Trade>>,
+    progress: &mut BinanceTradeProgress<'_>,
 ) -> Result<(exchange::adapter::aggtrades::AggFrom, usize, usize, bool), AdapterError> {
     use crate::trade_recorder::agg;
     use exchange::adapter::aggtrades::{self, AggFrom};
@@ -1399,23 +1836,30 @@ async fn page_walk(
     {
         return Ok((cursor, 0, 0, false));
     }
-    // Newest first when the end's trade id is known (or found with one page): ids run without
-    // holes, so the pages before it are known exactly, and the bars on screen (the newest) fill
-    // first instead of last.
+    // A busy symbol can trade more than 1,000 times in five seconds. Resolve the
+    // exclusive edge directly so busy ranges still start from the newest bars.
     let upper = match stop_id {
         Some(id) => Some(id),
         None => {
-            let page = handles
-                .fetch_agg_trades(
-                    ticker_info,
-                    AggFrom::Time(stop_time.saturating_sub(5_000).max(rest_start)),
-                )
+            let edge = handles
+                .fetch_agg_trades(ticker_info, AggFrom::Time(stop_time))
                 .await?;
             pages += 1;
-            match page.iter().find(|t| t.time >= stop_time) {
-                Some(t) => Some(t.id),
-                None if page.len() < aggtrades::PAGE_LIMIT => page.last().map(|t| t.id + 1),
-                None => None,
+            if let Some(first) = edge.first().filter(|t| t.time >= stop_time) {
+                Some(first.id)
+            } else {
+                let page = handles
+                    .fetch_agg_trades(
+                        ticker_info,
+                        AggFrom::Time(stop_time.saturating_sub(5_000).max(rest_start)),
+                    )
+                    .await?;
+                pages += 1;
+                match page.iter().find(|t| t.time >= stop_time) {
+                    Some(t) => Some(t.id),
+                    None if page.len() < aggtrades::PAGE_LIMIT => page.last().map(|t| t.id + 1),
+                    None => None,
+                }
             }
         }
     };
@@ -1436,26 +1880,44 @@ async fn page_walk(
             }
         };
         let mut hi = upper;
+        let mut wave_size = 1;
         while hi > lo_id {
-            let start = hi.saturating_sub(aggtrades::PAGE_LIMIT as u64).max(lo_id);
-            let page = handles
-                .fetch_agg_trades(ticker_info, AggFrom::Id(start))
-                .await?;
-            pages += 1;
-            if page.is_empty() {
-                break;
+            let mut spans = Vec::with_capacity(wave_size);
+            let mut edge = hi;
+            while edge > lo_id && spans.len() < wave_size {
+                let start = aligned_trade_page_start(edge, lo_id);
+                spans.push(start..edge);
+                edge = start;
             }
-            let older_than_range = page.first().is_some_and(|t| t.time < lo_time);
-            let new: Vec<_> = page
+            let cursors: Vec<_> = spans.iter().map(|span| AggFrom::Id(span.start)).collect();
+            let mut retries = 0;
+            let new = loop {
+                let result = handles
+                    .fetch_agg_trade_pages(ticker_info, cursors.clone())
+                    .await
+                    .and_then(|pages| checked_trade_wave(&spans, pages));
+                match result {
+                    Ok(trades) => break trades,
+                    Err(err) => {
+                        retries += 1;
+                        let Some(delay) =
+                            retry_trade_wave_after(&err, retries).filter(|_| retries <= 2)
+                        else {
+                            return Err(err);
+                        };
+                        log::warn!(
+                            "trade fetch {}: retrying aggregate IDs [{edge}, {hi}) in {delay:?}: {err}",
+                            ticker_info.ticker
+                        );
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            };
+            pages += spans.len();
+            let new: Vec<_> = new
                 .into_iter()
-                // by id when the end's id is known: the trades just before it often share its
-                // millisecond, and a time cut would drop them every time
-                .filter(|t| {
-                    t.id >= start
-                        && t.id < hi
-                        && (stop_id.is_some() || t.time < stop_time)
-                        && t.time >= lo_time
-                })
+                // Use the cached boundary's ID so trades sharing a timestamp stay included.
+                .filter(|t| (stop_id.is_some() || t.time < stop_time) && t.time >= lo_time)
                 .collect();
             let shown: Vec<_> = new
                 .iter()
@@ -1464,15 +1926,9 @@ async fn page_walk(
                 .collect();
             fetched += new.len();
             agg::keep(source, new);
-            let trades = aggtrades::to_trades(ticker_info, &shown);
-            if !trades.is_empty() {
-                had_data = true;
-                progress.send(trades).await;
-            }
-            if older_than_range || start == 0 {
-                break;
-            }
-            hi = start;
+            had_data |= progress.send(ticker_info, &shown).await > 0;
+            hi = edge;
+            wave_size = aggtrades::PAGE_WAVE;
         }
         return Ok((AggFrom::Id(upper), fetched, pages, had_data));
     }
@@ -1502,11 +1958,7 @@ async fn page_walk(
             .collect();
         fetched += new.len();
         agg::keep(source, new);
-        let trades = aggtrades::to_trades(ticker_info, &shown);
-        if !trades.is_empty() {
-            had_data = true;
-            progress.send(trades).await;
-        }
+        had_data |= progress.send(ticker_info, &shown).await > 0;
         if done || !full {
             break;
         }
@@ -1524,7 +1976,8 @@ async fn fetch_binance_kept(
     ticker_info: TickerInfo,
     from: u64,
     to: u64,
-    progress: &mut sipper::Sender<Vec<Trade>>,
+    prefer_cached: bool,
+    progress: &mut BinanceTradeProgress<'_>,
 ) -> Result<bool, AdapterError> {
     use crate::trade_recorder::agg;
     use exchange::adapter::aggtrades::{self, AggFrom};
@@ -1546,9 +1999,14 @@ async fn fetch_binance_kept(
     let mut first: Option<aggtrades::AggTrade> = None;
     let mut last: Option<aggtrades::AggTrade> = None;
     let mut gaps = Vec::new();
+    let mut early_kept = 0;
     let mut day = (hi - 1) - (hi - 1) % DAY_MS;
     loop {
-        let kept = agg::load(&source, day.max(lo), (day + DAY_MS).min(hi));
+        let kept = tokio::task::spawn_blocking(move || {
+            agg::load(&source, day.max(lo), (day + DAY_MS).min(hi))
+        })
+        .await
+        .map_err(|err| AdapterError::ParseError(format!("trade history scan: {err}")))?;
         if prev.is_none() {
             prev = kept.iter().rev().find(|t| t.time < from).copied();
         }
@@ -1584,6 +2042,19 @@ async fn fetch_binance_kept(
         if oldest.is_some() {
             first = oldest;
         }
+        if prefer_cached {
+            // Time bars accept disjoint historical spans. Paint every locally
+            // available span before waiting for REST pages to bridge the holes.
+            let from_index = kept.partition_point(|trade| trade.time < from);
+            let to_index = kept.partition_point(|trade| trade.time < to);
+            for chunk in kept[from_index..to_index].rchunks(8_192) {
+                let count = progress.send(ticker_info, chunk).await;
+                early_kept += count;
+                if count > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+                }
+            }
+        }
         if day <= lo {
             break;
         }
@@ -1616,6 +2087,13 @@ async fn fetch_binance_kept(
     // newest first
     gaps.sort_by_key(|g| std::cmp::Reverse(g.after.map_or(0, |(_, t)| t + 1)));
     let scan_ms = started.elapsed().as_millis();
+    if early_kept > 0 && !gaps.is_empty() {
+        log::info!(
+            "trade fetch {}: displayed {early_kept} cached trades before repairing {} gaps ({scan_ms} ms)",
+            ticker_info.ticker,
+            gaps.len()
+        );
+    }
 
     // 2. Everything in time order from the newest bar back: a kept stretch from disk, then the
     //    hole below it (its newest part first), then the next kept stretch, and so on, so the
@@ -1624,15 +2102,15 @@ async fn fetch_binance_kept(
     let today = now - now % DAY_MS;
     let rest_start = binance_usdm_rest_start(now);
     let (mut sent, mut pages, mut fetched, mut archived, mut day_files) =
-        (0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut had_data = false;
+        (early_kept, 0usize, 0usize, 0usize, 0usize);
+    let mut had_data = early_kept > 0;
     let mut upper = to;
     let mut upper_min_id: Option<u64> = None;
     for gap in &gaps {
         let g_start = gap.after.map_or(from, |(_, t)| t.max(from));
         let g_end = gap.before.map_or(to, |(_, t)| t.min(to));
         // the kept stretch above the hole
-        if let Some(before) = gap.before {
+        if !prefer_cached && let Some(before) = gap.before {
             let n = send_kept(
                 &source,
                 ticker_info,
@@ -1648,8 +2126,7 @@ async fn fetch_binance_kept(
         }
         upper = g_start;
         upper_min_id = None;
-        let after_id = gap.after.map(|(id, _)| id);
-        let stop_id = gap.before.map(|(id, _)| id);
+        let (after_id, stop_id) = gap.page_ids(from, to);
         // Past slices outside Binance's REST window always need their daily archive.
         let missing = gap
             .after
@@ -1716,11 +2193,7 @@ async fn fetch_binance_kept(
                         .copied()
                         .collect();
                     for chunk in shown.rchunks(50_000) {
-                        let trades = aggtrades::to_trades(ticker_info, chunk);
-                        if !trades.is_empty() {
-                            had_data = true;
-                            progress.send(trades).await;
-                        }
+                        had_data |= progress.send(ticker_info, chunk).await > 0;
                     }
                     if d >= agg::oldest_kept_day(now) {
                         agg::keep(&source, new);
@@ -1778,7 +2251,7 @@ async fn fetch_binance_kept(
         }
     }
     // the oldest kept stretch
-    if upper > from {
+    if !prefer_cached && upper > from {
         let n = send_kept(
             &source,
             ticker_info,
@@ -1810,25 +2283,35 @@ async fn send_kept(
     to: u64,
     min_id: Option<u64>,
     max_id: Option<u64>,
-    progress: &mut sipper::Sender<Vec<Trade>>,
+    progress: &mut BinanceTradeProgress<'_>,
 ) -> usize {
     use crate::trade_recorder::agg;
-    use exchange::adapter::aggtrades;
     if to <= from {
         return 0;
     }
     let mut sent = 0;
     let mut day = (to - 1) - (to - 1) % DAY_MS;
+    let source = *source;
     loop {
-        let kept: Vec<_> = agg::load(source, day.max(from), (day + DAY_MS).min(to))
-            .into_iter()
-            .filter(|t| min_id.is_none_or(|id| t.id >= id) && max_id.is_none_or(|id| t.id <= id))
-            .collect();
-        for chunk in kept.rchunks(50_000) {
-            let trades = aggtrades::to_trades(ticker_info, chunk);
-            if !trades.is_empty() {
-                sent += trades.len();
-                progress.send(trades).await;
+        let kept: Vec<_> = tokio::task::spawn_blocking(move || {
+            agg::load(&source, day.max(from), (day + DAY_MS).min(to))
+                .into_iter()
+                .filter(|t| {
+                    min_id.is_none_or(|id| t.id >= id) && max_id.is_none_or(|id| t.id <= id)
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|err| {
+            log::warn!("cached trade delivery failed: {err}");
+            Vec::new()
+        });
+        let mut chunks = kept.rchunks(8_192).peekable();
+        while let Some(chunk) = chunks.next() {
+            sent += progress.send(ticker_info, chunk).await;
+            if chunks.peek().is_some() || day > from {
+                // Let the chart render and accept input between batches of cached trades.
+                tokio::time::sleep(std::time::Duration::from_millis(4)).await;
             }
         }
         if day <= from {
@@ -1846,6 +2329,9 @@ pub fn fetch_trades_paged(
     from_time: UnixMs,
     to_time: UnixMs,
     data_path: PathBuf,
+    prefer_cached_trades: bool,
+    trade_delivery: Option<TradeDelivery>,
+    reconnect_ids: Option<(u64, u64)>,
 ) -> impl Straw<bool, Vec<Trade>, AdapterError> {
     sipper(async move |mut progress| {
         let mut cursor = from_time;
@@ -1888,12 +2374,65 @@ pub fn fetch_trades_paged(
             } else if crate::trade_recorder::agg::covers(
                 exchange::adapter::aggtrades::source_info(ticker_info).exchange(),
             ) {
+                let mut delivery = BinanceTradeProgress {
+                    progress: &mut progress,
+                    delivery: trade_delivery.as_ref(),
+                };
+                if let Some((first, end)) = reconnect_ids {
+                    use exchange::adapter::aggtrades::{self, AggFrom};
+                    let source = aggtrades::source_info(ticker_info).ticker;
+                    let from = from_time.as_u64();
+                    let until = to_time.as_u64();
+                    let kept = tokio::task::spawn_blocking(move || {
+                        let mut kept = crate::trade_recorder::agg::load(&source, from, until);
+                        kept.retain(|trade| (first..end).contains(&trade.id));
+                        kept
+                    })
+                    .await
+                    .map_err(|error| AdapterError::ParseError(error.to_string()))?;
+                    if kept.len() as u64 == end - first {
+                        for wave in kept.rchunks(4096) {
+                            delivery.send(ticker_info, wave).await;
+                        }
+                        had_data = true;
+                        log::info!(
+                            "trade fetch {}: verified {} reconnect trades by aggregate ID",
+                            ticker_info.ticker,
+                            kept.len()
+                        );
+                    } else {
+                        let (_, count, _, sent) = page_walk(
+                            &handles,
+                            ticker_info,
+                            &source,
+                            AggFrom::Id(first),
+                            Some(end),
+                            from,
+                            until,
+                            from,
+                            &mut delivery,
+                        )
+                        .await?;
+                        if count as u64 != end - first {
+                            return Err(AdapterError::ParseError(
+                                "Incomplete reconnect trade IDs".into(),
+                            ));
+                        }
+                        had_data = sent;
+                        log::info!(
+                            "trade fetch {}: verified {count} reconnect trades by aggregate ID",
+                            ticker_info.ticker
+                        );
+                    }
+                    break;
+                }
                 had_data = fetch_binance_kept(
                     &handles,
                     ticker_info,
                     from_time.as_u64(),
                     to_time.as_u64(),
-                    &mut progress,
+                    prefer_cached_trades,
+                    &mut delivery,
                 )
                 .await?;
                 break;
@@ -1928,6 +2467,242 @@ pub fn fetch_trades_paged(
 #[cfg(test)]
 mod binance_history_tests {
     use super::*;
+    use exchange::adapter::aggtrades::{AggFrom, AggTrade, PAGE_LIMIT, PAGE_WAVE};
+
+    fn raw_ids(ids: std::ops::Range<u64>) -> Vec<AggTrade> {
+        ids.map(|id| AggTrade {
+            id,
+            time: 60_000,
+            price: 1.0,
+            qty: 1.0,
+            is_sell: false,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn trade_reconnect_can_run_beside_disjoint_history_without_repeating_an_overlap() {
+        let mut requests = RequestHandler::default();
+        let old_end = UnixMs::new(120_000);
+        requests
+            .add_request(FetchRange::Trades(60_000.into(), old_end))
+            .unwrap()
+            .unwrap();
+        assert!(!requests.has_pending_trade_overlap(old_end, 121_000.into()));
+        assert!(requests.has_pending_trade_overlap(119_999.into(), 121_000.into()));
+    }
+
+    #[test]
+    fn overlapping_trade_windows_align_to_common_page_boundaries() {
+        assert_eq!(aligned_trade_page_start(9_300, 4_100), 9_000);
+        assert_eq!(aligned_trade_page_start(9_000, 4_100), 8_000);
+        assert_eq!(aligned_trade_page_start(8_700, 3_000), 8_000);
+        assert_eq!(aligned_trade_page_start(5_000, 4_100), 4_100);
+    }
+
+    #[test]
+    fn page_edges_use_time_outside_the_requested_interval() {
+        let exterior = TradeGap {
+            after: Some((100, 599)),
+            before: Some((200, 900)),
+        };
+        assert_eq!(exterior.page_ids(600, 900), (None, None));
+        let same_millisecond = TradeGap {
+            after: Some((100, 600)),
+            before: Some((110, 600)),
+        };
+        assert_eq!(same_millisecond.page_ids(600, 900), (Some(100), Some(110)));
+    }
+
+    #[test]
+    fn trade_wave_keeps_ids_in_order_and_rejects_the_missing_middle() {
+        let spans = [3000..4000, 2000..3000, 1500..2000];
+        let pages = vec![
+            raw_ids(3000..4000),
+            raw_ids(2000..3000),
+            raw_ids(1500..2500),
+        ];
+        assert_eq!(
+            checked_trade_wave(&spans, pages.clone()).unwrap(),
+            raw_ids(1500..4000)
+        );
+        let mut incomplete = pages;
+        incomplete[1].remove(210);
+        assert!(checked_trade_wave(&spans, incomplete).is_err());
+    }
+
+    #[test]
+    fn trade_retry_preserves_same_millisecond_trades_without_replaying_delivered_ids() {
+        let trade_range = FetchRange::Trades(60_000.into(), 120_000.into());
+        let mut requests = RequestHandler::default();
+        let id = requests.add_request(trade_range).unwrap().unwrap();
+        let delivery = requests.trade_delivery(id).unwrap();
+        assert_eq!(delivery.unseen(&raw_ids(104..107)), raw_ids(104..107));
+        assert_eq!(delivery.unseen(&raw_ids(100..102)), raw_ids(100..102));
+        assert!(requests.mark_failed(id));
+        assert_eq!(
+            requests.failed_trade_range(60_000.into(), 120_000.into()),
+            Some(trade_range)
+        );
+        requests.requests.get_mut(&id).unwrap().status = RequestStatus::Failed(0);
+        assert_eq!(requests.add_request(trade_range).unwrap(), Some(id));
+        let delivery = requests.trade_delivery(id).unwrap();
+        let expected = [102, 103, 107]
+            .into_iter()
+            .flat_map(|id| raw_ids(id..id + 1))
+            .collect::<Vec<_>>();
+        assert_eq!(delivery.unseen(&raw_ids(100..108)), expected);
+        assert!(delivery.unseen(&raw_ids(100..108)).is_empty());
+        assert!(requests.mark_completed(id));
+        assert_eq!(
+            requests.failed_trade_range(60_000.into(), 120_000.into()),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "contacts the live Binance market data API"]
+    fn live_btc_trade_waves_match_sequential_pages() {
+        use exchange::adapter::Venue;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let ticker = TickerInfo::new(
+                exchange::Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+                0.1, 0.001, None,
+            );
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10)).build().unwrap();
+            let handles = AdapterHandles::spawn_venues(&client, [Venue::Binance], None);
+            let end = exchange::clock::now_ms().saturating_sub(120_000);
+            let upper = handles.fetch_agg_trades(ticker, AggFrom::Time(end))
+                .await.unwrap().into_iter().find(|trade| trade.time >= end).unwrap().id;
+            let spans: Vec<_> = (0..12).map(|index| {
+                let edge = upper - index * PAGE_LIMIT as u64;
+                edge - PAGE_LIMIT as u64..edge
+            }).collect();
+            let mut sequential = Vec::new();
+            let started = std::time::Instant::now();
+            for span in &spans {
+                sequential.push(handles.fetch_agg_trades(ticker, AggFrom::Id(span.start)).await.unwrap());
+            }
+            let sequential_ms = started.elapsed().as_millis();
+            let started = std::time::Instant::now();
+            let mut parallel = Vec::new();
+            for wave in spans.chunks(PAGE_WAVE) {
+                parallel.extend(handles.fetch_agg_trade_pages(
+                    ticker, wave.iter().map(|span| AggFrom::Id(span.start)).collect(),
+                ).await.unwrap());
+            }
+            let parallel_ms = started.elapsed().as_millis();
+            assert_eq!(parallel, sequential);
+            let rows = checked_trade_wave(&spans, parallel).unwrap();
+            assert_eq!(rows.len(), 12_000);
+            println!("BTCUSDT: {} identical trades, sequential {sequential_ms} ms, waves {parallel_ms} ms, source {}..{}",
+                rows.len(), rows[0].time, rows.last().unwrap().time);
+        });
+    }
+    #[test]
+    #[ignore = "contacts the live Binance market data API"]
+    fn live_replay_fills_recent_window_before_daily_archive() {
+        use exchange::adapter::Venue;
+        assert!(
+            std::env::var_os("VAYNEX_DATA_PATH").is_some(),
+            "use isolated QA data"
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let info = TickerInfo::new(
+                exchange::Ticker::new("XAUUSDT", Exchange::BinanceLinear),
+                0.01,
+                0.001,
+                None,
+            );
+            let client = reqwest::Client::new();
+            let handles = AdapterHandles::spawn_venues(&client, [Venue::Binance], None);
+            let minute = exchange::clock::now_ms() / 60_000 * 60_000;
+            let start = minute - 4 * 60_000;
+            let end = minute - 60_000;
+            let focus = start + 60_000;
+            let result = replay_footprint_trades(handles, info, (start, end), focus, false).await;
+            assert!(!result.trades.is_empty());
+            assert!(
+                result
+                    .contiguous_spans
+                    .iter()
+                    .any(|&(first, last)| first <= focus && last >= focus + 60_000)
+            );
+            println!(
+                "Verified live XAUUSDT replay window with {} recorded trades",
+                result.trades.len()
+            );
+        });
+    }
+
+    #[test]
+    fn replay_trade_coverage_requires_both_boundaries_and_every_id() {
+        use exchange::adapter::aggtrades::AggTrade;
+        let print = |id, time| AggTrade {
+            id,
+            time,
+            price: 100.0,
+            qty: 1.0,
+            is_sell: false,
+        };
+        let partial = [print(10, 90), print(12, 150), print(13, 210)];
+        assert!(!super::replay_trade_range_complete(
+            partial.iter(),
+            100,
+            200
+        ));
+        let complete = [partial[0], print(11, 125), partial[1], partial[2]];
+        assert!(super::replay_trade_range_complete(
+            complete.iter(),
+            100,
+            200
+        ));
+        assert!(!super::replay_trade_range_complete(
+            complete[1..].iter(),
+            100,
+            200
+        ));
+        assert!(!super::replay_trade_range_complete(
+            complete[..3].iter(),
+            100,
+            200
+        ));
+    }
+
+    #[test]
+    fn partial_candle_history_becomes_repairable_after_cooldown() {
+        let mut handler = super::RequestHandler::default();
+        let first = super::FetchRange::Kline(super::UnixMs::new(1000), super::UnixMs::new(2000));
+        let second = super::FetchRange::Kline(super::UnixMs::new(3000), super::UnixMs::new(4000));
+        let id = handler.add_request(first).unwrap().unwrap();
+        assert!(!handler.can_repair_klines(second, 0));
+        assert!(handler.mark_completed(id));
+        let now = exchange::clock::now_ms();
+        assert!(!handler.can_repair_klines(first, now));
+        assert!(handler.can_repair_klines(second, now));
+        assert!(
+            handler.can_repair_klines(first, now + super::RequestHandler::PARTIAL_KLINE_RETRY_MS)
+        );
+        let id = handler.add_request(second).unwrap().unwrap();
+        assert!(handler.mark_no_data(id));
+        let now = exchange::clock::now_ms();
+        assert!(
+            !handler.can_repair_klines(second, now + super::RequestHandler::PARTIAL_KLINE_RETRY_MS)
+        );
+        assert!(
+            handler.can_repair_klines(second, now + super::RequestHandler::EMPTY_KLINE_RETRY_MS)
+        );
+    }
 
     #[test]
     fn old_short_gaps_use_archives_but_recent_short_gaps_use_rest() {

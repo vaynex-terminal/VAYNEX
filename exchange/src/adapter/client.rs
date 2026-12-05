@@ -667,6 +667,22 @@ impl AdapterHandles {
         ticker_info: TickerInfo,
         from: crate::adapter::aggtrades::AggFrom,
     ) -> Result<Vec<crate::adapter::aggtrades::AggTrade>, AdapterError> {
+        self.fetch_agg_trade_pages(ticker_info, vec![from])
+            .await?
+            .pop()
+            .ok_or_else(|| AdapterError::ParseError("Missing aggregate trade page".into()))
+    }
+
+    pub async fn fetch_agg_trade_pages(
+        &self,
+        ticker_info: TickerInfo,
+        cursors: Vec<crate::adapter::aggtrades::AggFrom>,
+    ) -> Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError> {
+        if !(1..=crate::adapter::aggtrades::PAGE_WAVE).contains(&cursors.len()) {
+            return Err(AdapterError::InvalidRequest(
+                "Invalid aggregate trade wave size".into(),
+            ));
+        }
         let ticker_info = crate::adapter::convert::source_of(ticker_info);
         let exchange = ticker_info.ticker.exchange;
         match exchange.venue() {
@@ -674,7 +690,7 @@ impl AdapterHandles {
                 let Some(handle) = self.binance.as_ref() else {
                     return Err(Self::missing_venue_error(exchange.venue()));
                 };
-                handle.fetch_agg_trades(ticker_info, from).await
+                handle.fetch_agg_trades(ticker_info, cursors).await
             }
             _ => Err(AdapterError::InvalidRequest(format!(
                 "Aggregate trades not available for {exchange}"

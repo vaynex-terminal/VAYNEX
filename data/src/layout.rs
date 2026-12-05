@@ -29,6 +29,8 @@ pub struct Window<T = f32> {
     pub height: T,
     pub pos_x: T,
     pub pos_y: T,
+    #[serde(default)]
+    pub maximized: bool,
 }
 
 impl<T: Copy> Window<T> {
@@ -54,6 +56,7 @@ impl Default for Window<f32> {
             height: 768.0,
             pos_x: 0.0,
             pos_y: 0.0,
+            maximized: false,
         }
     }
 }
@@ -67,6 +70,7 @@ impl From<(&iced_core::Point, &iced_core::Size)> for WindowSpec {
             height: size.height,
             pos_x: point.x,
             pos_y: point.y,
+            maximized: false,
         }
     }
 }

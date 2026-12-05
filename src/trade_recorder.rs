@@ -121,6 +121,7 @@ fn decode(chunk: &[u8]) -> Option<Trade> {
     let is_sell = *chunk.get(24)? != 0;
     let qty = if quote_mode() { qty * price } else { qty };
     (price.is_finite() && qty.is_finite()).then(|| Trade {
+        aggregate_id: 0,
         time: UnixMs::new(time),
         is_sell,
         price: Price::from_f64(price),
@@ -305,6 +306,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let trade = Trade {
+            aggregate_id: 0,
             time: UnixMs::new(1_790_000_000_123),
             is_sell: true,
             price: Price::from_f64(27_101.5),

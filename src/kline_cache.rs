@@ -6,18 +6,17 @@
 //! (u8 0 = total, 1 = buy / sell, then one or two f64). The newest bar of a chart is left out
 //! (it was still forming). A cached XAUUSD CFD bar from Binance moves with the offset since.
 
+use data::chart::kline::fetch_plan::CACHED_KLINE_BARS;
 use exchange::adapter::convert;
 use exchange::unit::price::Price;
 use exchange::unit::qty::Qty;
 use exchange::{Kline, TickerInfo, Timeframe, Volume};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
-/// Bars kept per chart (a 1m chart: a little over two days).
-const MAX_BARS: usize = 3000;
 const MAGIC: &[u8; 4] = b"VXK1";
 
 fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
@@ -88,10 +87,15 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
     let shift_from = convert::binance_bars_from();
     let converted = convert::is_convert(&info.ticker);
     let tick = info.min_ticksize;
-    let mut out = Vec::with_capacity(count.min(MAX_BARS));
+    let mut out = Vec::with_capacity(count.min(CACHED_KLINE_BARS));
+    let mut previous = None;
     for _ in 0..count {
         let time = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
         at += 8;
+        if previous.is_some_and(|previous| time <= previous) {
+            return None;
+        }
+        previous = Some(time);
         let by = if shift != 0.0 && time >= shift_from {
             shift
         } else {
@@ -101,15 +105,17 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
         let (open, high, low, close) = (price()?, price()?, price()?, price()?);
         let tag = *bytes.get(at)?;
         at += 1;
+        // The venue uses zero for a candle without traded volume.
+        let qty = |at: &mut usize| f64_at(at).filter(|v| *v >= 0.0).map(Qty::from_f64);
         let volume = match tag {
-            0 => Volume::TotalOnly(Qty::from_f64(f64_at(&mut at)?)),
-            1 => Volume::BuySell(
-                Qty::from_f64(f64_at(&mut at)?),
-                Qty::from_f64(f64_at(&mut at)?),
-            ),
+            0 => Volume::TotalOnly(qty(&mut at)?),
+            1 => Volume::BuySell(qty(&mut at)?, qty(&mut at)?),
             _ => return None,
         };
-        if converted && convert::cfd_bar_closed(time, timeframe) {
+        if low > open.min(close)
+            || high < open.max(close)
+            || converted && convert::cfd_bar_closed(time, timeframe)
+        {
             continue;
         }
         out.push(Kline {
@@ -121,7 +127,7 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
             volume,
         });
     }
-    Some(out)
+    (at == bytes.len()).then_some(out)
 }
 
 /// The forming bar of each chart as last seen (memory only): a chart opened again within the
@@ -225,15 +231,7 @@ pub fn claim_background_prefetch(
 
 pub fn persist_prefetch(info: &TickerInfo, timeframe: Timeframe) {
     let file = path(info, timeframe);
-    let bytes = memory()
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&file).map(|(_, bytes, _)| Arc::clone(bytes)));
-    if let Some(bytes) = bytes
-        && let Ok(tx) = writer().lock()
-    {
-        let _ = tx.send((file, bytes));
-    }
+    queue_latest(file);
 }
 
 fn memory() -> &'static Mutex<SharedCandles> {
@@ -247,10 +245,12 @@ fn forming_open(info: &TickerInfo, timeframe: Timeframe) -> exchange::UnixMs {
 
 pub fn remember_live(info: &TickerInfo, timeframe: Timeframe, bar: Kline) {
     let open = forming_open(info, timeframe);
-    if bar.time >= open
-        && let Ok(mut map) = forming().lock()
-    {
-        if map.len() >= 64 && !map.contains_key(&path(info, timeframe)) {
+    let file = path(info, timeframe);
+    let closed = {
+        let Ok(mut map) = forming().lock() else {
+            return;
+        };
+        if map.len() >= 64 && bar.time >= open && !map.contains_key(&file) {
             map.retain(|_, previous| previous.time >= open);
             if map.len() >= 64
                 && let Some(key) = map.keys().next().cloned()
@@ -258,7 +258,30 @@ pub fn remember_live(info: &TickerInfo, timeframe: Timeframe, bar: Kline) {
                 map.remove(&key);
             }
         }
-        map.insert(path(info, timeframe), bar);
+        advance_live_bar(map.entry(file), bar, open)
+    };
+    if let Some(closed) = closed {
+        // A shared live stream is also delivered to inactive tabs. Only the
+        // first rollover promotes the old candle; REST repairs keep priority.
+        save(info, timeframe, std::slice::from_ref(&closed));
+    }
+}
+
+fn advance_live_bar(
+    entry: std::collections::hash_map::Entry<'_, PathBuf, Kline>,
+    bar: Kline,
+    open: exchange::UnixMs,
+) -> Option<Kline> {
+    match entry {
+        std::collections::hash_map::Entry::Vacant(entry) if bar.time >= open => {
+            entry.insert(bar);
+            None
+        }
+        std::collections::hash_map::Entry::Occupied(mut entry) if bar.time >= entry.get().time => {
+            let previous = entry.insert(bar);
+            (previous.time < open && previous.time < bar.time).then_some(previous)
+        }
+        _ => None,
     }
 }
 
@@ -267,14 +290,22 @@ fn merge_cached(
     timeframe: Timeframe,
     klines: &[Kline],
     replace_existing: bool,
+    venue_final: bool,
 ) -> Option<Arc<[u8]>> {
     let path = path(info, timeframe);
     let open = forming_open(info, timeframe);
-    let mut shared = memory().lock().ok()?;
-    let old = shared
+    static MARKET_WRITES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    let _market = MARKET_WRITES[hasher.finish() as usize % MARKET_WRITES.len()]
+        .lock()
+        .ok()?;
+    let old = memory()
+        .lock()
+        .ok()?
         .get(&path)
-        .map(|(_, bytes, _)| Arc::clone(bytes))
-        .or_else(|| std::fs::read(&path).ok().map(Arc::from));
+        .map(|(_, bytes, _)| Arc::clone(bytes));
+    let old = old.or_else(|| std::fs::read(&path).ok().map(Arc::from));
     let mut merged: BTreeMap<_, _> = old
         .as_deref()
         .and_then(|bytes| decode(info, timeframe, bytes))
@@ -282,19 +313,35 @@ fn merge_cached(
         .flatten()
         .map(|bar| (bar.time, bar))
         .collect();
-    for &bar in klines.iter().filter(|bar| bar.time < open) {
-        if replace_existing {
-            merged.insert(bar.time, bar);
-        } else {
-            merged.entry(bar.time).or_insert(bar);
+    let mut changed = false;
+    // A venue's explicit close remains authoritative even when its event
+    // reaches us before the local estimate of the timeframe boundary.
+    for &bar in klines.iter().filter(|bar| venue_final || bar.time < open) {
+        match merged.entry(bar.time) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if replace_existing && *entry.get() != bar {
+                    entry.insert(bar);
+                    changed = true;
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(bar);
+                changed = true;
+            }
         }
     }
     if merged.is_empty() {
         return None;
     }
-    let newest = merged.len().saturating_sub(MAX_BARS);
-    let bars: Vec<_> = merged.into_values().skip(newest).collect();
-    let bytes: Arc<[u8]> = encode(info, &bars).into();
+    let newest = *merged.last_key_value()?.0;
+    let bytes = if !changed && let Some(old) = old {
+        old
+    } else {
+        let start = merged.len().saturating_sub(CACHED_KLINE_BARS);
+        let bars: Vec<_> = merged.into_values().skip(start).collect();
+        Arc::<[u8]>::from(encode(info, &bars))
+    };
+    let mut shared = memory().lock().ok()?;
     if shared.len() >= 64
         && !shared.contains_key(&path)
         && let Some(key) = shared
@@ -304,7 +351,6 @@ fn merge_cached(
     {
         shared.remove(&key);
     }
-    let newest = bars.last()?.time;
     shared.insert(path, (Instant::now(), Arc::clone(&bytes), newest));
     Some(bytes)
 }
@@ -313,7 +359,10 @@ pub fn remember_page(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) 
     if klines.is_empty() {
         return;
     }
-    let _ = merge_cached(info, timeframe, klines, true);
+    if merge_cached(info, timeframe, klines, true, false).is_some() {
+        // Keep already fetched pages through a timeframe switch or an interrupted request.
+        queue_latest(path(info, timeframe));
+    }
     // Live stream values win over a REST snapshot of the still-forming candle.
     if let Some(bar) = klines.last().copied()
         && bar.time == forming_open(info, timeframe)
@@ -330,6 +379,12 @@ pub fn remember_page(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) 
     }
 }
 
+pub fn remember_confirmed(info: &TickerInfo, timeframe: Timeframe, kline: Kline) {
+    if merge_cached(info, timeframe, &[kline], true, true).is_some() {
+        queue_latest(path(info, timeframe));
+    }
+}
+
 /// The cached bars of a chart, oldest first.
 pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
     let mut bars = load_saved(info, timeframe);
@@ -340,10 +395,13 @@ pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
             let start = timeframe.bucket_start(first_hour.time.as_u64());
             let end = timeframe.bucket_start(last_hour.time.as_u64());
             let now = exchange::clock::now_ms();
+            let handoff = convert::binance_bars_from();
             let missing_or_partial = (start..=end).step_by(width as usize).filter(|&bucket| {
-                bars.binary_search_by_key(&exchange::UnixMs::new(bucket), |k| k.time)
-                    .is_err()
-                    || convert::cfd_partial_bar_first_open(bucket, timeframe).is_some()
+                bucket >= handoff
+                    && (bars
+                        .binary_search_by_key(&exchange::UnixMs::new(bucket), |k| k.time)
+                        .is_err()
+                        || convert::cfd_partial_bar_first_open(bucket, timeframe).is_some())
             });
             let mut recovered: Vec<_> = missing_or_partial
                 .filter_map(|bucket| convert::cfd_bar_from_hours(bucket, timeframe, &hours, now))
@@ -478,7 +536,7 @@ pub fn partial_session_starts(
         .filter(move |&start| convert::cfd_partial_bar_first_open(start, timeframe).is_some())
 }
 
-fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
+pub(crate) fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
     let path = path(info, timeframe);
     let bytes = memory()
         .lock()
@@ -500,46 +558,71 @@ fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
     klines
 }
 
-/// Exact on-disk candle coverage, excluding candles synthesized from finer caches.
-pub fn saved_coverage(info: &TickerInfo, timeframe: Timeframe) -> Option<(u64, u64, usize)> {
-    let bars = load_saved(info, timeframe);
-    Some((
-        bars.first()?.time.as_u64(),
-        bars.last()?.time.as_u64(),
-        bars.len(),
-    ))
-}
+type WriteQueue = Arc<(Mutex<HashMap<PathBuf, Arc<[u8]>>>, std::sync::Condvar)>;
 
-fn writer() -> &'static Mutex<Sender<(PathBuf, Arc<[u8]>)>> {
-    static WRITER: OnceLock<Mutex<Sender<(PathBuf, Arc<[u8]>)>>> = OnceLock::new();
-    WRITER.get_or_init(|| {
-        let (tx, rx) = channel::<(PathBuf, Arc<[u8]>)>();
-        let _ = std::thread::Builder::new()
+fn queue_latest(path: PathBuf) {
+    static QUEUE: OnceLock<WriteQueue> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let queue: WriteQueue = Default::default();
+        let worker = queue.clone();
+        std::thread::Builder::new()
             .name("vaynex-kline-cache".into())
             .spawn(move || {
-                for (path, bytes) in rx {
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
+                let mut written: HashMap<PathBuf, Weak<[u8]>> = HashMap::new();
+                loop {
+                    let (lock, wake) = &*worker;
+                    let Ok(mut pending) =
+                        wake.wait_while(lock.lock().unwrap(), |pending| pending.is_empty())
+                    else {
+                        break;
+                    };
+                    let Some(path) = pending.keys().next().cloned() else {
+                        continue;
+                    };
+                    let bytes = pending.remove(&path).unwrap();
+                    drop(pending);
+                    let token = Arc::downgrade(&bytes);
+                    if written.get(&path).is_some_and(|old| old.ptr_eq(&token)) {
+                        continue;
                     }
-                    let tmp = path.with_extension("tmp");
-                    if std::fs::write(&tmp, &bytes)
-                        .and_then(|()| std::fs::rename(&tmp, &path))
-                        .is_err()
-                    {
-                        let _ = std::fs::remove_file(&tmp);
+                    let result = (|| -> std::io::Result<()> {
+                        if let Some(dir) = path.parent() {
+                            std::fs::create_dir_all(dir)?;
+                        }
+                        let tmp = path.with_extension("tmp");
+                        let result = std::fs::write(&tmp, &bytes)
+                            .and_then(|()| std::fs::rename(&tmp, &path));
+                        if result.is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                        result
+                    })();
+                    if let Err(error) = result {
+                        log::warn!("Candle cache write failed: {error}");
+                    } else {
+                        written.retain(|_, old| old.strong_count() > 0);
+                        written.insert(path, token);
                     }
                 }
-            });
-        Mutex::new(tx)
-    })
+            })
+            .expect("start candle cache writer");
+        queue
+    });
+    if let Ok(mut pending) = queue.0.lock()
+        && let Some(bytes) = memory()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&path).map(|(_, bytes, _)| Arc::clone(bytes)))
+    {
+        pending.insert(path, bytes);
+        queue.1.notify_one();
+    }
 }
 
 /// Merge confirmed bars before saving so a short tab cannot erase a longer history.
 pub fn save(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) {
-    if let Some(bytes) = merge_cached(info, timeframe, klines, false)
-        && let Ok(tx) = writer().lock()
-    {
-        let _ = tx.send((path(info, timeframe), bytes));
+    if merge_cached(info, timeframe, klines, false, false).is_some() {
+        queue_latest(path(info, timeframe));
     }
 }
 
@@ -548,6 +631,86 @@ mod tests {
     use super::*;
     use exchange::Ticker;
     use exchange::adapter::Exchange;
+
+    #[test]
+    fn broken_cache_candles_do_not_hide_a_gap_between_valid_rows() {
+        let info = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.1,
+            0.001,
+            None,
+        );
+        let candle = |time| {
+            Kline::new(
+                time,
+                100.0,
+                100.0,
+                100.0,
+                100.0,
+                Volume::TotalOnly(Qty::from_f64(0.0)),
+                info.min_ticksize,
+            )
+        };
+        let bars = [candle(60_000), candle(120_000), candle(180_000)];
+        let mut bytes = encode(&info, &bars);
+        // Second row, high field.
+        bytes[81..89].copy_from_slice(&99.0_f64.to_le_bytes());
+        assert_eq!(
+            decode(&info, Timeframe::M1, &bytes).unwrap(),
+            [bars[0], bars[2]]
+        );
+        bytes[65..73].copy_from_slice(&60_000_u64.to_le_bytes());
+        assert!(decode(&info, Timeframe::M1, &bytes).is_none());
+    }
+
+    #[test]
+    fn live_rollover_caches_the_last_close_once_even_if_it_arrives_after_the_boundary() {
+        let info = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.1,
+            0.001,
+            None,
+        );
+        let mut frames = HashMap::new();
+        let key = PathBuf::from("BTCUSDT_M1");
+        let start = exchange::UnixMs::new(1_796_000_040_000);
+        let next = start.saturating_add(60_000);
+        let candle = |time: exchange::UnixMs, volume| {
+            Kline::new(
+                time.as_u64(),
+                100.0,
+                100.0,
+                100.0,
+                100.0,
+                Volume::TotalOnly(Qty::from_f64(volume)),
+                info.min_ticksize,
+            )
+        };
+        let forming = candle(start, 1.0);
+        let last_update = candle(start, 3.0);
+        let rolled = candle(next, 1.0);
+        assert_eq!(
+            advance_live_bar(frames.entry(key.clone()), forming, start),
+            None
+        );
+        assert_eq!(
+            advance_live_bar(frames.entry(key.clone()), last_update, next),
+            None
+        );
+        assert_eq!(
+            advance_live_bar(frames.entry(key.clone()), rolled, next),
+            Some(last_update)
+        );
+        assert_eq!(
+            advance_live_bar(frames.entry(key.clone()), rolled, next),
+            None
+        );
+        assert_eq!(
+            advance_live_bar(frames.entry(key.clone()), forming, next),
+            None
+        );
+        assert_eq!(frames[&key], rolled);
+    }
 
     #[test]
     fn only_one_background_request_per_market_and_cold_frames_go_first() {

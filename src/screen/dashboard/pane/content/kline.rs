@@ -1,5 +1,6 @@
 mod data_status;
 mod drawing;
+mod export;
 mod fetch;
 mod history;
 pub mod indicator_browser;
@@ -102,12 +103,18 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub enum Message {
     ToggleDataStatus,
+    ToggleDataDiagnostics,
     RefreshDataStatus,
     ToggleBarValues,
     DataStatusLoaded(Option<data_status::Coverage>),
+    CachedCandlesLoaded(uuid::Uuid, std::sync::Arc<Vec<exchange::Kline>>),
+    SelectDataGapTimeframe(exchange::Timeframe),
+    JumpDataGap(exchange::Timeframe, data_status::Gap),
+    ExportVisibleCsv,
+    VisibleCsvSaved(Option<String>),
     ReplayDepthLoaded {
         session: uuid::Uuid,
-        history: Option<std::sync::Arc<data::chart::heatmap::HistoricalDepth>>,
+        history: std::sync::Arc<crate::screen::dashboard::recorder::ReplayDepth>,
     },
     /// Bar Replay's controls and practice account.
     Replay(replay::Message),
@@ -116,6 +123,7 @@ pub enum Message {
         window: (u64, u64),
         trades: std::sync::Arc<Vec<exchange::Trade>>,
         contiguous_spans: Vec<(u64, u64)>,
+        over_budget: bool,
     },
     /// Clean / Pro / Institutional / Custom footprint (the top bar's picker).
     FootprintMode(data::chart::kline::FootprintMode),
@@ -168,6 +176,13 @@ pub struct KlineChart {
     show_data_status: bool,
     data_status_loading: bool,
     data_status: Option<data_status::Coverage>,
+    show_data_diagnostics: bool,
+    data_live: data_status::LiveState,
+    data_repair: Option<data_status::Repair>,
+    data_gap_timeframe: Option<exchange::Timeframe>,
+    pending_csv: Option<export::Snapshot>,
+    csv_pending: bool,
+    csv_status: Option<String>,
     studies: StudyState,
     inspector: InspectorState,
     indicator_browser: indicator_browser::State,
@@ -179,7 +194,7 @@ pub struct KlineChart {
     cache_topup: Option<UnixMs>,
     /// Trades missed while the stream was down: the last trade before the drop and how many
     /// raw trades the chart held then (the first live trade after it ends the hole).
-    trade_hole: Option<(UnixMs, usize)>,
+    trade_hole: Option<TradeReconnectGap>,
     event_history_end: UnixMs,
     point_figure_history: point_figure::CloseHistory,
     last_timeframe: Option<exchange::Timeframe>,
@@ -193,6 +208,7 @@ pub struct KlineChart {
     /// "Loading chart..." until the top-up is in (briefly), never old candles that then jump.
     cache_gap_since: Option<Instant>,
     first_bars_logged: bool,
+    cache_restore: Option<CacheRestore>,
     render_invalidation: RenderInvalidation,
     last_maintenance_at: Instant,
     /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
@@ -384,6 +400,13 @@ impl KlineChart {
             show_data_status: false,
             data_status_loading: false,
             data_status: None,
+            show_data_diagnostics: false,
+            data_live: Default::default(),
+            data_repair: None,
+            data_gap_timeframe: None,
+            pending_csv: None,
+            csv_pending: false,
+            csv_status: None,
             studies: StudyState::default(),
             inspector: InspectorState::default(),
             indicator_browser: indicator_browser::State::default(),
@@ -410,6 +433,7 @@ impl KlineChart {
             cache_save_pending: false,
             cache_gap_since: None,
             first_bars_logged: false,
+            cache_restore: None,
         };
 
         if matches!(
@@ -441,14 +465,63 @@ impl KlineChart {
 
     /// Merge shared and disk candles even when a short per-tab prefetch already exists.
     fn paint_from_disk_cache(&mut self) {
+        self.cache_restore = self
+            .basis
+            .is_time()
+            .then(|| CacheRestore::Queued(uuid::Uuid::new_v4()));
+    }
+
+    fn restore_cache_task(&mut self) -> Option<iced::Task<Message>> {
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
+        let Some(CacheRestore::Queued(id)) = self.cache_restore else {
+            return None;
+        };
+        if self.replay.is_some() {
+            return None;
+        }
+        self.cache_restore = Some(CacheRestore::Reading(id));
+        let ticker = self.data.base_ticker();
+        Some(iced::Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    crate::kline_cache::load(&ticker, timeframe).unwrap_or_default()
+                })
+                .await
+                .map(std::sync::Arc::new)
+                .unwrap_or_default()
+            },
+            move |bars| Message::CachedCandlesLoaded(id, bars),
+        ))
+    }
+
+    fn restore_cache_batch(&mut self, now: Instant) {
+        let Some(CacheRestore::Applying { next, .. }) = &self.cache_restore else {
+            return;
+        };
+        if now < *next || self.replay.is_some() {
+            return;
+        }
+        let Some(CacheRestore::Applying { mut bars, .. }) = self.cache_restore.take() else {
+            return;
+        };
+        let batch = bars.split_off(bars.len().saturating_sub(2_048));
+        self.merge_cached_candles(batch);
+        if !bars.is_empty() {
+            self.cache_restore = Some(CacheRestore::Applying {
+                bars,
+                next: now + std::time::Duration::from_millis(16),
+            });
+        }
+    }
+
+    fn merge_cached_candles(&mut self, mut klines: Vec<exchange::Kline>) {
         let Basis::Time(timeframe) = self.basis else {
             return;
         };
         let started = Instant::now();
         let base = self.data.base_ticker();
-        let Some(mut klines) = crate::kline_cache::load(&base, timeframe) else {
-            return;
-        };
         if let Some(series) = self.data.base_series() {
             klines.retain(|bar| series.time_index_range(bar.time, bar.time).is_empty());
         }
@@ -478,7 +551,7 @@ impl KlineChart {
                 .floor_to_in(timeframe, base.exchange().trading_day())
                 .offset_by_timeframe(timeframe, -1);
             self.cache_gap_since = (last < last_needed).then(Instant::now);
-            self.cache_topup = Some(last.offset_by_timeframe(timeframe, -3));
+            self.cache_topup = Some(cache_reconcile_start(base, timeframe, last));
         }
     }
 
@@ -565,17 +638,28 @@ impl KlineChart {
         message: Message,
         chart_settings: &mut ChartSettings,
     ) -> Option<Action> {
-        // drawings dragged on a broker CFD's axis (no weekend session) move by bars
-        let weekend_axis = match self.basis {
-            Basis::Time(timeframe) => {
-                let ticker = self.base_ticker();
-                (ticker.exchange.is_quote_feed() || exchange::adapter::convert::is_convert(&ticker))
-                    .then_some(timeframe)
+        use data::chart::kline::viewport::AxisSessions;
+        let session_axis = match self.basis {
+            Basis::Time(timeframe) if !timeframe.is_calendar() => {
+                let sessions = AxisSessions::for_series(self.data.series());
+                (sessions != AxisSessions::Continuous).then_some((timeframe, sessions))
             }
             _ => None,
         };
-        data::chart::kline::drawing::set_weekend_axis(weekend_axis);
+        data::chart::kline::drawing::set_session_axis(session_axis);
         match message {
+            Message::CachedCandlesLoaded(id, bars) => {
+                if self.replay.is_none()
+                    && matches!(self.cache_restore, Some(CacheRestore::Reading(current)) if current == id)
+                {
+                    let now = Instant::now();
+                    self.cache_restore = Some(CacheRestore::Applying {
+                        bars: std::sync::Arc::unwrap_or_clone(bars),
+                        next: now,
+                    });
+                    self.restore_cache_batch(now);
+                }
+            }
             Message::ToggleDataStatus => {
                 self.show_data_status = !self.show_data_status;
                 if self.show_data_status {
@@ -583,6 +667,67 @@ impl KlineChart {
                 }
             }
             Message::RefreshDataStatus => self.data_status = None,
+            Message::ToggleDataDiagnostics => {
+                self.show_data_diagnostics = !self.show_data_diagnostics
+            }
+            Message::SelectDataGapTimeframe(timeframe) => self.data_gap_timeframe = Some(timeframe),
+            Message::JumpDataGap(timeframe, gap) => {
+                if self.replay.is_some() {
+                    return None;
+                }
+                if self.basis != Basis::Time(timeframe) {
+                    self.apply_command_inner(ChartCommand::SetBasis(Basis::Time(timeframe)));
+                }
+                let axis = XAxis::for_series(self.basis, self.data.series())?;
+                let bounds = axis.data_bounds(self.data.series())?;
+                let (_, extension) = axis.output_domain_expansion(
+                    self.indicators.instances.max_positive_output_offset(),
+                );
+                let view_width = self.viewport.plot_width.unwrap_or(800.0);
+                let world = self.viewport.horizontal_world;
+                let center = axis.unit_from_time(UnixMs::new(gap.from)) as f32;
+                let offset = center - bounds.1.saturating_add(extension) as f32
+                    + (view_width / world.spacing()) * 0.5;
+                self.viewport.horizontal_world = world.with_offset(offset);
+                self.render_invalidation.invalidate();
+                self.prepare_visible_trade_profile();
+                let ticker = self.data.base_ticker();
+                let from = UnixMs::new(gap.from);
+                let last = (timeframe.bucket_index(gap.from) + 499)
+                    .min(timeframe.bucket_index(gap.to) - 1);
+                let range = persisted::FetchRange::Kline(
+                    from,
+                    UnixMs::new(timeframe.bucket_start_at(last)),
+                );
+                let requests = self
+                    .fetch
+                    .collect_requests([(range, vec![ticker])], self.basis);
+                if let Some(request) = requests.first() {
+                    self.data_repair = Some(data_status::Repair {
+                        id: request.req_id,
+                        timeframe,
+                        from,
+                        to: UnixMs::new(timeframe.bucket_start_at(last)),
+                        result: None,
+                    });
+                    return Some(Action::RequestFetch(requests));
+                }
+            }
+            Message::ExportVisibleCsv => {
+                if !self.csv_pending {
+                    self.pending_csv = export::Snapshot::visible(self);
+                    self.csv_pending = self.pending_csv.is_some();
+                    self.csv_status = Some(if self.csv_pending {
+                        "Choose where to save the visible bars".into()
+                    } else {
+                        "No bars are visible to export".into()
+                    });
+                }
+            }
+            Message::VisibleCsvSaved(result) => {
+                self.csv_pending = false;
+                self.csv_status = result;
+            }
             Message::ToggleBarValues => {
                 crate::widget::chart::kline::sync::toggle_data_window();
                 self.render_invalidation.invalidate();
@@ -981,6 +1126,7 @@ impl KlineChart {
                 window,
                 trades,
                 contiguous_spans,
+                over_budget,
             } => {
                 let mut step = 0;
                 if let Some(replay) = self.replay.as_mut()
@@ -988,7 +1134,10 @@ impl KlineChart {
                     && replay.archive_window == Some(window)
                 {
                     replay.archive_pending = false;
+                    replay.archive_over_budget = over_budget;
                     step = std::mem::take(&mut replay.queued_archive_step);
+                    replay.trades.clear();
+                    replay.contiguous_trade_spans.clear();
                     if !trades.is_empty()
                         && replay
                             .full
@@ -1019,6 +1168,9 @@ impl KlineChart {
                     replay::Message::Back => self.replay_step(-1),
                     replay::Message::Random => self.replay_start(None),
                     replay::Message::GoTo | replay::Message::CalendarDay(_) => {
+                        if let Some(replay) = self.replay.as_mut() {
+                            replay.resume_session = None;
+                        }
                         let (typed, date) = match message {
                             replay::Message::CalendarDay(ms) => (
                                 chrono::DateTime::from_timestamp_millis(ms as i64)
@@ -1079,14 +1231,16 @@ impl KlineChart {
                         if let Some(r) = self.replay.as_mut() {
                             r.update(&replay::Message::LoadSession(name));
                         }
-                        let at = self.replay.as_mut().and_then(|r| r.resume_at.take());
+                        let at = self
+                            .replay
+                            .as_ref()
+                            .and_then(|r| r.resume_session.as_ref())
+                            .map(|session| session.at);
                         if let Some(at) = at
-                            && let Some(target) = self
-                                .replay
-                                .as_ref()
-                                .and_then(|r| r.full.iter().position(|k| k.time.as_u64() >= at))
+                            && let Some(request) =
+                                self.replay_go_to(UnixMs::new(at), data_status::utc(at))
                         {
-                            self.replay_seek(target);
+                            return Some(Action::RequestFetch(vec![request]));
                         }
                     }
                     other => {
@@ -1603,8 +1757,17 @@ impl KlineChart {
                 for activity in fetch_activity {
                     let line = match activity {
                         fetch::FetchActivity::Kline => "Fetching Klines...".to_string(),
-                        fetch::FetchActivity::Trades { fetched } => {
-                            format!("Fetching Trades... {fetched} fetched")
+                        fetch::FetchActivity::Trades {
+                            fetched,
+                            waiting: true,
+                        } => {
+                            format!("Waiting for trade history · {fetched} loaded")
+                        }
+                        fetch::FetchActivity::Trades { fetched: 0, .. } => {
+                            "Loading trade history…".to_string()
+                        }
+                        fetch::FetchActivity::Trades { fetched, .. } => {
+                            format!("Loading trade history… {fetched} loaded")
                         }
                         fetch::FetchActivity::OpenInterest => {
                             "Fetching Open Interest...".to_string()
@@ -1823,12 +1986,26 @@ impl KlineChart {
                     .pending_activity()
                     .iter()
                     .any(|activity| matches!(activity, fetch::FetchActivity::Kline));
+            let pending: Vec<_> = self
+                .fetch
+                .candle_request_statuses(self.data.base_ticker())
+                .collect();
             let panel = data_status::view(
                 self.data.base_ticker(),
                 self.basis.to_string(),
                 loaded,
                 loading,
                 self.data_status.as_ref(),
+                match (self.basis, self.replay.is_some()) {
+                    (Basis::Time(tf), false) => Some(tf),
+                    _ => None,
+                },
+                &pending,
+                self.csv_status.as_deref(),
+                self.data_repair.as_ref(),
+                self.replay.is_some(),
+                self.data_gap_timeframe,
+                self.show_data_diagnostics.then(|| self.data_diagnostics()),
             );
             iced::widget::stack![
                 chart,
@@ -1862,10 +2039,26 @@ impl KlineChart {
                         .into(),
                     None => chart,
                 };
-                iced::widget::column![middle, replay.bottom_view().map(Message::Replay)]
-                    .width(iced::Length::Fill)
-                    .height(iced::Length::Fill)
-                    .into()
+                let timeframe = match self.basis {
+                    Basis::Time(timeframe) => timeframe,
+                    _ => exchange::Timeframe::M1,
+                };
+                let trading_day = self.data.base_ticker().exchange().trading_day();
+                iced::widget::column![
+                    middle,
+                    replay
+                        .bottom_view(
+                            timeframe,
+                            trading_day,
+                            self.data_status
+                                .as_ref()
+                                .filter(|coverage| coverage.ticker == self.data.base_ticker()),
+                        )
+                        .map(Message::Replay)
+                ]
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill)
+                .into()
             }
             None => chart,
         };
@@ -1932,12 +2125,24 @@ impl KlineChart {
         None
     }
 
-    pub fn rebuild_indicators(&mut self) -> Option<iced::Task<Message>> {
-        let archive = self.replay_archive_task();
-        let indicators = self.rebuild_indicator_task();
+    pub fn rebuild_indicators(
+        &mut self,
+        exchange: &exchange::adapter::AdapterHandles,
+    ) -> Option<iced::Task<Message>> {
+        let archive = self.replay_archive_task(exchange);
+        let restore = self.restore_cache_task();
+        let indicators = if self.cache_restore.is_none() || self.replay.is_some() {
+            self.rebuild_indicator_task()
+        } else {
+            None
+        };
         let status = self.data_status_task();
         let depth = self.replay_depth_task();
-        let tasks: Vec<_> = [archive, indicators, status, depth]
+        let csv = self
+            .pending_csv
+            .take()
+            .map(|snapshot| iced::Task::perform(snapshot.save(), Message::VisibleCsvSaved));
+        let tasks: Vec<_> = [restore, archive, indicators, status, depth, csv]
             .into_iter()
             .flatten()
             .collect();
@@ -1945,7 +2150,10 @@ impl KlineChart {
     }
 
     fn data_status_task(&mut self) -> Option<iced::Task<Message>> {
-        if !self.show_data_status || self.data_status_loading || self.data_status.is_some() {
+        if !(self.show_data_status || self.replay.is_some())
+            || self.data_status_loading
+            || self.data_status.is_some()
+        {
             return None;
         }
         self.data_status_loading = true;
@@ -1979,9 +2187,12 @@ impl KlineChart {
         }
 
         let trade_data_enabled = self.trade_data_enabled();
-        let worker =
-            self.indicators
-                .begin_full_rebuild(&self.data, &self.fetch, trade_data_enabled)?;
+        let worker = self.indicators.begin_full_rebuild(
+            &self.data,
+            &self.fetch,
+            trade_data_enabled,
+            self.show_data_status && self.show_data_diagnostics,
+        )?;
         self.refresh_indicator_presentation();
         self.render_invalidation.invalidate();
         Some(iced::Task::perform(worker, |job_id| {
@@ -2390,15 +2601,7 @@ impl KlineChart {
         let mut moved = if let Some(replay) = &self.replay {
             let historical = replay.current().and_then(|bar| {
                 let at = bar.time.as_u64() / 1000;
-                if walls.binance_gold() {
-                    // Replay has no archived Binance option strikes and CFD offset pair.
-                    None
-                } else if convert::is_convert(&ticker) {
-                    crate::oi_zones::goldflow_at(at)
-                        .or_else(|| walls.available_at(at as f64).then(|| walls.clone()))
-                } else if walls.asset != crate::oi_zones::Asset::Gold
-                    && walls.available_at(at as f64)
-                {
+                if walls.asset != crate::oi_zones::Asset::Gold && walls.available_at(at as f64) {
                     Some(walls.clone())
                 } else {
                     None
@@ -2767,6 +2970,7 @@ impl KlineChart {
     }
 
     pub(super) fn redraw_data_if_due(&mut self, now: Instant) {
+        self.restore_cache_batch(now);
         self.flush_disk_cache_if_due(now);
         let revision = self.render_invalidation.revision();
         self.render_invalidation.flush_data_redraw_if_due(now);
@@ -2821,26 +3025,72 @@ impl KlineChart {
             .and_then(|s| s.latest_point())
             .map(|p| p.kline.time)
         {
-            self.cache_topup = Some(latest.offset_by_timeframe(timeframe, -3));
+            self.cache_topup = Some(cache_reconcile_start(
+                self.data.base_ticker(),
+                timeframe,
+                latest,
+            ));
         }
-        // the footprint's missing trades: from the last one before the drop
-        if self.trade_hole.is_none()
-            && let Some(series) = self.data.base_series()
-            && let Some((_, last)) = series.trade_time_range()
-        {
-            self.trade_hole = Some((last, series.raw_trades().len()));
+    }
+
+    pub fn on_stream_disconnected(&mut self, stream: &StreamKind) {
+        if stream.ticker_info() != self.data.base_ticker() {
+            return;
         }
+        match stream {
+            StreamKind::Kline { timeframe, .. } if self.basis == Basis::Time(*timeframe) => {
+                self.data_live.candle_disconnected = true;
+            }
+            StreamKind::Trades { .. } => {
+                self.data_live.trades_disconnected = true;
+                if self.trade_hole.is_none()
+                    && self.replay.is_none()
+                    && self.basis.is_time()
+                    && let Some(last) = self.data_live.trade_at
+                {
+                    self.trade_hole = Some(TradeReconnectGap {
+                        last,
+                        last_id: self.data_live.trade_id,
+                        first_after: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn data_diagnostics(&self) -> String {
+        use data::chart::kline::indicators::display_name;
+        let mut details = self.data_live.description(self.replay.is_some());
+        let mut times: Vec<_> = self
+            .data
+            .indicator_host()
+            .rebuild_times()
+            .filter_map(|(id, time)| {
+                self.indicators
+                    .indicator(id)
+                    .map(|indicator| (display_name(&indicator.kind), time))
+            })
+            .collect();
+        times.sort_unstable_by_key(|&(_, time)| std::cmp::Reverse(time));
+        if self.indicators.pending_rebuild_job().is_some() {
+            details.push_str("\nIndicators: calculating…");
+        }
+        if times.is_empty() {
+            details.push_str("\nIndicator timings appear after the next rebuild.");
+        } else {
+            details.push_str("\nSlowest measured indicator calculations");
+            for (name, time) in times.into_iter().take(3) {
+                details.push_str(&format!("\n{name}: {:.1} ms", time.as_secs_f64() * 1000.0));
+            }
+        }
+        details
     }
 
     /// The trades missed while the stream was down, once the first live trade after it came:
     /// (after the last trade before the drop, before the first one after it).
     fn trade_hole_range(&self) -> Option<(UnixMs, UnixMs)> {
-        let (last, len) = self.trade_hole?;
-        let store = self.data.base_series()?.raw_trades();
-        let first = (len..store.len())
-            .map(|i| store.time(i))
-            .find(|t| *t > last)?;
-        Some((last.saturating_add(1), first.saturating_sub(1)))
+        self.trade_hole?.range()
     }
 
     /// Test hook: the last bars' footprint volume against the bar volume (log).
@@ -2936,6 +3186,7 @@ impl KlineChart {
         // the footprint of the bars shown, from the first trade again
         if let Some(replay) = self.replay.as_mut() {
             replay.trade_next = 0;
+            replay.clear_execution_status();
         }
         if let Some(last) = bars.last() {
             let end = self.replay_bar_end(timeframe, last.time);
@@ -3054,8 +3305,9 @@ impl KlineChart {
         let contract = replay::lot_units(&self.data.base_ticker().ticker.to_string());
         let mut replay = replay::Replay::new(full, pos, contract);
         replay.label = format!("{} {}", self.data.base_ticker().ticker, self.basis);
+        replay.market = Some(self.data.base_ticker().exchange().to_string());
         let source = exchange::adapter::aggtrades::source_info(self.data.base_ticker()).ticker;
-        replay.archive_managed = matches!(self.basis, Basis::Time(tf) if tf <= exchange::Timeframe::H1)
+        replay.archive_managed = matches!(self.basis, Basis::Time(tf) if tf <= exchange::Timeframe::D1)
             && crate::trade_recorder::agg::covers(source.exchange);
         replay.trades = trades;
         replay.warmup_bars = pos.min(replay::WARMUP_BARS);
@@ -3068,7 +3320,10 @@ impl KlineChart {
         self.replay_show(&shown);
     }
 
-    fn replay_archive_task(&mut self) -> Option<iced::Task<Message>> {
+    fn replay_archive_task(
+        &mut self,
+        exchange: &exchange::adapter::AdapterHandles,
+    ) -> Option<iced::Task<Message>> {
         let ticker_info = self.data.base_ticker();
         let source = exchange::adapter::aggtrades::source_info(ticker_info).ticker;
         if !crate::trade_recorder::agg::covers(source.exchange) {
@@ -3078,6 +3333,9 @@ impl KlineChart {
             .replay
             .as_mut()
             .filter(|replay| replay.archive_managed)?;
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
         let at = replay
             .full
             .get(replay.pos + 1)
@@ -3085,22 +3343,56 @@ impl KlineChart {
             .time
             .as_u64();
         const HOUR: u64 = 3_600_000;
-        let focus = at / HOUR * HOUR;
+        const DAY: u64 = 24 * HOUR;
+        let today = exchange::clock::now_ms() / DAY * DAY;
+        let width = if at >= today {
+            match timeframe {
+                exchange::Timeframe::M1 | exchange::Timeframe::M5 => HOUR / 12,
+                exchange::Timeframe::M3 | exchange::Timeframe::M15 => HOUR / 4,
+                exchange::Timeframe::M30 => HOUR / 2,
+                _ => HOUR,
+            }
+        } else {
+            HOUR
+        };
+        let focus = at / width * width;
         let first_bar = replay.full.first()?.time.as_u64();
-        let window = (focus.saturating_sub(HOUR).max(first_bar), focus + HOUR);
+        let window = if timeframe >= exchange::Timeframe::H1 {
+            let end = timeframe.bucket_open_in(
+                timeframe.next_bucket_start(at),
+                ticker_info.exchange().trading_day(),
+            );
+            (at.saturating_sub(60_000), end.saturating_add(60_000))
+        } else {
+            // Boundary trades prove coverage of the first and last candles of the hour.
+            (
+                focus
+                    .saturating_sub(if at >= today { 0 } else { HOUR })
+                    .max(first_bar)
+                    .saturating_sub(60_000),
+                focus.saturating_add(width + 60_000),
+            )
+        };
         if replay.archive_pending || replay.archive_window == Some(window) {
             return None;
         }
         replay.archive_window = Some(window);
         replay.archive_pending = true;
         let session = replay.archive_session;
-        let work = crate::connector::fetcher::replay_footprint_trades(ticker_info, window, focus);
+        let work = crate::connector::fetcher::replay_footprint_trades(
+            exchange.clone(),
+            ticker_info,
+            window,
+            at,
+            timeframe >= exchange::Timeframe::H1,
+        );
         Some(iced::Task::perform(work, move |batch| {
             Message::ReplayArchiveLoaded {
                 session,
                 window,
                 trades: std::sync::Arc::new(batch.trades),
                 contiguous_spans: batch.contiguous_spans,
+                over_budget: batch.over_budget,
             }
         }))
     }
@@ -3119,9 +3411,8 @@ impl KlineChart {
                     crate::screen::dashboard::recorder::replay_depth(ticker)
                 })
                 .await
-                .ok()
-                .flatten()
-                .map(std::sync::Arc::new)
+                .unwrap_or_default()
+                .into()
             },
             move |history| Message::ReplayDepthLoaded { session, history },
         ))
@@ -3139,6 +3430,11 @@ impl KlineChart {
             return None;
         }
         let (target, end) = replay::history_target(at, timeframe);
+        let (target, end) = if r.resume_session.is_some() {
+            (at, UnixMs::new(at.as_u64().saturating_add(1)))
+        } else {
+            (target, end)
+        };
         let in_loaded_window = r
             .full
             .first()
@@ -3153,7 +3449,11 @@ impl KlineChart {
             };
             self.replay_begin(previous.full, trades, pos);
             if let Some(r) = self.replay.as_mut() {
+                r.verified_ticks_only = previous.verified_ticks_only;
                 r.date_text = typed;
+                if let Some(session) = previous.resume_session {
+                    r.restore_session(session);
+                }
             }
             return None;
         }
@@ -3173,10 +3473,16 @@ impl KlineChart {
             .filter(|bar| from <= bar.time)
             .collect();
         if let Some(pos) = replay::history_position(&cached, target, end) {
+            let strict = r.verified_ticks_only;
+            let resume = r.resume_session.take();
             self.replay_begin(cached, Vec::new(), pos);
             if let Some(r) = self.replay.as_mut() {
+                r.verified_ticks_only = strict;
                 r.date_text = typed;
                 r.set_note("Historical candles loaded from the local cache.");
+                if let Some(session) = resume {
+                    r.restore_session(session);
+                }
             }
             return None;
         }
@@ -3237,14 +3543,21 @@ impl KlineChart {
         request.bars.sort_by_key(|bar| bar.time);
         request.bars.dedup_by_key(|bar| bar.time);
         if let Some(pos) = replay::history_position(&request.bars, request.target, request.end) {
+            let strict = r.verified_ticks_only;
             let typed = r.date_text.clone();
+            let resume = r.resume_session.take();
             self.replay_begin(request.bars, Vec::new(), pos);
             if let Some(r) = self.replay.as_mut() {
+                r.verified_ticks_only = strict;
                 r.date_text = typed;
                 r.set_note("Historical candles loaded for the selected date.");
+                if let Some(session) = resume {
+                    r.restore_session(session);
+                }
             }
             self.sync_replay_marks();
         } else {
+            r.resume_session = None;
             r.set_note("No candles returned for that date and timeframe. Try another trading day.");
         }
         self.render_invalidation.invalidate();
@@ -3256,6 +3569,9 @@ impl KlineChart {
         let Some(replay) = self.replay.as_mut() else {
             return;
         };
+        if replay.resume_session.is_some() {
+            return;
+        }
         let Basis::Time(timeframe) = self.basis else {
             return;
         };
@@ -3277,9 +3593,15 @@ impl KlineChart {
             return;
         }
         let next_key = replay.full[start + 1].time.as_u64();
-        let requested_window = replay
-            .archive_window
-            .is_some_and(|(from, until)| (from..until).contains(&next_key));
+        let end_of = |key: UnixMs| {
+            timeframe.bucket_open_in(
+                timeframe.next_bucket_start(key.as_u64()),
+                ticker_info.exchange().trading_day(),
+            )
+        };
+        let requested_window = replay.archive_window.is_some_and(|(from, until)| {
+            from <= next_key && end_of(UnixMs::new(next_key)) <= until.saturating_sub(60_000)
+        });
         if replay.archive_managed && (!requested_window || replay.archive_pending) {
             replay.queued_archive_step = replay.queued_archive_step.max(n);
             replay.set_note("Waiting for recorded trades before advancing.");
@@ -3290,7 +3612,7 @@ impl KlineChart {
         {
             let last_ready = replay
                 .full
-                .partition_point(|bar| bar.time.as_u64() < until)
+                .partition_point(|bar| end_of(bar.time) <= until.saturating_sub(60_000))
                 .saturating_sub(1);
             let available = target.min(last_ready);
             replay.queued_archive_step =
@@ -3298,21 +3620,39 @@ impl KlineChart {
             target = available;
         }
         let started = Instant::now();
-        let end_of = |key: UnixMs| {
-            timeframe.bucket_open_in(
-                timeframe.next_bucket_start(key.as_u64()),
-                ticker_info.exchange().trading_day(),
-            )
-        };
         let trades = std::mem::take(&mut replay.trades);
         let tick = f64::from(ticker_info.min_ticksize.as_f32());
+        let sessions = data::chart::kline::viewport::AxisSessions::for_ticker(&ticker_info.ticker);
         // All intermediate prices still run through the order simulator in chronological order.
         while replay.pos < target {
+            if replay.verified_ticks_only {
+                let next = replay.full[replay.pos + 1].time.as_u64();
+                let mut expected = end_of(replay.full[replay.pos].time);
+                while expected < next && sessions.scheduled_closed(timeframe, UnixMs::new(expected))
+                {
+                    let after = end_of(UnixMs::new(expected));
+                    if after <= expected {
+                        break;
+                    }
+                    expected = after;
+                }
+                if expected < next {
+                    replay.pause_unverified("a candle is missing during market hours");
+                    break;
+                }
+            }
             replay.pos += 1;
             let end = end_of(replay.full[replay.pos].time);
-            replay.on_market_bar(end, tick, &trades);
+            if !replay.on_market_bar(end, tick, &trades) {
+                replay.pos -= 1;
+                break;
+            }
         }
         replay.trades = trades;
+        let target = replay.pos;
+        if target == start {
+            return;
+        }
         let last = replay.full[target];
         replay.update_book(end_of(last.time));
         let incremental = target == start + 1;
@@ -3422,7 +3762,7 @@ impl KlineChart {
     }
 
     fn request_fetch_action(&mut self, allow_trade: bool) -> Option<Vec<FetchSpec>> {
-        if self.replay.is_some() {
+        if self.replay.is_some() || self.cache_restore.is_some() {
             return None;
         }
         let horizontal_offset = self.viewport.horizontal_world.offset();
@@ -3462,7 +3802,10 @@ impl KlineChart {
             now: UnixMs::now(),
         };
 
-        let mut batches = input.desired_fetch_batches();
+        let mut batches = input.desired_fetch_batches(|ticker, range| {
+            self.fetch
+                .can_repair_klines(ticker, range, input.now.as_u64())
+        });
         // painted from the disk cache: the bars since it was saved, once it is out (a fetch
         // still running over the same bars refuses it: it is asked again next time, never lost,
         // or the chart would end on the cached bars until restarted)
@@ -3480,6 +3823,15 @@ impl KlineChart {
             );
         }
 
+        // A cached viewport can end well before the latest market candle at startup.
+        // Give the candle top-up a short head start before loading trades for that view.
+        let allow_trade = allow_trade
+            && !(self.basis.is_time()
+                && horizontal_offset >= -1.0
+                && self
+                    .cache_gap_since
+                    .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(3)));
+
         // the footprint's hole from a dropped stream (only what was missed: no trade twice)
         let mut hole_queued = None;
         if let Some((from, to)) = self.trade_hole_range() {
@@ -3487,25 +3839,16 @@ impl KlineChart {
             let span = to.saturating_diff(from);
             if !data_requirements.trades
                 || !input.trade_fetch_enabled
-                || span < 2_000
+                || span == 0
                 || span > MAX_HOLE_MS
             {
                 self.trade_hole = None;
             } else if allow_trade {
-                log::info!(
-                    "chart {} refills the trades missed while offline ({} s)",
-                    base_ticker.ticker,
-                    span / 1000
-                );
-                hole_queued = Some(data::chart::kline::FetchRange::Trades(from, to));
+                hole_queued = Some((from, to, self.trade_hole.and_then(TradeReconnectGap::ids)));
             }
         }
-        if let Some(range) = hole_queued {
-            batches.push(FetchBatch {
-                range,
-                tickers: vec![base_ticker],
-            });
-        } else if allow_trade
+        if hole_queued.is_none()
+            && allow_trade
             && matches!(self.basis, Basis::Event(_))
             && input.trade_fetch_enabled
             && (matches!(
@@ -3579,15 +3922,40 @@ impl KlineChart {
                     }
                 }
             }
-        } else if allow_trade
-            && let Some(range) = input.desired_trade_fetch_range(base_ticker, |from, to| {
-                self.fetch.checked_trade_range(base_ticker, from, to)
-            })
+        } else if hole_queued.is_none()
+            && allow_trade
+            && data_requirements.trades
+            && input.trade_fetch_enabled
         {
-            batches.push(FetchBatch {
-                range,
-                tickers: vec![base_ticker],
-            });
+            // A transport failure can leave the last received Footprint bar half filled.
+            // Retry the original visible range even when it already contains some trades.
+            let retry = match self.basis {
+                Basis::Time(timeframe) if !timeframe.is_calendar() => visible_window(
+                    self.data.series(),
+                    horizontal_offset,
+                    timeframe,
+                    visible_points,
+                )
+                .and_then(|(from, to)| {
+                    let margin = timeframe.to_milliseconds();
+                    self.fetch.failed_trade_range(
+                        base_ticker,
+                        from.saturating_sub(margin),
+                        to.saturating_add(margin),
+                    )
+                }),
+                _ => None,
+            };
+            if let Some(range) = retry.or_else(|| {
+                input.desired_trade_fetch_range(base_ticker, |from, to| {
+                    self.fetch.checked_trade_range(base_ticker, from, to)
+                })
+            }) {
+                batches.push(FetchBatch {
+                    range,
+                    tickers: vec![base_ticker],
+                });
+            }
         }
 
         let window = match self.basis {
@@ -3638,13 +4006,29 @@ impl KlineChart {
             }
         }
         requests.extend(self.fetch.collect_requests(study_ranges, self.basis));
-        // the hole is done once its fetch is out (a fetch already running: retried next time)
-        if let Some(range) = hole_queued
-            && requests.iter().any(|r| r.fetch == range)
+        if let Some((from, to, ids)) = hole_queued
+            && let Some(request) = self.fetch.queue_trade_fetch(
+                base_ticker,
+                data::chart::kline::FetchRange::Trades(from, to),
+                self.basis,
+                true,
+                ids,
+            )
         {
+            log::info!(
+                "chart {} refills the trades missed while offline ({} s)",
+                base_ticker.ticker,
+                to.saturating_diff(from) / 1000,
+            );
+            requests.push(request);
             self.trade_hole = None;
         }
-
+        if self.basis.is_time() {
+            for request in &mut requests {
+                request.prefer_cached_trades =
+                    matches!(request.fetch, data::chart::kline::FetchRange::Trades(..));
+            }
+        }
         if requests.is_empty() {
             return None;
         }
@@ -3724,6 +4108,10 @@ impl KlineChart {
             self.cache_save_pending = false;
         }
         self.basis = basis;
+        if basis_changed {
+            self.data_live.candle_received = None;
+            self.data_live.candle_disconnected = false;
+        }
         self.studies.set_basis(basis);
         let entering_point_figure = matches!(
             basis,
@@ -3950,6 +4338,7 @@ impl KlineChart {
             {
                 if let Some(r) = self.replay.as_mut() {
                     r.history_request = None;
+                    r.resume_session = None;
                     r.set_note("Could not download candles for that date. Try again.");
                 }
                 self.render_invalidation.invalidate();
@@ -3983,7 +4372,18 @@ impl KlineChart {
                 self.finish_prefetch();
                 false
             }
-            FetchUpdate::Failed(req_id) => self.fetch.mark_failed(req_id),
+            FetchUpdate::Failed(req_id) => {
+                let handled = self.fetch.mark_failed(req_id);
+                if handled
+                    && let Some(repair) = self
+                        .data_repair
+                        .as_mut()
+                        .filter(|repair| repair.id == req_id)
+                {
+                    repair.result = Some("Request failed · retry after 30 seconds".into());
+                }
+                handled
+            }
             FetchUpdate::FetchHandle { req_id, handle }
                 if self.prefetch.in_flight.map(|(id, _)| id) == Some(req_id) =>
             {
@@ -4042,6 +4442,42 @@ impl KlineChart {
         }
 
         if self.replay.is_none()
+            && let (
+                Basis::Time(timeframe),
+                DataUpdate::LiveTrades {
+                    ticker_info,
+                    trades,
+                },
+            ) = (self.basis, &update)
+            && **ticker_info == self.data.base_ticker()
+            && uses_binance_linear_trades(**ticker_info)
+            && let Some(latest) = self
+                .data
+                .base_series()
+                .and_then(|series| series.latest_point())
+            && let Some(bar) = next_traded_bar(
+                timeframe,
+                ticker_info.exchange().trading_day(),
+                latest.kline.time,
+                trades,
+            )
+        {
+            if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                log::info!(
+                    "perf: {} {timeframe} rollover from trades at {} ({} ms from boundary)",
+                    ticker_info.ticker,
+                    bar.time.as_u64(),
+                    UnixMs::now().as_u64().saturating_sub(bar.time.as_u64())
+                );
+            }
+            self.apply_data(DataUpdate::LiveKline {
+                timeframe,
+                ticker_info,
+                kline: &bar,
+            });
+        }
+
+        if self.replay.is_none()
             && let DataUpdate::LiveKline {
                 timeframe,
                 ticker_info,
@@ -4049,7 +4485,64 @@ impl KlineChart {
             } = update
         {
             crate::kline_cache::remember_live(ticker_info, timeframe, *kline);
+            if *ticker_info == self.data.base_ticker() {
+                self.data_live.candle_received = Some(UnixMs::now());
+                self.data_live.candle_disconnected = false;
+            }
         }
+        if self.replay.is_none()
+            && let DataUpdate::LiveTrades {
+                ticker_info,
+                trades,
+            } = update
+            && *ticker_info == self.data.base_ticker()
+            && let Some(trade) = trades
+                .iter()
+                .max_by_key(|trade| (trade.time, trade.aggregate_id))
+        {
+            if let Some(gap) = self.trade_hole.as_mut() {
+                gap.observe_live(trades);
+            }
+            self.data_live.trade_received = Some(UnixMs::now());
+            if self
+                .data_live
+                .trade_at
+                .is_none_or(|last| trade.time >= last)
+            {
+                self.data_live.trade_at = Some(trade.time);
+                self.data_live.trade_id = trade.aggregate_id;
+                self.data_live.trade_price = Some(trade.price);
+            }
+            self.data_live.trades_disconnected = false;
+        }
+        let corrected;
+        let update = if self.replay.is_none()
+            && let DataUpdate::LiveKline {
+                timeframe,
+                ticker_info,
+                kline,
+            } = &update
+            && **ticker_info == self.data.base_ticker()
+            && uses_binance_linear_trades(**ticker_info)
+            && let Some((time, price)) = self.data_live.trade_at.zip(self.data_live.trade_price)
+            && time.floor_to_in(*timeframe, ticker_info.exchange().trading_day()) == kline.time
+            && UnixMs::now().floor_to_in(*timeframe, ticker_info.exchange().trading_day())
+                == kline.time
+        {
+            corrected = exchange::Kline {
+                close: price,
+                high: kline.high.max(price),
+                low: kline.low.min(price),
+                ..**kline
+            };
+            DataUpdate::LiveKline {
+                timeframe: *timeframe,
+                ticker_info: *ticker_info,
+                kline: &corrected,
+            }
+        } else {
+            update
+        };
         let trade_data_enabled = self.trade_data_enabled();
         let fetched_base_klines = matches!(
             update,
@@ -4061,6 +4554,24 @@ impl KlineChart {
             DataUpdate::HistoricalKlines { .. } => "fetched",
             _ => "live",
         };
+        let repair_finished = match update {
+            DataUpdate::HistoricalKlines {
+                req_id: Some(id),
+                is_batches_done: true,
+                has_data,
+                ..
+            } if self.fetch.accepts_data(id) => Some((id, has_data)),
+            _ => None,
+        };
+        let partial_footprint_batch = self.replay.is_none()
+            && self.basis.is_time()
+            && matches!(
+                update,
+                DataUpdate::HistoricalTrades {
+                    is_batches_done: false,
+                    ..
+                }
+            );
         let effect = update.apply(
             self.basis,
             &mut self.data,
@@ -4068,6 +4579,25 @@ impl KlineChart {
             &mut self.indicators,
             trade_data_enabled,
         );
+        if let Some((id, has_data)) = repair_finished
+            && let Some(repair) = self.data_repair.as_mut().filter(|repair| repair.id == id)
+        {
+            let expected = repair
+                .timeframe
+                .buckets_between(repair.from.as_u64(), repair.to.as_u64())
+                + 1;
+            let present = self.data.base_series().map_or(0, |series| {
+                series.time_index_range(repair.from, repair.to).len() as i64
+            });
+            let missing = expected.saturating_sub(present).max(0);
+            repair.result = Some(if missing == 0 {
+                "Range repaired".into()
+            } else if !has_data {
+                format!("Source returned no candles · {missing} still missing · retry after 1 hour")
+            } else {
+                format!("{missing} still missing in this page · retry after 2 minutes")
+            });
+        }
         self.sync_tick_drawing_sequence();
         self.log_basis_switch_progress();
         if !matches!(effect, DataUpdateEffect::Unchanged) {
@@ -4086,9 +4616,13 @@ impl KlineChart {
             }
             self.cache_gap_since = None;
             self.save_disk_cache();
+            self.data_status = None;
         }
         match effect {
             DataUpdateEffect::Unchanged => {}
+            DataUpdateEffect::HistoricalChanged if partial_footprint_batch => {
+                self.render_invalidation.request_data_redraw();
+            }
             DataUpdateEffect::HistoricalChanged => {
                 self.render_invalidation.invalidate();
             }
@@ -4099,11 +4633,30 @@ impl KlineChart {
         }
         self.studies
             .apply_data_update(&update, &effect, self.data.base_ticker());
-        if !matches!(effect, DataUpdateEffect::Unchanged) {
+        if !matches!(effect, DataUpdateEffect::Unchanged) && !partial_footprint_batch {
             self.refresh_indicator_presentation();
             if !self.render_invalidation.data_redraw_pending {
                 self.prepare_visible_trade_profile();
             }
+        }
+        if self.replay.is_none()
+            && let DataUpdate::LiveTrades { ticker_info, .. } = &update
+            && **ticker_info == self.data.base_ticker()
+            && uses_binance_linear_trades(**ticker_info)
+            && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some()
+            && self
+                .data_live
+                .trade_latency_logged
+                .is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1))
+            && let Some(time) = self.data_live.trade_at
+        {
+            self.data_live.trade_latency_logged = Some(Instant::now());
+            log::info!(
+                "perf: {} trade applied in {} ms from exchange time ({:?})",
+                ticker_info.ticker,
+                UnixMs::now().as_u64().saturating_sub(time.as_u64()),
+                self.basis
+            );
         }
     }
 
@@ -5591,6 +6144,188 @@ impl From<KlineWidgetEvent> for Message {
     fn from(event: KlineWidgetEvent) -> Self {
         Self::Chart(event)
     }
+}
+
+fn cache_reconcile_start(info: TickerInfo, timeframe: exchange::Timeframe, last: UnixMs) -> UnixMs {
+    let closed_bars = if uses_binance_linear_trades(info)
+        && !exchange::adapter::convert::is_convert(&info.ticker)
+    {
+        // Reconcile the most recent confirmed native candles in the normal
+        // top-up request, inside a single 500-bar page when the cache is current.
+        (86_400_000 / timeframe.to_milliseconds()).clamp(3, 288)
+    } else {
+        3
+    };
+    last.offset_by_timeframe(timeframe, -(closed_bars as i64))
+}
+
+fn uses_binance_linear_trades(info: TickerInfo) -> bool {
+    info.exchange() == exchange::adapter::Exchange::BinanceLinear
+}
+
+/// Build the new candle from the first real prints while the venue's OHLC update is in flight.
+fn next_traded_bar(
+    timeframe: exchange::Timeframe,
+    trading_day: exchange::TradingDay,
+    current: UnixMs,
+    trades: &[exchange::Trade],
+) -> Option<exchange::Kline> {
+    let last = trades.iter().max_by_key(|trade| trade.time)?;
+    let time = last.time.floor_to_in(timeframe, trading_day);
+    if time <= current {
+        return None;
+    }
+    let in_bar = || trades.iter().filter(move |trade| trade.time >= time);
+    let first = in_bar().min_by_key(|trade| trade.time)?;
+    let (high, low, buy, sell) = in_bar().fold(
+        (
+            first.price,
+            first.price,
+            exchange::unit::qty::Qty::from_units(0),
+            exchange::unit::qty::Qty::from_units(0),
+        ),
+        |(high, low, buy, sell), trade| {
+            (
+                high.max(trade.price),
+                low.min(trade.price),
+                if trade.is_sell { buy } else { buy + trade.qty },
+                if trade.is_sell {
+                    sell + trade.qty
+                } else {
+                    sell
+                },
+            )
+        },
+    );
+    Some(exchange::Kline {
+        time,
+        open: first.price,
+        high,
+        low,
+        close: last.price,
+        volume: exchange::Volume::BuySell(buy, sell),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn btc_trade_rollover_uses_real_open_and_respects_timeframe_boundaries() {
+    let trade = |time, price| exchange::Trade {
+        aggregate_id: 0,
+        time: UnixMs::new(time),
+        price: exchange::unit::price::Price::from_f64(price),
+        qty: exchange::unit::qty::Qty::from_f64(1.0),
+        is_sell: false,
+    };
+    let current = UnixMs::new(0);
+    let mixed = [
+        trade(299_999, 100.0),
+        trade(300_000, 102.0),
+        trade(300_001, 101.0),
+    ];
+    for frame in [exchange::Timeframe::M1, exchange::Timeframe::M5] {
+        let bar = next_traded_bar(frame, exchange::TradingDay::Utc, current, &mixed).unwrap();
+        assert_eq!(bar.time, UnixMs::new(300_000));
+        assert_eq!(bar.open.to_f64(), 102.0);
+        assert_eq!(bar.close.to_f64(), 101.0);
+        assert_eq!(bar.volume.total().to_f64(), 2.0);
+        assert!(next_traded_bar(frame, exchange::TradingDay::Utc, bar.time, &mixed).is_none());
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TradeReconnectGap {
+    last: UnixMs,
+    last_id: u64,
+    first_after: Option<(UnixMs, u64)>,
+}
+
+#[cfg(test)]
+#[test]
+fn footprint_reconnect_uses_first_live_trade_as_the_exclusive_end() {
+    use exchange::unit::{Price, Qty};
+    let mut gap = TradeReconnectGap {
+        last: UnixMs::new(10_000),
+        last_id: 0,
+        first_after: None,
+    };
+    assert!(gap.range().is_none());
+    let batch = [10_350, 10_120, 9_999].map(|time| exchange::Trade {
+        aggregate_id: 0,
+        time: UnixMs::new(time),
+        price: Price::from_f64(100.0),
+        qty: Qty::from_f64(1.0),
+        is_sell: false,
+    });
+    gap.observe_live(&batch);
+    gap.observe_live(&batch[..1]);
+    assert_eq!(
+        gap.range(),
+        Some((UnixMs::new(10_001), UnixMs::new(10_120)))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn reconnect_keeps_missing_ids_when_both_boundaries_share_a_timestamp() {
+    let time = UnixMs::new(10_000);
+    let mut gap = TradeReconnectGap {
+        last: time,
+        last_id: 90,
+        first_after: None,
+    };
+    gap.observe_live(&[exchange::Trade {
+        aggregate_id: 93,
+        time,
+        price: exchange::unit::Price::from_units(0),
+        qty: exchange::unit::Qty::ZERO,
+        is_sell: false,
+    }]);
+    assert_eq!(gap.ids(), Some((91, 93)));
+    assert_eq!(gap.range(), Some((time, time.saturating_add(1))));
+}
+
+impl TradeReconnectGap {
+    fn observe_live(&mut self, trades: &[exchange::Trade]) {
+        if self.first_after.is_none() {
+            self.first_after = trades
+                .iter()
+                .filter(|trade| {
+                    if self.last_id > 0 && trade.aggregate_id > 0 {
+                        trade.aggregate_id > self.last_id
+                    } else {
+                        trade.time > self.last
+                    }
+                })
+                .map(|trade| (trade.time, trade.aggregate_id))
+                .min();
+        }
+    }
+
+    fn ids(self) -> Option<(u64, u64)> {
+        let (_, next) = self.first_after?;
+        (self.last_id > 0 && next > self.last_id).then_some((self.last_id.saturating_add(1), next))
+    }
+
+    fn range(self) -> Option<(UnixMs, UnixMs)> {
+        let (first_after, _) = self.first_after?;
+        match self.ids() {
+            Some((first, end)) if first < end => {
+                Some((self.last.min(first_after), first_after.saturating_add(1)))
+            }
+            Some(_) => Some((first_after, first_after)),
+            None => Some((self.last.saturating_add(1), first_after)),
+        }
+    }
+}
+
+enum CacheRestore {
+    Queued(uuid::Uuid),
+    Reading(uuid::Uuid),
+    Applying {
+        bars: Vec<exchange::Kline>,
+        next: Instant,
+    },
 }
 
 struct RenderInvalidation {

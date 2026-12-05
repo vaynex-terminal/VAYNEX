@@ -1010,6 +1010,9 @@ impl TickerInfo {
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Trade {
+    /// Binance aggregate trade ID. Zero when this source does not supply one.
+    #[serde(default)]
+    pub aggregate_id: u64,
     pub time: UnixMs,
     pub is_sell: bool,
     pub price: Price,

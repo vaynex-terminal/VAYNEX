@@ -42,6 +42,24 @@ pub fn covers(exchange: Exchange) -> bool {
     exchange == Exchange::BinanceLinear
 }
 
+/// On-disk aggregate-trade archive usage across all recorded markets.
+pub(crate) fn disk_usage() -> u64 {
+    std::fs::read_dir(root())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|market| {
+            std::fs::read_dir(market.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter(|day| day.path().extension().is_some_and(|ext| ext == EXT))
+        .filter_map(|day| day.metadata().ok().filter(|metadata| metadata.is_file()))
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
 /// UTC days with a nonempty local trade file. A file can contain a partial day.
 pub(crate) fn cached_days(ticker: &Ticker) -> Vec<chrono::NaiveDate> {
     let Ok(entries) = std::fs::read_dir(market_dir(ticker)) else {
@@ -150,45 +168,87 @@ pub fn flush() {
 /// The kept trades of `ticker` with a time in `[from, to)`, sorted by id, no id twice
 /// (pending ones included).
 pub fn load(ticker: &Ticker, from: u64, to: u64) -> Vec<AggTrade> {
+    load_bounded(ticker, from, to, usize::MAX).unwrap_or_default()
+}
+
+pub(crate) fn load_bounded(
+    ticker: &Ticker,
+    from: u64,
+    to: u64,
+    limit: usize,
+) -> Option<Vec<AggTrade>> {
     if to <= from {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let _moving = MOVING.lock();
     let dir = market_dir(ticker);
     let mut out = Vec::new();
-    let mut day = from - from % DAY_MS;
-    while day < to {
-        let path = dir.join(format!("{}.{EXT}", day_name(day)));
-        if let Ok(metadata) = std::fs::metadata(&path) {
-            if metadata.len() > 8 * 1024 * 1024 {
-                // Busy days can be larger than the shared RAM cache. Decode one frame
-                // at a time and keep only the requested time interval.
-                if let Ok(file) = std::fs::File::open(path) {
-                    decode_day_range(BufReader::new(file), metadata.len(), from, to, &mut out);
-                }
-            } else if let Some(trades) = decoded_day(&path, &metadata) {
-                let low = trades.partition_point(|trade| trade.time < from);
-                let high = trades.partition_point(|trade| trade.time < to);
-                out.extend_from_slice(&trades[low..high]);
+    let (files, pending_trades) = {
+        // Capture file lengths and pending trades atomically across a recorder flush.
+        // Decoding must not hold the lock shared with the live recorder.
+        let _moving = MOVING.lock().ok()?;
+        let mut files = Vec::new();
+        let mut day = from - from % DAY_MS;
+        while day < to {
+            let path = dir.join(format!("{}.{EXT}", day_name(day)));
+            if let Ok(file) = std::fs::File::open(&path)
+                && let Ok(metadata) = file.metadata()
+            {
+                files.push((path, file, metadata));
             }
+            day += DAY_MS;
         }
-        day += DAY_MS;
+        let pending = pending().lock().ok();
+        let pending_trades: Vec<_> = pending
+            .as_ref()
+            .and_then(|pending| pending.get(ticker))
+            .into_iter()
+            .flatten()
+            .filter(|trade| (from..to).contains(&trade.time))
+            .take(limit.saturating_add(1))
+            .copied()
+            .collect();
+        (files, pending_trades)
+    };
+    for (path, file, metadata) in files {
+        if metadata.len() > 8 * 1024 * 1024 {
+            // Busy days can be larger than the shared RAM cache. Decode one frame
+            // at a time and keep only the requested time interval.
+            if !decode_day_range(
+                BufReader::new(file),
+                metadata.len(),
+                from,
+                to,
+                &mut out,
+                limit,
+            ) {
+                return None;
+            }
+        } else if let Some(trades) = decoded_day(&path, file, &metadata) {
+            let low = trades.partition_point(|trade| trade.time < from);
+            let high = trades.partition_point(|trade| trade.time < to);
+            if out.len().saturating_add(high - low) > limit {
+                return None;
+            }
+            out.extend_from_slice(&trades[low..high]);
+        }
     }
-    if let Ok(pending) = pending().lock()
-        && let Some(trades) = pending.get(ticker)
-    {
-        out.extend_from_slice(trades);
+    if out.len().saturating_add(pending_trades.len()) > limit {
+        return None;
     }
-    out.retain(|t| t.time >= from && t.time < to);
+    out.extend(pending_trades);
     out.sort_by_key(|t| t.id);
     out.dedup_by_key(|t| t.id);
-    out
+    Some(out)
 }
 
 /// A small shared hot cache across panes and adjacent history windows. The on-disk
 /// aggregate trade IDs remain the source of truth and the file stamp invalidates
 /// the decoded data as soon as a recorder flush adds another frame.
-fn decoded_day(path: &Path, metadata: &std::fs::Metadata) -> Option<Arc<[AggTrade]>> {
+fn decoded_day(
+    path: &Path,
+    file: std::fs::File,
+    metadata: &std::fs::Metadata,
+) -> Option<Arc<[AggTrade]>> {
     type CacheEntry = (u64, SystemTime, Instant, Arc<[AggTrade]>);
     static DAYS: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
     const MAX_HOT_TRADES: usize = 600_000;
@@ -203,7 +263,8 @@ fn decoded_day(path: &Path, metadata: &std::fs::Metadata) -> Option<Arc<[AggTrad
         return Some(Arc::clone(items));
     }
 
-    let bytes = std::fs::read(path).ok()?;
+    let mut bytes = Vec::with_capacity(stamp.0 as usize);
+    file.take(stamp.0).read_to_end(&mut bytes).ok()?;
     let mut trades = Vec::new();
     decode_frames(&bytes, &mut trades);
     trades.sort_unstable_by_key(|trade| (trade.time, trade.id));
@@ -339,7 +400,8 @@ fn decode_day_range(
     from: u64,
     to: u64,
     out: &mut Vec<AggTrade>,
-) {
+    limit: usize,
+) -> bool {
     let mut header = [0; 4];
     let mut payload = Vec::new();
     let mut frame = Vec::new();
@@ -356,11 +418,15 @@ fn decode_day_range(
         }
         frame.clear();
         if decode_frame_into(&payload, Some(from..to), &mut frame).is_some() {
+            if out.len().saturating_add(frame.len()) > limit {
+                return false;
+            }
             out.extend_from_slice(&frame);
         } else {
             log::warn!("binance recorder: unreadable frame skipped");
         }
     }
+    true
 }
 
 fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
@@ -535,7 +601,14 @@ mod tests {
         encode_frame(&[t(5, 30, 14.0, 1.0, false)], &mut bytes);
         bytes.pop();
         let mut result = Vec::new();
-        decode_day_range(bytes.as_slice(), bytes.len() as u64, 20, 40, &mut result);
+        assert!(decode_day_range(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            20,
+            40,
+            &mut result,
+            10
+        ));
         assert_eq!(
             result.iter().map(|trade| trade.id).collect::<Vec<_>>(),
             [1, 4]

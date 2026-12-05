@@ -11,7 +11,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::{Duration, UNIX_EPOCH};
 
 const WORKER_ARG: &str = "--bookmap-recorder";
@@ -37,6 +41,42 @@ struct Profile {
 
 static GUI_CONTROL: OnceLock<Control> = OnceLock::new();
 static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+enum Launch {
+    Restore,
+    Register(Profile),
+}
+
+fn enqueue_launch(request: Launch) {
+    static QUEUE: OnceLock<Option<mpsc::Sender<Launch>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("vaynex-bookmap-launch".into())
+            .spawn(move || {
+                while let Ok(request) = receive.recv() {
+                    if CLOSING.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let result = match request {
+                        Launch::Restore if !profiles(&root()).is_empty() => start(),
+                        Launch::Restore => Ok(()),
+                        Launch::Register(profile) => register_profile(profile),
+                    };
+                    report(result);
+                }
+            })
+            .map(|_| send)
+            .map_err(|err| {
+                log::warn!("Bookmap recorder launcher: {err}");
+            })
+            .ok()
+    });
+    if let Some(queue) = queue {
+        let _ = queue.send(request);
+    }
+}
 
 fn root() -> PathBuf {
     data::data_path(Some("bookmap-recorder"))
@@ -78,8 +118,8 @@ pub(crate) fn initialize(proxy: Option<&Proxy>, size_unit: SizeUnit) {
         size_unit,
         proxy: proxy.cloned().map(Proxy::without_auth),
     };
-    if GUI_CONTROL.set(control).is_ok() && !profiles(&root()).is_empty() {
-        report(start());
+    if GUI_CONTROL.set(control).is_ok() {
+        enqueue_launch(Launch::Restore);
     }
 }
 
@@ -88,24 +128,30 @@ pub(super) fn register(ticker: TickerInfo, basis: Basis, step: PriceStep) {
     if !ticker.exchange().supports_heatmap_timeframe(interval) || GUI_CONTROL.get().is_none() {
         return;
     }
-    let profile = Profile {
+    enqueue_launch(Launch::Register(Profile {
         ticker,
         basis,
         step_units: step.units,
-    };
+    }));
+}
+
+fn register_profile(profile: Profile) -> io::Result<()> {
     let dir = root().join("markets");
-    let name = format!("{:?}_{}.json", ticker.exchange(), ticker.ticker).replace(
+    let name = format!(
+        "{:?}_{}.json",
+        profile.ticker.exchange(),
+        profile.ticker.ticker
+    )
+    .replace(
         |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
         "_",
     );
     let path = dir.join(name);
-    report((|| {
-        fs::create_dir_all(dir)?;
-        if read::<Profile>(&path) != Some(profile) {
-            write(&path, &profile)?;
-        }
-        start()
-    })());
+    fs::create_dir_all(dir)?;
+    if read::<Profile>(&path) != Some(profile) {
+        write(&path, &profile)?;
+    }
+    start()
 }
 
 fn report(result: io::Result<()>) {
@@ -143,14 +189,17 @@ fn start() -> io::Result<()> {
     let Some(control) = GUI_CONTROL.get() else {
         return Ok(());
     };
-    let mut child = CHILD
-        .lock()
-        .map_err(|_| io::Error::other("worker state lock poisoned"))?;
-    if let Some(running) = child.as_mut()
-        && running.try_wait()?.is_none()
     {
-        return Ok(());
+        let mut child = CHILD
+            .lock()
+            .map_err(|_| io::Error::other("worker state lock poisoned"))?;
+        if let Some(running) = child.as_mut()
+            && running.try_wait()?.is_none()
+        {
+            return Ok(());
+        }
     }
+    let started = std::time::Instant::now();
     let root = root();
     fs::create_dir_all(&root)?;
     let control_path = root.join(CONTROL);
@@ -182,7 +231,18 @@ fn start() -> io::Result<()> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    *child = Some(command.stdin(Stdio::piped()).spawn()?);
+    let mut child = CHILD
+        .lock()
+        .map_err(|_| io::Error::other("worker state lock poisoned"))?;
+    if !CLOSING.load(Ordering::Acquire) {
+        *child = Some(command.stdin(Stdio::piped()).spawn()?);
+        if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            log::info!(
+                "perf: Bookmap recorder launched in {} ms on its worker thread",
+                started.elapsed().as_millis()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -208,6 +268,7 @@ pub(crate) fn handle_cli() -> bool {
 
 /// Closing the pipe also stops the recorder if the GUI crashes or is terminated.
 pub(crate) fn shutdown() {
+    CLOSING.store(true, Ordering::Release);
     if let Ok(mut child) = CHILD.lock()
         && let Some(mut child) = child.take()
     {
@@ -361,7 +422,7 @@ async fn watch(
                 _ => {}
             },
             event = trades.next(), if trades_open => match event {
-                Some(Event::TradesReceived(_, time, trades)) => recorder.record_trades(&trades, time),
+                Some(Event::TradesReceived(_, _, trades)) => recorder.record_trades(&trades),
                 None => trades_open = false,
                 _ => {}
             }

@@ -252,6 +252,7 @@ impl WsAdapter for TradeAdapter {
                     self.buffer.push(
                         *ticker,
                         Trade {
+                            aggregate_id: 0,
                             time: hl_trade.time.into(),
                             is_sell: hl_trade.side == "A",
                             price,

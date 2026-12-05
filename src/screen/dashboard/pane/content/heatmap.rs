@@ -14,7 +14,7 @@ use crate::widget::chart::heatmap::{
 use super::super::BackgroundJob;
 use crate::screen::dashboard::pane::ChartAction as Action;
 use crate::screen::dashboard::pane::settings::HeatmapIndicatorMessage;
-use crate::screen::dashboard::recorder::HistoryCache;
+use crate::screen::dashboard::recorder::{HistoryCache, RecordedHistory};
 use data::aggr::time::TimeSeries;
 use data::chart::heatmap::indicators::{
     DepthDistance, DepthReplayResult, DepthSource, HeatmapIndicator, HeatmapIndicatorConfig,
@@ -94,6 +94,7 @@ struct StartupBookGap {
     until: UnixMs,
     next_check: Instant,
     deadline: Instant,
+    pending: Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>>,
 }
 
 pub struct HeatmapShader {
@@ -111,6 +112,7 @@ pub struct HeatmapShader {
     pub config: data::chart::heatmap::Config,
     trades: TimeSeries<HeatmapDataPoint>,
     depth_history: HistoricalDepth,
+    last_replay_book_bucket: Option<u64>,
 
     base_price: Option<Price>,
     clock: view::ExchangeClock,
@@ -128,6 +130,8 @@ pub struct HeatmapShader {
     replay: BackgroundJob<HeatmapReplay, HistoricalDepth, DepthReplayResult>,
     replay_requested: Option<HeatmapReplay>,
     cache: HistoryCache,
+    pending_history: Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>>,
+    history_load_started: Instant,
     backfill_until: Option<UnixMs>,
     backfill_queued: bool,
     fit_open_window: bool,
@@ -145,8 +149,6 @@ impl HeatmapShader {
     ) -> Self {
         let depth_history = HistoricalDepth::new(ticker_info.min_qty, step, basis);
         let trades = TimeSeries::<HeatmapDataPoint>::new(basis, step);
-        let mut shader;
-
         let qty_scale: f32 = match exchange::unit::qty::volume_size_unit() {
             exchange::SizeUnit::Base => {
                 let min_qty_f: f32 = ticker_info.min_qty.into();
@@ -156,7 +158,7 @@ impl HeatmapShader {
         };
 
         let depth_distance_input = indicators.distance.to_string();
-        shader = Self {
+        let shader = Self {
             indicators: HeatmapIndicators::new(indicators, ticker_info.exchange().venue()),
             indicator_panels: EnumMap::default(),
             depth_distance_input,
@@ -168,6 +170,7 @@ impl HeatmapShader {
             palette: None,
             qty_scale,
             depth_history,
+            last_replay_book_bucket: None,
             step,
             basis,
             ticker_info,
@@ -185,25 +188,34 @@ impl HeatmapShader {
             anchor: view::Anchor::default(),
             config: config.unwrap_or_default(),
             cache: HistoryCache::new(ticker_info, basis, step),
+            pending_history: HistoryCache::load_background(ticker_info, basis, step, None),
+            history_load_started: Instant::now(),
             backfill_until: None,
             backfill_queued: false,
             fit_open_window: true,
             last_open_window_fit_ms: None,
             startup_book_gap: None,
         };
-        shader.restore_saved();
         crate::screen::dashboard::bookmap_worker::register(ticker_info, basis, step);
         shader
     }
 
     fn restore_saved(&mut self) {
-        let Some(history) = self.cache.load(self.ticker_info, self.basis, self.step) else {
+        let Some(pending) = self.pending_history.as_ref() else {
             return;
         };
-        if self.seed_history(history.depth, history.trades) {
+        let result = pending.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        self.pending_history = None;
+        if let Ok(Some(history)) = result
+            && self.seed_history(history.depth, history.trades)
+        {
             log::info!(
-                "Bookmap loaded local history for {}",
-                self.ticker_info.ticker
+                "Bookmap loaded local history for {} in {} ms",
+                self.ticker_info.ticker,
+                self.history_load_started.elapsed().as_millis()
             );
         }
     }
@@ -615,6 +627,7 @@ impl HeatmapShader {
                 until,
                 next_check: now,
                 deadline: now + Duration::from_secs(30),
+                pending: None,
             });
         }
     }
@@ -627,18 +640,28 @@ impl HeatmapShader {
             self.startup_book_gap = None;
             return;
         }
-        if now < gap.next_check {
-            return;
-        }
-        gap.next_check = now + Duration::from_secs(2);
-        let from = gap.from;
-        let until = gap.until;
-        let Some(history) =
-            self.cache
-                .load_worker_until(self.ticker_info, self.basis, self.step, until)
-        else {
+        let Some(pending) = gap.pending.as_ref() else {
+            if now >= gap.next_check {
+                gap.next_check = now + Duration::from_secs(2);
+                gap.pending = HistoryCache::load_background(
+                    self.ticker_info,
+                    self.basis,
+                    self.step,
+                    Some(gap.until),
+                );
+            }
             return;
         };
+        let result = pending.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        gap.pending = None;
+        let Ok(Some(history)) = result else {
+            return;
+        };
+        let from = gap.from;
+        let until = gap.until;
         self.startup_book_gap = None;
         if self.depth_history.bridge_book(history.depth, from, until) {
             for (time, trades) in history.trades.datapoints.range(from..until) {
@@ -719,6 +742,7 @@ impl HeatmapShader {
         if self.palette.is_none() {
             return Some(Action::RequestPalette);
         }
+        self.restore_saved();
         let viewport_size = self.viewport_size_px()?;
         self.bridge_startup_book(now_i);
         self.fit_recent_book(viewport_size.width);
@@ -757,12 +781,22 @@ impl HeatmapShader {
         ) {
             return;
         }
+        crate::screen::dashboard::recorder::DepthRecorder::sample_for_replay(
+            self.ticker_info,
+            false,
+            &mut self.last_replay_book_bucket,
+            update_t,
+            depth,
+        );
         let was_cached = matches!(self.clock, view::ExchangeClock::Uninit);
         if was_cached && self.backfill_until.is_none() {
             let until = update_t.floor_to(self.depth_history.aggr_time);
             self.backfill_until = Some(until);
-            if let Some(last_cached) = last_cached {
-                self.schedule_startup_book_gap(last_cached, until);
+        }
+        if let Some(last_cached) = last_cached {
+            let bucket = update_t.floor_to(self.depth_history.aggr_time);
+            if bucket.saturating_diff(last_cached) > self.depth_history.aggr_time_ms() * 3 {
+                self.schedule_startup_book_gap(last_cached, bucket);
             }
         }
         if was_cached {
@@ -830,7 +864,16 @@ impl HeatmapShader {
             self.refresh_y_axis_gutter();
             self.canvas_invalidation.mark_axis_y();
         }
-        self.cache.save(&self.depth_history, &self.trades, false);
+        if self.pending_history.is_none() {
+            self.cache.save(&self.depth_history, &self.trades, false);
+        }
+        if self.data_gen % 8 == 0 && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            log::info!(
+                "perf: {} Bookmap depth applied in {} ms from exchange time",
+                self.ticker_info.ticker,
+                UnixMs::now().saturating_diff(update_t),
+            );
+        }
     }
 
     /// Show disk history immediately and adopt a newer snapshot from the background recorder.
@@ -839,14 +882,29 @@ impl HeatmapShader {
         mut depth_history: HistoricalDepth,
         mut trades: TimeSeries<HeatmapDataPoint>,
     ) -> bool {
-        let Some(latest) = depth_history.latest_time() else {
-            return false;
-        };
-        if depth_history.is_empty()
-            || depth_history.snapshot_time() < self.depth_history.snapshot_time()
-        {
+        if depth_history.is_empty() || depth_history.latest_time().is_none() {
             return false;
         }
+        // Disk reads run while live depth starts. Keep the live side of the handoff if
+        // the first WebSocket updates reach the chart before the cached history does.
+        if depth_history.snapshot_time() < self.depth_history.snapshot_time() {
+            let current_first = self
+                .depth_history
+                .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
+                .next();
+            let recorded_first = depth_history
+                .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
+                .next();
+            if current_first
+                .zip(recorded_first)
+                .is_none_or(|(live, cached)| cached.0 >= live.0)
+            {
+                return false;
+            }
+            std::mem::swap(&mut depth_history, &mut self.depth_history);
+            std::mem::swap(&mut trades, &mut self.trades);
+        }
+        let latest = depth_history.latest_time().expect("history has a snapshot");
         let aggr_time = depth_history.aggr_time_ms();
         let mid = depth_history.depth_at(latest).mid_price();
         if self.base_price.is_none()
@@ -910,16 +968,13 @@ impl HeatmapShader {
         true
     }
 
-    pub fn insert_trades(&mut self, buffer: &[Trade], update_t: UnixMs) {
+    pub fn insert_trades(&mut self, buffer: &[Trade], _update_t: UnixMs) {
         if buffer.is_empty() {
             return;
         }
 
         let aggr_interval = self.depth_history.aggr_time;
-        let rounded_t = update_t.floor_to(aggr_interval);
-
-        self.trades
-            .ingest_trades_bucket(rounded_t, buffer, self.step);
+        self.trades.ingest_timed_trades(buffer);
         self.indicators.ingest_trades(buffer, aggr_interval);
 
         self.canvas_invalidation.mark_overlay_tooltip();
@@ -995,6 +1050,7 @@ impl HeatmapShader {
         let until = self.backfill_until?;
         let ticker = self.ticker_info;
         if self.backfill_queued
+            || self.pending_history.is_some()
             || exchange::adapter::aggtrades::source_info(ticker)
                 .exchange()
                 .venue()
@@ -1384,6 +1440,7 @@ impl HeatmapShader {
                 new_steps_per_y_bin,
             );
 
+            let rebuild_started = Instant::now();
             self.depth_grid.rebuild_from_historical(
                 &self.depth_history,
                 oldest,
@@ -1398,6 +1455,13 @@ impl HeatmapShader {
                 size_in_quote_ccy,
                 order_size_filter,
             );
+            if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                log::info!(
+                    "perf: {} Bookmap grid rebuilt in {} ms",
+                    self.ticker_info.ticker,
+                    rebuild_started.elapsed().as_millis()
+                );
+            }
 
             self.data_gen = self.data_gen.wrapping_add(1);
 

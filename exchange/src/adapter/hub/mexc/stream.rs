@@ -9,8 +9,9 @@ use crate::{
 };
 
 use super::{
-    MEXC_FUTURES_WS_DOMAIN, MEXC_FUTURES_WS_PATH, MexcHandle, contract_size_for_market,
-    convert_to_mexc_timeframe, exchange_from_market_type, raw_qty_unit_from_market_type,
+    MEXC_FUTURES_WS_DOMAIN, MEXC_FUTURES_WS_PATH, MexcHandle, complete_kline_bucket,
+    contract_size_for_market, convert_to_mexc_timeframe, exchange_from_market_type, kline_source,
+    raw_qty_unit_from_market_type,
 };
 use crate::adapter::hub::AdapterError;
 use fastwebsockets::Frame;
@@ -19,7 +20,7 @@ use rustc_hash::FxHashMap;
 use serde_json::json;
 use sonic_rs::{Deserialize, JsonValueTrait, to_object_iter_unchecked};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -312,6 +313,7 @@ impl WsAdapter for TradeAdapter {
                     self.buffer.push(
                         ticker,
                         Trade {
+                            aggregate_id: 0,
                             time: trade.time.into(),
                             is_sell: trade.direction == 2,
                             price,
@@ -691,6 +693,7 @@ struct KlineAdapter {
     market_type: MarketKind,
     streams: Vec<(TickerInfo, Timeframe)>,
     ticker_info_map: HashMap<Ticker, (TickerInfo, QtyNormalization)>,
+    partial_buckets: HashMap<(Ticker, Timeframe), Vec<Kline>>,
     proxy_cfg: Option<crate::proxy::Proxy>,
 }
 
@@ -709,12 +712,17 @@ impl WsAdapter for KlineAdapter {
         .map_err(|e| format!("Failed to connect: {e}"))?;
 
         let mut subscribed_any = false;
+        let mut subscriptions = HashSet::new();
 
         for (ticker_info, timeframe) in &self.streams {
             let ticker = ticker_info.ticker;
             let symbol = ticker.to_full_symbol_and_type().0;
 
-            let Some(interval) = convert_to_mexc_timeframe(*timeframe, self.market_type) else {
+            let native = kline_source(*timeframe);
+            if !subscriptions.insert((ticker, native)) {
+                continue;
+            }
+            let Some(interval) = convert_to_mexc_timeframe(native, self.market_type) else {
                 log::error!(
                     "Unsupported MEXC kline timeframe requested: {} ({})",
                     timeframe,
@@ -787,13 +795,40 @@ impl WsAdapter for KlineAdapter {
                     ticker_info.min_ticksize,
                 );
 
-                events.push(Event::KlineReceived(
-                    StreamKind::Kline {
-                        ticker_info,
-                        timeframe,
-                    },
-                    kline,
-                ));
+                for &(subscriber, target) in &self.streams {
+                    if subscriber.ticker != ticker || kline_source(target) != timeframe {
+                        continue;
+                    }
+                    let bar = if target == timeframe {
+                        Some(kline)
+                    } else {
+                        let bars = self.partial_buckets.entry((ticker, target)).or_default();
+                        let start = kline.time.floor_to(target);
+                        if bars
+                            .last()
+                            .is_some_and(|bar| bar.time.floor_to(target) > start)
+                        {
+                            continue;
+                        }
+                        if bars.first().is_some_and(|bar| bar.time < start) {
+                            bars.clear();
+                        }
+                        match bars.binary_search_by_key(&kline.time, |bar| bar.time) {
+                            Ok(index) => bars[index] = kline,
+                            Err(index) => bars.insert(index, kline),
+                        }
+                        complete_kline_bucket(bars, target, timeframe, crate::UnixMs::now())
+                    };
+                    if let Some(bar) = bar {
+                        events.push(Event::KlineReceived(
+                            StreamKind::Kline {
+                                ticker_info,
+                                timeframe: target,
+                            },
+                            bar,
+                        ));
+                    }
+                }
             }
             return Ok(events);
         }
@@ -802,6 +837,7 @@ impl WsAdapter for KlineAdapter {
     }
 
     async fn on_disconnected(&mut self, _reason: &str) -> Vec<Event> {
+        self.partial_buckets.clear();
         Vec::new()
     }
 }
@@ -845,6 +881,7 @@ pub fn connect_kline_stream(
         market_type,
         streams,
         ticker_info_map,
+        partial_buckets: HashMap::new(),
         proxy_cfg,
     };
 

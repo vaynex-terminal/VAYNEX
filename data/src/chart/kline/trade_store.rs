@@ -34,6 +34,7 @@ impl Packed {
             (self.qty, false)
         };
         Trade {
+            aggregate_id: 0,
             time: UnixMs::new(self.time),
             is_sell,
             price: Price { units: self.price },
@@ -157,6 +158,7 @@ mod tests {
 
     fn trade(time: u64, price: i64, qty: i128, is_sell: bool) -> Trade {
         Trade {
+            aggregate_id: 0,
             time: UnixMs::new(time),
             is_sell,
             price: Price { units: price },

@@ -7,8 +7,9 @@ use crate::{
 };
 
 use super::{
-    FETCH_DOMAIN, HttpHub, MexcLimiter, convert_to_mexc_timeframe, exchange_from_market_type,
-    mexc_perps_market_from_symbol, raw_qty_unit_from_market_type,
+    FETCH_DOMAIN, HttpHub, MexcLimiter, complete_kline_bucket, convert_to_mexc_timeframe,
+    exchange_from_market_type, kline_source, mexc_perps_market_from_symbol,
+    raw_qty_unit_from_market_type,
 };
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
@@ -409,7 +410,27 @@ pub(super) async fn fetch_klines(
     timeframe: Timeframe,
     range: Option<(UnixMs, UnixMs)>,
 ) -> Result<Vec<Kline>, AdapterError> {
-    fetch_klines_with_limit(hub, ticker_info, timeframe, range, None).await
+    let source = kline_source(timeframe);
+    if source == timeframe {
+        return fetch_klines_with_limit(hub, ticker_info, timeframe, range, None).await;
+    }
+    if let Some((from, to)) = range {
+        let mut cursor = from.floor_to(timeframe);
+        let mut bars = Vec::new();
+        let end = to.saturating_add(1).ceil_to(timeframe);
+        while cursor < end {
+            let page = fetch_klines_page(hub, ticker_info, timeframe, cursor, end).await?;
+            bars.extend(
+                page.data
+                    .into_iter()
+                    .filter(|bar| bar.time >= from && bar.time <= to),
+            );
+            cursor = page.next_from;
+        }
+        return Ok(bars);
+    }
+    let lower = fetch_klines_with_limit(hub, ticker_info, source, None, None).await?;
+    Ok(aggregate_complete(lower, timeframe, source))
 }
 
 async fn fetch_klines_with_limit(
@@ -578,6 +599,15 @@ async fn fetch_klines_with_limit(
     klines_result
 }
 
+fn aggregate_complete(mut bars: Vec<Kline>, target: Timeframe, source: Timeframe) -> Vec<Kline> {
+    bars.sort_unstable_by_key(|bar| bar.time);
+    bars.dedup_by_key(|bar| bar.time);
+    let now = UnixMs::now();
+    bars.chunk_by(|left, right| left.time.floor_to(target) == right.time.floor_to(target))
+        .filter_map(|group| complete_kline_bucket(group, target, source, now))
+        .collect()
+}
+
 pub(super) async fn fetch_klines_page(
     hub: &mut HttpHub<MexcLimiter>,
     ticker_info: TickerInfo,
@@ -589,15 +619,36 @@ pub(super) async fn fetch_klines_page(
         MarketKind::Spot => MAX_SPOT_KLINE_BARS,
         MarketKind::LinearPerps | MarketKind::InversePerps => MAX_PERP_KLINE_BARS,
     };
-    let page_to = kline_page_end(from, to, timeframe, max_bars)?;
+    let source = kline_source(timeframe);
+    let ratio = timeframe.to_milliseconds() / source.to_milliseconds();
+    // Reserve a source bucket for alignment at the requested right boundary.
+    let page_to = kline_page_end(from, to, timeframe, max_bars / ratio)?;
     let limit = (ticker_info.market_type() == MarketKind::Spot).then_some(max_bars);
-    let data = fetch_klines_with_limit(
-        hub,
-        ticker_info,
-        timeframe,
-        Some((from, page_to.saturating_sub(1))),
-        limit,
-    )
-    .await?;
+    let data = if source == timeframe {
+        fetch_klines_with_limit(
+            hub,
+            ticker_info,
+            timeframe,
+            Some((from, page_to.saturating_sub(1))),
+            limit,
+        )
+        .await?
+    } else {
+        let first = from.ceil_to(timeframe);
+        let end = page_to.ceil_to(timeframe);
+        let lower = if first < end {
+            fetch_klines_with_limit(
+                hub,
+                ticker_info,
+                source,
+                Some((first, end.saturating_sub(1))),
+                limit,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+        aggregate_complete(lower, timeframe, source)
+    };
     Ok(KlinePage::new(data, from, page_to))
 }

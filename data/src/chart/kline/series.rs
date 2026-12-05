@@ -1,4 +1,4 @@
-use super::viewport::{BarUnitWindow, TickIndex, XAxis};
+use super::viewport::{AxisSessions, BarUnitWindow, TickIndex, XAxis};
 use crate::aggr::{
     ticks::{TickAccumulation, TickAggr},
     time::TimeSeries,
@@ -1304,12 +1304,22 @@ impl KlineSeries {
         ranges
     }
 
-    pub fn newest_kline_gaps(&self, earliest: UnixMs, latest: UnixMs) -> Vec<(UnixMs, UnixMs)> {
+    pub(crate) fn newest_kline_gaps(
+        &self,
+        earliest: UnixMs,
+        latest: UnixMs,
+        eligible: impl Fn(UnixMs, UnixMs) -> bool,
+        limit: usize,
+    ) -> Vec<(UnixMs, UnixMs)> {
+        let sessions = AxisSessions::for_ticker(&self.ticker_info.ticker);
         match &self.data {
-            PlotData::TimeBased(series) => series.newest_kline_gaps(earliest, latest, |time| {
-                !exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
-                    || !exchange::adapter::convert::cfd_bar_closed(time.as_u64(), series.interval)
-            }),
+            PlotData::TimeBased(series) => series.newest_kline_gaps(
+                earliest,
+                latest,
+                |time| !sessions.scheduled_closed(series.interval, time),
+                eligible,
+                limit,
+            ),
             PlotData::TickBased(_) => Vec::new(),
         }
     }
@@ -1433,6 +1443,18 @@ impl KlineSeries {
     }
 
     pub fn insert_time_trades(&mut self, trades: &[Trade]) -> IndicatorUpdateScope {
+        self.insert_time_trade_batch(trades, true)
+    }
+
+    pub(super) fn insert_historical_time_trades(&mut self, trades: &[Trade]) {
+        self.insert_time_trade_batch(trades, false);
+    }
+
+    fn insert_time_trade_batch(
+        &mut self,
+        trades: &[Trade],
+        update_forming_price: bool,
+    ) -> IndicatorUpdateScope {
         if !matches!(self.data, PlotData::TimeBased(_)) {
             return IndicatorUpdateScope::From(self.point_count());
         }
@@ -1453,7 +1475,9 @@ impl KlineSeries {
         // at once (as MT5 and TradingView draw it); the exchange kline stream, which pushes
         // on a 250 ms - 2 s timer, still overwrites the bar with its authoritative values.
         let (interval, trading_day) = (series.interval, series.trading_day);
-        if let Some((&latest, point)) = series.datapoints.iter_mut().next_back() {
+        if update_forming_price
+            && let Some((&latest, point)) = series.datapoints.iter_mut().next_back()
+        {
             for trade in trades {
                 if trade.time.floor_to_in(interval, trading_day) != latest {
                     continue;

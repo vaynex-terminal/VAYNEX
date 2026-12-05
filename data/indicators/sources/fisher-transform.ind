@@ -1,0 +1,19 @@
+language(1)
+indicator("Fisher Transform", id = "core.fisher-transform", sourceable = true, max_bars_back = 500, description = "Recursive Fisher transformation of the source within its recent high-low range.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.01")
+
+source = input.source(chart.hl2, "Source")
+length = input.int(9, "Length", min = 2, max = 200)
+lo = ta.lowest(source, length)
+hi = ta.highest(source, length)
+state smoothed = 0.0
+state fisher = 0.0
+normalized = select(hi > lo, 2 * ((source - lo) / (hi - lo) - 0.5), 0)
+smoothed := select(na(hi), 0, math.min(0.999, math.max(-0.999, 0.33 * normalized + 0.67 * smoothed)))
+previous_fisher = fisher
+fisher := select(na(hi), 0, 0.5 * math.log((1 + smoothed) / (1 - smoothed)) + 0.5 * fisher)
+plot(select(na(hi), na, fisher), id = "value", title = "Fisher", color_slot = "main")
+plot(select(na(hi[1]), na, previous_fisher), id = "signal", title = "Trigger", color_slot = "signal")
+style("main", title = "Fisher", role = "primary")
+style("signal", title = "Trigger", role = "warning")

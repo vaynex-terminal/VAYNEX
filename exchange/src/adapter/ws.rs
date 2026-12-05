@@ -252,6 +252,14 @@ impl WsSession {
                 let disconnect_reason = loop {
                     tokio::select! {
                         biased;
+                        _ = &mut tick_sleep => {
+                            for event in adapter.on_tick().await {
+                                let _ = event_tx.send(event);
+                            }
+                            tick_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + tick_interval);
+                        }
                         frame = frame_rx.next() => {
                             let mut disconnect_reason: Option<String> = None;
 
@@ -312,14 +320,6 @@ impl WsSession {
                             if let Some(reason) = disconnect_reason {
                                 break Some(reason);
                             }
-                        }
-                        _ = &mut tick_sleep => {
-                            for event in adapter.on_tick().await {
-                                let _ = event_tx.send(event);
-                            }
-                            tick_sleep
-                                .as_mut()
-                                .reset(tokio::time::Instant::now() + tick_interval);
                         }
                     }
                 };

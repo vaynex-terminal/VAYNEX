@@ -1,0 +1,13 @@
+language(1)
+indicator("Hull Moving Average (HMA)", id = "core.hull-ma", sourceable = true, max_bars_back = 500, description = "Moving average of the selected source, with adjustable lookback.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+source = input.source(chart.close, "Source")
+period = input.int(9, "Length", min = 1, max = 300)
+half = math.max(1, math.floor(period / 2))
+root = math.max(1, math.round(math.sqrt(period)))
+value = ta.wma(2 * ta.wma(source, half) - ta.wma(source, period), root)
+
+plot(value, id = "value", title = "Hull Moving Average", color_slot = "value", width = 1.3, pane = "main")
+style("value", title = "Hull Moving Average", role = "primary")

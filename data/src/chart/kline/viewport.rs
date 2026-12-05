@@ -4,9 +4,9 @@ pub use crate::chart::axis::{
     PanelYValueRange, PanelYViewportLimits, ZOOM_SENSITIVITY, autoscale_span_limits,
 };
 pub use crate::chart::value::{PanelValueScale, Y_UNIT_STEP_FALLBACK, YUnit, YUnitRange};
-use exchange::{Timeframe, UnixMs};
+use exchange::{Ticker, Timeframe, UnixMs};
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
 pub const DEFAULT_HORIZONTAL_SPACING_PX: f32 = 5.0;
 pub const MIN_HORIZONTAL_SPACING_PX: f32 = 2.0;
@@ -223,19 +223,270 @@ pub enum XAxis {
     Time {
         timeframe: Timeframe,
         anchor: UnixMs,
-        /// Leave out the weekend close (broker CFDs), as TradingView does: bars on either
-        /// side of it sit next to each other.
-        skip_weekends: bool,
+        sessions: AxisSessions,
     },
     Tick {
         anchor: TickIndex,
     },
 }
 
+/// Trading hours belong to the chart's actual feed, rather than to its displayed asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxisSessions {
+    Continuous,
+    BrokerWeekends,
+    ConvertedGold,
+    MexcUs30,
+}
+
+impl AxisSessions {
+    pub fn for_ticker(ticker: &Ticker) -> Self {
+        if exchange::adapter::convert::is_convert(ticker) {
+            Self::ConvertedGold
+        } else if *ticker == Ticker::new("US30_USDT", exchange::adapter::Exchange::MexcLinear) {
+            Self::MexcUs30
+        } else if ticker.exchange.is_quote_feed() {
+            Self::BrokerWeekends
+        } else {
+            Self::Continuous
+        }
+    }
+
+    pub fn for_series(series: &[KlineSeries]) -> Self {
+        let mut sessions = series
+            .iter()
+            .map(|series| Self::for_ticker(&series.ticker_info.ticker));
+        let first = sessions.next().unwrap_or(Self::Continuous);
+        // A comparison series can have live prices while the base symbol is closed.
+        // Use wall time on a shared axis so its traded candles do not pile up.
+        if sessions.all(|other| other == first) {
+            first
+        } else {
+            Self::Continuous
+        }
+    }
+
+    fn compress(self, timeframe: Timeframe, time: i64) -> i64 {
+        match self {
+            Self::Continuous => time,
+            Self::MexcUs30 => mexc_us30_session_gaps(timeframe).compress(time),
+            Self::ConvertedGold if timeframe < Timeframe::D1 => {
+                gold_session_gaps(timeframe).compress(time)
+            }
+            _ => WeekendGap::new(timeframe).compress(time),
+        }
+    }
+
+    fn expand(self, timeframe: Timeframe, time: i64) -> i64 {
+        match self {
+            Self::Continuous => time,
+            Self::MexcUs30 => mexc_us30_session_gaps(timeframe).expand(time),
+            Self::ConvertedGold if timeframe < Timeframe::D1 => {
+                gold_session_gaps(timeframe).expand(time)
+            }
+            _ => WeekendGap::new(timeframe).expand(time),
+        }
+    }
+
+    pub fn scheduled_closed(self, timeframe: Timeframe, time: UnixMs) -> bool {
+        if timeframe.is_calendar() {
+            return false;
+        }
+        let stamp = time.as_u64();
+        match self {
+            Self::Continuous => false,
+            Self::ConvertedGold => exchange::adapter::convert::cfd_bar_closed(stamp, timeframe),
+            Self::BrokerWeekends if timeframe == Timeframe::D1 => {
+                matches!((stamp / 86_400_000 + 4) % 7, 0 | 6)
+            }
+            _ => {
+                self.compress(timeframe, stamp as i64)
+                    == self.compress(timeframe, stamp.saturating_add(1) as i64)
+            }
+        }
+    }
+
+    pub(crate) fn translate(
+        self,
+        timeframe: Timeframe,
+        time: UnixMs,
+        origin: UnixMs,
+        current: UnixMs,
+    ) -> UnixMs {
+        let compress = |t: UnixMs| self.compress(timeframe, t.as_u64() as i64);
+        let moved = compress(time).saturating_add(compress(current) - compress(origin));
+        UnixMs::new(self.expand(timeframe, moved).max(0) as u64)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SessionGap {
+    start: i64,
+    end: i64,
+    removed_before: i64,
+}
+
+struct SessionGaps(Vec<SessionGap>);
+
+impl SessionGaps {
+    fn from_windows(windows: impl IntoIterator<Item = (i64, i64)>, step: i64) -> Self {
+        let mut removed_before = 0;
+        Self(
+            windows
+                .into_iter()
+                .filter_map(|(start, end)| {
+                    // A bucket that has any tradable time stays visible.
+                    let start = (start + step - 1).div_euclid(step) * step;
+                    let end = end.div_euclid(step) * step;
+                    if end <= start {
+                        return None;
+                    }
+                    let gap = SessionGap {
+                        start,
+                        end,
+                        removed_before,
+                    };
+                    removed_before += end - start;
+                    Some(gap)
+                })
+                .collect(),
+        )
+    }
+
+    fn compress(&self, time: i64) -> i64 {
+        let index = self.0.partition_point(|gap| gap.start <= time);
+        self.0[..index].last().map_or(time, |gap| {
+            time - gap.removed_before - (time.min(gap.end) - gap.start)
+        })
+    }
+
+    fn expand(&self, time: i64) -> i64 {
+        let index = self
+            .0
+            .partition_point(|gap| gap.start - gap.removed_before <= time);
+        self.0[..index].last().map_or(time, |gap| {
+            time.saturating_add(gap.removed_before + gap.end - gap.start)
+        })
+    }
+}
+
+/// US30 traded in scheduled sessions from listing until MEXC switched it to 24/7
+/// on 8 June 2026. UTC candle buckets that straddle a reopening remain visible.
+fn mexc_us30_session_gaps(timeframe: Timeframe) -> &'static SessionGaps {
+    const HALF_HOUR: i64 = 30 * 60_000;
+    const HOUR: i64 = 2 * HALF_HOUR;
+    const DAY: i64 = 24 * HOUR;
+    fn midnight(month: u32, day: u32) -> i64 {
+        chrono::NaiveDate::from_ymd_opt(2026, month, day)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    }
+    static WINDOWS: LazyLock<Vec<(i64, i64)>> = LazyLock::new(|| {
+        let listing = midnight(1, 29) + 10 * HOUR + 14 * 60_000;
+        let continuous = midnight(6, 8);
+        let holidays = [midnight(2, 16), midnight(4, 3), midnight(5, 25)];
+        let mut windows = Vec::new();
+        let mut start = None;
+        let first = ((listing + HALF_HOUR - 1) / HALF_HOUR) * HALF_HOUR;
+        for t in (first..continuous).step_by(HALF_HOUR as usize) {
+            let summer = exchange::TradingDay::NewYorkClose.lead_ms(t as u64) == 3 * HOUR as u64;
+            let ny = t - if summer { 4 * HOUR } else { 5 * HOUR };
+            let weekday = (ny.div_euclid(DAY) + 3).rem_euclid(7); // Monday = 0.
+            let local_time = ny.rem_euclid(DAY);
+            let closed = holidays.contains(&(t - t.rem_euclid(DAY)))
+                || match weekday {
+                    4 => local_time >= 16 * HOUR + HALF_HOUR,
+                    5 => true,
+                    6 => local_time < 19 * HOUR,
+                    _ => (17 * HOUR..19 * HOUR).contains(&local_time),
+                };
+            match (start, closed) {
+                (None, true) => start = Some(t),
+                (Some(from), false) => {
+                    windows.push((from, t));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(from) = start {
+            windows.push((from, continuous));
+        }
+        windows
+    });
+    static M30: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), HALF_HOUR));
+    static H1: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), HOUR));
+    static H2: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), 2 * HOUR));
+    static H4: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), 4 * HOUR));
+    static H12: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), 12 * HOUR));
+    static D1: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), DAY));
+    match timeframe {
+        Timeframe::H1 => &H1,
+        Timeframe::H2 => &H2,
+        Timeframe::H4 => &H4,
+        Timeframe::H12 => &H12,
+        Timeframe::D1 => &D1,
+        _ => &M30,
+    }
+}
+
+fn gold_session_gaps(timeframe: Timeframe) -> &'static SessionGaps {
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
+    // Covers the Unix-epoch history domain through 2100. The converted feed's
+    // schedule can only change at 17:00/18:00 New York (21:00–23:00 UTC).
+    const END_2100: i64 = 4_133_980_800_000;
+    static WINDOWS: LazyLock<Vec<(i64, i64)>> = LazyLock::new(|| {
+        let mut windows = Vec::new();
+        let mut closing = None;
+        for midnight in (0..END_2100).step_by(DAY as usize) {
+            for hour in 21..=23 {
+                let time = midnight + hour * HOUR;
+                let closed = exchange::adapter::convert::cfd_closed(time as u64);
+                match (closing, closed) {
+                    (None, true) => closing = Some(time),
+                    (Some(start), false) => {
+                        windows.push((start, time));
+                        closing = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(start) = closing {
+            windows.push((start, END_2100));
+        }
+        windows
+    });
+    static H1: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), HOUR));
+    static H2: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), 2 * HOUR));
+    static H4: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), 4 * HOUR));
+    static H12: LazyLock<SessionGaps> =
+        LazyLock::new(|| SessionGaps::from_windows(WINDOWS.iter().copied(), 12 * HOUR));
+    match timeframe {
+        Timeframe::H2 => &H2,
+        Timeframe::H4 => &H4,
+        Timeframe::H12 => &H12,
+        _ => &H1,
+    }
+}
+
 /// The weekly close of broker CFD markets (Friday 22:00 to Sunday 22:00 UTC, trimmed inward to
 /// whole bars so no bar of the session falls inside it), removed from the time axis.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct WeekendGap {
+struct WeekendGap {
     /// Window start / end from Monday 00:00 UTC, in ms.
     start: i64,
     len: i64,
@@ -246,7 +497,7 @@ impl WeekendGap {
     /// Monday 1970-01-05 00:00 UTC.
     const MONDAY: i64 = 4 * 86_400_000;
 
-    pub(crate) fn new(timeframe: Timeframe) -> Self {
+    fn new(timeframe: Timeframe) -> Self {
         let step = timeframe.to_milliseconds().max(1) as i64;
         if step >= 86_400_000 {
             // daily bars are trading days, Monday to Friday
@@ -266,7 +517,7 @@ impl WeekendGap {
     }
 
     /// Time with every weekend window before it taken out.
-    pub(crate) fn compress(self, t: i64) -> i64 {
+    fn compress(self, t: i64) -> i64 {
         let rel = t - Self::MONDAY;
         let week = rel.div_euclid(Self::WEEK);
         let within = rel.rem_euclid(Self::WEEK);
@@ -274,7 +525,7 @@ impl WeekendGap {
     }
 
     /// Inverse of `compress` (a time inside a window comes back as the window's end).
-    pub(crate) fn expand(self, c: i64) -> i64 {
+    fn expand(self, c: i64) -> i64 {
         let open = Self::WEEK - self.len;
         let rel = c - Self::MONDAY;
         let week = rel.div_euclid(open);
@@ -293,16 +544,11 @@ impl XAxis {
                     .filter_map(KlineSeries::latest_point)
                     .map(|point| point.kline.time)
                     .max()?;
-                // broker CFDs, real (MT5) or converted, have no weekend session
-                let skip_weekends = series.first().is_some_and(|s| {
-                    let ticker = &s.ticker_info.ticker;
-                    ticker.exchange.is_quote_feed()
-                        || exchange::adapter::convert::is_convert(ticker)
-                });
+                let sessions = AxisSessions::for_series(series);
                 Some(Self::Time {
                     timeframe,
                     anchor,
-                    skip_weekends,
+                    sessions,
                 })
             }
             Basis::Tick(_) | Basis::Event(_) => series
@@ -369,23 +615,13 @@ impl XAxis {
             Self::Time {
                 timeframe,
                 anchor,
-                skip_weekends: true,
+                sessions,
             } => {
-                let week = WeekendGap::new(timeframe);
+                let aligned =
+                    sessions.compress(timeframe, value.floor_to(timeframe).as_u64() as i64);
+                let anchor = sessions.compress(timeframe, anchor.as_u64() as i64);
                 let step = timeframe.to_milliseconds().max(1) as i64;
-                let aligned = week.compress(value.floor_to(timeframe).as_u64() as i64);
-                aligned
-                    .saturating_sub(week.compress(anchor.as_u64() as i64))
-                    .div_euclid(step)
-            }
-            Self::Time {
-                timeframe, anchor, ..
-            } => {
-                let aligned = ChartCoord::from_unix_ms(value.floor_to(timeframe)).get();
-                let anchor = ChartCoord::from_unix_ms(anchor).get();
-                let step = ChartStepMs::from_u64(timeframe.to_milliseconds().max(1)).get();
-
-                aligned.saturating_sub(anchor) / step
+                aligned.saturating_sub(anchor).div_euclid(step)
             }
             Self::Tick { .. } => 0,
         }
@@ -401,45 +637,30 @@ impl XAxis {
             Self::Time {
                 timeframe,
                 anchor,
-                skip_weekends: true,
+                sessions,
             } => {
-                let week = WeekendGap::new(timeframe);
-                let delta_ms = (week.compress(value.as_u64() as i64)
-                    - week.compress(anchor.as_u64() as i64)) as f64;
-                Some((delta_ms / timeframe.to_milliseconds().max(1) as f64) as f32)
-            }
-            Self::Time {
-                timeframe, anchor, ..
-            } => {
-                let delta_ms = value.as_u64() as f64 - anchor.as_u64() as f64;
-                Some((delta_ms / timeframe.to_milliseconds().max(1) as f64) as f32)
+                let delta_ms = sessions.compress(timeframe, value.as_u64() as i64)
+                    - sessions.compress(timeframe, anchor.as_u64() as i64);
+                Some((delta_ms as f64 / timeframe.to_milliseconds().max(1) as f64) as f32)
             }
             Self::Tick { .. } => None,
         }
     }
 
-    /// Whether the axis leaves out the weekend close.
-    pub fn skips_weekends(self) -> bool {
-        matches!(
-            self,
-            Self::Time {
-                skip_weekends: true,
-                ..
-            }
-        )
+    pub fn skips_closed_sessions(self) -> bool {
+        matches!(self, Self::Time { timeframe, sessions, .. }
+            if !timeframe.is_calendar() && sessions != AxisSessions::Continuous)
     }
 
-    /// Whether `time` falls inside a weekend close the axis leaves out.
     pub fn in_skipped_gap(self, time: UnixMs) -> bool {
         match self {
             Self::Time {
                 timeframe,
-                skip_weekends: true,
+                sessions,
                 ..
-            } => {
-                let week = WeekendGap::new(timeframe);
-                let t = time.as_u64() as i64;
-                week.compress(t) == week.compress(t + 1)
+            } if self.skips_closed_sessions() => {
+                let time = time.as_u64() as i64;
+                sessions.compress(timeframe, time) == sessions.compress(timeframe, time + 1)
             }
             _ => false,
         }
@@ -467,18 +688,13 @@ impl XAxis {
             Self::Time {
                 timeframe,
                 anchor,
-                skip_weekends: true,
+                sessions,
             } => {
-                let week = WeekendGap::new(timeframe);
                 let step = timeframe.to_milliseconds().max(1) as i64;
-                let target = week.compress(anchor.as_u64() as i64) + unit.saturating_mul(step);
-                Some(UnixMs::new(week.expand(target).max(0) as u64))
-            }
-            Self::Time {
-                timeframe, anchor, ..
-            } => {
-                let step = i64::try_from(timeframe.to_milliseconds()).unwrap_or(i64::MAX);
-                Some(anchor.saturating_add_signed(unit.saturating_mul(step)))
+                let target = sessions
+                    .compress(timeframe, anchor.as_u64() as i64)
+                    .saturating_add(unit.saturating_mul(step));
+                Some(UnixMs::new(sessions.expand(timeframe, target).max(0) as u64))
             }
             Self::Tick { .. } => None,
         }
@@ -505,20 +721,13 @@ impl XAxis {
             Self::Time {
                 timeframe,
                 anchor,
-                skip_weekends: true,
+                sessions,
             } => {
-                let week = WeekendGap::new(timeframe);
-                let offset = (f64::from(unit) * timeframe.to_milliseconds() as f64).round();
-                let offset = offset.clamp(i64::MIN as f64 / 2.0, i64::MAX as f64 / 2.0) as i64;
-                let target = week.compress(anchor.as_u64() as i64) + offset;
-                Some(UnixMs::new(week.expand(target).max(0) as u64))
-            }
-            Self::Time {
-                timeframe, anchor, ..
-            } => {
-                let offset = (f64::from(unit) * timeframe.to_milliseconds() as f64).round();
-                let offset = offset.clamp(i64::MIN as f64, i64::MAX as f64) as i64;
-                Some(anchor.saturating_add_signed(offset))
+                let offset = (f64::from(unit) * timeframe.to_milliseconds() as f64).round() as i64;
+                let target = sessions
+                    .compress(timeframe, anchor.as_u64() as i64)
+                    .saturating_add(offset);
+                Some(UnixMs::new(sessions.expand(timeframe, target).max(0) as u64))
             }
             Self::Tick { .. } => None,
         }
@@ -707,8 +916,8 @@ impl PrimaryViewportState {
 
 #[cfg(test)]
 mod calendar_axis_tests {
-    use super::XAxis;
-    use exchange::{Timeframe, UnixMs};
+    use super::{AxisSessions, XAxis};
+    use exchange::{Ticker, Timeframe, UnixMs, adapter::Exchange};
 
     fn ms(y: i32, m: u32, d: u32) -> UnixMs {
         UnixMs::new(
@@ -726,7 +935,7 @@ mod calendar_axis_tests {
         let axis = XAxis::Time {
             timeframe: Timeframe::MN1,
             anchor: ms(2026, 11, 1),
-            skip_weekends: false,
+            sessions: AxisSessions::Continuous,
         };
         assert_eq!(axis.unit_from_time(ms(2026, 11, 1)), 0);
         assert_eq!(axis.unit_from_time(ms(2026, 2, 1)), -9);
@@ -747,7 +956,7 @@ mod calendar_axis_tests {
         let axis = XAxis::Time {
             timeframe: Timeframe::H1,
             anchor: h(16, 0),
-            skip_weekends: true,
+            sessions: AxisSessions::BrokerWeekends,
         };
         let friday = axis.unit_from_time(h(13, 21));
         let sunday = axis.unit_from_time(h(15, 22));
@@ -763,7 +972,7 @@ mod calendar_axis_tests {
         let axis = XAxis::Time {
             timeframe: Timeframe::H4,
             anchor: h(16, 0),
-            skip_weekends: true,
+            sessions: AxisSessions::BrokerWeekends,
         };
         assert_eq!(
             axis.unit_from_time(h(15, 20)) - axis.unit_from_time(h(13, 20)),
@@ -774,11 +983,135 @@ mod calendar_axis_tests {
     }
 
     #[test]
+    fn converted_gold_axis_uses_the_feed_calendar_at_every_timeframe() {
+        const HOUR: u64 = 3_600_000;
+        // The week covering each New York DST transition, and the screenshot week.
+        for start in [
+            ms(2026, 3, 5),
+            ms(2026, 10, 29),
+            ms(2026, 12, 3),
+            ms(2026, 7, 10),
+        ] {
+            for timeframe in Timeframe::KLINE {
+                let step = timeframe.to_milliseconds();
+                let anchor = start.floor_to(timeframe);
+                let axis = XAxis::Time {
+                    timeframe,
+                    anchor,
+                    sessions: AxisSessions::ConvertedGold,
+                };
+                let mut previous = None;
+                let mut time = anchor;
+                let limit = start.as_u64() + 9 * 24 * HOUR;
+                while time.as_u64() < limit {
+                    let closed =
+                        exchange::adapter::convert::cfd_bar_closed(time.as_u64(), timeframe);
+                    assert_eq!(axis.in_skipped_gap(time), closed, "{timeframe:?} {time:?}");
+                    if !closed {
+                        let unit = axis.unit_from_time(time);
+                        if let Some(previous) = previous {
+                            assert_eq!(unit, previous + 1, "{timeframe:?} {time:?}");
+                        }
+                        assert_eq!(axis.time_from_unit(unit), Some(time));
+                        assert_eq!(axis.time_from_unit_f32(unit as f32), Some(time));
+                        assert_eq!(
+                            axis.bucket_end(unit),
+                            Some(time.next_bucket(timeframe).saturating_sub(1))
+                        );
+                        if !timeframe.is_calendar() {
+                            let mid = time.saturating_add(step / 2);
+                            assert_eq!(axis.time_from_unit_f32(unit as f32 + 0.5), Some(mid));
+                        }
+                        previous = Some(unit);
+                    }
+                    time = time.next_bucket(timeframe);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_converted_gold_feed_compacts_the_daily_pause() {
+        let date = ms(2026, 12, 3);
+        let before_close = date.saturating_add(21 * 3_600_000 + 59 * 60_000);
+        let reopen = date.saturating_add(23 * 3_600_000);
+        let gold = exchange::adapter::convert::ticker();
+        let closed = AxisSessions::for_ticker(&gold);
+        assert_eq!(closed, AxisSessions::ConvertedGold);
+        let gold_axis = XAxis::Time {
+            timeframe: Timeframe::M1,
+            anchor: reopen,
+            sessions: closed,
+        };
+        assert_eq!(gold_axis.unit_from_time(before_close), -1);
+        // Omit one open candle on both sides: both missing minutes remain visible.
+        assert_eq!(
+            gold_axis.unit_from_time(before_close.saturating_sub(60_000)),
+            -2
+        );
+        assert_eq!(gold_axis.unit_from_time(reopen.saturating_add(60_000)), 1);
+        assert_eq!(
+            closed.translate(Timeframe::M1, before_close, before_close, reopen),
+            reopen
+        );
+
+        for (exchange, symbol) in [
+            (Exchange::BinanceLinear, "XAUUSDT"),
+            (Exchange::BinanceLinear, "XAGUSDT"),
+            (Exchange::BinanceLinear, "PAXGUSDT"),
+            (Exchange::BinanceLinear, "XAUTUSDT"),
+            (Exchange::BinanceLinear, "BTCUSDT"),
+            (Exchange::BinanceLinear, "NVDAUSDT"),
+            (Exchange::BinanceLinear, "CLUSDT"),
+            (Exchange::HyperliquidLinear, "xyz:XYZ100"),
+            (Exchange::BybitLinear, "EURUSDUSDT"),
+            (Exchange::BybitLinear, "BZUSDT"),
+        ] {
+            let sessions = AxisSessions::for_ticker(&Ticker::new(symbol, exchange));
+            assert_eq!(sessions, AxisSessions::Continuous, "{symbol}");
+            let axis = XAxis::Time {
+                timeframe: Timeframe::M1,
+                anchor: reopen,
+                sessions,
+            };
+            assert_eq!(axis.unit_from_time(before_close), -61, "{symbol}");
+            assert_eq!(axis.time_from_unit(-1), Some(reopen.saturating_sub(60_000)));
+        }
+    }
+
+    #[test]
+    fn mexc_us30_keeps_the_old_session_and_new_continuous_period() {
+        let timestamp = |s: &str| {
+            UnixMs::new(
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .unwrap()
+                    .timestamp_millis() as u64,
+            )
+        };
+        let s = AxisSessions::for_ticker(&Ticker::new("US30_USDT", Exchange::MexcLinear));
+        let before = timestamp("2026-06-05T20:29:00Z");
+        let reopen = timestamp("2026-06-07T23:00:00Z");
+        let axis = XAxis::Time {
+            timeframe: Timeframe::M1,
+            anchor: reopen,
+            sessions: s,
+        };
+        assert_eq!(axis.unit_from_time(before), -1);
+        assert_eq!(axis.time_from_unit(-1), Some(before));
+        assert!(!s.scheduled_closed(Timeframe::H1, timestamp("2026-06-05T20:00:00Z")));
+        assert!(s.scheduled_closed(Timeframe::H1, timestamp("2026-06-05T21:00:00Z")));
+        assert!(s.scheduled_closed(Timeframe::D1, timestamp("2026-04-03T00:00:00Z")));
+        assert!(s.scheduled_closed(Timeframe::M5, timestamp("2026-02-04T22:05:00Z")));
+        assert!(!s.scheduled_closed(Timeframe::M5, timestamp("2026-06-09T22:05:00Z")));
+        assert!(!s.scheduled_closed(Timeframe::M5, timestamp("2026-06-13T20:30:00Z")));
+    }
+
+    #[test]
     fn week_bars_open_monday() {
         let axis = XAxis::Time {
             timeframe: Timeframe::W1,
             anchor: ms(2026, 11, 16),
-            skip_weekends: false,
+            sessions: AxisSessions::Continuous,
         };
         assert_eq!(axis.unit_from_time(ms(2026, 11, 15)), -1);
         assert_eq!(axis.unit_from_time(ms(2026, 11, 22)), 0);

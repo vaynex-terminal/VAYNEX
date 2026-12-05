@@ -16,6 +16,7 @@ pub trait DataPoint {
     fn clear_trades(&mut self);
 }
 
+#[derive(Clone)]
 pub struct TimeSeries<D: DataPoint> {
     pub datapoints: BTreeMap<UnixMs, D>,
     pub interval: Timeframe,
@@ -69,6 +70,23 @@ impl<D: DataPoint> TimeSeries<D> {
 
         for trade in trades {
             bucket.add_trade(trade, step);
+        }
+    }
+
+    /// Group incoming executions using their exchange timestamps rather than the batch clock.
+    pub fn ingest_timed_trades(&mut self, trades: &[Trade])
+    where
+        D: Default,
+    {
+        let interval = self.interval;
+        for bucket in trades
+            .chunk_by(|left, right| left.time.floor_to(interval) == right.time.floor_to(interval))
+        {
+            self.ingest_trades_bucket(
+                bucket[0].time.floor_to(self.interval),
+                bucket,
+                self.tick_size,
+            );
         }
     }
 
@@ -177,8 +195,10 @@ impl TimeSeries<KlineDataPoint> {
         earliest: UnixMs,
         latest: UnixMs,
         expected: impl Fn(UnixMs) -> bool,
+        eligible: impl Fn(UnixMs, UnixMs) -> bool,
+        limit: usize,
     ) -> Vec<(UnixMs, UnixMs)> {
-        if self.datapoints.is_empty() {
+        if self.datapoints.is_empty() || limit == 0 {
             return Vec::new();
         }
 
@@ -214,11 +234,15 @@ impl TimeSeries<KlineDataPoint> {
             return Vec::new();
         }
 
-        const MAX_GAPS: usize = 4;
         const PAGE_BARS: usize = 480;
         const MAX_INTEGRITY_SCAN: usize = 20_000;
 
-        let mut gaps = Vec::with_capacity(MAX_GAPS);
+        let mut gaps = Vec::with_capacity(limit);
+        let push_eligible = |gaps: &mut Vec<_>, start, end| {
+            if eligible(start, end) {
+                gaps.push((start, end));
+            }
+        };
         let mut pending: Option<(UnixMs, UnixMs, usize)> = None;
         let mut time = check_latest;
         let mut present = self
@@ -237,22 +261,22 @@ impl TimeSeries<KlineDataPoint> {
             let has_bar = present.peek().is_some_and(|entry| *entry.0 == time);
             if has_bar || !expected(time) {
                 if let Some((start, end, _)) = pending.take() {
-                    gaps.push((start, end));
+                    push_eligible(&mut gaps, start, end);
                 }
             } else {
                 let (_, end, count) = pending.unwrap_or((time, time, 0));
                 pending = Some((time, end, count + 1));
                 if count + 1 == PAGE_BARS {
-                    gaps.push((time, end));
+                    push_eligible(&mut gaps, time, end);
                     pending = None;
                 }
             }
-            if gaps.len() == MAX_GAPS {
+            if gaps.len() == limit {
                 return gaps;
             }
         }
         if let Some((start, end, _)) = pending {
-            gaps.push((start, end));
+            push_eligible(&mut gaps, start, end);
         }
         gaps
     }
@@ -413,6 +437,33 @@ mod trading_day_tests {
     use exchange::{Timeframe, TradingDay, UnixMs};
 
     #[test]
+    fn bookmap_trade_batches_preserve_buckets_across_a_boundary() {
+        use crate::chart::{Basis, heatmap::HeatmapDataPoint};
+        use exchange::unit::{Price, Qty};
+        let tick = PriceStep::from(MinTicksize::new(-1));
+        let mut series = TimeSeries::<HeatmapDataPoint>::new(Basis::Time(Timeframe::MS1000), tick);
+        let raw = [(1_999, 1.0), (2_000, 2.0), (2_015, 4.0), (1_998, 8.0)].map(|(time, qty)| {
+            exchange::Trade {
+                aggregate_id: 0,
+                time: UnixMs::new(time),
+                price: Price::from_f64(100.0),
+                qty: Qty::from_f64(qty),
+                is_sell: false,
+            }
+        });
+        series.ingest_timed_trades(&raw);
+        assert_eq!(series.datapoints.len(), 2);
+        assert_eq!(
+            series.datapoints[&UnixMs::new(1_000)].buy_sell.0,
+            Qty::from_f64(9.0)
+        );
+        assert_eq!(
+            series.datapoints[&UnixMs::new(2_000)].buy_sell.0,
+            Qty::from_f64(6.0)
+        );
+    }
+
+    #[test]
     fn footprint_backfills_closed_bars_before_the_first_live_trade() {
         let frame = Timeframe::H1;
         let tick = MinTicksize::new(-2);
@@ -489,13 +540,30 @@ mod trading_day_tests {
         });
         let series = TimeSeries::<KlineDataPoint>::new(frame, PriceStep::from(tick), &bars);
         assert_eq!(
-            series.newest_kline_gaps(at(0), at(11), |time| time != at(3) && time != at(9)),
+            series.newest_kline_gaps(
+                at(0),
+                at(11),
+                |time| time != at(3) && time != at(9),
+                |_, _| true,
+                4
+            ),
             vec![
                 (at(10), at(10)),
                 (at(6), at(7)),
                 (at(4), at(4)),
                 (at(2), at(2))
             ],
+        );
+        // A recent interval on cooldown must not take the only repair slot.
+        assert_eq!(
+            series.newest_kline_gaps(
+                at(0),
+                at(11),
+                |time| time != at(3) && time != at(9),
+                |start, _| start != at(10) && start != at(6),
+                1,
+            ),
+            vec![(at(4), at(4))]
         );
         let long = TimeSeries::<KlineDataPoint>::new(
             frame,
@@ -508,7 +576,7 @@ mod trading_day_tests {
                 },
             ],
         );
-        let gaps = long.newest_kline_gaps(at(0), at(2_000), |_| true);
+        let gaps = long.newest_kline_gaps(at(0), at(2_000), |_| true, |_, _| true, 4);
         assert_eq!(gaps.len(), 4);
         assert_eq!(gaps[0], (at(1_520), at(1_999)));
     }
