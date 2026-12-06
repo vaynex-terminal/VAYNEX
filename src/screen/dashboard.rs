@@ -2045,6 +2045,7 @@ impl Dashboard {
         }
         self.depth_recorder = wanted.and_then(recorder::DepthRecorder::new);
         if let Some(recorder) = &self.depth_recorder {
+            bookmap_worker::prewarm(recorder.ticker_info, recorder.basis, recorder.step);
             log::info!(
                 "recording book of {} for the heatmap",
                 recorder.ticker_info.ticker

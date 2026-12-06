@@ -90,6 +90,7 @@ pub type BinanceLimiter = crate::adapter::limiter::HeaderDynamicRateLimiter;
 /// minute's weight (110 pages a minute, the most Binance allows is 120); the rest (about 190
 /// weight) stays free for candles, books and market lists, which weigh 1-10 a request.
 const BACKGROUND_SHARE: f32 = 0.92;
+const TICKER_STATS_SHARE: f32 = 0.85;
 
 #[derive(Debug, Clone)]
 pub struct BinanceMarketScope {
@@ -209,7 +210,9 @@ impl TradeWaves {
 
 #[derive(Clone)]
 pub struct BinanceHandle {
-    request_port: RequestPort<BinanceCommand>,
+    spot: RequestPort<BinanceCommand>,
+    linear: RequestPort<BinanceCommand>,
+    inverse: RequestPort<BinanceCommand>,
     trade_waves: Arc<TradeWaves>,
     proxy_cfg: Option<crate::proxy::Proxy>,
 }
@@ -219,21 +222,31 @@ impl BinanceHandle {
         client: reqwest::Client,
         proxy_cfg: Option<&crate::proxy::Proxy>,
     ) -> Result<Self, AdapterError> {
-        let worker = Worker::new(client)?;
-        let request_port = super::spawn_fetch_worker(worker);
-
+        // Binance reports weight per market API. A rate-limit wait or slow
+        // response in one market cannot hold the other markets' HTTP queues.
+        let make_port = |market| super::spawn_fetch_worker(Worker::new(client.clone(), market));
         Ok(Self {
-            request_port,
+            spot: make_port(MarketKind::Spot),
+            linear: make_port(MarketKind::LinearPerps),
+            inverse: make_port(MarketKind::InversePerps),
             trade_waves: Arc::default(),
             proxy_cfg: proxy_cfg.cloned(),
         })
+    }
+
+    fn request_port(&self, market: MarketKind) -> &RequestPort<BinanceCommand> {
+        match market {
+            MarketKind::Spot => &self.spot,
+            MarketKind::LinearPerps => &self.linear,
+            MarketKind::InversePerps => &self.inverse,
+        }
     }
 
     pub async fn fetch_ticker_metadata(
         &self,
         market_scope: BinanceMarketScope,
     ) -> Result<super::TickerMetadataMap, AdapterError> {
-        self.request_port
+        self.request_port(market_scope.market)
             .request(move |reply| BinanceCommand::TickerMetadata {
                 market_scope,
                 reply,
@@ -245,7 +258,7 @@ impl BinanceHandle {
         &self,
         market_scope: BinanceMarketScope,
     ) -> Result<super::TickerStatsMap, AdapterError> {
-        self.request_port
+        self.request_port(market_scope.market)
             .request(move |reply| BinanceCommand::TickerStats {
                 market_scope,
                 reply,
@@ -259,7 +272,7 @@ impl BinanceHandle {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<Kline>, AdapterError> {
-        self.request_port
+        self.request_port(ticker.market_type())
             .request(move |reply| BinanceCommand::Klines {
                 ticker,
                 timeframe,
@@ -276,7 +289,7 @@ impl BinanceHandle {
         from: UnixMs,
         to: UnixMs,
     ) -> Result<KlinePage, AdapterError> {
-        self.request_port
+        self.request_port(ticker.market_type())
             .request(move |reply| BinanceCommand::KlinePage {
                 ticker,
                 timeframe,
@@ -293,7 +306,7 @@ impl BinanceHandle {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<OpenInterest>, AdapterError> {
-        self.request_port
+        self.request_port(ticker.market_type())
             .request(move |reply| BinanceCommand::OpenInterest {
                 ticker,
                 timeframe,
@@ -309,7 +322,7 @@ impl BinanceHandle {
         from_time: UnixMs,
         data_path: Option<PathBuf>,
     ) -> Result<Vec<Trade>, AdapterError> {
-        self.request_port
+        self.request_port(ticker.market_type())
             .request(move |reply| BinanceCommand::Trades {
                 ticker,
                 from_time,
@@ -324,7 +337,7 @@ impl BinanceHandle {
         ticker: TickerInfo,
         cursors: Vec<AggFrom>,
     ) -> Result<TradePages, AdapterError> {
-        let request_port = self.request_port.clone();
+        let request_port = self.request_port(ticker.market_type()).clone();
         let (pages, reused) = self
             .trade_waves
             .register(ticker.ticker, &cursors, |missing| {
@@ -355,7 +368,7 @@ impl BinanceHandle {
     }
 
     pub async fn fetch_depth_snapshot(&self, ticker: Ticker) -> Result<DepthPayload, AdapterError> {
-        self.request_port
+        self.request_port(ticker.market_type())
             .request(move |reply| BinanceCommand::DepthSnapshot { ticker, reply })
             .await
     }
@@ -388,40 +401,14 @@ impl BinanceHandle {
 }
 
 struct Worker {
-    spot_hub: HttpHub<BinanceLimiter>,
-    linear_hub: HttpHub<BinanceLimiter>,
-    inverse_hub: HttpHub<BinanceLimiter>,
+    hub: HttpHub<BinanceLimiter>,
 }
 
 impl Worker {
-    fn new(client: reqwest::Client) -> Result<Self, AdapterError> {
-        let config = BinanceConfig::default();
-
-        let spot_hub = HttpHub::with_client(
-            client.clone(),
-            BinanceLimiter::new(config.limiter_config_for_market(MarketKind::Spot)),
-        );
-        let linear_hub = HttpHub::with_client(
-            client.clone(),
-            BinanceLimiter::new(config.limiter_config_for_market(MarketKind::LinearPerps)),
-        );
-        let inverse_hub = HttpHub::with_client(
-            client,
-            BinanceLimiter::new(config.limiter_config_for_market(MarketKind::InversePerps)),
-        );
-
-        Ok(Self {
-            spot_hub,
-            linear_hub,
-            inverse_hub,
-        })
-    }
-
-    fn hub_for_market(&mut self, market: MarketKind) -> &mut HttpHub<BinanceLimiter> {
-        match market {
-            MarketKind::Spot => &mut self.spot_hub,
-            MarketKind::LinearPerps => &mut self.linear_hub,
-            MarketKind::InversePerps => &mut self.inverse_hub,
+    fn new(client: reqwest::Client, market: MarketKind) -> Self {
+        let config = BinanceConfig::default().limiter_config_for_market(market);
+        Self {
+            hub: HttpHub::with_client(client, BinanceLimiter::new(config)),
         }
     }
 }
@@ -432,9 +419,7 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         market_scope: BinanceMarketScope,
     ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadataMap, AdapterError>> {
         let market = market_scope.market;
-        Box::pin(
-            async move { fetch::fetch_ticker_metadata(self.hub_for_market(market), market).await },
-        )
+        Box::pin(async move { fetch::fetch_ticker_metadata(&mut self.hub, market).await })
     }
 
     fn fetch_ticker_stats(
@@ -443,12 +428,22 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
     ) -> futures::future::BoxFuture<'_, Result<super::TickerStatsMap, AdapterError>> {
         let market = market_scope.market;
         Box::pin(async move {
-            fetch::fetch_ticker_stats(
-                self.hub_for_market(market),
-                market,
-                market_scope.contract_sizes.as_ref(),
+            // The watchlist already applies live trades over the last 24h snapshot.
+            // Skip this refresh when low on weight so it cannot sleep in front of
+            // chart backfill, candle and order book snapshot requests.
+            if crate::adapter::limiter::RateLimiter::background_wait(
+                self.hub.limiter(),
+                TICKER_STATS_SHARE,
             )
-            .await
+            .is_some()
+            {
+                log::info!(
+                    "Deferred Binance {market:?} 24h statistics to preserve chart request weight"
+                );
+                return Ok(HashMap::new());
+            }
+            fetch::fetch_ticker_stats(&mut self.hub, market, market_scope.contract_sizes.as_ref())
+                .await
         })
     }
 
@@ -458,10 +453,9 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> futures::future::BoxFuture<'_, Result<Vec<Kline>, AdapterError>> {
-        let market = ticker_info.market_type();
-        Box::pin(async move {
-            fetch::fetch_klines(self.hub_for_market(market), ticker_info, timeframe, range).await
-        })
+        Box::pin(
+            async move { fetch::fetch_klines(&mut self.hub, ticker_info, timeframe, range).await },
+        )
     }
 
     fn fetch_klines_page(
@@ -471,16 +465,8 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         from: UnixMs,
         to: UnixMs,
     ) -> futures::future::BoxFuture<'_, Result<KlinePage, AdapterError>> {
-        let market = ticker_info.market_type();
         Box::pin(async move {
-            fetch::fetch_klines_page(
-                self.hub_for_market(market),
-                ticker_info,
-                timeframe,
-                from,
-                to,
-            )
-            .await
+            fetch::fetch_klines_page(&mut self.hub, ticker_info, timeframe, from, to).await
         })
     }
 
@@ -490,10 +476,8 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> futures::future::BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
-        let market = ticker_info.market_type();
         Box::pin(async move {
-            fetch::fetch_historical_oi(self.hub_for_market(market), ticker_info, range, timeframe)
-                .await
+            fetch::fetch_historical_oi(&mut self.hub, ticker_info, range, timeframe).await
         })
     }
 
@@ -501,19 +485,11 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         &mut self,
         ticker: Ticker,
     ) -> futures::future::BoxFuture<'_, Result<DepthPayload, AdapterError>> {
-        let market = ticker.market_type();
-        Box::pin(
-            async move { fetch::fetch_depth_snapshot(self.hub_for_market(market), ticker).await },
-        )
+        Box::pin(async move { fetch::fetch_depth_snapshot(&mut self.hub, ticker).await })
     }
 
-    fn background_wait(&self, market: MarketKind) -> Option<std::time::Duration> {
-        let hub = match market {
-            MarketKind::Spot => &self.spot_hub,
-            MarketKind::LinearPerps => &self.linear_hub,
-            MarketKind::InversePerps => &self.inverse_hub,
-        };
-        crate::adapter::limiter::RateLimiter::background_wait(hub.limiter(), BACKGROUND_SHARE)
+    fn background_wait(&self, _: MarketKind) -> Option<std::time::Duration> {
+        crate::adapter::limiter::RateLimiter::background_wait(self.hub.limiter(), BACKGROUND_SHARE)
     }
 
     fn fetch_trades(
@@ -522,15 +498,8 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         from_time: UnixMs,
         data_path: Option<PathBuf>,
     ) -> futures::future::BoxFuture<'_, Result<Vec<Trade>, AdapterError>> {
-        let market = ticker_info.market_type();
         Box::pin(async move {
-            fetch::fetch_trades(
-                self.hub_for_market(market),
-                ticker_info,
-                from_time,
-                data_path,
-            )
-            .await
+            fetch::fetch_trades(&mut self.hub, ticker_info, from_time, data_path).await
         })
     }
 
@@ -542,16 +511,60 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         '_,
         Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError>,
     > {
-        let market = ticker_info.market_type();
-        Box::pin(async move {
-            fetch::fetch_agg_trades(self.hub_for_market(market), ticker_info, &cursors).await
-        })
+        Box::pin(async move { fetch::fetch_agg_trades(&mut self.hub, ticker_info, &cursors).await })
     }
 }
 
 #[cfg(test)]
 mod trade_wave_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn spot_reply_does_not_wait_for_pending_futures_request() {
+        use tokio::sync::mpsc;
+        let make_port = || {
+            let (tx, rx) = mpsc::channel(2);
+            let (low, _) = mpsc::channel(2);
+            (RequestPort::with_low_priority(tx, low, |_| false), rx)
+        };
+        let (spot, mut spot_requests) = make_port();
+        let (linear, mut linear_requests) = make_port();
+        let (inverse, _inverse_requests) = make_port();
+        let handle = BinanceHandle {
+            spot,
+            linear,
+            inverse,
+            trade_waves: Arc::default(),
+            proxy_cfg: None,
+        };
+        let run = handle.clone();
+        let slow = tokio::spawn(async move {
+            run.fetch_depth_snapshot(Ticker::new("BTCUSDT", Exchange::BinanceLinear))
+                .await
+        });
+        let pending = linear_requests.recv().await.unwrap();
+        let serve_spot = async {
+            let BinanceCommand::DepthSnapshot { ticker, reply } =
+                spot_requests.recv().await.unwrap()
+            else {
+                panic!("wrong market command")
+            };
+            assert_eq!(ticker.exchange, Exchange::BinanceSpot);
+            assert!(
+                reply
+                    .send(Err(AdapterError::InvalidRequest("fixture".into())))
+                    .is_ok()
+            );
+        };
+        let (spot, ()) = tokio::join!(
+            handle.fetch_depth_snapshot(Ticker::new("BTCUSDT", Exchange::BinanceSpot)),
+            serve_spot,
+        );
+        assert!(matches!(spot, Err(AdapterError::InvalidRequest(_))));
+        assert!(!slow.is_finished());
+        drop(pending);
+        assert!(slow.await.unwrap().is_err());
+    }
 
     #[test]
     fn overlapping_waves_only_request_new_pages_and_short_pages_are_rechecked() {

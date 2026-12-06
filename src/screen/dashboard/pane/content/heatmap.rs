@@ -46,7 +46,7 @@ const VOLUME_PROFILE_WIDTH_PCT: f32 = 0.10;
 // Depth profile width in pixels fixed
 const DEPTH_PROFILE_WIDTH_PX: f32 = 160.0;
 const OPEN_BOOK_WINDOW_MS: u64 = 5 * 60_000;
-const MIN_OPEN_BOOK_WINDOW_MS: u64 = 30_000;
+const MIN_OPEN_BOOK_WINDOW_MS: u64 = 8_000;
 
 pub type Message = heatmap_widget::Message;
 
@@ -212,6 +212,7 @@ impl HeatmapShader {
         if let Ok(Some(history)) = result
             && self.seed_history(history.depth, history.trades)
         {
+            self.last_open_window_fit_ms = None;
             log::info!(
                 "Bookmap loaded local history for {} in {} ms",
                 self.ticker_info.ticker,
@@ -409,8 +410,12 @@ impl HeatmapShader {
         let header = self.bookmap_header(quotes, is_live, recent_book_ms);
         if self.base_price.is_none() {
             let waiting = iced::widget::center(
-                iced::widget::text("Waiting for the first Order Book update")
-                    .size(crate::style::text_size::BODY),
+                iced::widget::text(if self.pending_history.is_some() {
+                    "Loading recorded Order Book"
+                } else {
+                    "Waiting for the first Order Book update"
+                })
+                .size(crate::style::text_size::BODY),
             )
             .width(iced::Length::Fill)
             .height(iced::Length::Fill);
@@ -548,7 +553,13 @@ impl HeatmapShader {
         let precision = self.ticker_info.min_ticksize;
         let has_history = !self.depth_history.is_empty();
         let status = if is_live {
-            "LIVE"
+            if exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
+                && exchange::adapter::convert::cfd_closed(exchange::clock::now_ms())
+            {
+                "LIVE FUTURES"
+            } else {
+                "LIVE"
+            }
         } else if has_history {
             "CACHED"
         } else {
@@ -559,10 +570,11 @@ impl HeatmapShader {
         } else {
             Color::from_rgb8(221, 181, 107)
         };
-        let recent = match (recent_book_ms, has_history) {
-            (0, true) => "Available".to_owned(),
-            (0, false) => "Waiting for book".to_owned(),
-            (span, _) => data::util::format_duration_ms(span),
+        let recent = match (recent_book_ms, self.pending_history.is_some(), has_history) {
+            (0, true, _) => "Loading history".to_owned(),
+            (0, false, true) => "Available".to_owned(),
+            (0, false, false) => "Awaiting first update".to_owned(),
+            (span, _, _) => data::util::format_duration_ms(span),
         };
         let show_quotes = self.config.quote_guides;
         container(responsive(move |size| {
@@ -662,8 +674,8 @@ impl HeatmapShader {
         };
         let from = gap.from;
         let until = gap.until;
-        self.startup_book_gap = None;
         if self.depth_history.bridge_book(history.depth, from, until) {
+            self.startup_book_gap = None;
             for (time, trades) in history.trades.datapoints.range(from..until) {
                 self.trades
                     .datapoints
@@ -690,17 +702,20 @@ impl HeatmapShader {
         if !self.config.fit_recent_book || !self.fit_open_window || self.anchor.is_paused() {
             return;
         }
-        let span = self.depth_history.recent_book_span_ms(OPEN_BOOK_WINDOW_MS);
+        let span = self
+            .depth_history
+            .recorded_book_extent_ms(OPEN_BOOK_WINDOW_MS);
         if span == 0 {
             return;
         }
         let window = span
-            .saturating_add(5_000)
+            .saturating_add((span / 20).min(5_000))
             .clamp(MIN_OPEN_BOOK_WINDOW_MS, OPEN_BOOK_WINDOW_MS);
-        if self
-            .last_open_window_fit_ms
-            .is_some_and(|previous| window.abs_diff(previous) < 10_000)
-        {
+        if self.last_open_window_fit_ms.is_some_and(|previous| {
+            previous == window
+                || (window != OPEN_BOOK_WINDOW_MS
+                    && window.abs_diff(previous) < (previous / 10).clamp(2_000, 10_000))
+        }) {
             return;
         }
         let camera = &self.scene.camera;
@@ -715,8 +730,13 @@ impl HeatmapShader {
         }
         self.scene
             .zoom_column_world_keep_screen_anchor(target_px / column_px, edge_x, width);
+        if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            log::info!(
+                "Bookmap opening fit for {}: {span} ms recorded, {window} ms target",
+                self.ticker_info.ticker
+            );
+        }
         self.last_open_window_fit_ms = Some(window);
-        self.fit_open_window = window < OPEN_BOOK_WINDOW_MS;
         self.canvas_invalidation.mark_axis_x_motion();
         self.rebuild_policy = self.rebuild_policy.promote_to_immediate();
     }

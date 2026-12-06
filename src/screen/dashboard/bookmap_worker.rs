@@ -22,6 +22,7 @@ const WORKER_ARG: &str = "--bookmap-recorder";
 const STOP_ARG: &str = "--stop-bookmap-recorder";
 const CONTROL: &str = "active.json";
 const POLL: Duration = Duration::from_secs(2);
+const AUTO_WARM_MARKET_LIMIT: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Control {
@@ -45,7 +46,7 @@ static CLOSING: AtomicBool = AtomicBool::new(false);
 
 enum Launch {
     Restore,
-    Register(Profile),
+    Register { profile: Profile, prewarm: bool },
 }
 
 fn enqueue_launch(request: Launch) {
@@ -62,7 +63,7 @@ fn enqueue_launch(request: Launch) {
                     let result = match request {
                         Launch::Restore if !profiles(&root()).is_empty() => start(),
                         Launch::Restore => Ok(()),
-                        Launch::Register(profile) => register_profile(profile),
+                        Launch::Register { profile, prewarm } => register_profile(profile, prewarm),
                     };
                     report(result);
                 }
@@ -124,19 +125,37 @@ pub(crate) fn initialize(proxy: Option<&Proxy>, size_unit: SizeUnit) {
 }
 
 pub(super) fn register(ticker: TickerInfo, basis: Basis, step: PriceStep) {
+    queue_profile(ticker, basis, step, false);
+}
+
+pub(super) fn prewarm(ticker: TickerInfo, basis: Basis, step: PriceStep) {
+    queue_profile(ticker, basis, step, true);
+}
+
+fn queue_profile(ticker: TickerInfo, basis: Basis, step: PriceStep, prewarm: bool) {
     let Basis::Time(interval) = basis else { return };
     if !ticker.exchange().supports_heatmap_timeframe(interval) || GUI_CONTROL.get().is_none() {
         return;
     }
-    enqueue_launch(Launch::Register(Profile {
-        ticker,
-        basis,
-        step_units: step.units,
-    }));
+    enqueue_launch(Launch::Register {
+        profile: Profile {
+            ticker,
+            basis,
+            step_units: step.units,
+        },
+        prewarm,
+    });
 }
 
-fn register_profile(profile: Profile) -> io::Result<()> {
-    let dir = root().join("markets");
+fn register_profile(profile: Profile, prewarm: bool) -> io::Result<()> {
+    if store_profile(&root(), profile, prewarm)? || !prewarm {
+        start()?;
+    }
+    Ok(())
+}
+
+fn store_profile(root: &Path, profile: Profile, prewarm: bool) -> io::Result<bool> {
+    let dir = root.join("markets");
     let name = format!(
         "{:?}_{}.json",
         profile.ticker.exchange(),
@@ -147,11 +166,20 @@ fn register_profile(profile: Profile) -> io::Result<()> {
         "_",
     );
     let path = dir.join(name);
-    fs::create_dir_all(dir)?;
-    if read::<Profile>(&path) != Some(profile) {
-        write(&path, &profile)?;
+    let saved = read::<Profile>(&path);
+    // Keep explicit Bookmap resolutions. Automatic capture must stay bounded even
+    // when the user browses through many symbols on the watchlist.
+    if saved == Some(profile)
+        || (prewarm && (saved.is_some() || profiles(root).len() >= AUTO_WARM_MARKET_LIMIT))
+    {
+        return Ok(false);
     }
-    start()
+    fs::create_dir_all(dir)?;
+    write(&path, &profile)?;
+    if prewarm {
+        log::info!("Bookmap preparing history for {}", profile.ticker.ticker);
+    }
+    Ok(true)
 }
 
 fn report(result: io::Result<()>) {
@@ -456,5 +484,33 @@ mod tests {
             serde_json::from_slice::<Profile>(&serde_json::to_vec(&profile).unwrap()).unwrap(),
             profile
         );
+    }
+
+    #[test]
+    fn prewarming_is_bounded_and_keeps_an_explicit_bookmap_resolution() {
+        let root = std::env::temp_dir().join(format!("vaynex-bookmap-{}", uuid::Uuid::new_v4()));
+        let profile = |symbol, step_units| Profile {
+            ticker: TickerInfo::new(
+                exchange::Ticker::new(symbol, exchange::adapter::Exchange::BinanceLinear),
+                0.1,
+                0.001,
+                None,
+            ),
+            basis: Basis::Time(exchange::Timeframe::MS1000),
+            step_units,
+        };
+        assert!(store_profile(&root, profile("BTCUSDT", 50_000_000_000), false).unwrap());
+        assert!(!store_profile(&root, profile("BTCUSDT", 5_000_000_000), true).unwrap());
+        assert!(store_profile(&root, profile("ETHUSDT", 5_000_000_000), true).unwrap());
+        assert!(store_profile(&root, profile("SOLUSDT", 5_000_000_000), true).unwrap());
+        assert!(!store_profile(&root, profile("XRPUSDT", 5_000_000_000), true).unwrap());
+        assert_eq!(profiles(&root).len(), AUTO_WARM_MARKET_LIMIT);
+        assert!(store_profile(&root, profile("XRPUSDT", 5_000_000_000), false).unwrap());
+        assert!(
+            profiles(&root)
+                .values()
+                .any(|p| *p == profile("BTCUSDT", 50_000_000_000))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

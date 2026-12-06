@@ -608,6 +608,8 @@ mod saved_tests {
         assert_eq!(history.recent_book_span_ms(300_000), 1_000);
         history.insert_latest_depth(&book, t(6_100));
         assert_eq!(history.recent_book_span_ms(300_000), 2_000);
+        assert_eq!(history.recorded_book_extent_ms(300_000), 6_000);
+        assert_eq!(history.recorded_book_extent_ms(3_000), 2_000);
         assert_eq!(
             history.best_quotes(t(0), t(5_000)).collect::<Vec<_>>(),
             vec![(t(1_000), bid, ask), (t(5_000), bid, ask)],
@@ -1007,6 +1009,24 @@ impl HistoricalDepth {
                 .saturating_add(interval);
         }
         span.min(limit_ms)
+    }
+
+    /// Time from the first real quote in the opening window to the latest bucket.
+    /// Internal gaps still occupy their original time on the chart.
+    pub fn recorded_book_extent_ms(&self, limit_ms: u64) -> u64 {
+        let Some(latest) = self.latest_time() else {
+            return 0;
+        };
+        let interval = self.aggr_time_ms();
+        let from = latest.saturating_sub(limit_ms.saturating_sub(interval));
+        self.best_quotes(from, latest)
+            .next()
+            .map_or(0, |(first, _, _)| {
+                latest
+                    .saturating_diff(first)
+                    .saturating_add(interval)
+                    .min(limit_ms)
+            })
     }
 
     /// Fill the short handoff gap with real snapshots from the recorder, leaving live runs in place.

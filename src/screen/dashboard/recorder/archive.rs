@@ -262,4 +262,21 @@ mod tests {
         assert_eq!(rows[1].time.as_u64(), first + PERIOD_MS);
         fs::remove_dir_all(folder).unwrap();
     }
+
+    #[test]
+    fn archive_reloads_samples_from_both_sides_of_utc_midnight() {
+        let folder =
+            std::env::temp_dir().join(format!("vaynex-replay-book-{}", uuid::Uuid::new_v4()));
+        let midnight = 100 * DAY_MS;
+        let before = midnight - PERIOD_MS;
+        let after = midnight + PERIOD_MS;
+        append(&folder.join("99-worker.bin"), snapshot(before)).unwrap();
+        append(&folder.join("100-chart.bin"), snapshot(after)).unwrap();
+        let rows = load_market(&folder, 100);
+        assert_eq!(
+            rows.iter().map(|row| row.time.as_u64()).collect::<Vec<_>>(),
+            [before, after]
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
