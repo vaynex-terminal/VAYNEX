@@ -67,7 +67,8 @@ s20l = na
 s50h = na
 s50l = na
 adr0 = na
-if n > 0 {
+// only the last bar draws them: skip the loops on history bars
+if n > 0 && barstate.islast {
     s20h := array.get(highs, n - 1)
     s20l := array.get(lows, n - 1)
     s50h := s20h
@@ -84,7 +85,7 @@ if n > 0 {
     }
 }
 // ATRproxy(D1, 0): today's range + 13 completed days, / 14 (tolerance of the touch count)
-if n >= 13 {
+if n >= 13 && barstate.islast {
     sum0 = cur_h - cur_l
     for i = n - 13 to n - 1 {
         sum0 := sum0 + array.get(highs, i) - array.get(lows, i)
@@ -159,49 +160,43 @@ c_pw = color.rgb(215, 130, 255)
 c_s20 = color.rgb(235, 160, 65)
 c_pd = color.rgb(110, 170, 225)
 c_pdc = color.rgb(130, 140, 155)
-st_s50h = flip(s50h, 1)
+// flips and touch counts feed only the labels, which draw on the last bar
+st_s50h = 0
 nt_s50h = 0
-if gold_set {
-    nt_s50h := tests(s50h)
-}
-st_s50l = flip(s50l, -1)
+st_s50l = 0
 nt_s50l = 0
-if gold_set {
-    nt_s50l := tests(s50l)
-}
-st_pwh = flip(pwh, 1)
+st_pwh = 0
 nt_pwh = 0
-if gold_set {
-    nt_pwh := tests(pwh)
-}
-st_pwl = flip(pwl, -1)
+st_pwl = 0
 nt_pwl = 0
-if gold_set {
-    nt_pwl := tests(pwl)
-}
-st_s20h = flip(s20h, 1)
+st_s20h = 0
 nt_s20h = 0
-if gold_set {
-    nt_s20h := tests(s20h)
-}
-st_s20l = flip(s20l, -1)
+st_s20l = 0
 nt_s20l = 0
-if gold_set {
-    nt_s20l := tests(s20l)
-}
-st_pdh = flip(pdh, 1)
+st_pdh = 0
 nt_pdh = 0
-if gold_set {
-    nt_pdh := tests(pdh)
-}
-st_pdl = flip(pdl, -1)
+st_pdl = 0
 nt_pdl = 0
-if gold_set {
-    nt_pdl := tests(pdl)
-}
-st_pdc = flip(pdc, 0)
+st_pdc = 0
 nt_pdc = 0
 if gold_set {
+    st_s50h := flip(s50h, 1)
+    nt_s50h := tests(s50h)
+    st_s50l := flip(s50l, -1)
+    nt_s50l := tests(s50l)
+    st_pwh := flip(pwh, 1)
+    nt_pwh := tests(pwh)
+    st_pwl := flip(pwl, -1)
+    nt_pwl := tests(pwl)
+    st_s20h := flip(s20h, 1)
+    nt_s20h := tests(s20h)
+    st_s20l := flip(s20l, -1)
+    nt_s20l := tests(s20l)
+    st_pdh := flip(pdh, 1)
+    nt_pdh := tests(pdh)
+    st_pdl := flip(pdl, -1)
+    nt_pdl := tests(pdl)
+    st_pdc := flip(pdc, 0)
     nt_pdc := tests(pdc)
 }
 segment(start_value = s50h, end_value = s50h, start_index = start, end_index = bar_index, id = "s50h", title = "Swing 50d high", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50h), color = select(st_s50h > 0, color.rgb(80, 215, 150), select(st_s50h < 0, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50h > 0, "FLIP↑SUP ", select(st_s50h < 0, "FLIP↓RES⚠ ", "")) + "SWING-H 50d" + select(st_s50h == 0, " wait-brk", "") + " " + str.fixed(s50h, 2) + select(nt_s50h >= 2, "  x" + str.tostring(nt_s50h) + " tested", ""))
@@ -213,10 +208,14 @@ segment(start_value = s20l, end_value = s20l, start_index = start, end_index = b
 segment(start_value = pdh, end_value = pdh, start_index = start, end_index = bar_index, id = "pdh", title = "PD high", color_slot = "pd", width = 2, visible = gold_set && show_pd && !na(pdh), color = select(st_pdh > 0, color.rgb(80, 215, 150), select(st_pdh < 0, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdh > 0, "FLIP↑SUP ", select(st_pdh < 0, "FLIP↓RES⚠ ", "")) + "PD-HIGH" + select(st_pdh == 0, " wait-brk", "") + " " + str.fixed(pdh, 2) + select(nt_pdh >= 2, "  x" + str.tostring(nt_pdh) + " tested", ""))
 segment(start_value = pdl, end_value = pdl, start_index = start, end_index = bar_index, id = "pdl", title = "PD low", color_slot = "pdl", width = 1, visible = gold_set && show_pd && !na(pdl), color = select(st_pdl > 0, color.rgb(80, 215, 150), select(st_pdl < 0, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdl > 0, "FLIP↑SUP ", select(st_pdl < 0, "FLIP↓RES⚠ ", "")) + "PD-LOW" + select(st_pdl == 0, " wait-brk", "") + " " + str.fixed(pdl, 2) + select(nt_pdl >= 2, "  x" + str.tostring(nt_pdl) + " tested", ""))
 segment(start_value = pdc, end_value = pdc, start_index = start, end_index = bar_index, id = "pdc", title = "PD close", color_slot = "pdc", width = 1, visible = gold_set && show_pd && !na(pdc), color = c_pdc, text = "◆ PD-CLOSE " + str.fixed(pdc, 2) + select(nt_pdc >= 2, "  x" + str.tostring(nt_pdc) + " tested", ""))
-st_pmh = flip(pmh, 1)
+st_pmh = 0
 nt_pmh = 0
-st_pml = flip(pml, -1)
+st_pml = 0
 nt_pml = 0
+if gold_set {
+    st_pmh := flip(pmh, 1)
+    st_pml := flip(pml, -1)
+}
 c_pm = color.rgb(190, 110, 255)
 segment(start_value = pmh, end_value = pmh, start_index = start, end_index = bar_index, id = "pmh", title = "PM high", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pmh), color = select(st_pmh > 0, color.rgb(80, 215, 150), select(st_pmh < 0, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pmh > 0, "FLIP↑SUP ", select(st_pmh < 0, "FLIP↓RES⚠ ", "")) + "PM-HIGH" + select(st_pmh == 0, " wait-brk", "") + " " + str.fixed(pmh, 2) + select(nt_pmh >= 2, "  x" + str.tostring(nt_pmh) + " tested", ""))
 segment(start_value = pml, end_value = pml, start_index = start, end_index = bar_index, id = "pml", title = "PM low", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pml), color = select(st_pml > 0, color.rgb(80, 215, 150), select(st_pml < 0, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pml > 0, "FLIP↑SUP ", select(st_pml < 0, "FLIP↓RES⚠ ", "")) + "PM-LOW" + select(st_pml == 0, " wait-brk", "") + " " + str.fixed(pml, 2) + select(nt_pml >= 2, "  x" + str.tostring(nt_pml) + " tested", ""))
@@ -258,51 +257,29 @@ c_a = color.rgb(150, 190, 150)
 c_d = color.rgb(120, 128, 140)
 c_dip = color.rgb(80, 200, 140)
 bt_b_pwmid = 0
-if btc_set {
-    bt_b_pwmid := tests(b_pwmid)
-}
 bt_b_pwl = 0
-if btc_set {
-    bt_b_pwl := tests(b_pwl)
-}
 bt_b_pwh = 0
-if btc_set {
-    bt_b_pwh := tests(b_pwh)
-}
 bt_b_wopen = 0
-if btc_set {
-    bt_b_wopen := tests(b_wopen)
-}
 bt_b_pmh = 0
-if btc_set {
-    bt_b_pmh := tests(b_pmh)
-}
 bt_b_pml = 0
-if btc_set {
-    bt_b_pml := tests(b_pml)
-}
 bt_b_pmmid = 0
-if btc_set {
-    bt_b_pmmid := tests(b_pmmid)
-}
 bt_b_mopen = 0
-if btc_set {
-    bt_b_mopen := tests(b_mopen)
-}
 bt_lv_up = 0
-if btc_set {
-    bt_lv_up := tests(lv_up)
-}
 bt_lv_dn = 0
-if btc_set {
-    bt_lv_dn := tests(lv_dn)
-}
 bt_b_ma200 = 0
-if btc_set {
-    bt_b_ma200 := tests(b_ma200)
-}
 bt_b_ma50 = 0
 if btc_set {
+    bt_b_pwmid := tests(b_pwmid)
+    bt_b_pwl := tests(b_pwl)
+    bt_b_pwh := tests(b_pwh)
+    bt_b_wopen := tests(b_wopen)
+    bt_b_pmh := tests(b_pmh)
+    bt_b_pml := tests(b_pml)
+    bt_b_pmmid := tests(b_pmmid)
+    bt_b_mopen := tests(b_mopen)
+    bt_lv_up := tests(lv_up)
+    bt_lv_dn := tests(lv_dn)
+    bt_b_ma200 := tests(b_ma200)
     bt_b_ma50 := tests(b_ma50)
 }
 segment(start_value = b_pwmid, end_value = b_pwmid, start_index = start, end_index = bar_index, id = "b_pwmid", title = "BTC PW-MID  +0.70R STRONGEST", color_slot = "btc_w", width = 3, visible = btc_set && !na(b_pwmid), color = c_w, text = "◆ " + "PW-MID  +0.70R STRONGEST" + " " + str.fixed(b_pwmid, 2) + select(bt_b_pwmid >= 2, "  x" + str.tostring(bt_b_pwmid) + " held", ""))

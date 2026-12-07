@@ -1451,3 +1451,57 @@ fn strategy_fills_on_the_next_bar() {
         "qty 2",
     );
 }
+
+#[test]
+fn alertcondition_and_alert_report_the_bars_they_fire_on() {
+    let source = script(
+        r#"up = close > close[1]
+alertcondition(up, "Up", "closed higher at {{close}}")
+if close < close[1]
+    alert("down " + str.tostring(close), alert.freq_once_per_bar_close)
+if bar_index == 2
+    for i = 0 to 3
+        alert("loop")
+plot(close)"#,
+    );
+    let out = run(&source, &closes(&[1.0, 2.0, 1.5, 3.0]));
+    let ids = |i: usize| {
+        out[i]
+            .alerts
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert!(out[0].alerts.is_empty());
+    assert_eq!(ids(1), ["a0"]);
+    assert_eq!(out[1].alerts[0].message, "Up: closed higher at 2");
+    assert!(out[1].alerts[0].close_only);
+    // the loop's alert() fires once for its call site
+    assert_eq!(ids(2), ["a1", "a2"]);
+    assert_eq!(out[2].alerts[0].message, "down 1.5");
+    assert!(out[2].alerts[0].close_only);
+    assert!(!out[2].alerts[1].close_only);
+    assert_eq!(ids(3), ["a0"]);
+}
+
+#[test]
+fn strategy_report_lists_each_closed_trade() {
+    let data = closes(&[10.0, 11.0, 12.0, 13.0, 12.0, 11.0, 10.0]);
+    let source = "//@version=5\nstrategy(\"S\", overlay = true)\nif bar_index == 1\n    strategy.entry(\"L\", strategy.long)\nif bar_index == 4\n    strategy.close(\"L\", comment = \"done\")\nplot(close)\n";
+    let out = run(source, &data);
+    let report = out
+        .iter()
+        .rev()
+        .find_map(|frame| frame.drawings.as_ref()?.strategy.clone())
+        .expect("report near the end");
+    assert_eq!(report.trades.len(), 1);
+    let trade = &report.trades[0];
+    assert_eq!((trade.entry_bar, trade.exit_bar), (2, 5));
+    assert_eq!((trade.entry_price, trade.exit_price), (12.0, 11.0));
+    assert_eq!(trade.side, 1.0);
+    assert_eq!(trade.exit_comment, "done");
+    assert!((trade.profit + 1.0).abs() < 1e-9);
+    assert!((trade.run_up - 1.0).abs() < 1e-9, "best was 13");
+    assert!((trade.drawdown + 1.0).abs() < 1e-9);
+    assert_eq!((report.first_close, report.last_close), (10.0, 10.0));
+}

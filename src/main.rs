@@ -2372,6 +2372,13 @@ impl Flowsurface {
                 alert_channels::alert(&format!("🔔 {title}"), &body);
             }
         }
+        let (sources, events) = self.active_dashboard().script_alert_events();
+        for text in store.on_script(&sources, &events) {
+            log::info!("script alert: {text}");
+            self.notifications
+                .push(Toast::warn(format!("ALERT  {text}")));
+            alert_channels::alert(&format!("🔔 {text}"), "");
+        }
     }
 
     fn open_alert_settings(&mut self) -> Task<Message> {

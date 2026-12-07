@@ -12,11 +12,11 @@ mod warmup;
 
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use frame::{
-    BaseSeriesSource, ChartContext, ChartFrame, DrawAlign, DrawBox, DrawCell, DrawDash, DrawLabel,
-    DrawLine, DrawPolyline, DrawTable, DrawX, DrawingSet, FrameField, FrameOutput,
-    HorizontalLevelOutput, IndicatorFrame, InstrumentContext, LabelAnchor, LabelStyle,
+    AlertOutput, BaseSeriesSource, ChartContext, ChartFrame, DrawAlign, DrawBox, DrawCell,
+    DrawDash, DrawLabel, DrawLine, DrawPolyline, DrawTable, DrawX, DrawingSet, FrameField,
+    FrameOutput, HorizontalLevelOutput, IndicatorFrame, InstrumentContext, LabelAnchor, LabelStyle,
     MarkerOutput, OhlcOutput, PlotOutput, RangeOutput, RegionOutput, RegionUpdate, SegmentOutput,
-    SeriesInputValue, TimeOrTick, TradeAggregate,
+    SeriesInputValue, StrategyReport, StrategyTrade, TimeOrTick, TradeAggregate,
 };
 pub use hir::{
     BarStateField, BinaryOperator, CallSiteId, ConstantId, ExprId, ExpressionKind, FunctionId,
@@ -386,6 +386,119 @@ mod tests {
             .find(|plot| plot.id == id)
             .map(|plot| &plot.value)
             .expect("plot output should be present")
+    }
+
+    /// `live_only` skips closed bars, so it is only right for scripts whose closed bars
+    /// draw nothing: run each such bundled script without the flag and check that.
+    #[test]
+    fn live_only_scripts_draw_nothing_on_closed_bars() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/indicators/sources");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).expect("sources") {
+            let path = entry.expect("entry").path();
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !source.contains("live_only = true") {
+                continue;
+            }
+            let full = source.replacen("live_only = true, ", "", 1);
+            let compiled =
+                compile(&full, &path).expect("bundled script compiles without live_only");
+            let skipping = compile(&source, &path).expect("bundled script compiles");
+            assert!(skipping.descriptor.live_only);
+            let mut full_instance = compiled
+                .instantiate(IndicatorConfig::default())
+                .expect("instance");
+            let mut live_instance = skipping
+                .instantiate(IndicatorConfig::default())
+                .expect("instance");
+            for index in 0..600usize {
+                let close = 2000.0 + ((index as f64) * 0.37).sin() * 20.0;
+                let mut bar = frame(index, 1_700_000_000_000 + index as i64 * 300_000, close);
+                bar.chart.high = Some(close + 1.0);
+                bar.chart.low = Some(close - 1.0);
+                let output = full_instance
+                    .evaluate_closed(bar.clone())
+                    .expect("closed bar");
+                let name = path.display();
+                assert!(
+                    output.plots.iter().all(|plot| plot.value == Value::Na),
+                    "{name} plots on bar {index}"
+                );
+                assert!(
+                    output.markers.iter().all(|marker| marker.value.is_none()),
+                    "{name} marks bar {index}"
+                );
+                assert!(
+                    output.segments.is_empty()
+                        && output.regions.is_empty()
+                        && output.region_updates.is_empty(),
+                    "{name} draws on bar {index}"
+                );
+                assert!(
+                    output.levels.iter().all(|level| level.value.is_none()),
+                    "{name} levels on bar {index}"
+                );
+                assert!(output.alerts.is_empty(), "{name} alerts on bar {index}");
+                let skipped = live_instance.evaluate_closed(bar).expect("skipped bar");
+                assert_eq!(skipped.plots.len(), output.plots.len());
+            }
+            let close = 2010.0;
+            let preview = frame(600, 1_700_000_000_000 + 600 * 300_000, close);
+            assert_eq!(
+                full_instance
+                    .preview_open(preview.clone())
+                    .expect("preview"),
+                live_instance.preview_open(preview).expect("preview"),
+            );
+            checked += 1;
+        }
+        assert!(checked >= 3, "expected the zone scripts to be live_only");
+    }
+
+    /// Times every bundled script over 8192 history bars: `cargo test --release bench_bundled -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_bundled_scripts() {
+        let dir = std::env::var_os("BENCH_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/indicators/sources")
+            });
+        let mut rows = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("sources") {
+            let path = entry.expect("entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("ind") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read");
+            let Ok(compiled) = compile(&source, &path) else {
+                continue;
+            };
+            let Ok(mut instance) = compiled.instantiate(IndicatorConfig::default()) else {
+                continue;
+            };
+            let started = std::time::Instant::now();
+            for index in 0..8192usize {
+                let close = 2000.0 + ((index as f64) * 0.37).sin() * 20.0;
+                let mut bar = frame(index, 1_700_000_000_000 + index as i64 * 300_000, close);
+                bar.chart.high = Some(close + 1.0);
+                bar.chart.low = Some(close - 1.0);
+                if instance.evaluate_closed(bar).is_err() {
+                    break;
+                }
+            }
+            rows.push((
+                started.elapsed().as_millis(),
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+            ));
+        }
+        rows.sort();
+        for (ms, name) in rows.iter().rev() {
+            println!("{ms:>6} ms  {name}");
+        }
     }
 
     #[test]

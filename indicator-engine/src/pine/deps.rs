@@ -133,6 +133,12 @@ pub fn walk_st(st: &St, f: &mut dyn FnMut(&Ex)) {
             }
         }
         St::Background { color, .. } => walk_ex(color, f),
+        St::Alert { cond, message, .. } => {
+            if let Some(cond) = cond {
+                walk_ex(cond, f);
+            }
+            walk_ex(message, f);
+        }
         St::Shape { series, color, .. } => {
             walk_ex(series, f);
             if let Some(color) = color {

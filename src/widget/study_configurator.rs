@@ -344,7 +344,7 @@ fn kline_study_config_view<'a>(
                         .spacing(inspector::MODAL_SECTION_SPACING)
                         .into()
                 }
-                inspector::InspectorTab::Source => unreachable!(),
+                inspector::InspectorTab::Source | inspector::InspectorTab::Report => unreachable!(),
             }
         }
         KlineStudy::BigTrades {
@@ -409,7 +409,9 @@ fn kline_study_config_view<'a>(
                         visible,
                     },
                 ),
-                inspector::InspectorTab::Source => column![].into(),
+                inspector::InspectorTab::Source | inspector::InspectorTab::Report => {
+                    column![].into()
+                }
             }
         }
         KlineStudy::TpoProfile { .. } => tpo_study_config_view(*study, basis, theme_accents, tab),
@@ -551,7 +553,7 @@ fn tpo_study_config_view<'a>(
                 .spacing(inspector::MODAL_SECTION_SPACING)
                 .into()
         }
-        inspector::InspectorTab::Source => column![].into(),
+        inspector::InspectorTab::Source | inspector::InspectorTab::Report => column![].into(),
     }
 }
 

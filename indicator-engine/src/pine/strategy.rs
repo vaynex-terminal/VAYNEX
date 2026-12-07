@@ -4,7 +4,7 @@
 //! (open, the nearer extreme, the other extreme, close).
 
 use super::value::V;
-use crate::frame::{DrawAlign, DrawCell, DrawTable, MarkerOutput};
+use crate::frame::{DrawAlign, DrawCell, DrawTable, MarkerOutput, StrategyReport, StrategyTrade};
 use crate::scene::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -201,14 +201,15 @@ struct Lot {
     side: f64,
     qty: f64,
     price: f64,
-    #[allow(dead_code)]
     bar: i64,
+    /// Entry commission not yet charged to a closed trade.
+    commission: f64,
+    /// Most favourable / adverse price seen while open.
+    best: f64,
+    worst: f64,
 }
 
-#[derive(Debug, Clone, Default)]
-struct Trade {
-    profit: f64,
-}
+type Trade = StrategyTrade;
 
 #[derive(Debug, Clone)]
 pub struct StrategyState {
@@ -222,6 +223,7 @@ pub struct StrategyState {
     peak: f64,
     max_drawdown: f64,
     last_close: f64,
+    first_close: f64,
     pub fills: Vec<MarkerOutput>,
 }
 
@@ -238,6 +240,7 @@ impl StrategyState {
             gross_loss: 0.0,
             max_drawdown: 0.0,
             last_close: f64::NAN,
+            first_close: f64::NAN,
             fills: Vec::new(),
         }
     }
@@ -411,12 +414,33 @@ impl StrategyState {
             }
             let profit = lot.side * qty * (price - lot.price) - self.commission(qty, price);
             self.net += profit;
-            if profit >= 0.0 {
-                self.gross_profit += profit;
+            // the trade carries its share of the entry commission (already in net)
+            let share = lot.commission * (qty / lot.qty);
+            lot.commission -= share;
+            let trade_profit = profit - share;
+            if trade_profit >= 0.0 {
+                self.gross_profit += trade_profit;
             } else {
-                self.gross_loss -= profit;
+                self.gross_loss -= trade_profit;
             }
-            self.trades.push(Trade { profit });
+            let (best, worst) = if lot.side > 0.0 {
+                (lot.best.max(price), lot.worst.min(price))
+            } else {
+                (lot.best.min(price), lot.worst.max(price))
+            };
+            self.trades.push(Trade {
+                entry_id: lot.id.clone(),
+                exit_comment: comment.to_owned(),
+                side: lot.side,
+                qty,
+                entry_bar: lot.bar,
+                entry_price: lot.price,
+                exit_bar: bar,
+                exit_price: price,
+                profit: trade_profit,
+                run_up: (lot.side * qty * (best - lot.price)).max(0.0),
+                drawdown: (lot.side * qty * (worst - lot.price)).min(0.0),
+            });
             closed_any = true;
             lot.qty -= qty;
             if lot.qty > 1e-12 {
@@ -436,7 +460,7 @@ impl StrategyState {
                 }),
             });
         }
-        let _ = (bar, time_index);
+        let _ = time_index;
         closed_any
     }
 
@@ -466,6 +490,9 @@ impl StrategyState {
             qty,
             price,
             bar,
+            commission,
+            best: price,
+            worst: price,
         });
         self.fills.push(MarkerOutput {
             id: "strategy".to_owned(),
@@ -496,6 +523,18 @@ impl StrategyState {
     ) {
         if !open.is_finite() || !close.is_finite() {
             return;
+        }
+        if !at_close && high.is_finite() && low.is_finite() {
+            // lots open at this bar's open saw its whole range
+            for lot in &mut self.lots {
+                if lot.side > 0.0 {
+                    lot.best = lot.best.max(high);
+                    lot.worst = lot.worst.min(low);
+                } else {
+                    lot.best = lot.best.min(low);
+                    lot.worst = lot.worst.max(high);
+                }
+            }
         }
         let path: Vec<f64> = if at_close {
             vec![close]
@@ -632,7 +671,23 @@ impl StrategyState {
 
     pub fn mark(&mut self, close: f64) {
         if close.is_finite() {
+            if !self.first_close.is_finite() {
+                self.first_close = close;
+            }
             self.last_close = close;
+        }
+    }
+
+    /// Everything the Strategy Tester shows.
+    pub fn report(&self) -> StrategyReport {
+        StrategyReport {
+            initial_capital: self.spec.initial_capital,
+            trades: self.trades.clone(),
+            open_profit: self.open_profit(),
+            position: self.position(),
+            max_drawdown: self.max_drawdown,
+            first_close: self.first_close,
+            last_close: self.last_close,
         }
     }
 

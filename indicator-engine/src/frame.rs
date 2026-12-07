@@ -299,6 +299,16 @@ pub struct MarkerOutput {
     pub text: Option<String>,
 }
 
+/// A Pine `alertcondition()` that was true, or an `alert()` call, on this bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlertOutput {
+    /// Stable per call site (`a0`, `a1`, ...).
+    pub id: String,
+    pub message: String,
+    /// Fires only once the bar has closed (alertcondition, `alert.freq_once_per_bar_close`).
+    pub close_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SegmentOutput {
     pub id: String,
@@ -520,6 +530,39 @@ pub struct DrawingSet {
     pub boxes: Vec<DrawBox>,
     pub polylines: Vec<DrawPolyline>,
     pub tables: Vec<DrawTable>,
+    /// A Pine strategy's full results (the Strategy Tester).
+    pub strategy: Option<Arc<StrategyReport>>,
+}
+
+/// One closed trade of a Pine strategy. Bars are the script's bar indices.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StrategyTrade {
+    pub entry_id: String,
+    pub exit_comment: String,
+    /// +1 long, -1 short.
+    pub side: f64,
+    pub qty: f64,
+    pub entry_bar: i64,
+    pub entry_price: f64,
+    pub exit_bar: i64,
+    pub exit_price: f64,
+    /// After commission (entry and exit).
+    pub profit: f64,
+    /// Best and worst open profit while the trade was open (bar extremes).
+    pub run_up: f64,
+    pub drawdown: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StrategyReport {
+    pub initial_capital: f64,
+    pub trades: Vec<StrategyTrade>,
+    pub open_profit: f64,
+    pub position: f64,
+    pub max_drawdown: f64,
+    /// First and last bar the script ran on, with their closes (buy & hold).
+    pub first_close: f64,
+    pub last_close: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -536,6 +579,8 @@ pub struct FrameOutput {
     pub region_updates: Arc<[RegionUpdate]>,
     /// The script's drawings after this frame, when they changed (Pine scripts).
     pub drawings: Option<Arc<DrawingSet>>,
+    /// Alerts raised on this bar (Pine scripts).
+    pub alerts: Arc<[AlertOutput]>,
 }
 
 fn optional_float(value: Option<f64>) -> Value {

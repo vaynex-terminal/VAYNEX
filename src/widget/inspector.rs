@@ -16,6 +16,8 @@ pub enum InspectorTab {
     Inputs,
     Style,
     Source,
+    /// A Pine strategy's Strategy Tester results.
+    Report,
 }
 
 pub fn modal_container<'a, Message: 'a>(
@@ -95,6 +97,7 @@ where
             InspectorTab::Source => ("i", Length::Shrink),
             InspectorTab::Inputs => ("Inputs", Length::FillPortion(1)),
             InspectorTab::Style => ("Style", Length::FillPortion(1)),
+            InspectorTab::Report => ("Report", Length::FillPortion(1)),
         };
         tab_buttons = tab_buttons.push(tab_button(label, *tab, width));
     }
@@ -120,6 +123,7 @@ where
         InspectorTab::Source => 0,
         InspectorTab::Inputs => 1,
         InspectorTab::Style => 2,
+        InspectorTab::Report => 3,
     });
     let Some((first_tab, _)) = contents.first() else {
         return (selected_tab, column![].into());

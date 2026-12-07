@@ -250,6 +250,7 @@ Use a unique `namespace.name` ID and a matching `name.ind` filename.
 | `sourceable` | `false`; permits visible numeric plots as dependency sources |
 | `optional_trades` | `false`; makes inferred directional-volume requirements optional, not `chart.trade.*` requirements |
 | `max_bars_back` | `5000`; positive retained-history bound, automatically increased for literal offsets; at most `50000` |
+| `live_only` | `false`; `true` runs the body only on the open bar (`barstate.islast`). Closed bars keep only chart-field history (`chart.time[n]`) and draw nothing, so loading a long chart skips the script. Rejected when the script uses `state`, a stateful `ta.*` call or history of its own values |
 | `bases` | Unrestricted; non-empty list of `"time"` and/or `"tick"` |
 | `author`, `author_url` | Optional pair; URL must be absolute HTTP(S) |
 | `description`, `source` | Optional strings; source must be absolute HTTP(S) |

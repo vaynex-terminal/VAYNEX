@@ -208,6 +208,8 @@ pub fn toggle_data_window() {
 /// A Bar Replay trade drawn on the chart: its entry, stop / target zones and exit.
 #[derive(Debug, Clone)]
 pub struct ReplayTradeMark {
+    /// The position's number (#3); open positions' stop and target can be dragged.
+    pub id: u32,
     pub long: bool,
     pub opened: u64,
     pub entry: f64,

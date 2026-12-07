@@ -473,9 +473,17 @@ mod tests {
             installed_directory: root.clone(),
             additional_files: Vec::new(),
         };
-        initialize_indicator_catalog_with_paths(&paths).unwrap();
         let report = super::super::bundled::load_bundled_sources();
         assert!(!report.registrations.is_empty());
+        // the catalog is process-wide: a test running in parallel may have installed it first
+        match initialize_indicator_catalog_with_paths(&paths) {
+            Ok(()) => {}
+            Err(error) if error.contains("already initialized") => {
+                let _ = std::fs::remove_dir_all(root);
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        }
         assert_eq!(catalog().registrations().len(), report.registrations.len());
         assert!(
             catalog()

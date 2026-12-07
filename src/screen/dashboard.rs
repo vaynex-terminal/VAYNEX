@@ -615,6 +615,22 @@ impl Dashboard {
             .collect()
     }
 
+    /// Pine script alerts of every chart: (script sources, events).
+    pub fn script_alert_events(&self) -> (Vec<u64>, Vec<crate::alerts::ScriptEvent>) {
+        let (mut sources, mut events) = (Vec::new(), Vec::new());
+        for (_, state) in self.panes.iter() {
+            if let pane::Content::Kline {
+                chart: Some(chart), ..
+            } = &state.content
+            {
+                let (s, e) = chart.script_alert_events();
+                sources.extend(s);
+                events.extend(e);
+            }
+        }
+        (sources, events)
+    }
+
     /// The alert lines of every chart in the main window: (pane, drawing id, symbol, price, on).
     pub fn alert_lines(&self) -> Vec<(pane_grid::Pane, u64, exchange::Ticker, f64, bool)> {
         let mut lines = Vec::new();

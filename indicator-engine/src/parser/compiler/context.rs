@@ -21,6 +21,9 @@ pub(super) struct IrBuilder {
     pub(super) state_call_sites: Vec<CallSiteId>,
     pub(super) state_functions: Vec<Option<FunctionId>>,
     pub(super) call_spans: BTreeMap<CallSiteId, Span>,
+    /// One series slot per chart field however often it is read, so `chart.time[n]` in
+    /// many places keeps one history instead of one per reference.
+    pub(super) frame_series: Vec<(crate::frame::FrameField, SeriesSlot)>,
 }
 
 pub(super) struct ScopeState {
@@ -90,6 +93,7 @@ impl LoweringContext {
             diagnostics: Vec::new(),
             registry,
             ir: IrBuilder {
+                frame_series: Vec::new(),
                 program: HirProgram::empty(),
                 history_expressions: Vec::new(),
                 next_series: 0,
@@ -456,8 +460,24 @@ impl LoweringContext {
 
     pub(super) fn push_expression(&mut self, kind: ExpressionKind, ty: Type) -> ExprId {
         let series_slot = (ty.qualifier == Qualifier::Series).then(|| {
+            let field = match &kind {
+                ExpressionKind::LoadFrame(field) => Some(*field),
+                _ => None,
+            };
+            if let Some(field) = field
+                && let Some((_, slot)) = self
+                    .ir
+                    .frame_series
+                    .iter()
+                    .find(|(known, _)| *known == field)
+            {
+                return *slot;
+            }
             let slot = SeriesSlot(self.ir.next_series);
             self.ir.next_series += 1;
+            if let Some(field) = field {
+                self.ir.frame_series.push((field, slot));
+            }
             slot
         });
         self.push_expression_with_series_slot(kind, ty, series_slot)

@@ -39,7 +39,7 @@ n = array.size(ranges)
 adr = na
 // average of the last `days` completed days, or of every completed day loaded so far
 used_days = select(n >= days, days, n)
-if used_days >= 1 {
+if used_days >= 1 && barstate.islast {
     total = 0.0
     for i = n - used_days to n - 1 {
         total := total + array.get(ranges, i)

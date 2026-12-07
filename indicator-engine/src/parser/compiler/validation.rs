@@ -4,7 +4,7 @@ use super::presentation_defaults::{
     plot_value_supports_data_kind, presentation_mark_compatible, valid_presentation_role,
     valid_presentation_shade,
 };
-use crate::diagnostics::Span;
+use crate::diagnostics::{Diagnostic, Span};
 use crate::hir::*;
 use crate::scene::*;
 use crate::types::*;
@@ -972,6 +972,49 @@ impl LoweringContext {
 }
 
 impl LoweringContext {
+    /// A `live_only` script skips its body on closed bars, so nothing may carry from one
+    /// bar to the next: no `state`, no stateful `ta.*` call and no history of its own values.
+    pub(super) fn validate_live_only(&mut self, descriptor: &IndicatorDescriptor) {
+        if !descriptor.live_only {
+            return;
+        }
+        let program = &self.ir.program;
+        let mut problem = None;
+        if self.scope.next_state > 0 || !self.ir.state_call_sites.is_empty() {
+            problem = Some("state");
+        }
+        for expression in &program.expressions {
+            match &expression.kind {
+                ExpressionKind::IntrinsicCall { intrinsic, .. }
+                    if self
+                        .registry
+                        .get(*intrinsic)
+                        .is_some_and(|definition| definition.effects.stateful) =>
+                {
+                    problem.get_or_insert("a stateful ta.* call");
+                }
+                ExpressionKind::History { source, .. }
+                    if !matches!(
+                        program.expressions.get(source.0).map(|source| &source.kind),
+                        Some(ExpressionKind::LoadFrame(_))
+                    ) =>
+                {
+                    problem.get_or_insert("history of a script value");
+                }
+                _ => {}
+            }
+        }
+        if let Some(problem) = problem {
+            self.diagnostics.push(Diagnostic::error(
+                self.path.clone(),
+                Span::new(0, 0),
+                format!(
+                    "live_only scripts run only on the open bar and cannot use {problem}; remove live_only"
+                ),
+            ));
+        }
+    }
+
     pub(super) fn validate_ta_scheduling(&mut self) {
         loop {
             let mut changed = false;

@@ -1090,6 +1090,20 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
         .map_err(|e| format!("could not instantiate: {e}"))?;
     let bars = read_csv(bars_path.as_deref().ok_or(usage)?)?;
     let total = bars.len();
+    // Pine reads last_bar_index / syminfo / timeframe from the chart context: give it what the app gives.
+    let interval_ms = bars
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).max(0.0) as u64)
+        .min()
+        .unwrap_or(0);
+    let context = std::sync::Arc::new(flowsurface_indicator_engine::ChartContext {
+        ticker: if asset == 2 { "BTCUSDT" } else { "XAUUSD" }.to_owned(),
+        exchange: "CLI".to_owned(),
+        interval_ms,
+        last_index: total.saturating_sub(1),
+        last_time: bars.last().map_or(0, |r| r[0] as i64),
+        visible: None,
+    });
     let mut last = None;
     for (index, r) in bars.iter().enumerate() {
         let frame = IndicatorFrame {
@@ -1114,7 +1128,7 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
             },
             open_interest: None,
             series_inputs: Vec::new().into(),
-            context: None,
+            context: Some(std::sync::Arc::clone(&context)),
         };
         // the last row is the forming bar (MT5 shift 0, Pine's realtime bar): barstate.islast
         let output = if index + 1 == total {

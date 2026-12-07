@@ -976,6 +976,27 @@ impl IndicatorState {
             return false;
         }
         let snapshot = completed.snapshot;
+        if snapshot.profile && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            let mut times: Vec<_> = completed.output.rebuild_times().collect();
+            times.sort_unstable_by_key(|&(_, time)| std::cmp::Reverse(time));
+            let total: std::time::Duration = times.iter().map(|(_, t)| *t).sum();
+            let list = times
+                .iter()
+                .map(|(id, time)| {
+                    let name = self.instances.get(*id).map_or_else(
+                        || "?".to_owned(),
+                        |i| data::chart::kline::indicators::display_name(&i.kind).to_string(),
+                    );
+                    format!("{name} {:.0} ms", time.as_secs_f64() * 1000.0)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            log::info!(
+                "perf: indicator rebuild {} bars, {:.0} ms total: {list}",
+                snapshot.frames.len(),
+                total.as_secs_f64() * 1000.0
+            );
+        }
         self.accept_full_rebuild(
             data,
             completed.output,

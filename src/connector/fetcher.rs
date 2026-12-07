@@ -2104,6 +2104,57 @@ impl OpeningProgress {
     }
 }
 
+/// How many aggregate trades one chart loads for its opening (still forming) candle's
+/// Footprint. About 24 bytes each in memory; the on-disk recording is not limited by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpeningLimit(pub usize);
+
+pub const OPENING_LIMITS: [OpeningLimit; 5] = [
+    OpeningLimit(1_000_000),
+    OpeningLimit(2_000_000),
+    OpeningLimit(4_000_000),
+    OpeningLimit(8_000_000),
+    OpeningLimit(16_000_000),
+];
+
+impl std::fmt::Display for OpeningLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let millions = self.0 / 1_000_000;
+        let mb = self.0 * 24 / 1_000_000;
+        write!(f, "{millions} million trades (~{mb} MB per chart)")?;
+        if self.0 == 4_000_000 {
+            write!(f, " · default")?;
+        }
+        Ok(())
+    }
+}
+
+const OPENING_LIMIT_FILE: &str = "footprint-opening-limit.txt";
+static OPENING_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn opening_limit() -> OpeningLimit {
+    use std::sync::atomic::Ordering;
+    let mut value = OPENING_LIMIT.load(Ordering::Relaxed);
+    if value == 0 {
+        value = std::fs::read_to_string(data::data_path(Some(OPENING_LIMIT_FILE)))
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok())
+            .filter(|n| OPENING_LIMITS.iter().any(|l| l.0 == *n))
+            .unwrap_or(4_000_000);
+        OPENING_LIMIT.store(value, Ordering::Relaxed);
+    }
+    OpeningLimit(value)
+}
+
+/// Applies to charts that load their opening candle from now on.
+pub fn set_opening_limit(limit: OpeningLimit) {
+    OPENING_LIMIT.store(limit.0, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::write(
+        data::data_path(Some(OPENING_LIMIT_FILE)),
+        limit.0.to_string(),
+    );
+}
+
 /// Record that the opening candle hit the trade budget and return the partial notice.
 fn opening_limited(
     progress: &BinanceTradeProgress<'_>,
@@ -2141,7 +2192,7 @@ async fn fill_opening_footprint(
     // Each retained trade takes 24 bytes before chart overlays, and several
     // charts can be open at once. Stop visibly if a very large candle hits the
     // per-pane startup budget. This does not change the on-disk cache budget.
-    const OPENING_BUDGET: usize = 4_000_000;
+    let opening_budget = opening_limit().0;
     let source = aggtrades::source_info(ticker_info).ticker;
     let mut cursor = progress
         .delivery
@@ -2163,7 +2214,7 @@ async fn fill_opening_footprint(
         let until = cursor.until;
         let end_id = cursor.end_id;
         let start = day.max(from);
-        let remaining = OPENING_BUDGET - cursor.count;
+        let remaining = opening_budget.saturating_sub(cursor.count);
         let mut limited = false;
         let cached = if large {
             let cached_until = until;
@@ -2172,7 +2223,7 @@ async fn fill_opening_footprint(
                     &source,
                     start.saturating_sub(60_000),
                     cached_until,
-                    OPENING_BUDGET,
+                    opening_budget,
                 )
             })
             .await

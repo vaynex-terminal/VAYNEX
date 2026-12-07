@@ -19,6 +19,7 @@ pub enum Message {
     SetMetadataCaching(bool),
     SetTradeRecording(bool),
     SetBrokerDay(crate::htf_feed::BrokerPreset),
+    SetOpeningLimit(crate::connector::fetcher::OpeningLimit),
     RefreshMetadata,
     SetVolumeSizeUnit(exchange::SizeUnit),
     SetAntialiasing(bool),
@@ -118,6 +119,7 @@ impl Settings {
                 crate::trade_recorder::set_enabled(enabled);
             }
             Message::SetBrokerDay(preset) => crate::htf_feed::set_broker_preset(preset),
+            Message::SetOpeningLimit(limit) => crate::connector::fetcher::set_opening_limit(limit),
             Message::RefreshMetadata => return Some(Action::RefreshMetadata),
             Message::OpenDataFolder => return Some(Action::OpenDataFolder),
             Message::OpenUrl(url) => return Some(Action::OpenUrl(url)),
@@ -447,6 +449,22 @@ impl Settings {
                         )
                         .width(iced::Length::Fill),
                         text("Your MT5 broker: XAUUSD CFD's daily and weekly levels (ADR, previous day / week, swings) are counted on its server's days, so they match its terminal. Not listed? Check the server time in MT5's Market Watch: GMT+2 / +3 = 17:00 New York (most brokers), GMT+0 / +1 = London time, GMT+0 all year = GMT+0. 17:00 New York described the day best on four broker feeds 2023-2025.")
+                            .size(11.5)
+                            .style(style::secondary_text),
+                    ]
+                    .spacing(6)
+                    .into(),
+                ),
+                section(
+                    "Footprint: opening candle",
+                    column![
+                        pick_list(
+                            &crate::connector::fetcher::OPENING_LIMITS[..],
+                            Some(crate::connector::fetcher::opening_limit()),
+                            Message::SetOpeningLimit,
+                        )
+                        .width(iced::Length::Fill),
+                        text("Trades loaded for a still-forming candle (e.g. this month on a monthly Footprint). A busy month holds more: the Footprint then covers the newest part and says so. VAYNEX's own recording (while it runs) loads in seconds; the rest comes from Binance at about 100,000 trades a minute.")
                             .size(11.5)
                             .style(style::secondary_text),
                     ]

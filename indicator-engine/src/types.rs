@@ -662,6 +662,10 @@ pub struct IndicatorDescriptor {
     pub optional_trades: bool,
     pub bases: Option<Vec<crate::frame::TimeOrTick>>,
     pub max_bars_back: usize,
+    /// `indicator(live_only = true)`: the body runs only for the open bar. Closed bars
+    /// keep chart history and produce empty outputs, which saves replaying the whole
+    /// script over every loaded bar when everything it draws is gated by `barstate.islast`.
+    pub live_only: bool,
     pub inputs: Vec<InputDescriptor>,
     pub series_inputs: Vec<SeriesInputDescriptor>,
     pub plots: Vec<crate::scene::PlotDescriptor>,

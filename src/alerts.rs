@@ -33,6 +33,20 @@ pub struct Alerts {
     next_id: u64,
     /// Drawing alerts: (symbol, drawing, edge) -> where the price was and when it last fired.
     drawing_state: HashMap<(Ticker, u64, u8), EdgeState>,
+    /// Pine script alerts: sources already seen (their alerts at first sight don't fire)
+    /// and the (source, alert, bar) events already fired.
+    script_sources: std::collections::HashSet<u64>,
+    script_fired: std::collections::HashSet<u64>,
+}
+
+/// One alert a Pine script raised on a recent bar.
+#[derive(Debug, Clone)]
+pub struct ScriptEvent {
+    /// The script instance on its chart.
+    pub source: u64,
+    /// The alert call site and bar: fires once.
+    pub key: u64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -89,7 +103,33 @@ impl Alerts {
             active,
             next_id,
             drawing_state: HashMap::new(),
+            script_sources: Default::default(),
+            script_fired: Default::default(),
         }
+    }
+
+    /// Script alerts to show now. A script seen for the first time (just added or the app
+    /// just started) only records what it already reports, so old bars never fire.
+    /// `sources`: every script with alerts on, also those reporting nothing now.
+    pub fn on_script(&mut self, sources: &[u64], events: &[ScriptEvent]) -> Vec<String> {
+        let mut fired = Vec::new();
+        let new_sources: std::collections::HashSet<u64> = sources
+            .iter()
+            .copied()
+            .filter(|source| !self.script_sources.contains(source))
+            .collect();
+        for event in events {
+            if self.script_fired.insert(event.key) && !new_sources.contains(&event.source) {
+                fired.push(event.text.clone());
+            }
+        }
+        self.script_sources.extend(new_sources);
+        if self.script_fired.len() > 4_096 {
+            // bars move on; keep the set small (recent events stay reported and re-enter)
+            self.script_fired
+                .retain(|key| events.iter().any(|e| e.key == *key));
+        }
+        fired
     }
 
     fn save(&self) {
@@ -269,6 +309,21 @@ impl Alerts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn script_alerts_fire_once_and_not_for_bars_seen_at_start() {
+        let mut store = Alerts::default();
+        let event = |key, text: &str| ScriptEvent {
+            source: 7,
+            key,
+            text: text.to_owned(),
+        };
+        // first sight: the alert already on the chart does not fire
+        assert!(store.on_script(&[7], &[event(1, "old")]).is_empty());
+        assert!(store.on_script(&[7], &[]).is_empty());
+        assert_eq!(store.on_script(&[7], &[event(2, "new")]), ["new"]);
+        assert!(store.on_script(&[7], &[event(2, "new")]).is_empty());
+    }
+
     use super::*;
     use exchange::adapter::Exchange;
 

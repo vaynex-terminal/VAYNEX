@@ -317,11 +317,103 @@ impl IndicatorHost {
         frames: &[IndicatorFrame],
         mut control: impl FnMut() -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        let order = self.execution_order.clone();
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        // Indicators that read no other indicator and that none reads are independent:
+        // each replays the bars on its own thread. The rest keep the dependency order.
+        let independent: FxHashSet<IndicatorInstanceId> = self
+            .execution_order
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self.blocked_nodes.contains(id)
+                    && self.dependencies.get(id).is_none_or(Vec::is_empty)
+                    && self.dependents.get(id).is_none_or(Vec::is_empty)
+                    && self
+                        .entry_indices
+                        .get(id)
+                        .and_then(|index| self.entries.get(*index))
+                        .is_some_and(|entry| entry.source_bindings.is_empty())
+            })
+            .collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .saturating_sub(1)
+            .clamp(1, 8);
+        if independent.len() < 2 || threads < 2 {
+            return self.replay_closed_serial(frames, &self.execution_order.clone(), control);
+        }
+        let ordered: Vec<IndicatorInstanceId> = self
+            .execution_order
+            .iter()
+            .copied()
+            .filter(|id| !independent.contains(id))
+            .collect();
+        let profile = self.rebuild_times.is_some();
+        let stop = AtomicBool::new(false);
+        let next = AtomicUsize::new(0);
+        let times = std::sync::Mutex::new(Vec::new());
+        let mut entries = std::mem::take(&mut self.entries);
+        let result = {
+            let jobs: Vec<std::sync::Mutex<&mut IndicatorRuntimeEntry>> = entries
+                .iter_mut()
+                .filter(|entry| independent.contains(&entry.id))
+                .map(std::sync::Mutex::new)
+                .collect();
+            let finished = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..threads.min(jobs.len()) {
+                    scope.spawn(|| {
+                        loop {
+                            let job = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(slot) = jobs.get(job) else { break };
+                            let Ok(mut entry) = slot.lock() else { break };
+                            let started = profile.then(std::time::Instant::now);
+                            for (n, frame) in frames.iter().enumerate() {
+                                if n % 64 == 0 && stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let frame = own_frame(&entry, frame);
+                                entry.runtime.evaluate_closed(&frame);
+                            }
+                            if let (Some(started), Ok(mut times)) = (started, times.lock()) {
+                                times.push((entry.id, started.elapsed()));
+                            }
+                            finished.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+                // the dependent indicators (rare) run after, in order
+                let mut flow = ControlFlow::Continue(());
+                while finished.load(Ordering::Relaxed) < jobs.len() {
+                    if control().is_break() {
+                        stop.store(true, Ordering::Relaxed);
+                        flow = ControlFlow::Break(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                flow
+            })
+        };
+        self.entries = entries;
+        if let (Some(all), Ok(times)) = (&mut self.rebuild_times, times.into_inner()) {
+            for (id, time) in times {
+                *all.entry(id).or_default() += time;
+            }
+        }
+        result?;
+        self.replay_closed_serial(frames, &ordered, control)
+    }
+
+    fn replay_closed_serial(
+        &mut self,
+        frames: &[IndicatorFrame],
+        order: &[IndicatorInstanceId],
+        mut control: impl FnMut() -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         for chunk in frames.chunks(64) {
             for frame in chunk {
                 control()?;
-                for &id in &order {
+                for &id in order {
                     control()?;
                     let started = self
                         .rebuild_times
@@ -633,6 +725,27 @@ impl IndicatorHost {
             .unwrap_or_default()
     }
 
+    /// A Pine script's alerts on its newest closed bar and open bar: (chart bar index,
+    /// bar closed, alert).
+    pub fn alert_outputs_for(
+        &self,
+        id: IndicatorInstanceId,
+    ) -> Vec<(usize, bool, indicator_engine::AlertOutput)> {
+        let Some(entry) = self
+            .entry_indices
+            .get(&id)
+            .and_then(|entry_index| self.entries.get(*entry_index))
+        else {
+            return Vec::new();
+        };
+        entry
+            .runtime
+            .alert_outputs()
+            .into_iter()
+            .filter_map(|(index, closed, alert)| Some((entry.current_index(index)?, closed, alert)))
+            .collect()
+    }
+
     /// A Pine script's drawings, and the shift from its bar indices to the chart's.
     pub fn drawings_for(
         &self,
@@ -845,6 +958,85 @@ mod tests {
     }
 
     #[test]
+    fn parallel_replay_matches_one_by_one() {
+        let _ = crate::chart::kline::indicators::install_catalog_with_bundled_diagnostics(
+            crate::chart::kline::indicators::language::repository_registrations(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut store = IndicatorInstanceStore::default();
+        let ids: Vec<_> = ["core.rsi", "core.volume", "core.vaynex-gf-bands"]
+            .iter()
+            .map(|kind| store.create(IndicatorId::parse(kind).unwrap()))
+            .collect();
+        let frames = (0..400usize)
+            .map(|index| {
+                let c = 100.0 + (index as f64 * 0.37).sin() * 5.0 + index as f64 * 0.01;
+                IndicatorFrame {
+                    index,
+                    time: index as i64 * 60_000,
+                    basis: indicator_engine::TimeOrTick::Tick,
+                    instrument: indicator_engine::InstrumentContext::default(),
+                    chart: indicator_engine::ChartFrame {
+                        open: Some(c - 0.2),
+                        high: Some(c + 1.0),
+                        low: Some(c - 1.0),
+                        close: Some(c),
+                        volume: Some(10.0 + index as f64 % 7.0),
+                        directional_volume_available: false,
+                        buy_qty: 0.0,
+                        sell_qty: 0.0,
+                        trade: None,
+                    },
+                    open_interest: None,
+                    series_inputs: std::sync::Arc::from([]),
+                    context: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut parallel = IndicatorHost::default();
+        assert!(
+            parallel
+                .recalculate_interruptible(&ids, &store, &frames, || ControlFlow::Continue(()))
+                .is_continue()
+        );
+        let mut serial = IndicatorHost::default();
+        for id in &ids {
+            let mut one = IndicatorHost::default();
+            assert!(
+                one.recalculate_interruptible(
+                    &[*id],
+                    &store,
+                    &frames,
+                    || ControlFlow::Continue(())
+                )
+                .is_continue()
+            );
+            serial.entries.extend(one.entries);
+        }
+        serial.rebuild_entry_indices();
+        let mut compared = 0;
+        for id in &ids {
+            for channel in ["value", "ma", "fast_lower", "slow_upper"] {
+                for index in [50usize, 200, 399] {
+                    let a = parallel.output_value_for(*id, channel, index);
+                    let b = serial.output_value_for(*id, channel, index);
+                    assert_eq!(format!("{a:?}"), format!("{b:?}"), "{channel} at {index}");
+                    compared += usize::from(a.is_some());
+                }
+            }
+        }
+        assert!(
+            compared >= 6,
+            "compared {compared} values, entries {} diag {:?}",
+            parallel.entries.len(),
+            ids.iter()
+                .map(|id| parallel.diagnostic_for(*id))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn interrupted_replay_preserves_the_previous_host() {
         let id = IndicatorInstanceId::default_for(&IndicatorId::parse("core.volume").unwrap());
         let mut host = IndicatorHost {
@@ -907,4 +1099,22 @@ mod tests {
         );
         assert!(host.execution_order.is_empty());
     }
+}
+
+/// The frame an indicator without indicator-to-indicator bindings sees (its base sources).
+fn own_frame(entry: &IndicatorRuntimeEntry, base_frame: &IndicatorFrame) -> IndicatorFrame {
+    let values = entry
+        .source_inputs
+        .iter()
+        .map(|input_id| {
+            entry
+                .base_source_selections
+                .get(input_id)
+                .copied()
+                .map_or(SeriesInputValue::Default, SeriesInputValue::Base)
+        })
+        .collect::<Vec<_>>();
+    let mut frame = base_frame.clone();
+    frame.series_inputs = values.into();
+    frame
 }

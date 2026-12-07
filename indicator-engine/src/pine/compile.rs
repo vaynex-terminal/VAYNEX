@@ -30,6 +30,7 @@ pub struct Compiler {
     fills: Vec<FillSpec>,
     backgrounds: u32,
     shapes: u32,
+    alerts: u32,
     bar_history: History,
     source_history: Vec<History>,
     max_length: usize,
@@ -316,6 +317,7 @@ impl Compiler {
             fills: Vec::new(),
             backgrounds: 0,
             shapes: 0,
+            alerts: 0,
             bar_history: History::Fixed(2),
             source_history: Vec::new(),
             max_length: 0,
@@ -1076,8 +1078,52 @@ impl Compiler {
                     text: (!text.is_empty()).then_some(text),
                 })))
             }
-            "alertcondition" | "alert" | "max_bars_back" | "log.info" | "log.warning"
-            | "log.error" => Ok(Some(None)),
+            "alertcondition" => {
+                let bound = bind(args, &["condition", "title", "message"], callee, span)?;
+                let Some(cond) = bound[0] else {
+                    return err(span, "alertcondition() needs a condition");
+                };
+                let title = self.const_string(bound[1], "title")?;
+                let message = self.const_string(bound[2], "message")?;
+                let text = match (title, message) {
+                    (Some(t), Some(m)) if !m.is_empty() && m != t => format!("{t}: {m}"),
+                    (Some(t), _) if !t.is_empty() => t,
+                    (_, Some(m)) if !m.is_empty() => m,
+                    _ => "Alert condition".to_owned(),
+                };
+                let cond = self.expr(cond)?;
+                let index = self.alerts;
+                self.alerts += 1;
+                Ok(Some(Some(St::Alert {
+                    index,
+                    cond: Some(cond),
+                    message: Ex::Const(V::Str(text.into())),
+                    close_only: true,
+                })))
+            }
+            "alert" => {
+                let bound = bind(args, &["message", "freq"], callee, span)?;
+                let Some(message) = bound[0] else {
+                    return err(span, "alert() needs a message");
+                };
+                let close_only = match self.const_string(bound[1], "freq")?.as_deref() {
+                    None | Some("alert.freq_once_per_bar") | Some("alert.freq_all") => false,
+                    Some("alert.freq_once_per_bar_close") => true,
+                    Some(other) => {
+                        return err(span, format!("unknown alert frequency {other}"));
+                    }
+                };
+                let message = self.expr(message)?;
+                let index = self.alerts;
+                self.alerts += 1;
+                Ok(Some(Some(St::Alert {
+                    index,
+                    cond: None,
+                    message,
+                    close_only,
+                })))
+            }
+            "max_bars_back" | "log.info" | "log.warning" | "log.error" => Ok(Some(None)),
             "barcolor" => err(span, "barcolor() is not supported yet"),
             "plotarrow" | "plotcandle" | "plotbar" => {
                 err(span, format!("{callee}() is not supported yet"))

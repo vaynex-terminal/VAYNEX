@@ -1045,6 +1045,74 @@ impl KlineWidget<'_> {
     #[allow(clippy::too_many_lines)]
     /// Bar Replay's trades: entry arrow, take-profit (green) and stop-loss (red) zones from the
     /// entry to the exit (or to now), the exit with its reason, and a waiting order's line.
+    /// The open Bar Replay position whose stop (true) or target line is under `p`
+    /// (widget coordinates): (position id, stop).
+    pub(super) fn replay_level_at(&self, scene: &Scene, p: Point) -> Option<(u32, bool)> {
+        let marks = super::sync::replay_marks()?;
+        let series = self.coordinates().series.first()?;
+        if series.ticker_info.ticker.to_string() != marks.symbol {
+            return None;
+        }
+        let plot = *scene.primary_plot();
+        if !plot.contains(p) {
+            return None;
+        }
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let spacing = scene.logical_bar_spacing().max(2.0);
+        let mut best: Option<(f32, u32, bool)> = None;
+        for t in marks.trades.iter().filter(|t| t.closed.is_none()) {
+            let Some(x0) = Self::x_of_time(scene, t.opened) else {
+                continue;
+            };
+            let x1 = Self::x_of_time(scene, marks.now).unwrap_or(x0) + spacing * 0.5;
+            let (x0, x1) = (x0 - spacing * 0.5, x1.max(x0 + spacing));
+            if p.x < x0 - 4.0 || p.x > x1 + 4.0 {
+                continue;
+            }
+            for (price, stop) in [(t.stop, true), (t.target, false)] {
+                let y = scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+                let d = (y - p.y).abs();
+                if d <= 5.0 && best.is_none_or(|(b, _, _)| d < b) {
+                    best = Some((d, t.id, stop));
+                }
+            }
+        }
+        best.map(|(_, id, stop)| (id, stop))
+    }
+
+    /// The price at widget y on the main price scale (bisection on the scale's mapping,
+    /// so linear, log and percent scales all work).
+    pub(super) fn replay_price_at(&self, scene: &Scene, y: f32) -> Option<f64> {
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let map = |v: f64| scene.map_primary_plot_with_anchor_f32(v as f32, anchor);
+        let marks = super::sync::replay_marks()?;
+        let around = marks.trades.iter().find(|t| t.closed.is_none())?.entry;
+        let (mut lo, mut hi) = (around * 0.2, around * 5.0);
+        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return None;
+        }
+        // y grows downwards as price falls
+        for _ in 0..60 {
+            let mid = (lo + hi) / 2.0;
+            if map(mid) > y {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some((lo + hi) / 2.0)
+    }
+
     pub(super) fn paint_replay_marks(&self, frame: &mut PaintInputs, scene: &Scene) {
         let Some(marks) = super::sync::replay_marks() else {
             return;

@@ -59,6 +59,9 @@ struct IndicatorOutputStore {
     /// Pine drawings (newest set) and the open bar's own set while it differs.
     drawings: Option<Arc<indicator_engine::DrawingSet>>,
     preview_drawings: Option<Arc<indicator_engine::DrawingSet>>,
+    /// Alerts of the newest closed bar and of the open bar (Pine scripts).
+    alerts: Option<(usize, Arc<[indicator_engine::AlertOutput]>)>,
+    preview_alerts: Option<(usize, Arc<[indicator_engine::AlertOutput]>)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -316,6 +319,21 @@ impl IndicatorOutputStore {
         self.region_values_in_range(None)
     }
 
+    /// (bar index, closed, alert) for the newest closed bar and the open bar.
+    fn alert_values(&self) -> Vec<(usize, bool, indicator_engine::AlertOutput)> {
+        let closed = self.alerts.iter().flat_map(|(index, alerts)| {
+            alerts
+                .iter()
+                .map(move |alert| (*index, true, alert.clone()))
+        });
+        let open = self.preview_alerts.iter().flat_map(|(index, alerts)| {
+            alerts
+                .iter()
+                .map(move |alert| (*index, false, alert.clone()))
+        });
+        closed.chain(open).collect()
+    }
+
     fn drawing_set(&self) -> Option<Arc<indicator_engine::DrawingSet>> {
         self.preview_drawings
             .clone()
@@ -325,8 +343,17 @@ impl IndicatorOutputStore {
     fn apply_output(&mut self, output: FrameOutput, preview: bool) -> Result<(), RuntimeError> {
         if preview {
             self.preview_drawings = output.drawings.clone();
+            self.preview_alerts = Some((output.index, Arc::clone(&output.alerts)));
         } else {
             self.preview_drawings = None;
+            self.preview_alerts = None;
+            if self
+                .alerts
+                .as_ref()
+                .is_none_or(|(index, _)| output.index >= *index)
+            {
+                self.alerts = Some((output.index, Arc::clone(&output.alerts)));
+            }
             if let Some(drawings) = &output.drawings {
                 self.drawings = Some(Arc::clone(drawings));
             }
@@ -1558,6 +1585,10 @@ impl ScriptIndicatorRuntime {
 
     pub(super) fn drawing_set(&self) -> Option<Arc<indicator_engine::DrawingSet>> {
         self.outputs.drawing_set()
+    }
+
+    pub(super) fn alert_outputs(&self) -> Vec<(usize, bool, indicator_engine::AlertOutput)> {
+        self.outputs.alert_values()
     }
 
     pub(super) fn segment_outputs(&self) -> impl Iterator<Item = &SegmentOutput> {

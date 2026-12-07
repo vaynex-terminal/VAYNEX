@@ -367,6 +367,13 @@ pub enum St {
         color: Ex,
         offset: i32,
     },
+    /// `alertcondition(cond, title, message)` (cond is Some) or `alert(message, freq)`.
+    Alert {
+        index: u32,
+        cond: Option<Ex>,
+        message: Ex,
+        close_only: bool,
+    },
     Shape {
         index: u32,
         series: Ex,

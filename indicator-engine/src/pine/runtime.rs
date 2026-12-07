@@ -7,8 +7,8 @@ use super::ir::*;
 use super::objects::{Heap, Kind, Obj, POINT_TYPE};
 use super::value::{V, format_number, transparency_of, with_transparency};
 use crate::frame::{
-    BaseSeriesSource, FrameOutput, IndicatorFrame, MarkerOutput, PlotOutput, RegionOutput,
-    RegionUpdate, SeriesInputValue,
+    AlertOutput, BaseSeriesSource, FrameOutput, IndicatorFrame, MarkerOutput, PlotOutput,
+    RegionOutput, RegionUpdate, SeriesInputValue,
 };
 use crate::scene::Color;
 use crate::types::{IndicatorConfig, InputValue, Value};
@@ -530,6 +530,7 @@ struct Out {
     plots: Vec<PlotOutput>,
     markers: Vec<MarkerOutput>,
     regions: Vec<RegionUpdate>,
+    alerts: Vec<AlertOutput>,
 }
 
 enum Flow {
@@ -926,6 +927,7 @@ fn run_bar(
     let mut out = run.out;
     let near_end = info.last_index.is_none_or(|last| info.index + 1 >= last);
     let mut strategy_table = None;
+    let mut strategy_report = None;
     if let Some(strategy) = strategy.as_mut() {
         if prog.strategy.as_ref().is_some_and(|s| s.process_on_close) {
             strategy.fill(close, close, close, close, info.index, tick, true);
@@ -934,12 +936,14 @@ fn run_bar(
         out.markers.extend(strategy.fills.drain(..));
         if preview || near_end {
             strategy_table = Some(strategy.table());
+            strategy_report = Some(Arc::new(strategy.report()));
         }
     }
     // drawings: the host keeps the newest set, so send it near the end of the data and on previews
     let drawings = ((draw.dirty || strategy_table.is_some()) && (preview || near_end)).then(|| {
         let mut set = draw.snapshot(heap);
         set.tables.extend(strategy_table);
+        set.strategy = strategy_report;
         Arc::new(set)
     });
     if drawings.is_some() && !preview {
@@ -952,6 +956,7 @@ fn run_bar(
         markers: out.markers.into(),
         region_updates: out.regions.into(),
         drawings,
+        alerts: out.alerts.into(),
         ..FrameOutput::default()
     })
 }
@@ -1210,6 +1215,38 @@ impl Run<'_> {
                         }));
                     }
                     _ => *run = None,
+                }
+                V::Na
+            }
+            St::Alert {
+                index,
+                cond,
+                message,
+                close_only,
+            } => {
+                let fire = match cond {
+                    Some(cond) => self.eval(ctx, cond)?.truthy(),
+                    None => true,
+                };
+                if fire {
+                    let message = match self.eval(ctx, message)? {
+                        V::Str(text) => text.to_string(),
+                        V::Na => String::new(),
+                        other => format!("{}", other.f()),
+                    };
+                    let close = self.field(Field::Close, 0).f();
+                    let message = message
+                        .replace("{{close}}", &format!("{close}"))
+                        .replace("{{ticker}}", "");
+                    let id = format!("a{index}");
+                    // alert() inside a loop fires once per bar and call site
+                    if !self.out.alerts.iter().any(|a| a.id == id) {
+                        self.out.alerts.push(AlertOutput {
+                            id,
+                            message,
+                            close_only: *close_only,
+                        });
+                    }
                 }
                 V::Na
             }

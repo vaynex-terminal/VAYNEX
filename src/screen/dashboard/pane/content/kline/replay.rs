@@ -21,6 +21,12 @@ mod market;
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// An open position's stop (or target) dragged on the chart to this price.
+    MoveLevel {
+        id: u32,
+        stop: bool,
+        price: f64,
+    },
     PlayPause,
     VerifiedTicksOnly(bool),
     TradeThroughLimits(bool),
@@ -1118,6 +1124,34 @@ impl Replay {
         }
     }
 
+    /// Drag an open position's stop / target. It stays on its side of the current price
+    /// (a stop dragged past it would close the trade at once; use Close for that).
+    fn move_level(&mut self, id: u32, stop: bool, price: f64) {
+        let Some(close) = self.current().map(|k| k.close.to_f64()) else {
+            return;
+        };
+        if !price.is_finite() {
+            return;
+        }
+        let Some(p) = self.positions.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        let below = p.long == stop; // a long's stop / a short's target sit below the price
+        let tick = (close.abs() * 1e-5).max(1e-9);
+        let price = if below {
+            price.min(close - tick)
+        } else {
+            price.max(close + tick)
+        };
+        if stop {
+            p.stop = price;
+            self.note = format!("#{id} stop moved to {price:.2}");
+        } else {
+            p.target = price;
+            self.note = format!("#{id} target moved to {price:.2}");
+        }
+    }
+
     fn take_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1483,6 +1517,7 @@ impl Replay {
             .iter()
             .filter(|t| t.opened_at > 0)
             .map(|t| ReplayTradeMark {
+                id: 0,
                 long: t.long,
                 opened: t.opened_at,
                 entry: t.entry,
@@ -1496,6 +1531,7 @@ impl Replay {
         for p in &self.positions {
             let pnl = self.pnl_of(p);
             trades.push(ReplayTradeMark {
+                id: p.id,
                 long: p.long,
                 opened: p.opened_at,
                 entry: p.entry,
@@ -1649,6 +1685,7 @@ impl Replay {
     /// account, the ticket and playback.
     pub fn update(&mut self, message: &Message) {
         match message {
+            Message::MoveLevel { id, stop, price } => self.move_level(*id, *stop, *price),
             Message::PlayPause => {
                 self.playing = !self.playing && !self.at_end();
                 self.next_at = Instant::now();
@@ -3343,7 +3380,7 @@ impl Replay {
 }
 
 /// The account's balance after each trade, as a line.
-struct EquityCurve(Vec<f64>);
+pub(super) struct EquityCurve(pub(super) Vec<f64>);
 
 impl<M> canvas::Program<M> for EquityCurve {
     type State = ();
@@ -3604,6 +3641,41 @@ mod tests {
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[1].r + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dragged_target_and_stop_move_and_stay_on_their_side() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 102.5, 99.5, 102.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        r.stop_text = "2".to_owned();
+        r.update(&Message::RewardRisk("2R"));
+        r.update(&Message::Buy); // entry 100, stop 98, target 104
+        let id = r.positions[0].id;
+        r.update(&Message::MoveLevel {
+            id,
+            stop: false,
+            price: 102.0,
+        });
+        assert_eq!(r.positions[0].target, 102.0);
+        // a stop dragged above the price stays just under it
+        r.update(&Message::MoveLevel {
+            id,
+            stop: true,
+            price: 150.0,
+        });
+        assert!(r.positions[0].stop < 100.0 && r.positions[0].stop > 99.9);
+        r.update(&Message::MoveLevel {
+            id,
+            stop: true,
+            price: 99.0,
+        });
+        r.pos = 1;
+        r.on_bar(); // high 102.5 reaches the dragged target
+        assert_eq!(r.closed[0].reason, "take profit");
+        assert!((r.closed[0].exit - 102.0).abs() < 1e-9);
     }
 
     #[test]

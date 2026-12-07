@@ -29,6 +29,7 @@ impl LoweringContext {
         let mut optional_trades = false;
         let mut bases = None;
         let mut max_bars_back = 5_000;
+        let mut live_only = false;
         if let Some(call) = call {
             self.validate_named_arguments(
                 call,
@@ -43,6 +44,7 @@ impl LoweringContext {
                     "optional_trades",
                     "bases",
                     "max_bars_back",
+                    "live_only",
                 ],
             );
             if let Some(value) = self.static_argument(call, 0, "indicator title") {
@@ -129,6 +131,13 @@ impl LoweringContext {
                 }
             }
             bases = self.indicator_bases(call);
+            if let Some(value) = self.static_named_value(call, "live_only") {
+                if let Value::Bool(value) = value {
+                    live_only = value;
+                } else {
+                    self.error(call.span, "indicator live_only must be a boolean literal");
+                }
+            }
             if let Some(value) = self.static_named_value(call, "max_bars_back") {
                 if let Value::Int(value) = value
                     && value > 0
@@ -169,6 +178,7 @@ impl LoweringContext {
             optional_trades,
             bases,
             max_bars_back,
+            live_only,
             inputs: Vec::new(),
             series_inputs: Vec::new(),
             plots: Vec::new(),

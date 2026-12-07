@@ -311,13 +311,16 @@ impl WorkingState {
         if self.current_series.len() != series_count {
             self.current_series.clear();
             self.current_series.resize(series_count, None);
-        } else {
-            self.current_series.fill(None);
         }
     }
 
-    fn clear_current_series(&mut self) {
-        self.current_series.fill(None);
+    /// Only live slots are ever written, so only they need clearing.
+    fn clear_live_series(&mut self, live_slots: &[usize]) {
+        for slot in live_slots {
+            if let Some(value) = self.current_series.get_mut(*slot) {
+                *value = None;
+            }
+        }
     }
 }
 
@@ -585,6 +588,7 @@ impl OutputBuffer {
             regions: self.regions.into(),
             region_updates: self.region_updates.into(),
             drawings: None,
+            alerts: Arc::from([]),
         }
     }
 }
@@ -610,6 +614,19 @@ pub struct IndicatorInstance {
     quarantined: Option<RuntimeError>,
     resource_check_dirty: bool,
     pine: Option<Box<crate::pine::runtime::PineInstance>>,
+    /// Series slots whose per-bar value is read back (history or `LoadSeries`); only
+    /// these are recorded while a bar runs.
+    series_live: Vec<bool>,
+    /// The chart-field and series-input expressions that seed live slots each bar.
+    series_seeds: Vec<(usize, ExprId)>,
+    /// Slots committed to history.
+    retained_slots: Vec<usize>,
+    /// Every slot in `series_live`.
+    live_slots: Vec<usize>,
+    /// Per function: its own local slots when its body writes no other local.
+    function_own_slots: Vec<Option<Arc<[usize]>>>,
+    /// The (empty) output of a skipped closed bar of a `live_only` script.
+    skipped_output: Option<FrameOutput>,
 }
 
 impl std::fmt::Debug for IndicatorInstance {
@@ -641,6 +658,39 @@ impl IndicatorInstance {
             ),
             intrinsics: Arc::new(BTreeMap::new()),
         };
+        let series = compiled.program.series;
+        let mut series_live = compiled.program.retained_series.clone();
+        series_live.resize(series, false);
+        let retained_slots = (0..series).filter(|slot| series_live[*slot]).collect();
+        for expression in &compiled.program.expressions {
+            if let ExpressionKind::LoadSeries(slot) = &expression.kind
+                && let Some(live) = series_live.get_mut(slot.0)
+            {
+                *live = true;
+            }
+        }
+        let series_seeds = compiled
+            .program
+            .expressions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, expression)| {
+                let slot = expression.series_slot?.0;
+                (series_live.get(slot).copied().unwrap_or(false)
+                    && matches!(
+                        expression.kind,
+                        ExpressionKind::LoadFrame(_) | ExpressionKind::LoadSeriesInput(_)
+                    ))
+                .then_some((slot, ExprId(index)))
+            })
+            .collect();
+        let live_slots = (0..series).filter(|slot| series_live[*slot]).collect();
+        let function_own_slots = compiled
+            .program
+            .functions
+            .iter()
+            .map(|function| own_local_slots(&compiled.program, function))
+            .collect();
         let pine = compiled.pine.as_ref().map(|program| {
             Box::new(crate::pine::runtime::PineInstance::new(
                 Arc::clone(program),
@@ -665,6 +715,12 @@ impl IndicatorInstance {
             max_bars_back: compiled.descriptor.max_bars_back,
             quarantined: None,
             resource_check_dirty: false,
+            series_live,
+            series_seeds,
+            retained_slots,
+            live_slots,
+            skipped_output: None,
+            function_own_slots,
             compiled,
             plan,
             committed,
@@ -697,6 +753,9 @@ impl IndicatorInstance {
 
         let index = frame.index;
         let time = frame.time;
+        if !previewing && self.compiled.descriptor.live_only {
+            return self.skip_closed(&frame);
+        }
         self.current_bar_index = index;
         self.previewing = previewing;
         self.current_frame = Some(frame.clone());
@@ -714,7 +773,6 @@ impl IndicatorInstance {
         let result = (|| {
             self.charge_by(self.compiled.program.expressions.len())?;
             self.seed_frame_series(&frame);
-            self.enforce_resource_limits(false)?;
             let entry_point = self
                 .compiled
                 .program
@@ -727,9 +785,10 @@ impl IndicatorInstance {
             }
             self.complete_outputs(&mut output)?;
             self.enforce_output_limits(&output)?;
-            self.enforce_resource_limits(false)?;
             self.resource_check_dirty = false;
-            if !previewing {
+            if previewing {
+                self.enforce_resource_limits(false)?;
+            } else {
                 self.commit(index)?;
                 self.enforce_resource_limits(true)?;
             }
@@ -744,9 +803,30 @@ impl IndicatorInstance {
         {
             self.quarantined = Some(error.clone());
         }
-        self.working.clear_current_series();
+        self.working.clear_live_series(&self.live_slots);
         self.current_frame = None;
         result
+    }
+
+    /// A closed bar of a `live_only` script: the compiler guarantees nothing carries from
+    /// bar to bar, so only the chart fields later bars read back (`chart.time[n]`) are kept.
+    fn skip_closed(&mut self, frame: &IndicatorFrame) -> Result<FrameOutput, RuntimeError> {
+        self.current_bar_index = frame.index;
+        self.previewing = false;
+        self.executed_work = 0;
+        if self.skipped_output.is_none() {
+            let mut output = OutputBuffer::new(self.limits.max_output_items);
+            self.complete_outputs(&mut output)?;
+            self.skipped_output = Some(output.finish(frame.index, frame.time));
+        }
+        self.seed_frame_series(frame);
+        let result = self.commit(frame.index);
+        self.working.clear_live_series(&self.live_slots);
+        result?;
+        let mut output = self.skipped_output.clone().unwrap_or_default();
+        output.index = frame.index;
+        output.time = frame.time;
+        Ok(output)
     }
 
     /// Evaluate and commit one closed chart frame.
@@ -777,10 +857,9 @@ impl IndicatorInstance {
     }
 
     fn seed_frame_series(&mut self, frame: &IndicatorFrame) {
-        for expression in &self.compiled.program.expressions {
-            let Some(slot) = expression.series_slot else {
-                continue;
-            };
+        for (slot, expression) in &self.series_seeds {
+            let expression = &self.compiled.program.expressions[expression.0];
+            let slot = crate::hir::SeriesSlot(*slot);
             let value = match &expression.kind {
                 ExpressionKind::LoadFrame(field) => Some(frame.primary_value(*field)),
                 _ => None,
@@ -969,22 +1048,21 @@ impl IndicatorInstance {
         statement_id: crate::hir::StatementId,
         output: &mut OutputBuffer,
     ) -> Result<(), RuntimeError> {
-        let statement = self
-            .compiled
+        let compiled = Arc::clone(&self.compiled);
+        let statement = compiled
             .program
             .statements
             .get(statement_id.0)
-            .ok_or(RuntimeError::UnknownExpression(ExprId(statement_id.0)))?
-            .clone();
+            .ok_or(RuntimeError::UnknownExpression(ExprId(statement_id.0)))?;
         self.charge()?;
-        match statement.kind {
+        match &statement.kind {
             StatementKind::Binding { target, expression } => {
-                let value = self.evaluate_expression(expression)?;
+                let value = self.evaluate_expression(*expression)?;
                 self.locals[target.0] = value;
             }
             StatementKind::LocalUpdate { target, expression } => {
-                if !self.try_push_array(target, expression)? {
-                    let value = self.evaluate_expression(expression)?;
+                if !self.try_push_array(*target, *expression)? {
+                    let value = self.evaluate_expression(*expression)?;
                     if let Some(local) = self.locals.get_mut(target.0) {
                         *local = value;
                     }
@@ -994,7 +1072,7 @@ impl IndicatorInstance {
                 targets,
                 expression,
             } => {
-                let value = self.evaluate_expression(expression)?;
+                let value = self.evaluate_expression(*expression)?;
                 let values = match &value {
                     Value::Tuple(values) => values.as_slice(),
                     Value::Array(values) => values.as_slice(),
@@ -1011,16 +1089,16 @@ impl IndicatorInstance {
             StatementKind::StateDeclaration {
                 target, initial, ..
             } => {
-                if !self.state_initialized(target) {
-                    let value = self.evaluate_expression(initial)?;
+                if !self.state_initialized(*target) {
+                    let value = self.evaluate_expression(*initial)?;
                     if !value.is_na() {
-                        self.set_state_value(target, value)?;
+                        self.set_state_value(*target, value)?;
                     }
                 }
             }
             StatementKind::StateUpdate { target, expression } => {
-                let value = self.evaluate_expression(expression)?;
-                self.set_state_value(target, value)?;
+                let value = self.evaluate_expression(*expression)?;
+                self.set_state_value(*target, value)?;
             }
             StatementKind::Plot {
                 plot,
@@ -1036,8 +1114,8 @@ impl IndicatorInstance {
                 } else {
                     ValueType::Float
                 };
-                let value = self.output_value(expression, &id, "value", expected)?;
-                let color = self.evaluate_color(color, &id, "color")?;
+                let value = self.output_value(*expression, &id, "value", expected)?;
+                let color = self.evaluate_color(*color, &id, "color")?;
                 output.push_plot(PlotOutput { id, value, color })?;
             }
             StatementKind::Marker {
@@ -1047,8 +1125,8 @@ impl IndicatorInstance {
                 color,
                 text,
             } => {
-                let value = self.output_value(expression, &id, "value", ValueType::Any)?;
-                let visible = self.output_visibility(visible, &id, "visible", true)?;
+                let value = self.output_value(*expression, &id, "value", ValueType::Any)?;
+                let visible = self.output_visibility(*visible, &id, "visible", true)?;
                 let value = if !visible {
                     None
                 } else if matches!(value, Value::Bool(true)) {
@@ -1063,8 +1141,8 @@ impl IndicatorInstance {
                 output.push_marker(MarkerOutput {
                     id: id.clone(),
                     value,
-                    color: self.evaluate_color(color, &id, "color")?,
-                    text,
+                    color: self.evaluate_color(*color, &id, "color")?,
+                    text: text.clone(),
                 })?;
             }
             StatementKind::Segment {
@@ -1077,28 +1155,28 @@ impl IndicatorInstance {
                 color,
                 text,
             } => {
-                let visible = self.output_visibility(visible, &id, "visible", true)?;
+                let visible = self.output_visibility(*visible, &id, "visible", true)?;
                 if !visible {
                     return Ok(());
                 }
                 let Some(start_index) = self
-                    .output_value(start_index, &id, "start_index", ValueType::Int)?
+                    .output_value(*start_index, &id, "start_index", ValueType::Int)?
                     .as_int()
                     .and_then(|value| usize::try_from(value).ok())
                 else {
                     return Ok(());
                 };
                 let Some(end_index) = self
-                    .output_value(end_index, &id, "end_index", ValueType::Int)?
+                    .output_value(*end_index, &id, "end_index", ValueType::Int)?
                     .as_int()
                     .and_then(|value| usize::try_from(value).ok())
                 else {
                     return Ok(());
                 };
                 let (Some(start_value), Some(end_value)) = (
-                    self.output_value(start_value, &id, "start_value", ValueType::Float)?
+                    self.output_value(*start_value, &id, "start_value", ValueType::Float)?
                         .as_float(),
-                    self.output_value(end_value, &id, "end_value", ValueType::Float)?
+                    self.output_value(*end_value, &id, "end_value", ValueType::Float)?
                         .as_float(),
                 ) else {
                     return Ok(());
@@ -1109,9 +1187,9 @@ impl IndicatorInstance {
                     start_value: start_value.is_finite().then_some(start_value),
                     end_index,
                     end_value: end_value.is_finite().then_some(end_value),
-                    color: self.evaluate_color(color, &id, "color")?,
+                    color: self.evaluate_color(*color, &id, "color")?,
                     text: match text {
-                        Some(expression) => match self.evaluate_expression(expression)? {
+                        Some(expression) => match self.evaluate_expression(*expression)? {
                             Value::String(text) => Some(text),
                             _ => None,
                         },
@@ -1138,38 +1216,41 @@ impl IndicatorInstance {
                 persistent,
                 width,
             } => {
-                let visible = self.output_visibility(visible, &id, "visible", true)?;
+                let visible = self.output_visibility(*visible, &id, "visible", true)?;
                 if !visible {
                     return Ok(());
                 }
-                let Some(key) = self.output_value(key, &id, "key", ValueType::Int)?.as_int() else {
+                let Some(key) = self
+                    .output_value(*key, &id, "key", ValueType::Int)?
+                    .as_int()
+                else {
                     return Ok(());
                 };
                 let Some(left_index) = self
-                    .output_value(left_index, &id, "left_index", ValueType::Int)?
+                    .output_value(*left_index, &id, "left_index", ValueType::Int)?
                     .as_int()
                     .and_then(|value| usize::try_from(value).ok())
                 else {
                     return Ok(());
                 };
                 let Some(right_index) = self
-                    .output_value(right_index, &id, "right_index", ValueType::Int)?
+                    .output_value(*right_index, &id, "right_index", ValueType::Int)?
                     .as_int()
                     .and_then(|value| usize::try_from(value).ok())
                 else {
                     return Ok(());
                 };
                 let (Some(upper), Some(lower)) = (
-                    self.output_value(upper, &id, "upper", ValueType::Float)?
+                    self.output_value(*upper, &id, "upper", ValueType::Float)?
                         .as_float(),
-                    self.output_value(lower, &id, "lower", ValueType::Float)?
+                    self.output_value(*lower, &id, "lower", ValueType::Float)?
                         .as_float(),
                 ) else {
                     return Ok(());
                 };
                 let (border_color_slot, fill_color_slot) = if let Some(style_by) = style_by {
                     let selected = if self
-                        .output_value(style_by, &id, "style_by", ValueType::Bool)?
+                        .output_value(*style_by, &id, "style_by", ValueType::Bool)?
                         .is_truthy()
                     {
                         true_color_slot
@@ -1178,7 +1259,7 @@ impl IndicatorInstance {
                     };
                     (selected.clone(), selected)
                 } else {
-                    (border_color_slot, fill_color_slot)
+                    (border_color_slot.clone(), fill_color_slot)
                 };
                 let region = RegionOutput {
                     id: id.clone(),
@@ -1187,19 +1268,19 @@ impl IndicatorInstance {
                     right_index,
                     upper,
                     lower,
-                    border_color: self.evaluate_color(border_color, &id, "border_color")?,
-                    fill_color: self.evaluate_color(fill_color, &id, "fill_color")?,
+                    border_color: self.evaluate_color(*border_color, &id, "border_color")?,
+                    fill_color: self.evaluate_color(*fill_color, &id, "fill_color")?,
                     border_color_slot,
-                    fill_color_slot,
+                    fill_color_slot: fill_color_slot.clone(),
                     extend_right: self.output_visibility(
-                        extend_right,
+                        *extend_right,
                         &id,
                         "extend_right",
                         false,
                     )?,
-                    width,
+                    width: *width,
                 };
-                if persistent {
+                if *persistent {
                     self.charge_by(output.region_updates.len())?;
                     output.push_region_update(RegionUpdate::Upsert(region))?;
                 } else {
@@ -1208,11 +1289,17 @@ impl IndicatorInstance {
                 }
             }
             StatementKind::RegionRemove { id, key } => {
-                let Some(key) = self.output_value(key, &id, "key", ValueType::Int)?.as_int() else {
+                let Some(key) = self
+                    .output_value(*key, &id, "key", ValueType::Int)?
+                    .as_int()
+                else {
                     return Ok(());
                 };
                 self.charge_by(output.region_updates.len())?;
-                output.push_region_update(RegionUpdate::Remove { id, key })?;
+                output.push_region_update(RegionUpdate::Remove {
+                    id: id.to_string(),
+                    key,
+                })?;
             }
             StatementKind::HorizontalLevel {
                 id,
@@ -1222,9 +1309,9 @@ impl IndicatorInstance {
                 output.push_level(crate::frame::HorizontalLevelOutput {
                     id: id.clone(),
                     value: self
-                        .output_value(expression, &id, "value", ValueType::Float)?
+                        .output_value(*expression, &id, "value", ValueType::Float)?
                         .as_float(),
-                    color: self.evaluate_color(color, &id, "color")?,
+                    color: self.evaluate_color(*color, &id, "color")?,
                 })?;
             }
             StatementKind::OhlcPlot {
@@ -1247,18 +1334,18 @@ impl IndicatorInstance {
                 output.push_ohlc(OhlcOutput {
                     id: id.clone(),
                     open: self
-                        .output_value(open, &id, "open", ValueType::Float)?
+                        .output_value(*open, &id, "open", ValueType::Float)?
                         .as_float(),
                     high: self
-                        .output_value(high, &id, "high", ValueType::Float)?
+                        .output_value(*high, &id, "high", ValueType::Float)?
                         .as_float(),
                     low: self
-                        .output_value(low, &id, "low", ValueType::Float)?
+                        .output_value(*low, &id, "low", ValueType::Float)?
                         .as_float(),
                     close: self
-                        .output_value(close, &id, "close", ValueType::Float)?
+                        .output_value(*close, &id, "close", ValueType::Float)?
                         .as_float(),
-                    color: self.evaluate_color(color, &id, "color")?,
+                    color: self.evaluate_color(*color, &id, "color")?,
                 })?;
             }
             StatementKind::RangePlot {
@@ -1279,29 +1366,29 @@ impl IndicatorInstance {
                 output.push_range(RangeOutput {
                     id: id.clone(),
                     upper: self
-                        .output_value(upper, &id, "upper", ValueType::Float)?
+                        .output_value(*upper, &id, "upper", ValueType::Float)?
                         .as_float(),
                     lower: self
-                        .output_value(lower, &id, "lower", ValueType::Float)?
+                        .output_value(*lower, &id, "lower", ValueType::Float)?
                         .as_float(),
-                    color: self.evaluate_color(color, &id, "color")?,
+                    color: self.evaluate_color(*color, &id, "color")?,
                 })?;
             }
             StatementKind::Expression(expression) => {
-                let _ = self.evaluate_expression(expression)?;
+                let _ = self.evaluate_expression(*expression)?;
             }
             StatementKind::If {
                 condition,
                 then_branch,
                 else_branch,
             } => {
-                let branch = if self.evaluate_expression(condition)?.is_truthy() {
+                let branch = if self.evaluate_expression(*condition)?.is_truthy() {
                     then_branch
                 } else {
                     else_branch
                 };
                 for statement in branch {
-                    self.execute_statement(statement, output)?;
+                    self.execute_statement(*statement, output)?;
                     if self.return_requested || self.break_requested || self.continue_requested {
                         break;
                     }
@@ -1314,10 +1401,10 @@ impl IndicatorInstance {
                     if iterations >= self.limits.max_evaluated_nodes {
                         return Err(RuntimeError::ExecutionLimitExceeded);
                     }
-                    if !self.evaluate_expression(condition)?.is_truthy() {
+                    if !self.evaluate_expression(*condition)?.is_truthy() {
                         break;
                     }
-                    for statement in &body {
+                    for statement in body {
                         self.execute_statement(*statement, output)?;
                         if self.return_requested || self.break_requested || self.continue_requested
                         {
@@ -1346,8 +1433,8 @@ impl IndicatorInstance {
                 end,
                 body,
             } => {
-                let mut index = self.evaluate_expression(start)?.as_int().unwrap_or(0);
-                let limit = self.evaluate_expression(end)?.as_int().unwrap_or(-1);
+                let mut index = self.evaluate_expression(*start)?.as_int().unwrap_or(0);
+                let limit = self.evaluate_expression(*end)?.as_int().unwrap_or(-1);
                 let mut iterations = 0usize;
                 while index <= limit {
                     if iterations >= self.limits.max_evaluated_nodes {
@@ -1356,7 +1443,7 @@ impl IndicatorInstance {
                     if let Some(value) = self.locals.get_mut(target.0) {
                         *value = Value::Int(index);
                     }
-                    for statement in &body {
+                    for statement in body {
                         self.execute_statement(*statement, output)?;
                         if self.return_requested || self.break_requested || self.continue_requested
                         {
@@ -1385,7 +1472,7 @@ impl IndicatorInstance {
                 collection,
                 body,
             } => {
-                let (array, tuple) = match self.evaluate_expression(collection)? {
+                let (array, tuple) = match self.evaluate_expression(*collection)? {
                     Value::Array(values) => (Some(values), Vec::new()),
                     Value::Tuple(values) => (None, values),
                     _ => (None, Vec::new()),
@@ -1399,7 +1486,7 @@ impl IndicatorInstance {
                     if let Some(local) = self.locals.get_mut(target.0) {
                         *local = value.clone();
                     }
-                    for statement in &body {
+                    for statement in body {
                         self.execute_statement(*statement, output)?;
                         if self.return_requested || self.break_requested || self.continue_requested
                         {
@@ -1499,13 +1586,12 @@ impl IndicatorInstance {
 
     fn evaluate_expression(&mut self, expression_id: ExprId) -> Result<Value, RuntimeError> {
         self.charge()?;
-        let expression = self
-            .compiled
+        let compiled = Arc::clone(&self.compiled);
+        let expression = compiled
             .program
             .expressions
             .get(expression_id.0)
-            .ok_or(RuntimeError::UnknownExpression(expression_id))?
-            .clone();
+            .ok_or(RuntimeError::UnknownExpression(expression_id))?;
         let copy_work = match &expression.kind {
             ExpressionKind::Constant(id) => self.compiled.program.constants.get(id.0),
             ExpressionKind::LoadLocal(slot) => self.locals.get(slot.0),
@@ -1515,7 +1601,7 @@ impl IndicatorInstance {
         }
         .map_or(0, Value::copy_work);
         self.charge_by(copy_work)?;
-        let value = match expression.kind {
+        let value = match &expression.kind {
             ExpressionKind::Constant(constant) => self
                 .compiled
                 .program
@@ -1532,8 +1618,10 @@ impl IndicatorInstance {
             ExpressionKind::LoadSeriesInput(slot) => self
                 .current_frame
                 .as_ref()
-                .map_or(Value::Na, |frame| self.series_input_value(slot, frame)),
-            ExpressionKind::LoadState(slot) => self.state_value(slot).cloned().unwrap_or(Value::Na),
+                .map_or(Value::Na, |frame| self.series_input_value(*slot, frame)),
+            ExpressionKind::LoadState(slot) => {
+                self.state_value(*slot).cloned().unwrap_or(Value::Na)
+            }
             ExpressionKind::LoadBarIndex => Value::Int(self.current_bar_index as i64),
             ExpressionKind::LoadBarState(field) => Value::Bool(match field {
                 BarStateField::IsFirst => self.current_bar_index == 0,
@@ -1556,7 +1644,7 @@ impl IndicatorInstance {
             ExpressionKind::Record(fields) => {
                 let mut values = BTreeMap::new();
                 for (name, expression) in fields {
-                    values.insert(name, self.evaluate_expression(expression)?);
+                    values.insert(name.to_string(), self.evaluate_expression(*expression)?);
                 }
                 Value::Record(values)
             }
@@ -1565,11 +1653,11 @@ impl IndicatorInstance {
                 branches,
                 fallback,
             } => {
-                let operand = self.evaluate_expression(operand)?;
+                let operand = self.evaluate_expression(*operand)?;
 
                 let mut selected = None;
                 for (condition, result) in branches {
-                    let condition = self.evaluate_expression(condition)?;
+                    let condition = self.evaluate_expression(*condition)?;
                     self.charge_by(
                         operand
                             .comparison_work()
@@ -1577,14 +1665,14 @@ impl IndicatorInstance {
                             .saturating_mul(2),
                     )?;
                     if operand.equals(&condition).is_some_and(|equal| equal) {
-                        selected = Some(self.evaluate_expression(result)?);
+                        selected = Some(self.evaluate_expression(*result)?);
                         break;
                     }
                 }
                 if let Some(value) = selected {
                     value
                 } else if let Some(fallback) = fallback {
-                    self.evaluate_expression(fallback)?
+                    self.evaluate_expression(*fallback)?
                 } else {
                     Value::Na
                 }
@@ -1598,24 +1686,24 @@ impl IndicatorInstance {
             ExpressionKind::LoadFrame(field) => self
                 .current_frame
                 .as_ref()
-                .map(|frame| frame.primary_value(field))
+                .map(|frame| frame.primary_value(*field))
                 .unwrap_or(Value::Na),
             ExpressionKind::RecordField { source, field } => {
-                let source = self.evaluate_expression(source)?;
+                let source = self.evaluate_expression(*source)?;
                 match source {
                     Value::Record(values) => {
-                        self.charge_by(values.get(&field).map_or(0, Value::copy_work))?;
-                        values.get(&field).cloned().unwrap_or(Value::Na)
+                        self.charge_by(values.get(field).map_or(0, Value::copy_work))?;
+                        values.get(field).cloned().unwrap_or(Value::Na)
                     }
                     _ => Value::Na,
                 }
             }
             ExpressionKind::History { source, offset } => {
-                let offset = self.evaluate_expression(offset)?.as_int().unwrap_or(-1);
+                let offset = self.evaluate_expression(*offset)?.as_int().unwrap_or(-1);
                 if offset < 0 {
                     Value::Na
                 } else if offset == 0 {
-                    self.evaluate_expression(source)?
+                    self.evaluate_expression(*source)?
                 } else {
                     let offset = offset as usize;
                     if offset > self.current_bar_index {
@@ -1634,8 +1722,8 @@ impl IndicatorInstance {
                 }
             }
             ExpressionKind::CollectionIndex { source, index } => {
-                let source = self.evaluate_expression(source)?;
-                let index = self.evaluate_expression(index)?.as_int();
+                let source = self.evaluate_expression(*source)?;
+                let index = self.evaluate_expression(*index)?.as_int();
                 match (source, index.and_then(|index| usize::try_from(index).ok())) {
                     (Value::Tuple(values), Some(index)) => {
                         self.charge_by(values.get(index).map_or(0, Value::copy_work))?;
@@ -1649,8 +1737,8 @@ impl IndicatorInstance {
                 }
             }
             ExpressionKind::Unary { operator, operand } => {
-                let operand = self.evaluate_expression(operand)?;
-                operand.unary(operator).ok_or(RuntimeError::InvalidValue {
+                let operand = self.evaluate_expression(*operand)?;
+                operand.unary(*operator).ok_or(RuntimeError::InvalidValue {
                     operation: "unary expression",
                 })?
             }
@@ -1659,7 +1747,7 @@ impl IndicatorInstance {
                 left,
                 right,
             } => {
-                let left = self.evaluate_expression(left)?;
+                let left = self.evaluate_expression(*left)?;
                 let short_circuit = matches!(
                     (&left, operator),
                     (Value::Bool(false), BinaryOperator::And)
@@ -1668,7 +1756,7 @@ impl IndicatorInstance {
                 if short_circuit {
                     left
                 } else {
-                    let right = self.evaluate_expression(right)?;
+                    let right = self.evaluate_expression(*right)?;
                     if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual) {
                         self.charge_by(
                             left.comparison_work()
@@ -1676,7 +1764,7 @@ impl IndicatorInstance {
                                 .saturating_mul(2),
                         )?;
                     }
-                    left.binary(operator, right)
+                    left.binary(*operator, right)
                 }
             }
             ExpressionKind::Conditional {
@@ -1684,16 +1772,16 @@ impl IndicatorInstance {
                 when_true,
                 when_false,
             } => {
-                if self.evaluate_expression(condition)?.is_truthy() {
-                    self.evaluate_expression(when_true)?
+                if self.evaluate_expression(*condition)?.is_truthy() {
+                    self.evaluate_expression(*when_true)?
                 } else {
-                    self.evaluate_expression(when_false)?
+                    self.evaluate_expression(*when_false)?
                 }
             }
             ExpressionKind::Coalesce { source, fallback } => {
-                let source = self.evaluate_expression(source)?;
+                let source = self.evaluate_expression(*source)?;
                 if source.is_na() {
-                    self.evaluate_expression(fallback)?
+                    self.evaluate_expression(*fallback)?
                 } else {
                     source
                 }
@@ -1706,7 +1794,7 @@ impl IndicatorInstance {
                 if self
                     .compiled
                     .registry
-                    .get(intrinsic)
+                    .get(*intrinsic)
                     .is_some_and(|definition| definition.name == "record.get")
                     && arguments.len() == 2
                     && let ExpressionKind::LoadLocal(slot) =
@@ -1732,7 +1820,9 @@ impl IndicatorInstance {
                         _ => Value::Na,
                     };
                     self.enforce_value_limits(&value)?;
-                    if let Some(slot) = expression.series_slot {
+                    if let Some(slot) = expression.series_slot
+                        && self.series_live[slot.0]
+                    {
                         self.working.current_series[slot.0] = Some(value.clone());
                     }
                     return Ok(value);
@@ -1744,7 +1834,7 @@ impl IndicatorInstance {
                 let (stateful, evaluator, fixed_window) = self
                     .compiled
                     .registry
-                    .get(intrinsic)
+                    .get(*intrinsic)
                     .map(|definition| {
                         let fixed_argument = |index: usize| {
                             arguments.get(index).is_some_and(|argument| {
@@ -1765,11 +1855,11 @@ impl IndicatorInstance {
                             fixed_window,
                         )
                     })
-                    .ok_or(RuntimeError::UnknownIntrinsic(intrinsic))?;
+                    .ok_or(RuntimeError::UnknownIntrinsic(*intrinsic))?;
                 if stateful {
                     self.resource_check_dirty = true;
                 }
-                let state_call_site = self.state_call_site(call_site);
+                let state_call_site = self.state_call_site(*call_site);
                 if Arc::strong_count(&self.working.intrinsics) > 1 {
                     let work = self
                         .working
@@ -1834,28 +1924,44 @@ impl IndicatorInstance {
                 if self.call_depth >= self.limits.max_call_depth {
                     return Err(RuntimeError::ExecutionLimitExceeded);
                 }
-                let function = self
-                    .compiled
-                    .program
-                    .functions
-                    .get(function.0)
-                    .cloned()
-                    .ok_or(RuntimeError::InvalidValue {
+                let own_slots = self.function_own_slots.get(function.0).cloned().flatten();
+                let function = compiled.program.functions.get(function.0).ok_or(
+                    RuntimeError::InvalidValue {
                         operation: "function call",
-                    })?;
+                    },
+                )?;
                 let values = arguments
                     .iter()
                     .map(|argument| self.evaluate_expression(*argument))
                     .collect::<Result<Vec<_>, _>>()?;
-                self.charge_by(self.locals.iter().fold(self.locals.len(), |work, value| {
-                    work.saturating_add(value.copy_work())
-                }))?;
-                let saved_locals = self.locals.clone();
+                // A function that writes only its own locals saves just those; one that
+                // assigns outer locals keeps the whole set so those writes are undone.
+                let saved_locals = match &own_slots {
+                    Some(slots) => {
+                        self.charge_by(slots.iter().fold(slots.len(), |work, slot| {
+                            work.saturating_add(self.locals[*slot].copy_work())
+                        }))?;
+                        SavedLocals::Slots(
+                            slots
+                                .iter()
+                                .map(|slot| self.locals[*slot].clone())
+                                .collect(),
+                        )
+                    }
+                    None => {
+                        self.charge_by(
+                            self.locals.iter().fold(self.locals.len(), |work, value| {
+                                work.saturating_add(value.copy_work())
+                            }),
+                        )?;
+                        SavedLocals::All(self.locals.clone())
+                    }
+                };
                 let saved_return_requested = self.return_requested;
                 let saved_return_value = self.return_value.take();
                 self.return_requested = false;
                 self.call_depth += 1;
-                self.call_site_stack.push(call_site);
+                self.call_site_stack.push(*call_site);
                 for slot in &function.local_slots {
                     if let Some(value) = self.locals.get_mut(slot.0) {
                         *value = Value::Na;
@@ -1863,12 +1969,12 @@ impl IndicatorInstance {
                 }
                 let mut provided = vec![false; function.parameters.len()];
                 for (parameter_index, value) in argument_slots.into_iter().zip(values) {
-                    let Some(slot) = function.parameters.get(parameter_index) else {
+                    let Some(slot) = function.parameters.get(*parameter_index) else {
                         continue;
                     };
                     if let Some(local) = self.locals.get_mut(slot.0) {
                         *local = value;
-                        provided[parameter_index] = true;
+                        provided[*parameter_index] = true;
                     }
                 }
                 let mut nested_output = OutputBuffer::new(self.limits.max_output_items);
@@ -1888,7 +1994,7 @@ impl IndicatorInstance {
                             *local = value;
                         }
                     }
-                    for statement in function.body {
+                    for &statement in &function.body {
                         self.execute_statement(statement, &mut nested_output)?;
                         if self.return_requested {
                             break;
@@ -1900,7 +2006,16 @@ impl IndicatorInstance {
                 self.call_depth = self.call_depth.saturating_sub(1);
                 self.call_site_stack.pop();
                 let result = self.return_value.take().unwrap_or(Value::Na);
-                self.locals = saved_locals;
+                match saved_locals {
+                    SavedLocals::All(locals) => self.locals = locals,
+                    SavedLocals::Slots(values) => {
+                        if let Some(slots) = &own_slots {
+                            for (slot, value) in slots.iter().zip(values) {
+                                self.locals[*slot] = value;
+                            }
+                        }
+                    }
+                }
                 self.return_requested = saved_return_requested;
                 self.return_value = saved_return_value;
                 execution?;
@@ -1910,6 +2025,7 @@ impl IndicatorInstance {
         let value = value.normalize_nonfinite();
         self.enforce_value_limits(&value)?;
         if let Some(slot) = expression.series_slot
+            && self.series_live.get(slot.0).copied().unwrap_or(false)
             && let Some(current) = self.working.current_series.get_mut(slot.0)
         {
             *current = Some(value.clone());
@@ -2291,42 +2407,89 @@ impl IndicatorInstance {
 
     fn commit(&mut self, bar_index: usize) -> Result<(), RuntimeError> {
         let work = self
-            .working
-            .current_series
+            .retained_slots
             .iter()
-            .zip(&self.compiled.program.retained_series)
-            .filter_map(|(value, retained)| retained.then_some(value.as_ref()).flatten())
+            .filter_map(|slot| self.working.current_series.get(*slot)?.as_ref())
             .fold(self.working.current_series.len(), |work, value| {
                 work.saturating_add(value.copy_work())
                     .saturating_add(value.scan_work())
             });
         self.charge_by(work)?;
-        for (slot, value) in self.working.current_series.iter().enumerate() {
-            if !self
-                .compiled
-                .program
-                .retained_series
-                .get(slot)
-                .copied()
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            self.committed
-                .history
-                .set(slot, bar_index, value.clone().unwrap_or(Value::Na));
+        for slot in &self.retained_slots {
+            let value = self
+                .working
+                .current_series
+                .get_mut(*slot)
+                .and_then(Option::take)
+                .unwrap_or(Value::Na);
+            self.committed.history.set(*slot, bar_index, value);
         }
         self.committed.states = Arc::clone(&self.working.states);
         self.committed.index = Some(bar_index);
         self.committed.function_states = Arc::clone(&self.working.function_states);
         self.committed.intrinsics = Arc::clone(&self.working.intrinsics);
-        self.working.clear_current_series();
+        self.working.clear_live_series(&self.live_slots);
         let first_retained = bar_index.saturating_sub(self.max_bars_back);
-        for values in &mut self.committed.history.values {
-            values.evict_before(first_retained);
+        for slot in &self.retained_slots {
+            if let Some(values) = self.committed.history.values.get_mut(*slot) {
+                values.evict_before(first_retained);
+            }
         }
         Ok(())
     }
+}
+
+enum SavedLocals {
+    All(Vec<Value>),
+    Slots(Vec<Value>),
+}
+
+/// A function's own local slots, when no statement in its body writes another local.
+fn own_local_slots(
+    program: &crate::hir::HirProgram,
+    function: &crate::hir::HirFunction,
+) -> Option<Arc<[usize]>> {
+    let own: std::collections::BTreeSet<usize> = function
+        .local_slots
+        .iter()
+        .chain(&function.parameters)
+        .map(|slot| slot.0)
+        .collect();
+    let mut pending: Vec<crate::hir::StatementId> = function.body.clone();
+    while let Some(statement) = pending.pop() {
+        let statement = program.statements.get(statement.0)?;
+        let writes_outer = |slot: &crate::hir::LocalSlot| !own.contains(&slot.0);
+        match &statement.kind {
+            StatementKind::Binding { target, .. } | StatementKind::LocalUpdate { target, .. } => {
+                if writes_outer(target) {
+                    return None;
+                }
+            }
+            StatementKind::Destructure { targets, .. } => {
+                if targets.iter().any(writes_outer) {
+                    return None;
+                }
+            }
+            StatementKind::ForRange { target, body, .. }
+            | StatementKind::ForEach { target, body, .. } => {
+                if writes_outer(target) {
+                    return None;
+                }
+                pending.extend(body.iter().copied());
+            }
+            StatementKind::While { body, .. } => pending.extend(body.iter().copied()),
+            StatementKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                pending.extend(then_branch.iter().copied());
+                pending.extend(else_branch.iter().copied());
+            }
+            _ => {}
+        }
+    }
+    Some(own.into_iter().collect())
 }
 
 pub(crate) fn charge_work(used: &mut usize, limit: usize, work: usize) -> bool {

@@ -11,6 +11,7 @@ mod profile;
 mod rebuild;
 pub(super) mod replay;
 mod settings;
+mod strategy_report;
 mod studies;
 mod toolbar;
 mod updates;
@@ -1370,6 +1371,12 @@ impl KlineChart {
                     KlineWidgetEvent::StudiesRemove => {
                         let _ = self.apply_command(ChartCommand::Study(StudyCommand::RemoveAll));
                     }
+                    KlineWidgetEvent::ReplayLevelDragged { id, stop, price } => {
+                        if let Some(replay) = self.replay.as_mut() {
+                            replay.update(&replay::Message::MoveLevel { id, stop, price });
+                        }
+                        self.sync_replay_marks();
+                    }
                     KlineWidgetEvent::UndoRequested => return self.undo_edit(),
                     KlineWidgetEvent::RedoRequested => return self.redo_edit(),
                     KlineWidgetEvent::EscapePressed => {
@@ -2241,7 +2248,8 @@ impl KlineChart {
             &self.data,
             &self.fetch,
             trade_data_enabled,
-            self.show_data_status && self.show_data_diagnostics,
+            (self.show_data_status && self.show_data_diagnostics)
+                || std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some(),
         )?;
         self.refresh_indicator_presentation();
         self.render_invalidation.invalidate();
@@ -2676,6 +2684,54 @@ impl KlineChart {
                 });
             }
         }
+    }
+
+    /// Alerts the chart's Pine scripts raised on the newest closed bar or the open bar
+    /// (scripts with their alert checkbox on): (script sources, events).
+    pub fn script_alert_events(&self) -> (Vec<u64>, Vec<crate::alerts::ScriptEvent>) {
+        use std::hash::{Hash, Hasher};
+        let (mut sources, mut events) = (Vec::new(), Vec::new());
+        if self.replay.is_some() {
+            return (sources, events);
+        }
+        let Some(series) = self.data.base_series() else {
+            return (sources, events);
+        };
+        let count = series.point_count();
+        let (symbol, _) = self.base_ticker().display_symbol_and_type();
+        let host = self.data.indicator_host();
+        for instance in self.indicators.instances.instances() {
+            if !instance.style_overrides.level_alerts {
+                continue;
+            }
+            let mut hasher = std::hash::DefaultHasher::new();
+            ("script", format!("{:?}", instance.id), symbol.as_str()).hash(&mut hasher);
+            let source = hasher.finish();
+            sources.push(source);
+            let name = data::chart::kline::indicators::display_name(&instance.kind);
+            for (index, closed, alert) in host.alert_outputs_for(instance.id) {
+                if index + 2 < count || (alert.close_only && !closed) {
+                    continue;
+                }
+                let Some(point) = series.point_at(index) else {
+                    continue;
+                };
+                let bar_time = point.kline.time.as_u64();
+                let mut hasher = std::hash::DefaultHasher::new();
+                (source, &alert.id, bar_time).hash(&mut hasher);
+                let message = if alert.message.is_empty() {
+                    "alert".to_owned()
+                } else {
+                    alert.message
+                };
+                events.push(crate::alerts::ScriptEvent {
+                    source,
+                    key: hasher.finish(),
+                    text: format!("{symbol} · {name}: {message}"),
+                });
+            }
+        }
+        (sources, events)
     }
 
     fn last_bar_time(&self) -> Option<f64> {

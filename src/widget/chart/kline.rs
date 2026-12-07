@@ -203,6 +203,8 @@ struct State {
     sync_seen: u64,
     /// Zoom to area: the box being dragged (widget coordinates, start and end).
     zoom_box: Option<(Point, Point)>,
+    /// A Bar Replay position's stop (true) / target being dragged: (position id, stop).
+    replay_drag: Option<(u32, bool)>,
     footprint_pin: Option<footprint::FootprintPin>,
     footprint_hints: Vec<footprint::BehaviorHint>,
     /// The Order Flow summary panel's size button, where it was last painted.
@@ -229,6 +231,7 @@ impl Default for State {
             legends: None,
             interaction: UserInteraction::default(),
             zoom_box: None,
+            replay_drag: None,
             footprint_pin: None,
             footprint_hints: Vec::new(),
             study_objects: StudyStates::default(),
@@ -287,6 +290,12 @@ pub enum PanelInteraction {
 
 #[derive(Debug, Clone)]
 pub enum KlineWidgetEvent {
+    /// A Bar Replay position's stop (or target) dragged to a price.
+    ReplayLevelDragged {
+        id: u32,
+        stop: bool,
+        price: f64,
+    },
     UndoRequested,
     RedoRequested,
     EscapePressed,
@@ -2564,6 +2573,50 @@ where
                     }
                     _ => {}
                 }
+                // Bar Replay: drag an open position's stop / target line
+                {
+                    let bounds = layout.bounds();
+                    match mouse_event {
+                        mouse::Event::ButtonPressed(mouse::Button::Left)
+                            if state.replay_drag.is_none() && sync::replay_marks().is_some() =>
+                        {
+                            if let Some(p) = cursor.position_in(bounds)
+                                && let Some(scene) = self.cached_scene(state, layout, cursor)
+                                && let Some(hit) = self.replay_level_at(&scene, p)
+                            {
+                                state.replay_drag = Some(hit);
+                                shell.capture_event();
+                                return;
+                            }
+                        }
+                        mouse::Event::CursorMoved { .. } if state.replay_drag.is_some() => {
+                            if let (Some((id, stop)), Some(p)) =
+                                (state.replay_drag, cursor.position_in(bounds))
+                                && let Some(scene) = self.cached_scene(state, layout, cursor)
+                                && let Some(price) = self.replay_price_at(&scene, p.y)
+                            {
+                                shell.publish(M::from(KlineWidgetEvent::ReplayLevelDragged {
+                                    id,
+                                    stop,
+                                    price,
+                                }));
+                                state.scheduler.request(RenderRequest::All);
+                                shell.request_redraw();
+                            }
+                            shell.capture_event();
+                            return;
+                        }
+                        mouse::Event::ButtonReleased(mouse::Button::Left)
+                            if state.replay_drag.is_some() =>
+                        {
+                            state.replay_drag = None;
+                            state.scheduler.request(RenderRequest::All);
+                            shell.capture_event();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 // Zoom to area (right click menu): drag a box, the chart zooms into it
                 if state.zoom_box.is_some() || sync::zoom_box_armed() {
                     let bounds = layout.bounds();
@@ -3360,6 +3413,17 @@ where
         _renderer: &Renderer,
     ) -> advanced::mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
+
+        if state.replay_drag.is_some() {
+            return advanced::mouse::Interaction::ResizingVertically;
+        }
+        if sync::replay_marks().is_some()
+            && let Some(p) = cursor.position_in(layout.bounds())
+            && let Some(scene) = self.cached_scene(state, layout, cursor)
+            && self.replay_level_at(&scene, p).is_some()
+        {
+            return advanced::mouse::Interaction::ResizingVertically;
+        }
 
         if let Some(appearance) = state
             .interaction

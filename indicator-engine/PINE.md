@@ -81,7 +81,12 @@ Supertrend, ATR, Stochastic and HMA; the open bar costs the same per tick.
 - All `ta.*`, `math.*`, `color.*`, `str.*` listed in phase 1, plus `str.split`, `str.trim`,
   `str.pos`, `str.replace`, `str.repeat`.
 - Output: `plot` (all styles, `linestyle`), `hline`, `fill`, `bgcolor`, `plotshape`,
-  `plotchar`. `alertcondition`, `alert`, `log.*` are accepted and ignored.
+  `plotchar`. `log.*` is accepted and ignored.
+- Alerts: `alertcondition(cond, title, message)` fires once when a bar closes with the
+  condition true; `alert(message, freq)` fires once per bar and call site
+  (`alert.freq_once_per_bar_close` waits for the close; `freq_all` counts as once per bar).
+  They pop up (and go to Telegram / webhook) when the indicator's alert checkbox is on.
+  `{{close}}` in a message is replaced; other placeholders are left as they are.
 
 ## Notes on fidelity
 

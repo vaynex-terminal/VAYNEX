@@ -583,6 +583,7 @@ fn kline_indicator_cfg_view<'a>(
     active_style_slots: Vec<ResolvedIndicatorStyleSlot>,
     unavailable_marks: Vec<MarkKind>,
     theme_accents: ThemeAccents,
+    report: Option<Element<'a, Message>>,
 ) -> (inspector::InspectorTab, Element<'a, Message>) {
     let indicator = modal.indicator();
     let instance_id = modal.instance_id();
@@ -653,6 +654,7 @@ fn kline_indicator_cfg_view<'a>(
                 inspector::InspectorTab::Source,
                 indicator_source_section(instance_id, author, description, source),
             ),
+            (inspector::InspectorTab::Report, report),
         ],
     )
 }
@@ -1247,7 +1249,7 @@ fn indicator_channel_style_section<'a>(
 
     sections.push(inspector::modal_container(
         checkbox(style_config.level_alerts)
-            .label("Alert when price crosses its live levels or enters its zones")
+            .label("Alerts: price crosses its live levels or enters its zones, and Pine alertcondition() / alert()")
             .spacing(8)
             .text_size(crate::style::text_size::SECTION)
             .on_toggle(move |on| Message::Indicator {
@@ -3093,6 +3095,7 @@ impl SettingsTarget {
                         .map(|spec| spec.mark)
                         .collect(),
                     theme_accents,
+                    strategy_report_view(context.data, modal.instance_id()),
                 );
                 return Some((Some(tab), content.map(ChartMessage::Settings)));
             }
@@ -3246,7 +3249,7 @@ impl InspectorState {
         let scope = match tab {
             Some(inspector::InspectorTab::Inputs) => ResetScope::Inputs,
             Some(inspector::InspectorTab::Style) => ResetScope::Style,
-            Some(inspector::InspectorTab::Source) => return None,
+            Some(inspector::InspectorTab::Source | inspector::InspectorTab::Report) => return None,
             None => ResetScope::All,
         };
         self.target.reset_message(&context, scope)?;
@@ -3707,4 +3710,32 @@ mod trade_history_tests {
         assert!(trade_history_selection("2026-12-28 11:00", "2026-12-28 10:00", now).is_err());
         assert!(trade_history_selection("2026-01-01", "2026-12-28 11:00", now).is_err());
     }
+}
+
+/// The Strategy Tester tab of a Pine strategy (None for indicators).
+fn strategy_report_view<'a>(
+    data: &KlineData,
+    id: data::chart::kline::IndicatorInstanceId,
+) -> Option<Element<'a, Message>> {
+    let (set, shift) = data.indicator_host().drawings_for(id)?;
+    let report = set.strategy.clone()?;
+    let bars = data
+        .base_series()
+        .map(|series| {
+            series
+                .points()
+                .map(|point| {
+                    (
+                        point.kline.time.as_u64(),
+                        point.kline.open.to_f64(),
+                        point.kline.close.to_f64(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(super::strategy_report::view(
+        report,
+        super::strategy_report::ReportBars { bars, shift },
+    ))
 }
