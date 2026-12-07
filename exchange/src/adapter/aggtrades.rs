@@ -8,7 +8,9 @@ use crate::adapter::convert;
 use crate::unit::price::Price;
 use crate::unit::qty::{QtyNormalization, RawQtyUnit, SizeUnit, volume_size_unit};
 use crate::{Ticker, TickerInfo, Trade};
-use std::sync::OnceLock;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 /// One Binance aggregate trade (`a`, `T`, `p`, `q`, `m`), sizes in the venue's raw unit
 /// (base for spot and USD-M, contracts for COIN-M).
@@ -38,6 +40,47 @@ pub const PAGE_WAVE: usize = 4;
 type Tap = fn(Ticker, Vec<AggTrade>);
 
 static TAP: OnceLock<Tap> = OnceLock::new();
+
+type TradeKey = (Ticker, u64);
+type ArrivalTimes = (VecDeque<TradeKey>, HashMap<TradeKey, Instant>);
+static ARRIVALS: OnceLock<Option<Mutex<ArrivalTimes>>> = OnceLock::new();
+
+pub(crate) fn note_live_arrival(ticker: Ticker, id: u64) {
+    let Some(samples) = ARRIVALS.get_or_init(|| {
+        std::env::var_os("VAYNEX_PROFILE_LIVE_PRICE")
+            .is_some()
+            .then(|| Mutex::new(ArrivalTimes::default()))
+    }) else {
+        return;
+    };
+    let now = Instant::now();
+    if id != 0
+        && let Ok(mut samples) = samples.lock()
+    {
+        let (order, times) = &mut *samples;
+        let key = (ticker, id);
+        if let std::collections::hash_map::Entry::Vacant(entry) = times.entry(key) {
+            entry.insert(now);
+            order.push_back(key);
+            if order.len() > 8192
+                && let Some(old) = order.pop_front()
+            {
+                times.remove(&old);
+            }
+        }
+    }
+}
+
+pub fn live_arrival(ticker: Ticker, id: u64) -> Option<Instant> {
+    ARRIVALS
+        .get()?
+        .as_ref()?
+        .lock()
+        .ok()?
+        .1
+        .get(&(ticker, id))
+        .copied()
+}
 
 /// Called with every aggregate trade the live Binance trade streams receive (the source
 /// market's own ticker, before any conversion).
@@ -102,7 +145,7 @@ pub async fn fetch_day_archive(
     day: u64,
 ) -> Result<Option<Vec<AggTrade>>, crate::adapter::AdapterError> {
     use crate::adapter::AdapterError;
-    use std::io::Read;
+    use std::io::{BufRead, BufReader};
 
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
@@ -144,32 +187,67 @@ pub async fn fetch_day_archive(
             .map_err(|e| AdapterError::ParseError(format!("archive: {e}")))?;
         let mut trades = Vec::new();
         for i in 0..archive.len() {
-            let mut text = String::new();
-            archive
+            let file = archive
                 .by_index(i)
-                .and_then(|mut f| f.read_to_string(&mut text).map_err(Into::into))
                 .map_err(|e| AdapterError::ParseError(format!("archive: {e}")))?;
-            // agg_trade_id, price, quantity, first_trade_id, last_trade_id, transact_time,
-            // is_buyer_maker (newer files start with that header line)
-            trades.extend(text.lines().filter_map(|line| {
-                let mut cols = line.split(',');
-                let id = cols.next()?.trim().parse::<u64>().ok()?;
-                let price = cols.next()?.trim().parse::<f64>().ok()?;
-                let qty = cols.next()?.trim().parse::<f64>().ok()?;
-                let time = cols.nth(2)?.trim().parse::<u64>().ok()?;
-                let is_sell = cols.next()?.trim().eq_ignore_ascii_case("true");
-                Some(AggTrade {
-                    id,
-                    time,
-                    price,
-                    qty,
-                    is_sell,
-                })
-            }));
+            if !file.is_file() {
+                continue;
+            }
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut line = String::with_capacity(128);
+            // Keep one reusable line, rather than a second full uncompressed
+            // copy of the day alongside the parsed trades.
+            while reader
+                .read_line(&mut line)
+                .map_err(|e| AdapterError::ParseError(format!("archive: {e}")))?
+                != 0
+            {
+                if let Some(trade) = parse_archive_trade(&line) {
+                    trades.push(trade);
+                }
+                line.clear();
+            }
         }
         trades.sort_by_key(|t| t.id);
         Ok(Some(trades))
     })
     .await
     .map_err(|e| crate::adapter::AdapterError::ParseError(format!("archive: {e}")))?
+}
+
+fn parse_archive_trade(line: &str) -> Option<AggTrade> {
+    let mut cols = line.split(',');
+    let id = cols.next()?.trim().parse().ok()?;
+    let price = cols.next()?.trim().parse().ok()?;
+    let qty = cols.next()?.trim().parse().ok()?;
+    let stamp: u64 = cols.nth(2)?.trim().parse().ok()?;
+    let time = if stamp >= 1_000_000_000_000_000 {
+        stamp / 1_000
+    } else {
+        stamp
+    };
+    let side = cols.next()?.trim();
+    let is_sell = if side.eq_ignore_ascii_case("true") {
+        true
+    } else if side.eq_ignore_ascii_case("false") {
+        false
+    } else {
+        return None;
+    };
+    Some(AggTrade {
+        id,
+        time,
+        price,
+        qty,
+        is_sell,
+    })
+}
+
+#[test]
+fn archive_rows_accept_timestamp_units_and_reject_unknown_sides() {
+    let futures = parse_archive_trade("20,3780.4,0.25,15,16,1796601600001,true\r\n").unwrap();
+    let spot = parse_archive_trade("21,3780.4,0.25,17,18,1796601600001999,False,True\n").unwrap();
+    assert_eq!((futures.time, spot.time), (1796601600001, 1796601600001));
+    assert_eq!((futures.is_sell, spot.is_sell), (true, false));
+    assert!(parse_archive_trade("21,3780.4,0.25,17,18,1796601600001,unknown\n").is_none());
 }

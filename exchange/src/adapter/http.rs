@@ -58,6 +58,7 @@ pub(super) enum FetchCommand<M> {
     AggTrades {
         ticker: TickerInfo,
         cursors: Vec<crate::adapter::aggtrades::AggFrom>,
+        repair: bool,
         reply: ResponseTx<Vec<Vec<crate::adapter::aggtrades::AggTrade>>>,
     },
 }
@@ -400,6 +401,11 @@ where
                 if command.receiver_closed() {
                     continue;
                 }
+                if let Ok(urgent) = receiver.try_recv() {
+                    held = Some(command);
+                    handle_fetch_command(&mut worker, urgent).await;
+                    continue;
+                }
                 let market = match &command {
                     FetchCommand::Trades { ticker, .. }
                     | FetchCommand::AggTrades { ticker, .. } => Some(ticker.market_type()),
@@ -432,7 +438,7 @@ where
     RequestPort::with_low_priority(sender, low_sender, |command: &FetchCommand<M>| {
         matches!(
             command,
-            FetchCommand::Trades { .. } | FetchCommand::AggTrades { .. }
+            FetchCommand::Trades { .. } | FetchCommand::AggTrades { repair: false, .. }
         )
     })
 }
@@ -508,6 +514,7 @@ where
             ticker,
             cursors,
             reply,
+            ..
         } => {
             let result = handler.fetch_agg_trades(ticker, cursors).await;
             let _ = reply.send(result);

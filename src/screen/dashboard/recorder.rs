@@ -16,10 +16,67 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 mod archive;
+mod checkpoints;
 pub(crate) use archive::Sample as ReplayBookSample;
 
 /// Buckets kept: what the heatmap's texture ring can show (8 minutes at 100 ms).
 const KEEP_BUCKETS: u64 = 4800;
+
+fn shared_recorder_root() -> Option<PathBuf> {
+    let path = std::env::var_os("VAYNEX_BOOKMAP_ARCHIVE_PATH")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let setting =
+                std::fs::read_to_string(data::data_path(Some("bookmap-source-path.txt"))).ok()?;
+            Some(PathBuf::from(setting.trim()))
+        })?;
+    path.is_absolute().then_some(path)
+}
+
+fn shared_history_folder(root: &std::path::Path) -> PathBuf {
+    let unit = match exchange::unit::qty::volume_size_unit() {
+        exchange::SizeUnit::Base => "base",
+        exchange::SizeUnit::Quote => "quote",
+    };
+    root.join("bookmap-recorder").join(unit)
+}
+
+fn shared_read<T: Send + 'static>(
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<std::sync::mpsc::Receiver<T>> {
+    // A stalled network share must not consume unbounded threads across charts.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    struct ReadSlot;
+    impl Drop for ReadSlot {
+        fn drop(&mut self) {
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    ACTIVE
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+            (active < 2).then_some(active + 1)
+        })
+        .ok()?;
+    let slot = ReadSlot;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("vaynex-shared-bookmap".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = send.send(read());
+        })
+        .ok()?;
+    Some(receive)
+}
+
+fn saved_book_symbol(ticker: &TickerInfo) -> String {
+    if exchange::adapter::convert::is_convert(&ticker.ticker) {
+        "XAUUSD_CFD_ref".to_owned()
+    } else {
+        ticker.ticker.to_string()
+    }
+}
 
 pub struct DepthRecorder {
     pub ticker_info: TickerInfo,
@@ -56,9 +113,10 @@ impl HistoryCache {
             Basis::Time(interval) => interval.to_milliseconds(),
             Basis::Tick(_) | Basis::Event(_) => unreachable!("heatmap requires time buckets"),
         };
+        let symbol = saved_book_symbol(&ticker);
         let name = format!(
             "{:?}_{}_{}ms_{}.bin",
-            ticker.ticker.exchange, ticker.ticker, interval, step.units,
+            ticker.ticker.exchange, symbol, interval, step.units,
         )
         .replace(
             |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
@@ -121,6 +179,17 @@ impl HistoryCache {
         if let Some(boundary) = boundary
             && let Some(mut previous) = Self::load_path(older, ticker, basis, step)
         {
+            if let Some(latest) = history.depth.latest_time() {
+                // Prioritize the currently visible history and bound the merge for large files.
+                let from = boundary.max(latest.saturating_sub(5 * 60_000));
+                let restored = history.depth.merge_missing_book(&previous.depth, from);
+                if restored > 0 {
+                    log::info!(
+                        "Bookmap restored {restored} cached depth buckets for {}",
+                        ticker.ticker
+                    );
+                }
+            }
             history.depth.prepend_before(previous.depth, boundary);
             drop(previous.trades.datapoints.split_off(&boundary));
             previous
@@ -161,6 +230,93 @@ impl HistoryCache {
             })
             .ok()?;
         Some(receive)
+    }
+
+    /// Optional independent recorder. Keep this read off the local-cache worker so
+    /// an unavailable network share cannot delay the chart's own saved history.
+    pub(super) fn load_shared_background(
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+    ) -> Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>> {
+        let configured = shared_recorder_root()?;
+        let cache = Self::new(ticker, basis, step);
+        let name = cache.path.file_name()?;
+        let path = shared_history_folder(&configured).join(name);
+        shared_read(move || Self::load_shared_history(&path, ticker, basis, step))
+    }
+
+    pub(super) fn load_shared_at(
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+        at: UnixMs,
+    ) -> Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>> {
+        let root = shared_recorder_root()?;
+        let cache = Self::new(ticker, basis, step);
+        let rolling = shared_history_folder(&root).join(cache.path.file_name()?);
+        shared_read(move || {
+            let from = at.saturating_sub(15_000);
+            let to = UnixMs::new(at.as_u64().saturating_add(15_000));
+            checkpoints::near(&rolling, at)
+                .into_iter()
+                .chain([rolling])
+                .find_map(|path| {
+                    let latest = Self::last_snapshot(&path)?;
+                    if latest < from
+                        || latest > UnixMs::new(at.as_u64().saturating_add(16 * 60_000))
+                    {
+                        return None;
+                    }
+                    let history = Self::load_shared_path(&path, ticker, basis, step)?;
+                    let covered = history.depth.best_quotes(from, to).next().is_some();
+                    covered.then_some(history)
+                })
+        })
+    }
+
+    fn load_shared_history(
+        path: &std::path::Path,
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+    ) -> Option<RecordedHistory> {
+        let mut history = Self::load_shared_path(path, ticker, basis, step);
+        for checkpoint in checkpoints::recent(path) {
+            let Some(mut older) = Self::load_shared_path(&checkpoint, ticker, basis, step) else {
+                continue;
+            };
+            let Some(current) = history.as_mut() else {
+                history = Some(older);
+                continue;
+            };
+            let first = current
+                .depth
+                .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
+                .next();
+            if let Some((boundary, _, _)) = first {
+                current.depth.prepend_before(older.depth, boundary);
+                drop(older.trades.datapoints.split_off(&boundary));
+                older
+                    .trades
+                    .datapoints
+                    .append(&mut current.trades.datapoints);
+                current.trades = older.trades;
+            }
+        }
+        history
+    }
+
+    fn load_shared_path(
+        path: &std::path::Path,
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+    ) -> Option<RecordedHistory> {
+        std::fs::metadata(path)
+            .ok()
+            .filter(|metadata| metadata.is_file() && metadata.len() <= 256 * 1024 * 1024)
+            .and_then(|_| Self::load_path(path, ticker, basis, step))
     }
 
     fn load_path(
@@ -293,6 +449,10 @@ fn write_history(
     }
     if let Err(error) = data::write_atomic(path, &bytes) {
         log::warn!("Bookmap history write failed: {error}");
+    } else if std::env::var_os("VAYNEX_BOOKMAP_CHECKPOINTS").is_some()
+        && let Some(snapshot) = saved::last_snapshot(&bytes)
+    {
+        checkpoints::record(path, snapshot);
     }
 }
 
@@ -349,7 +509,7 @@ impl ReplayDepth {
 
 pub(crate) fn replay_depth(ticker: TickerInfo) -> ReplayDepth {
     let setup = heatmap_setup(ticker);
-    let archive = archive::load(ticker);
+    let mut archive = archive::load(ticker);
     let Some(basis @ Basis::Time(_)) = setup.basis else {
         return ReplayDepth {
             recent: Vec::new(),
@@ -357,6 +517,15 @@ pub(crate) fn replay_depth(ticker: TickerInfo) -> ReplayDepth {
         };
     };
     let default = HistoryCache::new(ticker, basis, setup.price_step);
+    let step = setup.price_step;
+    let external = shared_recorder_root().and_then(|root| {
+        let path = shared_history_folder(&root).join(default.path.file_name()?);
+        shared_read(move || {
+            let samples = archive::load_from_data_root(&root, ticker);
+            let history = HistoryCache::load_shared_history(&path, ticker, basis, step);
+            (samples, history.map(|history| history.depth))
+        })
+    });
     let worker = default.worker_path();
     let mut candidates = std::collections::BTreeMap::new();
     for folder in [default.path.parent(), worker.parent()]
@@ -389,7 +558,7 @@ pub(crate) fn replay_depth(ticker: TickerInfo) -> ReplayDepth {
         let preferred = basis == Basis::Time(timeframe) && step == setup.price_step.units;
         (std::cmp::Reverse(preferred), std::cmp::Reverse(stamp))
     });
-    let recent = candidates
+    let mut recent: Vec<_> = candidates
         .into_iter()
         .filter_map(|((timeframe, units), _)| {
             let basis = Basis::Time(timeframe);
@@ -400,6 +569,24 @@ pub(crate) fn replay_depth(ticker: TickerInfo) -> ReplayDepth {
         })
         .take(3)
         .collect();
+    if let Some((samples, depth)) =
+        external.and_then(|read| read.recv_timeout(Duration::from_secs(2)).ok())
+    {
+        if (!samples.is_empty() || depth.is_some())
+            && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some()
+        {
+            log::info!(
+                "Replay read independent recorder for {}: {} snapshots, rolling depth {}",
+                ticker.ticker,
+                samples.len(),
+                depth.is_some()
+            );
+        }
+        archive.extend(samples);
+        archive.sort_by_key(|sample| sample.time);
+        archive.dedup_by_key(|sample| sample.time);
+        recent.extend(depth);
+    }
     ReplayDepth { recent, archive }
 }
 

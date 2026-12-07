@@ -678,6 +678,26 @@ impl AdapterHandles {
         ticker_info: TickerInfo,
         cursors: Vec<crate::adapter::aggtrades::AggFrom>,
     ) -> Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError> {
+        self.fetch_binance_trade_pages(ticker_info, cursors, false)
+            .await
+    }
+
+    /// A bounded wave to close a gap in a chart that is already receiving live trades.
+    pub async fn repair_agg_trade_pages(
+        &self,
+        ticker_info: TickerInfo,
+        cursors: Vec<crate::adapter::aggtrades::AggFrom>,
+    ) -> Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError> {
+        self.fetch_binance_trade_pages(ticker_info, cursors, true)
+            .await
+    }
+
+    async fn fetch_binance_trade_pages(
+        &self,
+        ticker_info: TickerInfo,
+        cursors: Vec<crate::adapter::aggtrades::AggFrom>,
+        repair: bool,
+    ) -> Result<Vec<Vec<crate::adapter::aggtrades::AggTrade>>, AdapterError> {
         if !(1..=crate::adapter::aggtrades::PAGE_WAVE).contains(&cursors.len()) {
             return Err(AdapterError::InvalidRequest(
                 "Invalid aggregate trade wave size".into(),
@@ -690,7 +710,7 @@ impl AdapterHandles {
                 let Some(handle) = self.binance.as_ref() else {
                     return Err(Self::missing_venue_error(exchange.venue()));
                 };
-                handle.fetch_agg_trades(ticker_info, cursors).await
+                handle.fetch_agg_trades(ticker_info, cursors, repair).await
             }
             _ => Err(AdapterError::InvalidRequest(format!(
                 "Aggregate trades not available for {exchange}"

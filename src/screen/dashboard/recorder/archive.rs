@@ -81,7 +81,8 @@ fn market_path(root: &Path, ticker: TickerInfo) -> PathBuf {
         exchange::unit::qty::SizeUnit::Base => "base",
         exchange::unit::qty::SizeUnit::Quote => "quote",
     };
-    let name = format!("{:?}_{}_{}", ticker.ticker.exchange, ticker.ticker, unit).replace(
+    let symbol = super::saved_book_symbol(&ticker);
+    let name = format!("{:?}_{symbol}_{}", ticker.ticker.exchange, unit).replace(
         |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
         "_",
     );
@@ -189,6 +190,11 @@ fn prune(root: &Path, today: u64) {
 pub(super) fn load(ticker: TickerInfo) -> Vec<Sample> {
     let today = exchange::clock::now_ms() / DAY_MS;
     load_market(&market_path(&root(), ticker), today)
+}
+
+pub(super) fn load_from_data_root(root: &Path, ticker: TickerInfo) -> Vec<Sample> {
+    let today = exchange::clock::now_ms() / DAY_MS;
+    load_market(&market_path(&root.join("replay_book"), ticker), today)
 }
 
 fn load_market(dir: &Path, today: u64) -> Vec<Sample> {

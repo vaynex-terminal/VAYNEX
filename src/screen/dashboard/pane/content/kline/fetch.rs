@@ -234,6 +234,17 @@ impl FetchCoordinator {
             .is_some_and(|handler| handler.checked_trade_range(from, to))
     }
 
+    pub(super) fn opening_trade_limited(&self, ticker: TickerInfo) -> bool {
+        self.opening_trade_limit(ticker).is_some()
+    }
+
+    pub(super) fn opening_trade_limit(
+        &self,
+        ticker: TickerInfo,
+    ) -> Option<crate::connector::fetcher::OpeningTradeLimit> {
+        self.request_handlers.get(&ticker)?.opening_trade_limit()
+    }
+
     pub(super) fn failed_trade_range(
         &self,
         ticker: TickerInfo,

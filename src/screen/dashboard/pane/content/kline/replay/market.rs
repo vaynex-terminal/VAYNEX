@@ -1,7 +1,17 @@
 use exchange::unit::{price::Price, qty::Qty};
 use exchange::{Kline, Trade, UnixMs};
 
-use super::{OrderKind, Replay};
+use super::{ExecutionSource, OrderKind, Replay};
+
+fn limit_reached(trade: &Trade, limit: f64, long: bool, trade_through: bool) -> bool {
+    let price = trade.price.to_f64();
+    match (long, trade_through) {
+        (true, true) => trade.is_sell && price < limit,
+        (false, true) => !trade.is_sell && price > limit,
+        (true, false) => price <= limit,
+        (false, false) => price >= limit,
+    }
+}
 
 fn matches_candle(trades: &[Trade], bar: &Kline, tick: f64) -> bool {
     let Some((first, last)) = trades.first().zip(trades.last()) else {
@@ -131,8 +141,11 @@ impl Replay {
             while index < self.pending.len() {
                 let order = self.pending[index];
                 let reached = match (order.kind, order.long) {
-                    (OrderKind::Limit, true) | (OrderKind::Stop, false) => price <= order.price,
-                    (OrderKind::Limit, false) | (OrderKind::Stop, true) => price >= order.price,
+                    (OrderKind::Limit, long) => {
+                        limit_reached(trade, order.price, long, self.trade_through_limits)
+                    }
+                    (OrderKind::Stop, false) => price <= order.price,
+                    (OrderKind::Stop, true) => price >= order.price,
                     (OrderKind::Market, _) => true,
                 };
                 if reached {
@@ -154,6 +167,7 @@ impl Replay {
                         order.stop_dist,
                         order.target_dist,
                         at,
+                        ExecutionSource::Recorded,
                     );
                 } else {
                     index += 1;
@@ -269,6 +283,19 @@ mod tests {
     use super::*;
     use crate::screen::dashboard::pane::content::kline::replay::{OrderKind, Pending};
     use exchange::Volume;
+
+    #[test]
+    fn conservative_limit_requires_an_aggressor_to_trade_past_price() {
+        let mut trade = ticks(&[100.0])[0];
+        trade.is_sell = true;
+        assert!(limit_reached(&trade, 100.0, true, false));
+        assert!(!limit_reached(&trade, 100.0, true, true));
+        assert!(limit_reached(&trade, 101.0, true, true));
+        assert!(!limit_reached(&trade, 99.0, false, true));
+        trade.is_sell = false;
+        assert!(limit_reached(&trade, 99.0, false, true));
+        assert!(!limit_reached(&trade, 101.0, true, true));
+    }
 
     fn bar(at: u64, high: f64, low: f64, close: f64, qty: f64) -> Kline {
         Kline::new(

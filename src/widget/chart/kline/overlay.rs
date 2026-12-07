@@ -37,6 +37,10 @@ pub(super) struct ResolvedAxisBadges {
 }
 
 impl AxisBadgeInputs {
+    pub(super) fn timer(&self, utc_ms: u64) -> Option<String> {
+        self.countdown_variant(utc_ms).1
+    }
+
     pub(super) fn resolve(&self, utc_ms: u64) -> ResolvedAxisBadges {
         let (variant, timer) = self.countdown_variant(utc_ms);
         variant.resolve(timer)
@@ -387,7 +391,7 @@ impl OverlayView<'_> {
         }
     }
 
-    fn fill_last_price_axis_badge(
+    pub(super) fn fill_last_price_axis_badge(
         &self,
         frame: &mut PreparedChrome,
         scene: &Scene,

@@ -422,6 +422,8 @@ pub enum IndicatorIdSettingsMessage {
         shade: ThemeColorShade,
     },
     FillVisible(bool),
+    /// Alert on the indicator's live levels and zones.
+    LevelAlerts(bool),
     /// The indicator's own opacity, 0..=100 %.
     Opacity(u8),
     LineWidth {
@@ -1242,6 +1244,18 @@ fn indicator_channel_style_section<'a>(
         };
         sections.insert(fill_section_index.unwrap_or(sections.len()), fill_section);
     }
+
+    sections.push(inspector::modal_container(
+        checkbox(style_config.level_alerts)
+            .label("Alert when price crosses its live levels or enters its zones")
+            .spacing(8)
+            .text_size(crate::style::text_size::SECTION)
+            .on_toggle(move |on| Message::Indicator {
+                instance_id,
+                message: IndicatorIdSettingsMessage::LevelAlerts(on),
+            })
+            .width(Length::Fill),
+    ));
 
     if sections.is_empty() {
         None
@@ -3445,6 +3459,12 @@ impl InspectorState {
                         ChartCommand::indicator_style(IndicatorStyleCommand::FillVisibility {
                             id: instance_id,
                             visible,
+                        }),
+                    ),
+                    IndicatorIdSettingsMessage::LevelAlerts(on) => Some(
+                        ChartCommand::indicator_style(IndicatorStyleCommand::LevelAlerts {
+                            id: instance_id,
+                            on,
                         }),
                     ),
                     IndicatorIdSettingsMessage::Opacity(percent) => Some(

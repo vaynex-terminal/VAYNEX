@@ -54,6 +54,46 @@ const SMOOTHING: f64 = 1.0 / 15.0;
 const LISTED_BY_MS: u64 = 1_767_225_600_000; // 2026-01-01 00:00 UTC
 static OFFSET_BITS: AtomicU64 = AtomicU64::new(0);
 static CALIBRATED: AtomicBool = AtomicBool::new(false);
+static LIVE_REFERENCE_MS: AtomicU64 = AtomicU64::new(0);
+const BOOKMAP_REFERENCE_MAX_AGE_MS: u64 = 60_000;
+static REFERENCE_PAIR: std::sync::Mutex<Option<ReferencePair>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Copy)]
+pub struct ReferencePair {
+    pub cfd_bid: f64,
+    pub perpetual_mid: f64,
+    pub cfd_time_ms: u64,
+    pub perpetual_time_ms: u64,
+    pub applied_gap: f64,
+}
+
+pub fn last_reference_pair() -> Option<ReferencePair> {
+    *REFERENCE_PAIR.lock().ok()?
+}
+
+/// A saved or fallback offset can keep the chart usable, but cannot certify new CFD history.
+pub fn bookmap_reference_live_at(time: UnixMs) -> bool {
+    bookmap_reference_is_fresh(time.as_u64(), LIVE_REFERENCE_MS.load(Ordering::Acquire))
+}
+
+fn bookmap_reference_is_fresh(time_ms: u64, reference_ms: u64) -> bool {
+    reference_ms != 0
+        && time_ms.abs_diff(reference_ms) <= BOOKMAP_REFERENCE_MAX_AGE_MS
+        && !cfd_closed(time_ms)
+        && !cfd_closed(reference_ms)
+}
+
+fn bookmap_calibration_time(
+    book: &serde_json::Value,
+    reference_ms: u64,
+    now_ms: u64,
+) -> Option<u64> {
+    let book_ms = book.get("time")?.as_u64()?;
+    (bookmap_reference_is_fresh(now_ms, reference_ms)
+        && now_ms.abs_diff(book_ms) <= BOOKMAP_REFERENCE_MAX_AGE_MS
+        && book_ms.abs_diff(reference_ms) <= BOOKMAP_REFERENCE_MAX_AGE_MS)
+        .then_some(reference_ms)
+}
 
 /// The offset now applied to Binance prices: the live one, else the last one saved (a restart
 /// starts on the level the CFD had), else the built-in mean.
@@ -187,13 +227,13 @@ pub fn is_live() -> bool {
     CALIBRATED.load(Ordering::Relaxed)
 }
 
-/// (reference bid, Binance mid) from the two replies.
+/// (reference bid, Binance mid, reference quote timestamp) from the two replies.
 fn sample(
     reference: &serde_json::Value,
     book: &serde_json::Value,
     now_ms: u64,
-) -> Option<(f64, f64)> {
-    let quote = reference.as_array()?.iter().find_map(|platform| {
+) -> Option<(f64, f64, u64)> {
+    let (quote, reference_ms) = reference.as_array()?.iter().find_map(|platform| {
         let ts = platform.get("ts")?.as_u64()?;
         // a stale quote (market closed) is no reference
         if now_ms.saturating_sub(ts) > 5 * 60_000 {
@@ -204,10 +244,10 @@ fn sample(
             .as_array()?
             .iter()
             .find(|p| p.get("spreadProfile").and_then(|v| v.as_str()) == Some("prime"))
-            .and_then(|p| p.get("bid")?.as_f64())
+            .and_then(|p| Some((p.get("bid")?.as_f64()?, ts)))
     })?;
     let mid = book_mid(book)?;
-    (quote > 0.0 && mid > 0.0).then_some((quote, mid))
+    (quote > 0.0 && mid > 0.0).then_some((quote, mid, reference_ms))
 }
 
 fn book_mid(book: &serde_json::Value) -> Option<f64> {
@@ -262,6 +302,7 @@ pub fn start() {
                     .build()
                     .unwrap_or_default();
                 let mut closed_for: Option<u64> = None;
+                let mut next_close_attempt = std::time::Instant::now();
                 let mut last_saved = std::time::Instant::now();
                 // the first good live sample after the start or a close is taken as it is (kept
                 // until one arrives: a stale Monday quote must not hand the reopen to easing)
@@ -272,7 +313,15 @@ pub fn start() {
                         .map_or(0, |d| d.as_millis() as u64);
                     // closed (weekend): the offset of the close, once per close
                     if weekend_closed(now_ms) {
-                        let got = runtime.block_on(closed_offset(&client, now_ms));
+                        LIVE_REFERENCE_MS.store(0, Ordering::Release);
+                        let got = if closed_for.is_none()
+                            && std::time::Instant::now() >= next_close_attempt
+                        {
+                            next_close_attempt = std::time::Instant::now() + CALIBRATE_EVERY * 10;
+                            runtime.block_on(closed_offset(&client, now_ms))
+                        } else {
+                            None
+                        };
                         if let Some((gap, ts)) = got
                             && closed_for != Some(ts)
                         {
@@ -282,11 +331,13 @@ pub fn start() {
                             closed_for = Some(ts);
                         }
                         take_direct = true;
-                        std::thread::sleep(if closed_for.is_some() { CALIBRATE_EVERY * 10 } else { CALIBRATE_EVERY });
+                        std::thread::sleep(CALIBRATE_EVERY);
                         continue;
                     }
                     closed_for = None;
+                    next_close_attempt = std::time::Instant::now();
                     if cfd_daily_break(now_ms) {
+                        LIVE_REFERENCE_MS.store(0, Ordering::Release);
                         take_direct = true;
                         std::thread::sleep(CALIBRATE_EVERY);
                         continue;
@@ -301,14 +352,18 @@ pub fn start() {
                         let calibration = reference
                             .as_ref()
                             .zip(book.as_ref())
-                            .and_then(|(reference, book)| sample(reference, book, now_ms));
+                            .and_then(|(reference, book)| {
+                                let (bid, mid, reference_ms) = sample(reference, book, now_ms)?;
+                                let verified_time = bookmap_calibration_time(book, reference_ms, now_ms)?;
+                                Some((bid, mid, verified_time, book.get("time")?.as_u64()?))
+                            });
                         let pair = book.as_ref().zip(index.as_ref()).and_then(|(book, index)| {
                             option_index_pair(book, index, book_mid(book)?, UnixMs::now().as_u64())
                         });
                         (calibration, pair)
                     });
                     let (calibration, pair) = got;
-                    if let Some((bid, mid)) = calibration {
+                    if let Some((bid, mid, reference_time, perpetual_time)) = calibration {
                         let gap = bid - mid;
                         // a gap far from every broker's is a bad print, not a recalibration
                         if (gap - DEFAULT_OFFSET).abs() < 15.0 {
@@ -320,6 +375,16 @@ pub fn start() {
                                 log::info!("XAUUSD CFD: live offset {next:+.2} (Swissquote bid {bid}, Binance mid {mid})");
                             }
                             set_offset(next);
+                            LIVE_REFERENCE_MS.store(reference_time, Ordering::Release);
+                            if let Ok(mut pair) = REFERENCE_PAIR.lock() {
+                                *pair = Some(ReferencePair {
+                                    cfd_bid: bid,
+                                    perpetual_mid: mid,
+                                    cfd_time_ms: reference_time,
+                                    perpetual_time_ms: perpetual_time,
+                                    applied_gap: next,
+                                });
+                            }
                             take_direct = false;
                             if last_saved.elapsed() >= std::time::Duration::from_secs(60) {
                                 save_offset(next);
@@ -929,13 +994,15 @@ fn map_events(
                 Event::DepthReceived(kind, time, depth)
                     if is_source(&kind.ticker_info().ticker) =>
                 {
-                    let info = kind.ticker_info();
-                    let shifted = Arc::new(shift_depth(&depth, offset_units(&info)));
-                    out.push(Event::DepthReceived(
-                        with_info(kind, to_convert(info)),
-                        time,
-                        shifted,
-                    ));
+                    if bookmap_reference_live_at(time) {
+                        let info = kind.ticker_info();
+                        let shifted = Arc::new(shift_depth(&depth, offset_units(&info)));
+                        out.push(Event::DepthReceived(
+                            with_info(kind, to_convert(info)),
+                            time,
+                            shifted,
+                        ));
+                    }
                     if want_source {
                         out.push(Event::DepthReceived(kind, time, depth));
                     }
@@ -1377,6 +1444,38 @@ impl AdapterHandles {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bookmap_requires_open_session_and_fresh_paired_quotes() {
+        use super::*;
+        use chrono::{TimeZone, Utc};
+
+        let utc = |day, hour, minute| {
+            Utc.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .unwrap()
+                .timestamp_millis() as u64
+        };
+        let reopen = utc(6, 23, 0);
+        assert!(!bookmap_reference_is_fresh(reopen, 0));
+        assert!(!bookmap_reference_is_fresh(reopen, reopen - 1));
+        assert!(!bookmap_reference_is_fresh(reopen - 1, reopen));
+        assert!(bookmap_reference_is_fresh(reopen + 20_000, reopen));
+        assert!(!bookmap_reference_is_fresh(reopen + 60_001, reopen));
+        let daily_break = utc(7, 22, 15);
+        assert!(!bookmap_reference_is_fresh(daily_break, daily_break));
+
+        let current = reopen + 15_000;
+        let book = serde_json::json!({"time": current});
+        assert_eq!(
+            bookmap_calibration_time(&book, reopen, current),
+            Some(reopen)
+        );
+        let stale = serde_json::json!({"time": reopen - 60_000});
+        assert_eq!(bookmap_calibration_time(&stale, reopen, current), None);
+        assert_eq!(
+            bookmap_calibration_time(&serde_json::json!({}), reopen, current),
+            None
+        );
+    }
 
     #[test]
     fn the_monday_reopen_takes_the_new_offset_at_once() {
@@ -1644,7 +1743,8 @@ mod tests {
             r#"{"symbol":"XAUUSDT","bidPrice":"3876.73","askPrice":"3876.75"}"#,
         )
         .unwrap();
-        let (bid, mid) = sample(&reference, &book, 1_794_932_200_000).unwrap();
+        let (bid, mid, reference_ms) = sample(&reference, &book, 1_794_932_200_000).unwrap();
+        assert_eq!(reference_ms, 1_794_932_194_868);
         assert_eq!(bid, 3870.118);
         assert!((mid - 3876.74).abs() < 1e-9);
         // a quote from an hour ago (market closed) is no reference

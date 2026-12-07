@@ -19,6 +19,8 @@ mod logger;
 mod modal;
 mod notify;
 mod oi_zones;
+#[cfg(windows)]
+mod renderer_startup;
 mod screen;
 mod spot_flow;
 mod style;
@@ -66,6 +68,8 @@ fn main() {
     if dashboard::bookmap_worker::handle_cli() {
         return;
     }
+    #[cfg(windows)]
+    let fast_renderer = renderer_startup::enable_fast_renderer();
     logger::install_panic_hook();
     clock_sync::start();
     calendar_feed::start();
@@ -111,14 +115,25 @@ fn main() {
     .scale_factor(Flowsurface::scale_factor)
     .subscription(Flowsurface::subscription);
 
-    if let Err(err) = daemon.run() {
-        let message = format!("Runtime error: {err}");
-        log::error!("{message}");
-        logger::report_stderr(&message);
-    }
+    let result = daemon.run();
     dashboard::bookmap_worker::shutdown();
     // Keep the final backfill wave even if the window closes before the recorder's next tick.
     trade_recorder::agg::flush();
+    if let Err(err) = result {
+        #[cfg(windows)]
+        if let (Some(renderer), iced::Error::GraphicsCreationFailed(_)) = (fast_renderer, &err) {
+            log::warn!(
+                "Fast renderer initialization failed: {err:?}. Retrying compatible graphics."
+            );
+            match renderer.restart_compatible() {
+                Ok(()) => return,
+                Err(error) => log::error!("Could not restart with compatible graphics: {error}"),
+            }
+        }
+        let message = format!("Runtime error: {err:?}");
+        log::error!("{message}");
+        logger::report_stderr(&message);
+    }
 }
 
 /// The time frame of the chart the Bookmap workspace replaced, to go back to it.
@@ -563,14 +578,19 @@ impl Flowsurface {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("testdata-"))
         {
+            let capture_seconds = std::env::var("VAYNEX_DEBUG_CAPTURE_SECS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|seconds| (1..=900).contains(seconds))
+                .unwrap_or(17);
             Task::batch([
                 iced::window::resize(main_window_id, iced::Size::new(1920.0, 1080.0)),
                 Task::perform(
-                    tokio::time::sleep(std::time::Duration::from_secs(17)),
+                    tokio::time::sleep(std::time::Duration::from_secs(capture_seconds)),
                     |()| Message::DebugCaptureBookmap(false),
                 ),
                 Task::perform(
-                    tokio::time::sleep(std::time::Duration::from_secs(22)),
+                    tokio::time::sleep(std::time::Duration::from_secs(capture_seconds + 5)),
                     |()| Message::DebugCaptureBookmap(true),
                 ),
             ])
@@ -589,10 +609,10 @@ impl Flowsurface {
 
         (
             state,
-            open_main_window.chain(load_layout).chain(Task::batch([
+            Task::batch([
+                open_main_window.chain(load_layout).chain(debug_open),
                 launch_sidebar.map(Message::Sidebar),
-                debug_open,
-            ])),
+            ]),
         )
     }
 

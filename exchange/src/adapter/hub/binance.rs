@@ -89,8 +89,9 @@ pub type BinanceLimiter = crate::adapter::limiter::HeaderDynamicRateLimiter;
 /// Trade history pages (footprint backfill, 20 weight each on futures) may use up to 92% of the
 /// minute's weight (110 pages a minute, the most Binance allows is 120); the rest (about 190
 /// weight) stays free for candles, books and market lists, which weigh 1-10 a request.
-const BACKGROUND_SHARE: f32 = 0.92;
-const TICKER_STATS_SHARE: f32 = 0.85;
+// Leave headroom for the heavier depth snapshots used to start or repair live books.
+const BACKGROUND_SHARE: f32 = 0.78;
+const TICKER_STATS_SHARE: f32 = 0.75;
 
 #[derive(Debug, Clone)]
 pub struct BinanceMarketScope {
@@ -336,8 +337,21 @@ impl BinanceHandle {
         &self,
         ticker: TickerInfo,
         cursors: Vec<AggFrom>,
+        repair: bool,
     ) -> Result<TradePages, AdapterError> {
         let request_port = self.request_port(ticker.market_type()).clone();
+        if repair {
+            // A small live repair must never join a page already waiting in the
+            // background queue. It still uses the same worker and venue limiter.
+            return request_port
+                .request(move |reply| BinanceCommand::AggTrades {
+                    ticker,
+                    cursors,
+                    repair,
+                    reply,
+                })
+                .await;
+        }
         let (pages, reused) = self
             .trade_waves
             .register(ticker.ticker, &cursors, |missing| {
@@ -346,6 +360,7 @@ impl BinanceHandle {
                         .request(move |reply| BinanceCommand::AggTrades {
                             ticker,
                             cursors: missing,
+                            repair: false,
                             reply,
                         })
                         .await
@@ -518,6 +533,128 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
 #[cfg(test)]
 mod trade_wave_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn depth_passes_deferred_history_near_futures_weight_limit() {
+        use crate::adapter::http::FetchCommandHandler;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct Fixture {
+            deferred: Notify,
+            snapshot_sent: AtomicBool,
+        }
+
+        impl FetchCommandHandler<BinanceMarketScope> for Arc<Fixture> {
+            fn background_wait(&self, _: MarketKind) -> Option<Duration> {
+                const USED_WEIGHT: usize = 2_120;
+                let capacity = (PERPS_LIMIT as f32 * (1.0 - LIMITER_BUFFER_PCT)) as usize;
+                if !self.snapshot_sent.load(Ordering::Acquire)
+                    && USED_WEIGHT as f32 >= capacity as f32 * BACKGROUND_SHARE
+                {
+                    self.deferred.notify_one();
+                    return Some(Duration::from_secs(20));
+                }
+                None
+            }
+
+            fn fetch_ticker_metadata(
+                &mut self,
+                _: BinanceMarketScope,
+            ) -> BoxFuture<'_, Result<super::super::TickerMetadataMap, AdapterError>> {
+                unreachable!("fixture only sends depth and trade history")
+            }
+
+            fn fetch_ticker_stats(
+                &mut self,
+                _: BinanceMarketScope,
+            ) -> BoxFuture<'_, Result<super::super::TickerStatsMap, AdapterError>> {
+                unreachable!("fixture only sends depth and trade history")
+            }
+
+            fn fetch_depth_snapshot(
+                &mut self,
+                _: Ticker,
+            ) -> BoxFuture<'_, Result<DepthPayload, AdapterError>> {
+                self.snapshot_sent.store(true, Ordering::Release);
+                Box::pin(async {
+                    Ok(DepthPayload {
+                        last_update_id: 1,
+                        time: UnixMs::new(1),
+                        bids: vec![],
+                        asks: vec![],
+                    })
+                })
+            }
+
+            fn fetch_trades(
+                &mut self,
+                _: TickerInfo,
+                _: UnixMs,
+                _: Option<PathBuf>,
+            ) -> BoxFuture<'_, Result<Vec<Trade>, AdapterError>> {
+                assert!(self.snapshot_sent.load(Ordering::Acquire));
+                Box::pin(async { Ok(vec![]) })
+            }
+
+            fn fetch_agg_trades(
+                &mut self,
+                _: TickerInfo,
+                cursors: Vec<AggFrom>,
+            ) -> BoxFuture<'_, Result<TradePages, AdapterError>> {
+                Box::pin(async move { Ok(vec![vec![]; cursors.len()]) })
+            }
+        }
+
+        let fixture = Arc::new(Fixture::default());
+        let port = super::super::spawn_fetch_worker(fixture.clone());
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceLinear);
+        let history_port = port.clone();
+        let history = tokio::spawn(async move {
+            history_port
+                .request(|reply| BinanceCommand::Trades {
+                    ticker: TickerInfo::new(ticker, 0.1, 0.001, None),
+                    from_time: UnixMs::new(1),
+                    data_path: None,
+                    reply,
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), fixture.deferred.notified())
+            .await
+            .unwrap();
+        assert!(!history.is_finished());
+        let repaired = tokio::time::timeout(
+            Duration::from_secs(1),
+            port.request(|reply| BinanceCommand::AggTrades {
+                ticker: TickerInfo::new(ticker, 0.1, 0.001, None),
+                cursors: vec![AggFrom::Id(1), AggFrom::Id(1_001)],
+                repair: true,
+                reply,
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(repaired.len(), 2);
+        assert!(!history.is_finished());
+        let depth = tokio::time::timeout(
+            Duration::from_secs(1),
+            port.request(|reply| BinanceCommand::DepthSnapshot { ticker, reply }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(depth.last_update_id, 1);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), history)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ok()
+        );
+    }
 
     #[tokio::test]
     async fn spot_reply_does_not_wait_for_pending_futures_request() {

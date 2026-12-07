@@ -81,6 +81,11 @@ fn demands() -> &'static RwLock<(HashMap<(u64, u64), i64>, Vec<u64>)> {
 
 /// A script needs bars of `tf_ms` back to `from` (e.g. intrabars for the whole chart).
 pub fn request_coverage(instrument_key: u64, tf_ms: u64, from: i64) {
+    // HVN asks for several fields of the same already-covered period on every
+    // preview. Only a genuinely earlier request needs the global write lock.
+    if coverage_from(instrument_key, tf_ms).is_some_and(|known| known <= from) {
+        return;
+    }
     if let Ok(mut demands) = demands().write() {
         let entry = demands.0.entry((instrument_key, tf_ms)).or_insert(i64::MAX);
         if from < *entry {
@@ -460,11 +465,49 @@ fn reaction_at(
 }
 
 pub(crate) fn profile_reaction(key: u64, time: i64, kind: &str) -> Option<ProfileReaction> {
-    let gold = kind == "gold";
-    let breakout = kind == "btc_vah";
-    if !gold && !breakout && kind != "btc_val" {
-        return None;
+    let profile = match kind {
+        "gold" => 0,
+        "btc_val" => 1,
+        "btc_vah" => 2,
+        _ => return None,
+    };
+    // The three output fields share a result and only use closed input bars.
+    // Same-bar preview ticks can reuse it until closed HTF data changes.
+    type CacheKey = (u64, u64, i64, u8);
+    std::thread_local! {
+        static CACHE: std::cell::RefCell<Vec<(CacheKey, Option<ProfileReaction>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
+    let revision = version(key);
+    let cache_key = (key, revision, time, profile);
+    if let Some(result) = CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|(key, value)| (*key == cache_key).then_some(*value))
+    }) {
+        return result;
+    }
+    let result = calculate_profile_reaction(key, time, profile == 0, profile == 2);
+    if version(key) == revision {
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 16 {
+                cache.remove(0);
+            }
+            cache.push((cache_key, result));
+        });
+    }
+    result
+}
+
+fn calculate_profile_reaction(
+    key: u64,
+    time: i64,
+    gold: bool,
+    breakout: bool,
+) -> Option<ProfileReaction> {
     let (profile_span, step, floor) = if gold {
         (3_600_000, 60_000, 0.1)
     } else {
@@ -825,6 +868,39 @@ mod tests {
             close: high,
             volume,
         }
+    }
+
+    #[test]
+    fn profile_reaction_reuses_results_until_closed_data_changes() {
+        const INSTRUMENT: u64 = 71_922;
+        const HOUR: i64 = 3_600_000;
+        const STEP: i64 = 300_000;
+        let origin = 30 * HOUR;
+        set_bars(
+            INSTRUMENT,
+            HOUR as u64,
+            (0..30)
+                .map(|hour| vbar(hour * HOUR, 100.0, 105.0, 5.0))
+                .collect(),
+        );
+        let fine = |low| {
+            (0..72)
+                .map(|index| vbar(origin - 6 * HOUR + index * STEP, low, low + 15.0, 5.0))
+                .collect::<Vec<_>>()
+        };
+        set_bars(INSTRUMENT, STEP as u64, fine(100.0));
+        let initial = profile_reaction(INSTRUMENT, origin, "btc_val").unwrap();
+        let mut forming = fine(100.0);
+        forming.push(vbar(origin, 150.0, 180.0, 5.0));
+        set_bars_quiet(INSTRUMENT, STEP as u64, forming);
+        let same = profile_reaction(INSTRUMENT, origin, "btc_val").unwrap();
+        assert_eq!(
+            (same.price, same.origin, same.touched),
+            (initial.price, initial.origin, initial.touched)
+        );
+        set_bars(INSTRUMENT, STEP as u64, fine(150.0));
+        let updated = profile_reaction(INSTRUMENT, origin, "btc_val").unwrap();
+        assert_eq!(updated.price, initial.price + 50.0);
     }
 
     #[test]

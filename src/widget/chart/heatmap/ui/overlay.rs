@@ -150,6 +150,8 @@ pub struct OverlayCanvas<'a> {
 
     pub geometry: Option<view::OverlayGeometry>,
     pub quote_history: Option<&'a data::chart::heatmap::HistoricalDepth>,
+    pub depth_history: &'a data::chart::heatmap::HistoricalDepth,
+    pub uses_cfd_session: bool,
     pub live_quotes: Option<(Price, Price)>,
     pub book_meters: bool,
     pub time: view::TimeView<'a>,
@@ -464,6 +466,31 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
             let base_bucket_abs = self
                 .scroll_ref_bucket
                 .saturating_add(x_bin_rel_f.round() as i64);
+
+            let bucket_time =
+                UnixMs::new((base_bucket_abs.max(0) as u64).saturating_mul(self.time.interval_ms));
+            if base_bucket_abs >= 0
+                && self
+                    .depth_history
+                    .latest_time()
+                    .is_some_and(|latest| bucket_time <= latest)
+                && self
+                    .depth_history
+                    .best_quotes(bucket_time, bucket_time)
+                    .next()
+                    .is_none()
+            {
+                let message = if self.uses_cfd_session
+                    && exchange::adapter::convert::cfd_closed(bucket_time.as_u64())
+                {
+                    "CFD session closed · no depth recorded"
+                } else {
+                    "No depth recorded"
+                };
+                self.draw_full_crosshair(frame, theme, bounds, x, y);
+                self.draw_depth_gap_label(frame, theme, bounds, x, y, message);
+                return;
+            }
 
             let y_start_bin = self.scene.params.heatmap_start_bin();
 
@@ -1067,6 +1094,41 @@ impl<'a> OverlayCanvas<'a> {
             &Path::line(Point::new(0.0, y), Point::new(bounds.width, y)),
             stroke,
         );
+    }
+
+    fn draw_depth_gap_label(
+        &self,
+        frame: &mut canvas::Frame,
+        theme: &Theme,
+        bounds: Rectangle,
+        x: f32,
+        y: f32,
+        text: &str,
+    ) {
+        let width = text.chars().count() as f32 * 7.0 + 16.0;
+        let height = 24.0;
+        if bounds.width < width || bounds.height < height {
+            return;
+        }
+        let palette = theme.extended_palette();
+        let position = Point::new(
+            (x + 10.0).clamp(0.0, bounds.width - width),
+            (y - height - 8.0).clamp(0.0, bounds.height - height),
+        );
+        frame.fill_rectangle(
+            position,
+            iced::Size::new(width, height),
+            palette.background.weakest.color.scale_alpha(0.95),
+        );
+        frame.fill_text(canvas::Text {
+            content: text.to_owned(),
+            position: Point::new(position.x + 8.0, position.y + height * 0.5),
+            size: iced::Pixels(style::text_size::TINY),
+            color: palette.background.base.text,
+            font: style::MONO,
+            align_y: Alignment::Center.into(),
+            ..canvas::Text::default()
+        });
     }
 
     fn draw_crosshair_around_rect(

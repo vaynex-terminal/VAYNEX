@@ -338,6 +338,27 @@ struct Row {
     iceberg: Option<(f64, f64)>,
 }
 
+pub(super) struct DomHover {
+    rows: Vec<Row>,
+    pulled: Vec<BookEvent>,
+    edges: [Option<f64>; 2],
+    colors: [iced::Color; 2],
+    full: f32,
+    row_px: f32,
+    grouped: bool,
+    average: f64,
+    updated: u64,
+    stale: bool,
+    event_refresh_at: Option<u64>,
+}
+
+impl DomHover {
+    pub(super) fn needs_refresh(&self, now: u64) -> bool {
+        (!self.stale && now.saturating_sub(self.updated) > 10_000)
+            || self.event_refresh_at.is_some_and(|at| now >= at)
+    }
+}
+
 /// Row steps tried by "auto": 1, 2, 5, 10, 20, 25, 50 ... book steps.
 fn auto_multipliers() -> impl Iterator<Item = u64> {
     [1u64, 2, 5].into_iter().chain((0..6).flat_map(|e| {
@@ -348,16 +369,16 @@ fn auto_multipliers() -> impl Iterator<Item = u64> {
 }
 
 impl KlineWidget<'_> {
-    /// Paints the book histogram at the plot's right edge (and its tooltip under the mouse).
+    /// Paints the histogram and retains the rows that the pointer can inspect.
     #[allow(clippy::too_many_lines)]
     pub(super) fn paint_dom_book(
         &self,
         frame: &mut painting::PaintInputs,
         scene: &Scene,
         palette: &iced::theme::palette::Extended,
-    ) {
+    ) -> Option<DomHover> {
         if !self.instances_shown().any(|i| i.kind.as_str() == ID) {
-            return;
+            return None;
         }
         let _alpha = self.indicator_alpha(ID);
         let plot = *scene.primary_plot();
@@ -375,14 +396,14 @@ impl KlineWidget<'_> {
         };
         let Some(book) = self.dom_book.filter(|b| b.updated() > 0) else {
             note(frame, "DOM: waiting for the order book…");
-            return;
+            return None;
         };
         let depth = book.depth();
         let (Some((best_bid, _)), Some((best_ask, _))) =
             (depth.bids.last_key_value(), depth.asks.first_key_value())
         else {
             note(frame, "DOM: the order book is empty");
-            return;
+            return None;
         };
         let (best_bid, best_ask) = (best_bid.to_f64(), best_ask.to_f64());
         let now = exchange::clock::now_ms();
@@ -442,7 +463,7 @@ impl KlineWidget<'_> {
         let px_per_price = (y_of(best_bid) - y_of(best_bid + book_step * 100.0)).abs() as f64
             / (book_step * 100.0);
         if !px_per_price.is_finite() || px_per_price <= 0.0 {
-            return;
+            return None;
         }
         // auto: the chart's own row size (tick size x the multiplier in the chart header, or
         // the footprint's grouped rows while it is on), so the ladder lines up with the price
@@ -546,7 +567,7 @@ impl KlineWidget<'_> {
         }
         if rows.is_empty() {
             note(frame, "DOM: no book levels in view");
-            return;
+            return None;
         }
         // every price with levels thinner than a pixel: many would be painted over each other
         // into a solid block; each pixel line shows its biggest level instead
@@ -575,12 +596,23 @@ impl KlineWidget<'_> {
             }
         }
         if max_qty <= 0.0 {
-            return;
+            return None;
         }
         let right = plot.x + plot.width;
         let full = plot.width * width_pct;
         let len_of = |q: f64| (full * (q / max_qty).clamp(0.0, 1.0).sqrt() as f32).max(1.0);
-        let text_color = iced::Color::from_rgb8(235, 235, 240);
+        let pulled: Vec<_> = if show_events {
+            book.events()
+                .filter(|event| {
+                    event.kind == EventKind::Pulled && now.saturating_sub(event.at) < EVENT_KEEP_MS
+                })
+                .rev()
+                .take(MAX_PULLED_SHOWN)
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         frame.with_clip(plot, |frame| {
             for row in &rows {
@@ -645,11 +677,7 @@ impl KlineWidget<'_> {
                 // walls pulled in the last two minutes: a faint dashed ghost of the size they
                 // showed, no text (the hover explains it)
                 let amber = iced::Color::from_rgb8(255, 200, 80);
-                let pulled: Vec<&BookEvent> = book
-                    .events()
-                    .filter(|e| e.kind == EventKind::Pulled)
-                    .collect();
-                for event in pulled.iter().rev().take(MAX_PULLED_SHOWN) {
+                for event in &pulled {
                     let age = now.saturating_sub(event.at);
                     let fade = 1.0 - (age as f32 / EVENT_KEEP_MS as f32).clamp(0.0, 1.0);
                     let y = y_of(event.price);
@@ -680,31 +708,55 @@ impl KlineWidget<'_> {
             }
         });
 
-        // the row under the mouse: what it is, in plain words
+        let event_refresh_at = (!pulled.is_empty()).then(|| now.saturating_add(1_000));
+        Some(DomHover {
+            rows,
+            pulled,
+            edges: [ask_edge, bid_edge],
+            colors: [bid_color, ask_color],
+            full,
+            row_px,
+            grouped: multiplier > 1,
+            average,
+            updated: book.updated(),
+            stale,
+            event_refresh_at,
+        })
+    }
+
+    pub(super) fn paint_dom_hover(
+        &self,
+        frame: &mut painting::PaintInputs,
+        scene: &Scene,
+        dom: &DomHover,
+    ) {
         let Some(cursor) = scene.interaction.cursor else {
             return;
         };
+        let plot = *scene.primary_plot();
+        let right = plot.x + plot.width;
         let at = Point::new(cursor.x_plot, cursor.y_plot);
-        if at.x < right - full - 40.0
+        if at.x < right - dom.full - 40.0
             || at.x > right
             || at.y < plot.y
             || at.y > plot.y + plot.height
         {
             return;
         }
-        let pulled = show_events
-            .then(|| {
-                book.events()
-                    .filter(|e| e.kind == EventKind::Pulled)
-                    .rev()
-                    .take(MAX_PULLED_SHOWN)
-                    .find(|e| {
-                        let y = y_of(e.price);
-                        (y - at.y).abs() <= (row_px / 2.0).max(3.0)
-                    })
-            })
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
             .flatten();
-        let row = rows
+        let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+        let now = exchange::clock::now_ms();
+        let pulled = dom.pulled.iter().find(|event| {
+            now.saturating_sub(event.at) < EVENT_KEEP_MS
+                && (y_of(event.price) - at.y).abs() <= (dom.row_px / 2.0).max(3.0)
+        });
+        let row = dom
+            .rows
             .iter()
             .find(|r| at.y >= r.top && at.y < r.top + r.height);
         let ticker = self.series.first().map(|s| s.ticker_info.min_ticksize);
@@ -715,6 +767,9 @@ impl KlineWidget<'_> {
             None => format!("{p:.2}"),
         };
         let abbr = data::util::abbr_large_numbers;
+        let [ask_edge, bid_edge] = dom.edges;
+        let [bid_color, ask_color] = dom.colors;
+        let text_color = iced::Color::from_rgb8(235, 235, 240);
         let lines: Vec<(String, iced::Color, f32)> = if let Some(event) = pulled {
             let ago = now.saturating_sub(event.at) / 1000;
             let (name, means) = if event.is_bid {
@@ -751,7 +806,7 @@ impl KlineWidget<'_> {
             ]
         } else if let Some(row) = row {
             let color = if row.is_bid { bid_color } else { ask_color };
-            let range = if multiplier > 1 {
+            let range = if dom.grouped {
                 format!("{} – {}", price_text(row.lo), price_text(row.hi))
             } else {
                 price_text(if row.is_bid { row.lo } else { row.hi })
@@ -768,7 +823,7 @@ impl KlineWidget<'_> {
                 (format!("{name} {range}: {}", abbr(row.qty)), color, 11.0),
                 (what.to_string(), text_color, 10.0),
                 (
-                    match row.qty / average.max(f64::MIN_POSITIVE) {
+                    match row.qty / dom.average.max(f64::MIN_POSITIVE) {
                         r if r < 0.1 => "Under 0.1x the average row on screen.".to_string(),
                         r => format!("{r:.1}x the average row on screen."),
                     },

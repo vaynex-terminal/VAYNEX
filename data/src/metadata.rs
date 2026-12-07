@@ -221,6 +221,9 @@ impl MarketMetadata {
     /// Merge this snapshot into the on-disk cache and persist it, newest
     /// entries winning per venue. Returns whether the data was persisted.
     pub fn save_to_file(&self) -> bool {
+        // A background refresh and the final window-close save may overlap.
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _write = WRITER.lock().unwrap_or_else(|error| error.into_inner());
         let snapshot = match Self::disk_cache() {
             Some(disk) => self.merged_with(disk),
             None => self.clone(),

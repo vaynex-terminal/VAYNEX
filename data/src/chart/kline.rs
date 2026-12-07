@@ -1316,6 +1316,10 @@ pub struct IndicatorStyleOverrides {
     /// The indicator's own opacity, 0..=100 % (times the chart-wide indicator opacity).
     #[serde(default = "full_opacity")]
     pub opacity: u8,
+    /// Alert when the live price crosses one of the indicator's live level lines or enters
+    /// one of its live zones (the bell in its settings). Not part of the style reset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub level_alerts: bool,
 }
 
 /// The opacity of indicators and drawings saved before it could be changed.
@@ -1335,6 +1339,7 @@ impl Default for IndicatorStyleOverrides {
             stroke_styles: BTreeMap::new(),
             version: 0,
             opacity: full_opacity(),
+            level_alerts: false,
         }
     }
 }
@@ -1805,6 +1810,17 @@ impl IndicatorInstanceStore {
             .iter_mut()
             .find(|instance| instance.id == id)
             .is_some_and(|instance| instance.style_overrides.set_color(slot, color))
+    }
+
+    pub fn update_level_alerts(&mut self, id: IndicatorInstanceId, on: bool) -> bool {
+        self.instances
+            .iter_mut()
+            .find(|instance| instance.id == id)
+            .is_some_and(|instance| {
+                let changed = instance.style_overrides.level_alerts != on;
+                instance.style_overrides.level_alerts = on;
+                changed
+            })
     }
 
     pub fn update_fill_visibility(&mut self, id: IndicatorInstanceId, visible: bool) -> bool {

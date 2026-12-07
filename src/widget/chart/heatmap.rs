@@ -33,6 +33,10 @@ pub const DEFAULT_X_AXIS_HEIGHT: Length = Length::Fixed(24.0);
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    ToggleHistory,
+    EditHistoryTime(String),
+    OpenHistory,
+    ReturnToLive,
     IndicatorYRangeChanged {
         kind: HeatmapPanel,
         range: Option<PanelYValueRange>,

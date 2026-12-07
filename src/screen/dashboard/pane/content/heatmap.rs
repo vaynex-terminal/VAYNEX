@@ -131,12 +131,22 @@ pub struct HeatmapShader {
     replay_requested: Option<HeatmapReplay>,
     cache: HistoryCache,
     pending_history: Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>>,
+    pending_shared_history: Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>>,
     history_load_started: Instant,
     backfill_until: Option<UnixMs>,
     backfill_queued: bool,
     fit_open_window: bool,
     last_open_window_fit_ms: Option<u64>,
     startup_book_gap: Option<StartupBookGap>,
+    history_controls: bool,
+    history_time: String,
+    history_notice: Option<&'static str>,
+    history_view: bool,
+    requested_history: Option<(
+        UnixMs,
+        Instant,
+        std::sync::mpsc::Receiver<Option<RecordedHistory>>,
+    )>,
 }
 
 impl HeatmapShader {
@@ -158,7 +168,7 @@ impl HeatmapShader {
         };
 
         let depth_distance_input = indicators.distance.to_string();
-        let shader = Self {
+        let mut shader = Self {
             indicators: HeatmapIndicators::new(indicators, ticker_info.exchange().venue()),
             indicator_panels: EnumMap::default(),
             depth_distance_input,
@@ -189,13 +199,28 @@ impl HeatmapShader {
             config: config.unwrap_or_default(),
             cache: HistoryCache::new(ticker_info, basis, step),
             pending_history: HistoryCache::load_background(ticker_info, basis, step, None),
+            pending_shared_history: HistoryCache::load_shared_background(ticker_info, basis, step),
             history_load_started: Instant::now(),
             backfill_until: None,
             backfill_queued: false,
             fit_open_window: true,
             last_open_window_fit_ms: None,
             startup_book_gap: None,
+            history_controls: false,
+            history_time: String::new(),
+            history_notice: None,
+            history_view: false,
+            requested_history: None,
         };
+        if data::data_path(None)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("testdata-"))
+            && let Ok(date) = std::env::var("VAYNEX_DEBUG_BOOKMAP_HISTORY")
+        {
+            shader.update(Message::EditHistoryTime(date));
+            shader.update(Message::OpenHistory);
+        }
         crate::screen::dashboard::bookmap_worker::register(ticker_info, basis, step);
         shader
     }
@@ -221,6 +246,92 @@ impl HeatmapShader {
         }
     }
 
+    fn restore_shared(&mut self) {
+        let Some(pending) = self.pending_shared_history.as_ref() else {
+            return;
+        };
+        let result = pending.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        self.pending_shared_history = None;
+        if let Ok(Some(history)) = result
+            && self.seed_history(history.depth, history.trades)
+        {
+            self.last_open_window_fit_ms = None;
+            log::info!(
+                "Bookmap imported independent recorder history for {}",
+                self.ticker_info.ticker
+            );
+        }
+    }
+
+    fn reset_history_view(&mut self) {
+        self.pending_history = None;
+        self.pending_shared_history = None;
+        self.startup_book_gap = None;
+        self.backfill_until = None;
+        self.backfill_queued = false;
+        self.replay.cancel();
+        self.replay_requested = None;
+        self.base_price = None;
+        self.clock = view::ExchangeClock::Uninit;
+        self.anchor = view::Anchor::default();
+        self.depth_history = HistoricalDepth::new(self.ticker_info.min_qty, self.step, self.basis);
+        self.trades = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
+        self.indicators = HeatmapIndicators::new(
+            self.indicators.config().clone(),
+            self.ticker_info.exchange().venue(),
+        );
+        self.scene = Scene::new();
+        self.scene.sync_palette(self.palette.as_ref());
+        self.instances = InstanceBuilder::default();
+        self.depth_norm = view::DepthNormCache::new();
+        self.depth_grid.force_full_upload();
+        self.canvas_invalidation.mark_all();
+        self.last_open_window_fit_ms = None;
+        self.rebuild_policy = self
+            .rebuild_policy
+            .request_rebuild_from_historical()
+            .promote_to_immediate();
+    }
+
+    fn restore_requested_history(&mut self) {
+        let Some((at, started, pending)) = self.requested_history.as_ref() else {
+            return;
+        };
+        let result = pending.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty))
+            && started.elapsed() < Duration::from_secs(5)
+        {
+            return;
+        }
+        let at = *at;
+        self.requested_history = None;
+        let Ok(Some(history)) = result else {
+            self.history_notice = Some("No recorded Depth near that time");
+            return;
+        };
+        self.reset_history_view();
+        self.history_view = true;
+        self.fit_open_window = false;
+        let latest = history.depth.latest_time().unwrap_or(at);
+        self.seed_history(history.depth, history.trades);
+        if let Some(size) = self.viewport_size_px() {
+            self.scene
+                .camera
+                .reset_to_live_edge(size.width, false, false);
+            let ago = latest.saturating_diff(at) / self.depth_history.aggr_time_ms();
+            self.scene.camera.offset[0] -= ago as f32 * self.scene.cell.width_world();
+        }
+        self.history_notice = Some("Recorded Depth · select Live to resume");
+        log::info!(
+            "Bookmap opened recorded Depth for {} at {}",
+            self.ticker_info.ticker,
+            at.as_u64()
+        );
+    }
+
     pub fn update(&mut self, message: Message) {
         if matches!(
             message,
@@ -232,6 +343,44 @@ impl HeatmapShader {
             self.fit_open_window = false;
         }
         match message {
+            Message::ToggleHistory => self.history_controls = !self.history_controls,
+            Message::EditHistoryTime(value) => self.history_time = value,
+            Message::OpenHistory => {
+                if let Some(at) =
+                    super::kline::replay::parse_date(&self.history_time).map(UnixMs::new)
+                {
+                    self.requested_history =
+                        HistoryCache::load_shared_at(self.ticker_info, self.basis, self.step, at)
+                            .map(|read| (at, Instant::now(), read));
+                    self.history_notice = Some(if self.requested_history.is_some() {
+                        "Reading recorded Depth…"
+                    } else {
+                        "Recorder path unavailable or busy"
+                    });
+                } else {
+                    self.history_notice = Some("Enter YYYY-MM-DD HH:mm in UTC");
+                }
+            }
+            Message::ReturnToLive => {
+                self.requested_history = None;
+                if self.history_view {
+                    self.reset_history_view();
+                    self.history_view = false;
+                    self.fit_open_window = true;
+                    self.pending_history = HistoryCache::load_background(
+                        self.ticker_info,
+                        self.basis,
+                        self.step,
+                        None,
+                    );
+                    self.pending_shared_history = HistoryCache::load_shared_background(
+                        self.ticker_info,
+                        self.basis,
+                        self.step,
+                    );
+                }
+                self.history_notice = None;
+            }
             Message::IndicatorYRangeChanged { kind, range } => {
                 self.indicator_panels[kind].set_range(range);
             }
@@ -392,14 +541,13 @@ impl HeatmapShader {
         timezone: data::UserTimezone,
         pixel_ratio: crate::window::PixelRatio,
     ) -> iced::Element<'_, Message> {
-        let is_live = self
-            .clock
-            .estimate_now_ms(Instant::now())
-            .is_some_and(|now| {
-                self.depth_history
-                    .snapshot_time()
-                    .is_some_and(|last| now.saturating_sub(last.as_u64()) <= 10_000)
-            });
+        let live_clock = self.clock.estimate_now_ms(Instant::now());
+        let now = live_clock.unwrap_or_else(exchange::clock::now_ms);
+        let snapshot_age = self
+            .depth_history
+            .snapshot_time()
+            .map(|last| now.saturating_sub(last.as_u64()));
+        let is_live = live_clock.is_some() && snapshot_age.is_some_and(|age| age <= 10_000);
         let quotes = self.depth_history.latest_time().and_then(|time| {
             self.depth_history
                 .best_quotes(time, time)
@@ -407,19 +555,64 @@ impl HeatmapShader {
                 .map(|(_, bid, ask)| (bid, ask))
         });
         let recent_book_ms = self.depth_history.recent_book_span_ms(OPEN_BOOK_WINDOW_MS);
-        let header = self.bookmap_header(quotes, is_live, recent_book_ms);
+        let has_gap = self
+            .depth_history
+            .recorded_book_extent_ms(OPEN_BOOK_WINDOW_MS)
+            > recent_book_ms.saturating_add(self.depth_history.aggr_time_ms() * 3);
+        let header = self.bookmap_header(
+            quotes,
+            is_live,
+            live_clock.is_some(),
+            snapshot_age,
+            recent_book_ms,
+            has_gap,
+        );
+        let mut top = iced::widget::column![
+            header,
+            iced::widget::button(if self.history_controls {
+                "Hide history"
+            } else {
+                "History by time"
+            })
+            .on_press(Message::ToggleHistory)
+            .padding([2, 6])
+        ]
+        .spacing(2);
+        if self.history_controls || self.history_view {
+            top = top.push(
+                iced::widget::row![
+                    iced::widget::text_input("YYYY-MM-DD HH:mm UTC", &self.history_time)
+                        .on_input(Message::EditHistoryTime)
+                        .on_submit(Message::OpenHistory)
+                        .width(220)
+                        .size(11),
+                    iced::widget::button("Go")
+                        .on_press(Message::OpenHistory)
+                        .padding([2, 6]),
+                    iced::widget::button("Live")
+                        .on_press(Message::ReturnToLive)
+                        .padding([2, 6]),
+                    iced::widget::text(self.history_notice.unwrap_or("")).size(11),
+                ]
+                .spacing(5),
+            );
+        }
         if self.base_price.is_none() {
             let waiting = iced::widget::center(
-                iced::widget::text(if self.pending_history.is_some() {
-                    "Loading recorded Order Book"
-                } else {
-                    "Waiting for the first Order Book update"
-                })
+                iced::widget::text(
+                    if self.pending_history.is_some() || self.pending_shared_history.is_some() {
+                        "Loading recorded Order Book"
+                    } else if self.cfd_session_closed() {
+                        "Market closed · Order Book resumes with the next session"
+                    } else {
+                        "Waiting for the first Order Book update"
+                    },
+                )
                 .size(crate::style::text_size::BODY),
             )
             .width(iced::Length::Fill)
             .height(iced::Length::Fill);
-            return iced::widget::column![header, waiting].into();
+            return top.push(waiting).into();
         }
 
         let render_latest_time = self.anchor.render_latest_time();
@@ -480,6 +673,8 @@ impl HeatmapShader {
             scale_labels_cache: &self.canvas_caches.scale_labels,
             geometry: overlay_geometry,
             quote_history: self.config.price_path.then_some(&self.depth_history),
+            depth_history: &self.depth_history,
+            uses_cfd_session: exchange::adapter::convert::is_convert(&self.ticker_info.ticker),
             live_quotes: if self.config.quote_guides && is_live && !is_paused {
                 quotes
             } else {
@@ -536,46 +731,76 @@ impl HeatmapShader {
         )
         .with_y_axis_gutter(self.y_axis_gutter);
 
-        iced::widget::column![header, iced::widget::container(chart).padding(1)]
+        top.push(iced::widget::container(chart).padding(1))
             .height(iced::Length::Fill)
             .into()
+    }
+
+    fn cfd_session_closed(&self) -> bool {
+        exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
+            && exchange::adapter::convert::cfd_closed(exchange::clock::now_ms())
     }
 
     fn bookmap_header(
         &self,
         quotes: Option<(Price, Price)>,
         is_live: bool,
+        has_connected: bool,
+        snapshot_age: Option<u64>,
         recent_book_ms: u64,
+        has_gap: bool,
     ) -> iced::Element<'_, Message> {
         use iced::widget::{column, container, responsive, row, text};
         use iced::{Alignment, Color, Length};
         let muted = crate::style::text_color::muted;
         let precision = self.ticker_info.min_ticksize;
         let has_history = !self.depth_history.is_empty();
-        let status = if is_live {
-            if exchange::adapter::convert::is_convert(&self.ticker_info.ticker)
-                && exchange::adapter::convert::cfd_closed(exchange::clock::now_ms())
-            {
-                "LIVE FUTURES"
-            } else {
-                "LIVE"
-            }
+        let closed = self.cfd_session_closed();
+        let loading = self.pending_history.is_some() || self.pending_shared_history.is_some();
+        let status = if self.history_view {
+            "HISTORICAL"
+        } else if closed {
+            "MARKET CLOSED"
+        } else if is_live {
+            "LIVE"
+        } else if has_connected {
+            "DEPTH STALE"
+        } else if loading && !has_history {
+            "LOADING"
         } else if has_history {
             "CACHED"
         } else {
             "CONNECTING"
         };
-        let status_color = if is_live {
+        let status_color = if is_live && !closed && !self.history_view {
             Color::from_rgb8(84, 208, 177)
         } else {
             Color::from_rgb8(221, 181, 107)
         };
-        let recent = match (recent_book_ms, self.pending_history.is_some(), has_history) {
+        let recent = match (recent_book_ms, loading, has_history) {
             (0, true, _) => "Loading history".to_owned(),
             (0, false, true) => "Available".to_owned(),
+            (0, false, false) if closed => "Awaiting market open".to_owned(),
             (0, false, false) => "Awaiting first update".to_owned(),
-            (span, _, _) => data::util::format_duration_ms(span),
+            (span, _, _) => {
+                let span = data::util::format_duration_ms(span);
+                if has_gap {
+                    format!("{span} · gap")
+                } else {
+                    span
+                }
+            }
         };
+        let age = snapshot_age.map_or_else(
+            || "—".to_owned(),
+            |age| {
+                if age < 1_000 {
+                    "<1s".to_owned()
+                } else {
+                    format!("{} ago", data::util::format_duration_ms(age))
+                }
+            },
+        );
         let show_quotes = self.config.quote_guides;
         container(responsive(move |size| {
             let field = |label: &'static str, value: String, color: Color| {
@@ -618,7 +843,11 @@ impl HeatmapShader {
                     ));
                 }
             }
-            fields.push(coverage).into()
+            fields = fields.push(coverage);
+            if size.width >= 460.0 {
+                fields = fields.push(field("LAST UPDATE", age.clone(), status_color));
+            }
+            fields.into()
         }))
         .width(Length::Fill)
         .height(44)
@@ -674,7 +903,7 @@ impl HeatmapShader {
         };
         let from = gap.from;
         let until = gap.until;
-        if self.depth_history.bridge_book(history.depth, from, until) {
+        if self.depth_history.bridge_book(&history.depth, from, until) {
             self.startup_book_gap = None;
             for (time, trades) in history.trades.datapoints.range(from..until) {
                 self.trades
@@ -763,6 +992,8 @@ impl HeatmapShader {
             return Some(Action::RequestPalette);
         }
         self.restore_saved();
+        self.restore_shared();
+        self.restore_requested_history();
         let viewport_size = self.viewport_size_px()?;
         self.bridge_startup_book(now_i);
         self.fit_recent_book(viewport_size.width);
@@ -794,6 +1025,9 @@ impl HeatmapShader {
     }
 
     pub fn insert_depth(&mut self, depth: &Depth, update_t: UnixMs) {
+        if self.history_view {
+            return;
+        }
         let last_cached = self.depth_history.latest_time();
         if matches!(
             self.depth_history.insert_latest_depth(depth, update_t),
@@ -919,7 +1153,20 @@ impl HeatmapShader {
                 .zip(recorded_first)
                 .is_none_or(|(live, cached)| cached.0 >= live.0)
             {
-                return false;
+                let latest = self.depth_history.latest_time().unwrap_or(UnixMs::ZERO);
+                if self
+                    .depth_history
+                    .merge_missing_book(&depth_history, latest.saturating_sub(5 * 60_000))
+                    == 0
+                {
+                    return false;
+                }
+                self.canvas_invalidation.mark_all();
+                self.rebuild_policy = self
+                    .rebuild_policy
+                    .request_rebuild_from_historical()
+                    .promote_to_immediate();
+                return true;
             }
             std::mem::swap(&mut depth_history, &mut self.depth_history);
             std::mem::swap(&mut trades, &mut self.trades);
@@ -950,6 +1197,8 @@ impl HeatmapShader {
                 &mut self.depth_history,
                 HistoricalDepth::new(self.ticker_info.min_qty, self.step, self.basis),
             );
+            depth_history
+                .merge_missing_book(&older, boundary.max(latest.saturating_sub(5 * 60_000)));
             depth_history.prepend_before(older, boundary);
             let older_trades = &mut self.trades.datapoints;
             drop(older_trades.split_off(&boundary));
@@ -989,7 +1238,7 @@ impl HeatmapShader {
     }
 
     pub fn insert_trades(&mut self, buffer: &[Trade], _update_t: UnixMs) {
-        if buffer.is_empty() {
+        if self.history_view || buffer.is_empty() {
             return;
         }
 
@@ -1067,6 +1316,9 @@ impl HeatmapShader {
         &mut self,
         handles: &exchange::adapter::AdapterHandles,
     ) -> Option<iced::Task<BackgroundMessage>> {
+        if self.history_view {
+            return None;
+        }
         let until = self.backfill_until?;
         let ticker = self.ticker_info;
         if self.backfill_queued
@@ -1172,6 +1424,9 @@ impl HeatmapShader {
     }
 
     pub fn update_background(&mut self, message: BackgroundMessage) {
+        if self.history_view {
+            return;
+        }
         match message {
             BackgroundMessage::ReplayCompleted { job_id } => self.complete_replay(job_id),
             BackgroundMessage::TradesBackfilled {

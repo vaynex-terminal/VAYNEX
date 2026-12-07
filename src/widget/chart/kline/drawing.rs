@@ -690,33 +690,46 @@ impl DrawingView<'_> {
                 if fib.background {
                     let gold_top = y_at(0.786).min(y_at(0.618));
                     let gold_bottom = y_at(0.786).max(y_at(0.618));
-                    frame.fill_rectangle(
+                    let band = Rectangle::new(
                         Point::new(left, gold_top),
                         Size::new(right - left, gold_bottom - gold_top),
-                        palette.warning.base.color.scale_alpha(0.14),
                     );
+                    if let Some(visible) = intersect_bounds(band, bounds) {
+                        frame.fill_rectangle(
+                            visible.position(),
+                            visible.size(),
+                            palette.warning.base.color.scale_alpha(0.14),
+                        );
+                    }
                 }
                 let dash = style.line_style.dash();
                 for level in fib.active() {
                     let y = y_at(level as f32);
+                    if y < bounds.y - TEXT_SIZE || y > bounds.y + bounds.height + TEXT_SIZE {
+                        continue;
+                    }
                     let key = (level - 0.618).abs() < 1e-6 || (level - 0.786).abs() < 1e-6;
                     let color = if key {
                         palette.warning.base.color
                     } else {
                         line_color
                     };
-                    frame.stroke(
-                        &canvas::Path::line(Point::new(left, y), Point::new(right, y)),
-                        canvas::Stroke {
-                            line_dash: canvas::LineDash {
-                                segments: dash,
-                                offset: 0,
-                            },
-                            ..Default::default()
-                        }
-                        .with_color(color.scale_alpha(0.9))
-                        .with_width(if key { 1.4 } else { 1.0 }),
-                    );
+                    if let Some((first, last)) =
+                        visible_fib_segment(Point::new(left, y), Point::new(right, y), bounds, dash)
+                    {
+                        frame.stroke(
+                            &canvas::Path::line(first, last),
+                            canvas::Stroke {
+                                line_dash: canvas::LineDash {
+                                    segments: dash,
+                                    offset: 0,
+                                },
+                                ..Default::default()
+                            }
+                            .with_color(color.scale_alpha(0.9))
+                            .with_width(if key { 1.4 } else { 1.0 }),
+                        );
+                    }
                     let content = fib.label(level, fib.show_prices.then(|| fmt(price_at(level))));
                     points::fib_label(
                         frame,
@@ -730,18 +743,21 @@ impl DrawingView<'_> {
                         color,
                     );
                 }
-                frame.stroke(
-                    &canvas::Path::line(a, b),
-                    canvas::Stroke {
-                        line_dash: canvas::LineDash {
-                            segments: &[4.0, 4.0],
-                            offset: 0,
-                        },
-                        ..Default::default()
-                    }
-                    .with_color(line_color.scale_alpha(0.6))
-                    .with_width(1.0),
-                );
+                let dash = &[4.0, 4.0];
+                if let Some((first, last)) = visible_fib_segment(a, b, bounds, dash) {
+                    frame.stroke(
+                        &canvas::Path::line(first, last),
+                        canvas::Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: dash,
+                                offset: 0,
+                            },
+                            ..Default::default()
+                        }
+                        .with_color(line_color.scale_alpha(0.6))
+                        .with_width(1.0),
+                    );
+                }
             }
             LevelsKind::Long | LevelsKind::Short => {
                 let long = kind == LevelsKind::Long;
@@ -2454,6 +2470,44 @@ impl DrawingDrag {
         effects.publish(KlineWidgetDrawingEvent::DragFinished { id: self.id });
         effects
     }
+}
+
+fn visible_fib_segment(
+    start: Point,
+    end: Point,
+    bounds: Rectangle,
+    dash: &[f32],
+) -> Option<(Point, Point)> {
+    let padded = Rectangle::new(
+        Point::new(bounds.x - 2.0, bounds.y - 2.0),
+        Size::new(bounds.width + 4.0, bounds.height + 4.0),
+    );
+    let (mut first, last) = clip_segment_to_bounds(start, end, padded)?;
+    // Iced expands dashes before applying its canvas clip. Limit the submitted path
+    // to the viewport and preserve its phase relative to the original anchor.
+    let period: f32 = dash.iter().sum();
+    let dx = first.x - start.x;
+    let dy = first.y - start.y;
+    let skipped = dx.hypot(dy);
+    if period > 0.0 && skipped > 0.0 {
+        let phase = skipped % period / skipped;
+        first.x -= dx * phase;
+        first.y -= dy * phase;
+    }
+    Some((first, last))
+}
+
+#[cfg(test)]
+#[test]
+fn long_fib_only_tessellates_visible_dashes() {
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(1000.0, 400.0));
+    let start = Point::new(-450_001.0, 200.0);
+    let end = Point::new(80_000.0, 200.0);
+    let (first, last) = visible_fib_segment(start, end, bounds, &[4.0, 4.0]).unwrap();
+    assert!((-10.0..=-2.0).contains(&first.x));
+    assert!((last.x - 1002.0).abs() < 0.1);
+    assert!(((first.x - start.x) % 8.0).abs() < 0.1);
+    assert!(visible_fib_segment(start, Point::new(-100.0, 200.0), bounds, &[4.0, 4.0]).is_none());
 }
 
 fn clip_segment_to_bounds(start: Point, end: Point, bounds: Rectangle) -> Option<(Point, Point)> {

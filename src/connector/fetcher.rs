@@ -150,13 +150,19 @@ impl RequestHandler {
                 None
             }
         }) {
+            if self.requests[&existing_id].opening_trade_limited() {
+                return Ok(None);
+            }
             match status {
                 RequestStatus::Completed | RequestStatus::KlineFinished { .. } => return Ok(None),
                 RequestStatus::NoData => return Err(ReqError::NoData),
                 RequestStatus::Pending if !is_history_fetch(&fetch) => {
                     return Err(ReqError::Overlaps);
                 }
-                RequestStatus::Failed(ts) if !is_history_fetch(&fetch) => {
+                RequestStatus::Failed(ts)
+                    if !is_history_fetch(&fetch)
+                        || self.requests[&existing_id].reconnect_ids.is_some() =>
+                {
                     let now_ms = exchange::clock::now_ms();
                     if now_ms.saturating_sub(ts) > Self::RETRY_AFTER_MS {
                         if let Some(existing) = self.requests.get_mut(&existing_id) {
@@ -184,7 +190,7 @@ impl RequestHandler {
                 let RequestStatus::Failed(failed_at) = existing.status else {
                     continue;
                 };
-                if !existing.overlaps(&fetch) {
+                if !existing.overlaps(&fetch) || existing.opening_trade_limited() {
                     continue;
                 }
                 if now_ms.saturating_sub(failed_at) <= Self::RETRY_AFTER_MS {
@@ -225,6 +231,12 @@ impl RequestHandler {
         })
     }
 
+    pub(crate) fn opening_trade_limit(&self) -> Option<OpeningTradeLimit> {
+        self.requests
+            .values()
+            .find_map(FetchRequest::opening_trade_limit)
+    }
+
     pub(crate) fn trade_delivery(&mut self, id: Uuid) -> Option<TradeDelivery> {
         let request = self.requests.get_mut(&id)?;
         Some(
@@ -246,7 +258,7 @@ impl RequestHandler {
             .values()
             .filter_map(|request| match (request.fetch_type, &request.status) {
                 (FetchRange::Trades(start, end), RequestStatus::Failed(_))
-                    if start < to && from < end =>
+                    if start < to && from < end && !request.opening_trade_limited() =>
                 {
                     Some((end, request.fetch_type))
                 }
@@ -481,6 +493,14 @@ struct FetchRequest {
 }
 
 impl FetchRequest {
+    fn opening_trade_limited(&self) -> bool {
+        self.opening_trade_limit().is_some()
+    }
+
+    fn opening_trade_limit(&self) -> Option<OpeningTradeLimit> {
+        self.trade_delivery.as_ref()?.opening_limit()
+    }
+
     fn new(fetch_type: FetchRange) -> Self {
         FetchRequest {
             fetch_type,
@@ -1674,7 +1694,21 @@ pub(crate) async fn bookmap_recent_trades(
 
 /// IDs already applied by this chart request, compacted into inclusive spans.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct TradeDelivery(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>);
+pub(crate) struct TradeDelivery(
+    std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+    std::sync::Arc<std::sync::Mutex<Option<OpeningTradeLimit>>>,
+    std::sync::Arc<std::sync::Mutex<Option<OpeningProgress>>>,
+);
+
+/// The verified suffix of a candle's opening prefix, bounded by aggregate trade IDs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpeningTradeLimit {
+    pub(crate) candle_start: u64,
+    pub(crate) covered_from: u64,
+    first_id: u64,
+    live_id: u64,
+    pub(crate) count: usize,
+}
 
 impl PartialEq for TradeDelivery {
     fn eq(&self, other: &Self) -> bool {
@@ -1683,6 +1717,34 @@ impl PartialEq for TradeDelivery {
 }
 
 impl TradeDelivery {
+    fn opening_limit(&self) -> Option<OpeningTradeLimit> {
+        *self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn mark_opening_limited(&self, limit: OpeningTradeLimit) {
+        *self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(limit);
+    }
+
+    fn opening_checkpoint(&self) -> Option<OpeningProgress> {
+        *self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn save_opening_checkpoint(&self, progress: OpeningProgress) {
+        *self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress);
+    }
+
     fn unseen(
         &self,
         raw: &[exchange::adapter::aggtrades::AggTrade],
@@ -1734,6 +1796,7 @@ impl TradeDelivery {
 struct BinanceTradeProgress<'a> {
     progress: &'a mut sipper::Sender<Vec<Trade>>,
     delivery: Option<&'a TradeDelivery>,
+    oldest_seen_ms: Option<u64>,
 }
 
 impl BinanceTradeProgress<'_> {
@@ -1743,6 +1806,12 @@ impl BinanceTradeProgress<'_> {
         raw: &[exchange::adapter::aggtrades::AggTrade],
     ) -> usize {
         use exchange::adapter::aggtrades;
+        if let Some(first) = raw.first() {
+            self.oldest_seen_ms = Some(
+                self.oldest_seen_ms
+                    .map_or(first.time, |time| time.min(first.time)),
+            );
+        }
         let trades = if let Some(delivery) = self.delivery {
             aggtrades::to_trades(ticker, &delivery.unseen(raw))
         } else {
@@ -1820,6 +1889,7 @@ async fn page_walk(
     stop_time: u64,
     shown_from: u64,
     progress: &mut BinanceTradeProgress<'_>,
+    repair: bool,
 ) -> Result<(exchange::adapter::aggtrades::AggFrom, usize, usize, bool), AdapterError> {
     use crate::trade_recorder::agg;
     use exchange::adapter::aggtrades::{self, AggFrom};
@@ -1880,7 +1950,7 @@ async fn page_walk(
             }
         };
         let mut hi = upper;
-        let mut wave_size = 1;
+        let mut wave_size = if repair { aggtrades::PAGE_WAVE } else { 1 };
         while hi > lo_id {
             let mut spans = Vec::with_capacity(wave_size);
             let mut edge = hi;
@@ -1892,10 +1962,16 @@ async fn page_walk(
             let cursors: Vec<_> = spans.iter().map(|span| AggFrom::Id(span.start)).collect();
             let mut retries = 0;
             let new = loop {
-                let result = handles
-                    .fetch_agg_trade_pages(ticker_info, cursors.clone())
-                    .await
-                    .and_then(|pages| checked_trade_wave(&spans, pages));
+                let result = if repair {
+                    handles
+                        .repair_agg_trade_pages(ticker_info, cursors.clone())
+                        .await
+                } else {
+                    handles
+                        .fetch_agg_trade_pages(ticker_info, cursors.clone())
+                        .await
+                }
+                .and_then(|pages| checked_trade_wave(&spans, pages));
                 match result {
                     Ok(trades) => break trades,
                     Err(err) => {
@@ -1965,6 +2041,352 @@ async fn page_walk(
         cursor = AggFrom::Id(last_id + 1);
     }
     Ok((cursor, fetched, pages, had_data))
+}
+
+/// A sorted slice is only usable if it joins the already-known exclusive ID.
+/// Local recordings also need a trade on the older side of the start time.
+fn opening_trade_slice(
+    trades: &[exchange::adapter::aggtrades::AggTrade],
+    from: u64,
+    until: u64,
+    end_id: u64,
+    local: bool,
+) -> Option<&[exchange::adapter::aggtrades::AggTrade]> {
+    let low = trades.partition_point(|trade| trade.time < from);
+    let high = trades.partition_point(|trade| trade.id < end_id && trade.time < until);
+    let slice = trades.get(low..high)?;
+    let next_id = slice.first().map_or(end_id, |trade| trade.id);
+    let older = high.checked_sub(1).and_then(|i| trades.get(i))?;
+    if older.id.checked_add(1) != Some(end_id)
+        || end_id.saturating_sub(next_id) != slice.len() as u64
+        || !slice
+            .windows(2)
+            .all(|pair| pair[0].id.checked_add(1) == Some(pair[1].id))
+    {
+        return None;
+    }
+    if local && (low == 0 || trades[low - 1].id.checked_add(1) != Some(next_id)) {
+        return None;
+    }
+    Some(slice)
+}
+
+/// The newest run of `rows` (sorted by id, all below `end_id`) whose IDs have no hole
+/// and end right before `end_id`. Empty when the newest kept trade does not join it.
+fn local_suffix(
+    rows: &[exchange::adapter::aggtrades::AggTrade],
+    end_id: u64,
+) -> &[exchange::adapter::aggtrades::AggTrade] {
+    let Some(last) = rows.last() else {
+        return &[];
+    };
+    if last.id.checked_add(1) != Some(end_id) {
+        return &[];
+    }
+    let mut start = rows.len() - 1;
+    while start > 0 && rows[start - 1].id.checked_add(1) == Some(rows[start].id) {
+        start -= 1;
+    }
+    &rows[start..]
+}
+
+#[derive(Clone, Copy, Debug)]
+struct OpeningProgress {
+    until: u64,
+    end_id: u64,
+    count: usize,
+    sent: bool,
+}
+
+impl OpeningProgress {
+    fn day(self) -> u64 {
+        self.until.saturating_sub(1) / DAY_MS * DAY_MS
+    }
+}
+
+/// Record that the opening candle hit the trade budget and return the partial notice.
+fn opening_limited(
+    progress: &BinanceTradeProgress<'_>,
+    ticker_info: TickerInfo,
+    limit: OpeningTradeLimit,
+) -> AdapterError {
+    log::info!(
+        "trade fetch {}: opening Footprint limit: candle {}, coverage starts {}, IDs [{}, {}), {} aggregate trades",
+        ticker_info.ticker,
+        limit.candle_start,
+        limit.covered_from,
+        limit.first_id,
+        limit.live_id,
+        limit.count,
+    );
+    if let Some(delivery) = progress.delivery {
+        delivery.mark_opening_limited(limit);
+    }
+    AdapterError::InvalidRequest(
+        "Opening Footprint partial: automatic trade memory limit reached.".into(),
+    )
+}
+
+async fn fill_opening_footprint(
+    handles: &AdapterHandles,
+    ticker_info: TickerInfo,
+    from: u64,
+    initial_until: u64,
+    first_live_id: u64,
+    progress: &mut BinanceTradeProgress<'_>,
+) -> Result<(usize, bool), AdapterError> {
+    use crate::trade_recorder::agg;
+    use exchange::adapter::aggtrades::{self, AggFrom};
+
+    // Each retained trade takes 24 bytes before chart overlays, and several
+    // charts can be open at once. Stop visibly if a very large candle hits the
+    // per-pane startup budget. This does not change the on-disk cache budget.
+    const OPENING_BUDGET: usize = 4_000_000;
+    let source = aggtrades::source_info(ticker_info).ticker;
+    let mut cursor = progress
+        .delivery
+        .and_then(TradeDelivery::opening_checkpoint)
+        .unwrap_or(OpeningProgress {
+            until: initial_until,
+            end_id: first_live_id,
+            count: 0,
+            sent: false,
+        });
+    let large = initial_until.saturating_sub(from) > 15 * 60_000;
+    let today = exchange::clock::now_ms() / DAY_MS * DAY_MS;
+    let (mut local_tries, mut local_day) = (0, None);
+    while from < cursor.until {
+        let day = cursor.day();
+        if local_day != Some(day) {
+            (local_tries, local_day) = (0, Some(day));
+        }
+        let until = cursor.until;
+        let end_id = cursor.end_id;
+        let start = day.max(from);
+        let remaining = OPENING_BUDGET - cursor.count;
+        let mut limited = false;
+        let cached = if large {
+            let cached_until = until;
+            tokio::task::spawn_blocking(move || {
+                agg::load_bounded(
+                    &source,
+                    start.saturating_sub(60_000),
+                    cached_until,
+                    OPENING_BUDGET,
+                )
+            })
+            .await
+            .map_err(|err| AdapterError::ParseError(format!("opening Footprint cache: {err}")))?
+        } else {
+            None
+        };
+        let cached = cached
+            .as_deref()
+            .and_then(|rows| opening_trade_slice(rows, start, until, end_id, true));
+        if large && cached.is_none() && local_tries < 16 {
+            // A busy day (BTC trades millions of times a day) can hold more local trades
+            // than the budget, and the recorder has holes where VAYNEX was closed. Use the
+            // newest recorded trades that join the known edge ID without a hole; fetch only
+            // the hole between them and older recorded trades, then use the recording again.
+            local_tries += 1;
+            let keep = remaining.saturating_add(1);
+            let rows = tokio::task::spawn_blocking(move || {
+                let mut rows = agg::load_newest(&source, start, until, keep);
+                rows.retain(|trade| trade.id < end_id);
+                rows
+            })
+            .await
+            .map_err(|err| AdapterError::ParseError(format!("opening Footprint cache: {err}")))?;
+            progress.oldest_seen_ms = None;
+            let suffix = local_suffix(&rows, end_id);
+            if let Some(&first) = suffix.first() {
+                limited = suffix.len() > remaining;
+                let suffix = &suffix[suffix.len().saturating_sub(remaining)..];
+                for chunk in suffix.rchunks(8_192) {
+                    cursor.sent |= progress.send(ticker_info, chunk).await > 0;
+                    tokio::task::yield_now().await;
+                }
+                cursor.count += suffix.len();
+                cursor.end_id = suffix[0].id;
+                log::info!(
+                    "trade fetch {}: opening Footprint used {} recorded trades, IDs [{}, {end_id})",
+                    ticker_info.ticker,
+                    suffix.len(),
+                    cursor.end_id,
+                );
+                if limited {
+                    return Err(opening_limited(
+                        progress,
+                        ticker_info,
+                        OpeningTradeLimit {
+                            candle_start: from,
+                            covered_from: progress.oldest_seen_ms.unwrap_or(first.time),
+                            first_id: cursor.end_id,
+                            live_id: first_live_id,
+                            count: cursor.count,
+                        },
+                    ));
+                }
+                // Older trades of the same millisecond still pass `id < end_id`.
+                cursor.until = first.time.saturating_add(1).max(start);
+                continue;
+            }
+            let rest_start = binance_usdm_rest_start(exchange::clock::now_ms());
+            if let Some(&prev) = rows.last()
+                && prev.time >= rest_start
+            {
+                let gap_from = prev.id + 1;
+                let walk_from = gap_from.max(end_id.saturating_sub(remaining as u64));
+                limited = end_id - gap_from > remaining as u64;
+                let (edge, fetched, _, data) = page_walk(
+                    handles,
+                    ticker_info,
+                    &source,
+                    AggFrom::Id(walk_from),
+                    Some(end_id),
+                    prev.time,
+                    until,
+                    start,
+                    progress,
+                    false,
+                )
+                .await?;
+                if edge != AggFrom::Id(end_id) || fetched as u64 != end_id - walk_from {
+                    return Err(AdapterError::ParseError(
+                        "Could not verify the opening Footprint boundary".into(),
+                    ));
+                }
+                log::info!(
+                    "trade fetch {}: opening Footprint fetched recorder hole IDs [{walk_from}, {end_id})",
+                    ticker_info.ticker,
+                );
+                cursor.count += fetched;
+                cursor.sent |= data;
+                cursor.end_id = walk_from;
+                if limited {
+                    return Err(opening_limited(
+                        progress,
+                        ticker_info,
+                        OpeningTradeLimit {
+                            candle_start: from,
+                            covered_from: progress.oldest_seen_ms.unwrap_or(prev.time),
+                            first_id: cursor.end_id,
+                            live_id: first_live_id,
+                            count: cursor.count,
+                        },
+                    ));
+                }
+                // the recorded trade just below the hole is the new edge
+                cursor.until = prev.time.saturating_add(1).max(start);
+                continue;
+            }
+            local_tries = 16;
+        }
+        let archive = if large && cached.is_none() && day < today {
+            archive_day(ticker_info, day).await
+        } else {
+            None
+        };
+        let archive = archive
+            .as_deref()
+            .and_then(|rows| opening_trade_slice(rows, start, until, end_id, false));
+        let source_kind = if cached.is_some() {
+            "local"
+        } else if archive.is_some() {
+            "archive"
+        } else {
+            "REST"
+        };
+        progress.oldest_seen_ms = None;
+        if let Some(rows) = cached.or(archive) {
+            limited = rows.len() > remaining;
+            let rows = &rows[rows.len().saturating_sub(remaining)..];
+            for chunk in rows.rchunks(8_192) {
+                cursor.sent |= progress.send(ticker_info, chunk).await > 0;
+                tokio::task::yield_now().await;
+            }
+            cursor.count += rows.len();
+            cursor.end_id = rows.first().map_or(end_id, |trade| trade.id);
+        } else {
+            let rest_start = binance_usdm_rest_start(exchange::clock::now_ms());
+            if start < rest_start {
+                return Err(AdapterError::InvalidRequest(
+                    "Opening Footprint partial: Binance trade archive unavailable for part of the candle.".into(),
+                ));
+            }
+            let first = if large {
+                handles
+                    .fetch_agg_trades(ticker_info, AggFrom::Time(start))
+                    .await?
+            } else {
+                handles
+                    .repair_agg_trade_pages(ticker_info, vec![AggFrom::Time(start)])
+                    .await?
+                    .pop()
+                    .unwrap_or_default()
+            };
+            let first_id = first
+                .iter()
+                .find(|trade| trade.time >= start)
+                .map(|trade| trade.id)
+                .filter(|id| *id <= end_id)
+                .ok_or_else(|| {
+                    AdapterError::ParseError(
+                        "Could not verify the start of the opening Footprint slice".into(),
+                    )
+                })?;
+            limited |= end_id - first_id > remaining as u64;
+            let walk_from = first_id.max(end_id.saturating_sub(remaining as u64));
+            let (edge, fetched, _, data) = page_walk(
+                handles,
+                ticker_info,
+                &source,
+                AggFrom::Id(walk_from),
+                Some(end_id),
+                start,
+                until,
+                start,
+                progress,
+                !large && end_id - walk_from <= aggtrades::PAGE_LIMIT as u64 * 4,
+            )
+            .await?;
+            if edge != AggFrom::Id(end_id) || fetched as u64 != end_id - walk_from {
+                return Err(AdapterError::ParseError(
+                    "Could not verify the opening Footprint boundary".into(),
+                ));
+            }
+            cursor.count += fetched;
+            cursor.sent |= data;
+            cursor.end_id = walk_from;
+        }
+        if limited {
+            return Err(opening_limited(
+                progress,
+                ticker_info,
+                OpeningTradeLimit {
+                    candle_start: from,
+                    covered_from: progress.oldest_seen_ms.unwrap_or(until),
+                    first_id: cursor.end_id,
+                    live_id: first_live_id,
+                    count: cursor.count,
+                },
+            ));
+        }
+        if large {
+            log::info!(
+                "trade fetch {}: verified opening slice [{start}, {until}) IDs [{}, {end_id}) via {source_kind}",
+                ticker_info.ticker,
+                cursor.end_id,
+            );
+        }
+        cursor.until = start;
+        if let Some(delivery) = progress.delivery {
+            // Completed days have already reached the chart. A failed older
+            // archive can retry from this exact seam without replaying them.
+            delivery.save_opening_checkpoint(cursor);
+        }
+    }
+    Ok((cursor.count, cursor.sent))
 }
 
 /// Binance USD-M (and the XAUUSD CFD made from XAUUSDT): the trades kept on disk first (all at
@@ -2164,6 +2586,7 @@ async fn fetch_binance_kept(
                 g_end,
                 from,
                 progress,
+                false,
             )
             .await?;
             fetched += n;
@@ -2215,6 +2638,7 @@ async fn fetch_binance_kept(
                         day_end,
                         from,
                         progress,
+                        false,
                     )
                     .await?;
                     fetched += n;
@@ -2238,6 +2662,7 @@ async fn fetch_binance_kept(
                 oldest_file,
                 from,
                 progress,
+                false,
             )
             .await?;
             fetched += n;
@@ -2377,12 +2802,30 @@ pub fn fetch_trades_paged(
                 let mut delivery = BinanceTradeProgress {
                     progress: &mut progress,
                     delivery: trade_delivery.as_ref(),
+                    oldest_seen_ms: None,
                 };
                 if let Some((first, end)) = reconnect_ids {
                     use exchange::adapter::aggtrades::{self, AggFrom};
                     let source = aggtrades::source_info(ticker_info).ticker;
                     let from = from_time.as_u64();
                     let until = to_time.as_u64();
+                    if first == 0 {
+                        let (count, sent) = fill_opening_footprint(
+                            &handles,
+                            ticker_info,
+                            from,
+                            until,
+                            end,
+                            &mut delivery,
+                        )
+                        .await?;
+                        had_data = sent;
+                        log::info!(
+                            "trade fetch {}: filled opening Footprint with {count} aggregate trades before ID {end}",
+                            ticker_info.ticker
+                        );
+                        break;
+                    }
                     let kept = tokio::task::spawn_blocking(move || {
                         let mut kept = crate::trade_recorder::agg::load(&source, from, until);
                         kept.retain(|trade| (first..end).contains(&trade.id));
@@ -2411,6 +2854,7 @@ pub fn fetch_trades_paged(
                             until,
                             from,
                             &mut delivery,
+                            end.saturating_sub(first) <= aggtrades::PAGE_LIMIT as u64 * 4,
                         )
                         .await?;
                         if count as u64 != end - first {
@@ -2478,6 +2922,153 @@ mod binance_history_tests {
             is_sell: false,
         })
         .collect()
+    }
+
+    #[test]
+    fn opening_slices_prove_both_edges_and_exclude_first_live_id() {
+        let mut rows = raw_ids(10..16);
+        rows[0].time -= 1;
+        let inside = opening_trade_slice(&rows, 60_000, 60_001, 15, true).unwrap();
+        assert_eq!(
+            inside.iter().map(|trade| trade.id).collect::<Vec<_>>(),
+            [11, 12, 13, 14]
+        );
+        assert!(opening_trade_slice(&rows[1..], 60_000, 60_001, 15, true).is_none());
+        assert!(opening_trade_slice(&rows[1..], 60_000, 60_001, 15, false).is_some());
+        assert!(opening_trade_slice(&rows, 60_000, 60_001, 17, false).is_none());
+        rows.remove(2);
+        assert!(opening_trade_slice(&rows, 60_000, 60_001, 15, false).is_none());
+    }
+
+    #[test]
+    fn local_suffix_keeps_only_the_gapless_run_joining_the_edge() {
+        let mut rows = raw_ids(10..20);
+        rows.remove(4); // recorder gap: ID 14 missing
+        let ids = |s: &[AggTrade]| s.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(local_suffix(&rows, 20)), [15, 16, 17, 18, 19]);
+        // the newest kept trade must join the edge ID
+        assert!(local_suffix(&rows, 21).is_empty());
+        assert!(local_suffix(&[], 20).is_empty());
+        assert_eq!(ids(local_suffix(&raw_ids(10..13), 13)), [10, 11, 12]);
+    }
+
+    #[test]
+    fn monthly_opening_checkpoint_keeps_midnight_and_next_live_id_exclusive() {
+        let midnight = 21_880 * DAY_MS;
+        let mut older = raw_ids(40..43);
+        for (index, trade) in older.iter_mut().enumerate() {
+            trade.time = midnight - 3 + index as u64;
+        }
+        let mut newer = raw_ids(43..47);
+        for trade in &mut newer {
+            trade.time = midnight; // the first live ID shares the same millisecond
+        }
+        let mut cursor = OpeningProgress {
+            until: midnight + 1,
+            end_id: 46,
+            count: 0,
+            sent: false,
+        };
+        let last_day =
+            opening_trade_slice(&newer, midnight, cursor.until, cursor.end_id, false).unwrap();
+        assert_eq!(cursor.day(), midnight);
+        assert_eq!((last_day[0].id, last_day.len()), (43, 3));
+        cursor = OpeningProgress {
+            until: midnight,
+            end_id: 43,
+            count: 3,
+            sent: true,
+        };
+        let delivery = TradeDelivery::default();
+        delivery.save_opening_checkpoint(cursor);
+        let resumed = delivery.clone().opening_checkpoint().unwrap();
+        assert_eq!(resumed.day(), midnight - DAY_MS);
+        assert_eq!((resumed.end_id, resumed.count, resumed.sent), (43, 3, true));
+        let prior = opening_trade_slice(
+            &older,
+            midnight - DAY_MS,
+            resumed.until,
+            resumed.end_id,
+            false,
+        )
+        .unwrap();
+        assert_eq!((prior[0].id, prior.len()), (40, 3));
+        assert!(
+            opening_trade_slice(
+                &older[..2],
+                midnight - DAY_MS,
+                resumed.until,
+                resumed.end_id,
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "downloads real BTCUSDT daily archives from Binance"]
+    fn btc_month_cutoff_matches_archived_trade_ids() {
+        use exchange::adapter::Venue;
+        use iced::task::Sipper;
+
+        assert!(
+            std::env::var_os("VAYNEX_DATA_PATH").is_some(),
+            "use isolated QA data"
+        );
+        let month = std::env::var("VAYNEX_QA_MONTH_START")
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let last_day = std::env::var("VAYNEX_QA_ARCHIVE_DAY")
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let ticker = TickerInfo::new(
+                exchange::Ticker::new("BTCUSDT", Exchange::BinanceLinear), 0.1, 0.001, None,
+            );
+            let client = reqwest::Client::new();
+            let handles = AdapterHandles::spawn_venues(&client, [Venue::Binance], None);
+            let archive = archive_day(ticker, last_day).await.expect("Binance BTCUSDT archive");
+            let anchor = match std::env::var("VAYNEX_QA_ARCHIVE_ANCHOR_INDEX") {
+                Ok(index) => archive[index.parse::<usize>().unwrap()],
+                Err(_) => *archive.last().unwrap(),
+            };
+            drop(archive);
+            let delivery = TradeDelivery::default();
+            let recorded = delivery.clone();
+            let mut job = sipper(async move |mut sender| {
+                let mut progress = BinanceTradeProgress {
+                    progress: &mut sender, delivery: Some(&recorded), oldest_seen_ms: None,
+                };
+                fill_opening_footprint(&handles, ticker, month, anchor.time + 1, anchor.id, &mut progress).await
+            }).pin();
+            let mut next = anchor.id;
+            let mut earliest = anchor.time;
+            let mut count = 0;
+            while let Some(trades) = job.sip().await {
+                for trade in trades.iter().rev() {
+                    next -= 1;
+                    assert_eq!(trade.aggregate_id, next);
+                    assert!(trade.time.as_u64() <= earliest);
+                    earliest = trade.time.as_u64();
+                    count += 1;
+                }
+            }
+            assert!(job.await.is_err());
+            let limit = delivery.opening_limit().expect("opening cutoff must be surfaced");
+            assert_eq!(count, 4_000_000);
+            assert_eq!((limit.first_id, limit.live_id, limit.covered_from, limit.count), (next, anchor.id, earliest, count));
+            assert!(limit.covered_from > month);
+            if std::env::var_os("VAYNEX_QA_ARCHIVE_ANCHOR_INDEX").is_some() {
+                assert!(limit.covered_from < last_day && anchor.time >= last_day);
+            }
+            println!("BTC_MONTH_ARCHIVE {{\"verified_aggregate_trades\":{count},\"candle_start_ms\":{month},\"covered_from_ms\":{earliest},\"first_id\":{next},\"exclusive_id\":{},\"exclusive_time_ms\":{},\"last_archive_day_ms\":{last_day}}}", anchor.id, anchor.time);
+        });
     }
 
     #[test]

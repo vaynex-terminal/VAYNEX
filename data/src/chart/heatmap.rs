@@ -576,7 +576,7 @@ mod saved_tests {
         book.bids.insert(bid, Qty::from_units(90));
         history.insert_latest_depth(&book, t(5_000));
 
-        assert!(history.bridge_book(recorded, t(2_000), t(5_000)));
+        assert!(history.bridge_book(&recorded, t(2_000), t(5_000)));
         assert_eq!(history.depth_at(t(1_000)).bids[&bid], Qty::from_units(42));
         assert_eq!(history.depth_at(t(2_000)).bids[&bid], Qty::from_units(42));
         assert!(history.depth_at(t(3_000)).bids.is_empty());
@@ -614,6 +614,38 @@ mod saved_tests {
             history.best_quotes(t(0), t(5_000)).collect::<Vec<_>>(),
             vec![(t(1_000), bid, ask), (t(5_000), bid, ask)],
         );
+    }
+
+    #[test]
+    fn second_cache_repairs_only_uncovered_book_buckets() {
+        let step = PriceStep {
+            units: 1_000_000_000,
+        };
+        let basis = Basis::Time(Timeframe::MS1000);
+        let mut preferred = HistoricalDepth::new(MinQtySize::from(0.001_f32), step, basis);
+        let mut alternate = HistoricalDepth::new(MinQtySize::from(0.001_f32), step, basis);
+        let bid = Price::from_f64(100.0);
+        let ask = Price::from_f64(101.0);
+        let book = |quantity| {
+            let mut book = Depth::default();
+            book.bids.insert(bid, Qty::from_units(quantity));
+            book.asks.insert(ask, Qty::from_units(quantity));
+            book
+        };
+        let t = UnixMs::new;
+        preferred.insert_latest_depth(&book(70), t(1_000));
+        preferred.insert_latest_depth(&book(90), t(9_000));
+        alternate.insert_latest_depth(&book(42), t(1_000));
+        alternate.insert_latest_depth(&book(42), t(2_000));
+        alternate.insert_latest_depth(&book(45), t(7_000));
+        alternate.insert_latest_depth(&book(45), t(9_000));
+        assert_eq!(preferred.merge_missing_book(&alternate, t(1_000)), 2);
+        assert_eq!(preferred.depth_at(t(1_000)).bids[&bid], Qty::from_units(70));
+        assert_eq!(preferred.depth_at(t(2_000)).bids[&bid], Qty::from_units(42));
+        assert!(preferred.depth_at(t(4_000)).bids.is_empty());
+        assert_eq!(preferred.depth_at(t(7_000)).bids[&bid], Qty::from_units(45));
+        assert_eq!(preferred.depth_at(t(9_000)).bids[&bid], Qty::from_units(90));
+        assert_eq!(preferred.merge_missing_book(&alternate, t(1_000)), 0);
     }
 
     #[test]
@@ -1029,15 +1061,46 @@ impl HistoricalDepth {
             })
     }
 
+    /// Fill uncovered buckets with snapshots from a second recording of the same market and grid.
+    pub fn merge_missing_book(&mut self, recorded: &Self, from: UnixMs) -> usize {
+        let Some(latest) = self.latest_time() else {
+            return 0;
+        };
+        if from > latest || self.aggr_time != recorded.aggr_time {
+            return 0;
+        }
+        let interval = self.aggr_time_ms();
+        let mut ranges: Vec<(UnixMs, UnixMs)> = Vec::new();
+        let mut restored = 0;
+        for (&time, _) in recorded.best_quotes.range(from..=latest) {
+            if self.best_quotes.contains_key(&time) {
+                continue;
+            }
+            let end = time.saturating_add(interval);
+            if let Some((_, last_end)) = ranges.last_mut()
+                && *last_end == time
+            {
+                *last_end = end;
+            } else {
+                ranges.push((time, end));
+            }
+            restored += 1;
+        }
+        for (from, until) in ranges {
+            self.bridge_book(recorded, from, until);
+        }
+        restored
+    }
+
     /// Fill the short handoff gap with real snapshots from the recorder, leaving live runs in place.
-    pub fn bridge_book(&mut self, recorded: Self, from: UnixMs, until: UnixMs) -> bool {
+    pub fn bridge_book(&mut self, recorded: &Self, from: UnixMs, until: UnixMs) -> bool {
         let quotes = recorded.best_quotes.range(from..until);
         if quotes.clone().next().is_none() {
             return false;
         }
         self.best_quotes
             .extend(quotes.map(|(&time, &pair)| (time, pair)));
-        for (price, runs) in recorded.price_levels {
+        for (&price, runs) in &recorded.price_levels {
             let first = runs.partition_point(|run| run.until_time <= from);
             let replacements: Vec<_> = runs[first..]
                 .iter()

@@ -16,12 +16,17 @@ use iced::{Alignment, Element, Length};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+mod companion;
 mod market;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     PlayPause,
     VerifiedTicksOnly(bool),
+    TradeThroughLimits(bool),
+    ToggleCompanion,
+    FeeBps(String),
+    SlippagePrice(String),
     Step,
     StepTen,
     Back,
@@ -129,6 +134,8 @@ struct Position {
     units: f64,
     risk: f64,
     opened_at: u64,
+    #[serde(default)]
+    entry_source: ExecutionSource,
     /// The spread paid for it.
     cost: f64,
     /// The furthest price went its way / against it since the fill (price distance).
@@ -136,6 +143,26 @@ struct Position {
     worst: f64,
     /// Bars it has been open.
     bars: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+enum ExecutionSource {
+    #[default]
+    Unknown,
+    Manual,
+    Ohlc,
+    Recorded,
+}
+
+impl ExecutionSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Manual => "manual",
+            Self::Ohlc => "OHLC",
+            Self::Recorded => "recorded ticks",
+        }
+    }
 }
 
 /// A limit or stop order waiting for price to come to it.
@@ -151,6 +178,8 @@ struct Pending {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClosedTrade {
+    #[serde(default)]
+    entry_source: ExecutionSource,
     pub long: bool,
     pub pnl: f64,
     pub r: f64,
@@ -322,6 +351,10 @@ pub struct Replay {
     pub(super) depth_history: std::sync::Arc<crate::screen::dashboard::recorder::ReplayDepth>,
     execution_tick_count: usize,
     pub(super) verified_ticks_only: bool,
+    trade_through_limits: bool,
+    show_companion: bool,
+    fee_bps: String,
+    slippage_price: String,
     execution_ohlc_reason: Option<&'static str>,
     depth_summary: String,
     /// A session asked to be resumed: the bar time the chart should move to.
@@ -422,12 +455,38 @@ fn journal(
     why: &str,
     opened: u64,
     closed: u64,
+    entry_source: ExecutionSource,
+    exit_source: ExecutionSource,
+    spread_cost: f64,
+    scenario_cost: f64,
 ) {
     if cfg!(test) {
         return;
     }
     use std::io::Write as _;
-    let path = data::data_path(Some("replay-journal.csv"));
+    let side = if long { "long" } else { "short" };
+    let legacy = data::data_path(Some("replay-journal.csv"));
+    let new_legacy = !legacy.exists();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(legacy)
+    {
+        if new_legacy {
+            let _ = writeln!(
+                file,
+                "market,side,opened_utc,closed_utc,entry,exit,pnl,r,exit_reason,recorded"
+            );
+        }
+        let _ = writeln!(
+            file,
+            "{label},{side},{},{},{entry},{exit},{pnl:.2},{r:.2},{why},{}",
+            time_text(opened),
+            time_text(closed),
+            chrono::Local::now().format("%Y-%m-%d %H:%M")
+        );
+    }
+    let path = data::data_path(Some("replay-execution.csv"));
     let new = !path.exists();
     let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -439,16 +498,17 @@ fn journal(
     if new {
         let _ = writeln!(
             file,
-            "market,side,opened_utc,closed_utc,entry,exit,pnl,r,exit_reason,recorded"
+            "market,side,opened_utc,closed_utc,entry,exit,pnl,r,exit_reason,entry_source,exit_source,spread_cost,scenario_cost,pnl_after_scenario"
         );
     }
     let _ = writeln!(
         file,
-        "{label},{},{},{},{entry},{exit},{pnl:.2},{r:.2},{why},{}",
-        if long { "long" } else { "short" },
+        "{label},{side},{},{},{entry},{exit},{pnl:.2},{r:.2},{why},{},{},{spread_cost:.2},{scenario_cost:.2},{:.2}",
         time_text(opened),
         time_text(closed),
-        chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        entry_source.label(),
+        exit_source.label(),
+        pnl - scenario_cost,
     );
 }
 
@@ -691,6 +751,12 @@ impl Replay {
             depth_history: Default::default(),
             execution_tick_count: 0,
             verified_ticks_only: false,
+            trade_through_limits: false,
+            show_companion: std::env::var_os("VAYNEX_DEBUG_REPLAY_COMPANION").is_some()
+                && data::data_path(None).file_name().and_then(|value| value.to_str())
+                    .is_some_and(|name| name.starts_with("testdata-")),
+            fee_bps: String::new(),
+            slippage_price: String::new(),
             execution_ohlc_reason: None,
             depth_summary: String::new(),
             resume_session: None,
@@ -993,6 +1059,7 @@ impl Replay {
                     order.stop_dist,
                     order.target_dist,
                     now,
+                    ExecutionSource::Ohlc,
                 );
             } else {
                 i += 1;
@@ -1111,6 +1178,7 @@ impl Replay {
                 .max((self.peak - self.balance) / self.peak * 100.0);
         }
         self.closed.push(ClosedTrade {
+            entry_source: p.entry_source,
             long: p.long,
             pnl,
             r,
@@ -1147,6 +1215,16 @@ impl Replay {
             why,
             p.opened_at,
             closed_at,
+            p.entry_source,
+            if recorded_exit {
+                ExecutionSource::Recorded
+            } else if why == "closed by hand" {
+                ExecutionSource::Manual
+            } else {
+                ExecutionSource::Ohlc
+            },
+            p.cost,
+            self.extra_cost(p.units, p.entry, price),
         );
         self.save_accounts();
         self.note = format!(
@@ -1242,7 +1320,15 @@ impl Replay {
 
     fn fill(&mut self, long: bool, entry: f64, stop_dist: f64, target_dist: f64, at: u64) {
         let id = self.take_id();
-        self.fill_as(id, long, entry, stop_dist, target_dist, at);
+        self.fill_as(
+            id,
+            long,
+            entry,
+            stop_dist,
+            target_dist,
+            at,
+            ExecutionSource::Manual,
+        );
     }
 
     fn fill_as(
@@ -1253,6 +1339,7 @@ impl Replay {
         stop_dist: f64,
         target_dist: f64,
         at: u64,
+        entry_source: ExecutionSource,
     ) {
         let units = self.units_for(stop_dist);
         let risk = units * stop_dist;
@@ -1287,6 +1374,7 @@ impl Replay {
             units,
             risk,
             opened_at: at,
+            entry_source,
             cost,
             best: 0.0,
             worst: 0.0,
@@ -1569,11 +1657,24 @@ impl Replay {
             Message::VerifiedTicksOnly(value) => {
                 if self.can_change_execution_mode() {
                     self.verified_ticks_only = *value;
+                    self.trade_through_limits &= *value;
                     self.playing = false;
                     self.queued_archive_step = 0;
                     self.clear_execution_status();
                 }
             }
+            Message::TradeThroughLimits(value) => {
+                if self.can_change_execution_mode() {
+                    self.trade_through_limits = *value;
+                    self.verified_ticks_only |= *value;
+                    self.playing = false;
+                    self.queued_archive_step = 0;
+                    self.clear_execution_status();
+                }
+            }
+            Message::ToggleCompanion => self.show_companion = !self.show_companion,
+            Message::FeeBps(value) => self.fee_bps.clone_from(value),
+            Message::SlippagePrice(value) => self.slippage_price.clone_from(value),
             Message::Scrub(v) => {
                 self.scrub = Some((*v as usize).min(self.full.len().saturating_sub(1)))
             }
@@ -2046,6 +2147,14 @@ impl Replay {
                     self.can_change_execution_mode()
                         .then_some(Message::VerifiedTicksOnly as fn(bool) -> Message)
                 ),
+            iced::widget::checkbox(self.trade_through_limits)
+                .label("Limit: trade through")
+                .size(14)
+                .text_size(11)
+                .on_toggle_maybe(
+                    self.can_change_execution_mode()
+                        .then_some(Message::TradeThroughLimits as fn(bool) -> Message)
+                ),
             button(text("\u{2197} Long").size(12))
                 .padding([3, 10])
                 .style(iced::widget::button::success)
@@ -2151,11 +2260,49 @@ impl Replay {
         {
             replay_bar = replay_bar.push(calendar);
         }
+        if self.show_companion
+            && let Some(bar) = self.current()
+        {
+            let until = timeframe.next_bucket_start(bar.time.as_u64());
+            let bars = &self.full[self.pos.saturating_sub(479)..=self.pos];
+            let mut companions = row![].spacing(8);
+            for target in [Timeframe::M5, Timeframe::M15, Timeframe::H1] {
+                if target <= timeframe {
+                    continue;
+                }
+                let candles =
+                    companion::aggregate_closed(bars, timeframe, target, trading_day, until);
+                let tile = if candles.is_empty() {
+                    column![
+                        text(target.to_string()).size(11),
+                        text("Awaiting complete bars").size(10)
+                    ]
+                } else {
+                    column![
+                        text(target.to_string()).size(11),
+                        iced::widget::canvas(companion::CandleStrip(candles))
+                            .width(Length::Fill)
+                            .height(48)
+                    ]
+                };
+                companions = companions.push(tile.width(Length::Fill));
+            }
+            replay_bar = replay_bar.push(companions);
+        }
         container(
             replay_bar
                 .push(controls)
                 .push(timeline)
                 .push(tools)
+                .push(
+                    button(if self.show_companion {
+                        "Hide synced candles"
+                    } else {
+                        "Synced candles"
+                    })
+                    .on_press(Message::ToggleCompanion)
+                    .padding([2, 6]),
+                )
                 .push(text(self.market_status()).size(11).color(DIM))
                 .push(text(self.book_status()).size(11).color(DIM))
                 .push(text(self.note.clone()).size(12).color(DIM))
@@ -2832,8 +2979,34 @@ impl Replay {
         .into()
     }
 
+    fn extra_cost(&self, units: f64, entry: f64, exit: f64) -> f64 {
+        let nonnegative = |value: &str| {
+            value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0)
+        };
+        let fee = nonnegative(&self.fee_bps) / 10_000.0;
+        let slippage = nonnegative(&self.slippage_price);
+        units * (fee * (entry.abs() + exit.abs()) + 2.0 * slippage)
+    }
+
     fn history_view(&self) -> Element<'_, Message> {
-        let mut col = column![].spacing(6);
+        let mut col = column![
+            text("Cost scenario per side").size(12),
+            row![
+                text_input("Fee (bps)", &self.fee_bps)
+                    .on_input(Message::FeeBps)
+                    .size(11),
+                text_input("Slippage (price)", &self.slippage_price)
+                    .on_input(Message::SlippagePrice)
+                    .size(11),
+            ]
+            .spacing(5),
+        ]
+        .spacing(6);
         // the exits at a glance
         let count = |why: &str| {
             self.closed
@@ -2949,6 +3122,15 @@ impl Replay {
                     t.entry, t.exit, t.stop, t.target
                 ))
                 .size(11),
+                text(format!("Entry data · {}", t.entry_source.label()))
+                    .size(11)
+                    .color(DIM),
+                text(format!(
+                    "After extra costs {}",
+                    signed_money(t.pnl - self.extra_cost(t.units, t.entry, t.exit))
+                ))
+                .size(11)
+                .color(DIM),
                 row![
                     text(if t.recorded_exit {
                         format!("{} · recorded ticks", t.reason)
@@ -3304,6 +3486,16 @@ mod tests {
         r.update(&Message::ClosePosition);
         assert!(r.positions.is_empty());
         assert_eq!(r.closed.len(), 2);
+    }
+
+    #[test]
+    fn replay_cost_scenario_applies_both_sides_without_debiting_the_account() {
+        let mut replay = Replay::new(vec![bar(0, 100.0, 101.0, 99.0, 100.0)], 0, 100.0);
+        let balance = replay.balance;
+        replay.update(&Message::FeeBps("10".to_owned()));
+        replay.update(&Message::SlippagePrice("0.25".to_owned()));
+        assert!((replay.extra_cost(2.0, 100.0, 110.0) - 1.42).abs() < 1e-9);
+        assert_eq!(replay.balance, balance);
     }
 
     #[test]

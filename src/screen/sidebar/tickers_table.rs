@@ -93,6 +93,13 @@ pub enum Message {
     ToggleFavorites,
     /// Fold / unfold a watchlist group.
     ToggleWatchGroup(crate::screen::symbols::Category),
+    ToggleWatchFilters,
+    WatchMinChange(String),
+    WatchMaxChange(String),
+    WatchMinVolume(String),
+    WatchRsi(WatchRsi),
+    WatchRsiLoaded(FxHashMap<Ticker, f64>),
+    ClearWatchFilters,
     /// Ask the app to open the TradingView-style symbol search.
     OpenSymbolSearch,
     FetchStats,
@@ -105,6 +112,7 @@ pub enum Message {
     /// served immediately; the queued background refresh replaces it when it
     /// lands.
     UpdateMetadata(Venue, HashMap<Ticker, Option<TickerInfo>>, MetadataSource),
+    PersistMetadata,
     UpdateStats(Venue, HashMap<Ticker, TickerStats>),
     RetryMetadataFetch(Venue),
     MetadataFetchFailed(Venue, data::InternalError),
@@ -113,6 +121,7 @@ pub enum Message {
 
 pub struct TickersTable {
     pub metadata: MarketMetadata,
+    metadata_save_pending: bool,
     ticker_rows: Vec<TickerRowData>,
     pub favorited_tickers: FxHashSet<Ticker>,
     display_cache: FxHashMap<Ticker, TickerDisplayData>,
@@ -137,6 +146,85 @@ pub struct TickersTable {
     handles: AdapterHandles,
     /// Folded watchlist groups.
     folded_groups: FxHashSet<crate::screen::symbols::Category>,
+    watch_filters_open: bool,
+    watch_min_change: String,
+    watch_max_change: String,
+    watch_min_volume: String,
+    watch_rsi_filter: WatchRsi,
+    watch_rsi: FxHashMap<Ticker, f64>,
+    watch_rsi_pending: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchRsi {
+    Any,
+    Low,
+    High,
+}
+
+impl std::fmt::Display for WatchRsi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Any => "RSI H1: any",
+            Self::Low => "RSI H1: ≤ 30",
+            Self::High => "RSI H1: ≥ 70",
+        })
+    }
+}
+
+fn cached_watch_rsi(info: &TickerInfo) -> Option<f64> {
+    const HOUR: u64 = 3_600_000;
+    let now = exchange::clock::now_ms();
+    let mut candles = crate::kline_cache::load_saved(info, exchange::Timeframe::H1);
+    candles.retain(|bar| bar.time.as_u64().saturating_add(HOUR) <= now);
+    if now.saturating_sub(candles.last()?.time.as_u64()) > 4 * 24 * HOUR {
+        return None;
+    }
+    let sessions = data::chart::kline::viewport::AxisSessions::for_ticker(&info.ticker);
+    let mut start = candles.len().saturating_sub(120);
+    for (index, pair) in candles[start..].windows(2).enumerate().rev() {
+        let from = pair[0].time.as_u64();
+        let until = pair[1].time.as_u64();
+        if until.saturating_sub(from) > 7 * 24 * HOUR
+            || (from.saturating_add(HOUR)..until)
+                .step_by(HOUR as usize)
+                .any(|time| {
+                    !sessions.scheduled_closed(exchange::Timeframe::H1, exchange::UnixMs::new(time))
+                })
+        {
+            start += index + 1;
+            break;
+        }
+    }
+    let candles = &candles[start..];
+    if candles.len() < 15 {
+        return None;
+    }
+    let mut up = 0.0;
+    let mut down = 0.0;
+    for (index, pair) in candles.windows(2).enumerate() {
+        let delta = pair[1].close.to_f64() - pair[0].close.to_f64();
+        let weight = if index < 14 { 1.0 } else { 13.0 / 14.0 };
+        up = weight * up + delta.max(0.0) / 14.0;
+        down = weight * down + (-delta).max(0.0) / 14.0;
+    }
+    Some(if up + down == 0.0 {
+        50.0
+    } else {
+        100.0 * up / (up + down)
+    })
+}
+
+fn watch_threshold(text: &str, minimum: f64) -> Result<Option<f64>, ()> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= minimum)
+        .map(Some)
+        .ok_or(())
 }
 
 impl TickersTable {
@@ -165,6 +253,7 @@ impl TickersTable {
         (
             Self {
                 metadata,
+                metadata_save_pending: false,
                 ticker_rows: Vec::new(),
                 display_cache: FxHashMap::default(),
                 live_last: FxHashMap::default(),
@@ -180,6 +269,13 @@ impl TickersTable {
                     .collect(),
                 search_query: String::new(),
                 show_sort_options: false,
+                watch_filters_open: false,
+                watch_min_change: String::new(),
+                watch_max_change: String::new(),
+                watch_min_volume: String::new(),
+                watch_rsi_filter: WatchRsi::Any,
+                watch_rsi: FxHashMap::default(),
+                watch_rsi_pending: false,
                 selected_sort_option: settings.selected_sort_option,
                 expand_ticker_card: None,
                 scroll_offset: AbsoluteOffset::default(),
@@ -222,6 +318,46 @@ impl TickersTable {
         match message {
             Message::UpdateSearchQuery(query) => {
                 self.search_query = query.to_uppercase();
+            }
+            Message::ToggleWatchFilters => self.watch_filters_open = !self.watch_filters_open,
+            Message::WatchMinChange(value) => self.watch_min_change = value,
+            Message::WatchMaxChange(value) => self.watch_max_change = value,
+            Message::WatchMinVolume(value) => self.watch_min_volume = value,
+            Message::WatchRsi(filter) => {
+                self.watch_rsi_filter = filter;
+                if filter != WatchRsi::Any && !self.watch_rsi_pending {
+                    self.watch_rsi_pending = true;
+                    let tickers: Vec<_> = self
+                        .favorited_tickers
+                        .iter()
+                        .filter_map(|ticker| self.metadata.tickers().get(ticker).copied().flatten())
+                        .collect();
+                    return Some(Action::Fetch(Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                tickers
+                                    .into_iter()
+                                    .filter_map(|info| {
+                                        Some((info.ticker, cached_watch_rsi(&info)?))
+                                    })
+                                    .collect::<FxHashMap<_, _>>()
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        Message::WatchRsiLoaded,
+                    )));
+                }
+            }
+            Message::WatchRsiLoaded(values) => {
+                self.watch_rsi = values;
+                self.watch_rsi_pending = false;
+            }
+            Message::ClearWatchFilters => {
+                self.watch_min_change.clear();
+                self.watch_max_change.clear();
+                self.watch_min_volume.clear();
+                self.watch_rsi_filter = WatchRsi::Any;
             }
             Message::ChangeSortOption(option) => {
                 self.change_sort_option(option);
@@ -459,11 +595,17 @@ impl TickersTable {
             Message::UpdateMetadata(venue, info, source) => {
                 log::debug!("metadata {venue:?}: {} tickers ({source:?})", info.len());
                 self.metadata.ingest(venue, &info, source);
-                // Keep the on-disk market list current after every fresh fetch, not only on a
-                // clean exit, so the next start can open charts immediately from the cache.
-                if matches!(source, MetadataSource::Fresh) && self.metadata.cache_enabled() {
-                    self.metadata.save_to_file();
-                }
+                let save = if matches!(source, MetadataSource::Fresh)
+                    && self.metadata.cache_enabled()
+                    && !self.metadata_save_pending
+                {
+                    self.metadata_save_pending = true;
+                    Task::perform(tokio::time::sleep(Duration::from_millis(350)), |()| {
+                        Message::PersistMetadata
+                    })
+                } else {
+                    Task::none()
+                };
 
                 if !matches!(
                     source,
@@ -478,8 +620,19 @@ impl TickersTable {
                 if self.selected_exchanges.contains(&venue) {
                     let venues = std::iter::once(venue).collect::<FxHashSet<_>>();
                     if let Some(task) = self.build_stats_fetch_task(venues) {
-                        return Some(Action::Fetch(task));
+                        return Some(Action::Fetch(Task::batch([save, task])));
                     }
+                }
+                return Some(Action::Fetch(save));
+            }
+            Message::PersistMetadata => {
+                self.metadata_save_pending = false;
+                if self.metadata.cache_enabled() {
+                    let snapshot = self.metadata.clone();
+                    let save = Task::future(async move {
+                        let _ = tokio::task::spawn_blocking(move || snapshot.save_to_file()).await;
+                    });
+                    return Some(Action::Fetch(save.discard()));
                 }
             }
             Message::MetadataFetchFailed(venue, err) => {
@@ -825,6 +978,14 @@ impl TickersTable {
         // the change in price gets its own column when the list is wide enough for it
         let wide = width >= 330.0;
         use crate::screen::symbols::{Category, describe};
+        let min_change = watch_threshold(&self.watch_min_change, f64::MIN);
+        let max_change = watch_threshold(&self.watch_max_change, f64::MIN);
+        let min_volume = watch_threshold(&self.watch_min_volume, 0.0);
+        let lower = min_change.ok().flatten();
+        let upper = max_change.ok().flatten();
+        let volume = min_volume.ok().flatten();
+        let rsi_filter = self.watch_rsi_filter != WatchRsi::Any;
+        let filtering = lower.is_some() || upper.is_some() || volume.is_some() || rsi_filter;
 
         let header = row![
             text("Watchlist").size(14).style(style::text_color::title),
@@ -833,6 +994,10 @@ impl TickersTable {
                 .padding([4, 8])
                 .style(|theme, status| style::button::transparent(theme, status, false))
                 .on_press(Message::OpenSymbolSearch),
+            button(text(if filtering { "Filter •" } else { "Filter" }).size(11))
+                .padding([4, 5])
+                .style(|theme, status| style::button::transparent(theme, status, false))
+                .on_press(Message::ToggleWatchFilters),
             button(icon_text(Icon::Sort, 12))
                 .padding([4, 6])
                 .style(|theme, status| style::button::transparent(theme, status, false))
@@ -870,6 +1035,25 @@ impl TickersTable {
 
         let mut groups: Vec<(Category, Vec<&TickerRowData>)> = Vec::new();
         for row in self.ticker_rows.iter().filter(|row| row.is_favorited) {
+            let change = f64::from(row.stats.daily_price_chg);
+            let passes_rsi = match self.watch_rsi_filter {
+                WatchRsi::Any => true,
+                WatchRsi::Low => self
+                    .watch_rsi
+                    .get(&row.ticker)
+                    .is_some_and(|&rsi| rsi <= 30.0),
+                WatchRsi::High => self
+                    .watch_rsi
+                    .get(&row.ticker)
+                    .is_some_and(|&rsi| rsi >= 70.0),
+            };
+            if lower.is_some_and(|minimum| change < minimum)
+                || upper.is_some_and(|maximum| change > maximum)
+                || volume.is_some_and(|minimum| row.stats.daily_volume.to_f64() < minimum)
+                || !passes_rsi
+            {
+                continue;
+            }
             let category = describe(&row.ticker).category;
             match groups.iter_mut().find(|(c, _)| *c == category) {
                 Some((_, rows)) => rows.push(row),
@@ -888,10 +1072,11 @@ impl TickersTable {
             });
         }
 
+        let no_matches = groups.is_empty();
         let mut list = column![].spacing(0);
         let profile_frames = watchlist_frame_profiling();
         for (category, rows) in groups {
-            let folded = self.folded_groups.contains(&category);
+            let folded = !filtering && self.folded_groups.contains(&category);
             list = list.push(
                 button(
                     row![
@@ -953,6 +1138,8 @@ impl TickersTable {
                     .size(12)
                     .style(style::text_color::muted),
             );
+        } else if filtering && no_matches {
+            list = list.push(text("No symbols match the filters.").size(12));
         }
 
         let list = scrollable::Scrollable::with_direction(
@@ -964,7 +1151,61 @@ impl TickersTable {
         .style(style::scroll_bar)
         .height(Length::Fill);
 
-        column![header, columns, list, self.info_card()]
+        let mut panel = column![header];
+        if self.watch_filters_open {
+            panel = panel.push(
+                column![
+                    text("24h filters").size(11),
+                    row![
+                        text_input("Min change %", &self.watch_min_change)
+                            .on_input(Message::WatchMinChange)
+                            .size(11),
+                        text_input("Max change %", &self.watch_max_change)
+                            .on_input(Message::WatchMaxChange)
+                            .size(11),
+                    ]
+                    .spacing(4),
+                    text_input("Minimum volume (quote units)", &self.watch_min_volume)
+                        .on_input(Message::WatchMinVolume)
+                        .size(11),
+                    iced::widget::pick_list(
+                        [WatchRsi::Any, WatchRsi::Low, WatchRsi::High],
+                        Some(self.watch_rsi_filter),
+                        Message::WatchRsi
+                    )
+                    .text_size(11)
+                    .padding(4),
+                    button("Clear")
+                        .on_press(Message::ClearWatchFilters)
+                        .padding([2, 6]),
+                ]
+                .spacing(4),
+            );
+            if min_change.is_err() || max_change.is_err() || min_volume.is_err() {
+                panel =
+                    panel.push(text("Enter a number and use zero or more for volume.").size(10));
+            } else if lower.zip(upper).is_some_and(|(min, max)| min > max) {
+                panel = panel.push(text("Minimum change must be at most the maximum.").size(10));
+            }
+            if rsi_filter {
+                panel = panel.push(
+                    text(if self.watch_rsi_pending {
+                        "Reading saved H1 candles…".to_owned()
+                    } else {
+                        format!(
+                            "Saved RSI available for {}/{} symbols",
+                            self.watch_rsi.len(),
+                            self.favorited_tickers.len()
+                        )
+                    })
+                    .size(10),
+                );
+            }
+        }
+        panel
+            .push(columns)
+            .push(list)
+            .push(self.info_card())
             .spacing(6)
             .padding(padding::right(4))
             .height(Length::Fill)

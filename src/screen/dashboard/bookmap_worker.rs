@@ -38,6 +38,16 @@ struct Profile {
     ticker: TickerInfo,
     basis: Basis,
     step_units: i64,
+    #[serde(default)]
+    automatic: bool,
+}
+
+impl Profile {
+    fn same_stream(self, other: Self) -> bool {
+        self.ticker == other.ticker
+            && self.basis == other.basis
+            && self.step_units == other.step_units
+    }
 }
 
 static GUI_CONTROL: OnceLock<Control> = OnceLock::new();
@@ -142,6 +152,7 @@ fn queue_profile(ticker: TickerInfo, basis: Basis, step: PriceStep, prewarm: boo
             ticker,
             basis,
             step_units: step.units,
+            automatic: prewarm,
         },
         prewarm,
     });
@@ -167,16 +178,46 @@ fn store_profile(root: &Path, profile: Profile, prewarm: bool) -> io::Result<boo
     );
     let path = dir.join(name);
     let saved = read::<Profile>(&path);
-    // Keep explicit Bookmap resolutions. Automatic capture must stay bounded even
-    // when the user browses through many symbols on the watchlist.
-    if saved == Some(profile)
-        || (prewarm && (saved.is_some() || profiles(root).len() >= AUTO_WARM_MARKET_LIMIT))
-    {
+    // Profiles without the new field were already registered before rotation was introduced.
+    if prewarm && saved.is_some_and(|old| !old.automatic) {
         return Ok(false);
     }
     fs::create_dir_all(dir)?;
+    if saved == Some(profile) {
+        if prewarm {
+            OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_modified(std::time::SystemTime::now())?;
+        }
+        return Ok(false);
+    }
     write(&path, &profile)?;
     if prewarm {
+        let mut automatic = Vec::new();
+        let mut pinned = 0;
+        for (entry, saved) in profiles(root) {
+            if saved.automatic {
+                if entry != path {
+                    let touched = entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .unwrap_or(UNIX_EPOCH);
+                    automatic.push((touched, entry));
+                }
+            } else {
+                pinned += 1;
+            }
+        }
+        automatic.sort_unstable();
+        // Retain one recent automatic market even if the user has pinned all normal slots.
+        let other_slots = AUTO_WARM_MARKET_LIMIT
+            .saturating_sub(pinned)
+            .saturating_sub(1);
+        let retire = automatic.len().saturating_sub(other_slots);
+        for (_, entry) in automatic.into_iter().take(retire) {
+            fs::remove_file(entry)?;
+        }
         log::info!("Bookmap preparing history for {}", profile.ticker.ticker);
     }
     Ok(true)
@@ -363,21 +404,34 @@ fn run(root: &Path, generation: u128) -> io::Result<()> {
             ],
             control.proxy.as_ref(),
         );
-        let (stop, stopping) = tokio::sync::watch::channel(false);
-        let mut active: BTreeMap<PathBuf, (Profile, tokio::task::JoinHandle<()>)> = BTreeMap::new();
+        type Recording = (
+            Profile,
+            tokio::sync::watch::Sender<bool>,
+            tokio::task::JoinHandle<()>,
+        );
+        let mut active: BTreeMap<PathBuf, Recording> = BTreeMap::new();
         while matches!(
             owner_pipe.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ) && read::<Control>(&control_path).as_ref() == Some(&control)
         {
             let wanted = profiles(root);
-            active.retain(|path, (profile, job)| {
-                let keep = !job.is_finished() && wanted.get(path) == Some(profile);
-                if !keep {
-                    job.abort();
+            let retired: Vec<_> = active
+                .iter()
+                .filter_map(|(path, (profile, _, job))| {
+                    (job.is_finished()
+                        || wanted
+                            .get(path)
+                            .is_none_or(|next| !profile.same_stream(*next)))
+                    .then(|| path.clone())
+                })
+                .collect();
+            for path in retired {
+                if let Some((_, stop, job)) = active.remove(&path) {
+                    let _ = stop.send(true);
+                    let _ = job.await;
                 }
-                keep
-            });
+            }
             for (index, (path, profile)) in wanted.into_iter().enumerate() {
                 if active.contains_key(&path) {
                     continue;
@@ -386,7 +440,7 @@ fn run(root: &Path, generation: u128) -> io::Result<()> {
                     exchange::adapter::convert::start();
                 }
                 let handles = handles.clone();
-                let mut stopping = stopping.clone();
+                let (stop, mut stopping) = tokio::sync::watch::channel(false);
                 let job = tokio::spawn(async move {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(index as u64 * 250)) => {},
@@ -400,15 +454,17 @@ fn run(root: &Path, generation: u128) -> io::Result<()> {
                         }
                     }
                 });
-                active.insert(path, (profile, job));
+                active.insert(path, (profile, stop, job));
             }
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {},
                 _ = &mut owner_pipe => break,
             }
         }
-        let _ = stop.send(true);
-        for (_, job) in active.into_values() {
+        for (_, stop, _) in active.values() {
+            let _ = stop.send(true);
+        }
+        for (_, _, job) in active.into_values() {
             let _ = job.await;
         }
         Ok(())
@@ -440,6 +496,8 @@ async fn watch(
     let mut trades = handles.trade_stream(&trades_config);
     let mut depth_open = true;
     let mut trades_open = true;
+    let is_cfd = exchange::adapter::convert::is_convert(&ticker.ticker);
+    let can_record = |time| !is_cfd || exchange::adapter::convert::bookmap_reference_live_at(time);
     while depth_open || trades_open {
         tokio::select! {
             biased;
@@ -450,7 +508,9 @@ async fn watch(
                 _ => {}
             },
             event = trades.next(), if trades_open => match event {
-                Some(Event::TradesReceived(_, _, trades)) => recorder.record_trades(&trades),
+                Some(Event::TradesReceived(_, time, trades)) if can_record(time) => {
+                    recorder.record_trades(&trades)
+                }
                 None => trades_open = false,
                 _ => {}
             }
@@ -479,6 +539,7 @@ mod tests {
             ticker,
             basis: Basis::Time(exchange::Timeframe::MS1000),
             step_units: 50_000_000_000,
+            automatic: false,
         };
         assert_eq!(
             serde_json::from_slice::<Profile>(&serde_json::to_vec(&profile).unwrap()).unwrap(),
@@ -489,7 +550,7 @@ mod tests {
     #[test]
     fn prewarming_is_bounded_and_keeps_an_explicit_bookmap_resolution() {
         let root = std::env::temp_dir().join(format!("vaynex-bookmap-{}", uuid::Uuid::new_v4()));
-        let profile = |symbol, step_units| Profile {
+        let profile = |symbol, step_units, automatic| Profile {
             ticker: TickerInfo::new(
                 exchange::Ticker::new(symbol, exchange::adapter::Exchange::BinanceLinear),
                 0.1,
@@ -498,18 +559,35 @@ mod tests {
             ),
             basis: Basis::Time(exchange::Timeframe::MS1000),
             step_units,
+            automatic,
         };
-        assert!(store_profile(&root, profile("BTCUSDT", 50_000_000_000), false).unwrap());
-        assert!(!store_profile(&root, profile("BTCUSDT", 5_000_000_000), true).unwrap());
-        assert!(store_profile(&root, profile("ETHUSDT", 5_000_000_000), true).unwrap());
-        assert!(store_profile(&root, profile("SOLUSDT", 5_000_000_000), true).unwrap());
-        assert!(!store_profile(&root, profile("XRPUSDT", 5_000_000_000), true).unwrap());
+        assert!(store_profile(&root, profile("BTCUSDT", 50_000_000_000, false), false).unwrap());
+        assert!(!store_profile(&root, profile("BTCUSDT", 5_000_000_000, true), true).unwrap());
+        assert!(store_profile(&root, profile("ETHUSDT", 5_000_000_000, true), true).unwrap());
+        let first = profiles(&root)
+            .into_iter()
+            .find(|(_, p)| p.automatic)
+            .unwrap()
+            .0;
+        OpenOptions::new()
+            .write(true)
+            .open(first)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+            .unwrap();
+        assert!(store_profile(&root, profile("SOLUSDT", 5_000_000_000, true), true).unwrap());
+        assert!(store_profile(&root, profile("XRPUSDT", 5_000_000_000, true), true).unwrap());
         assert_eq!(profiles(&root).len(), AUTO_WARM_MARKET_LIMIT);
-        assert!(store_profile(&root, profile("XRPUSDT", 5_000_000_000), false).unwrap());
+        assert!(
+            !profiles(&root)
+                .values()
+                .any(|p| *p == profile("ETHUSDT", 5_000_000_000, true))
+        );
+        assert!(store_profile(&root, profile("XRPUSDT", 5_000_000_000, false), false).unwrap());
         assert!(
             profiles(&root)
                 .values()
-                .any(|p| *p == profile("BTCUSDT", 50_000_000_000))
+                .any(|p| *p == profile("BTCUSDT", 50_000_000_000, false))
         );
         fs::remove_dir_all(root).unwrap();
     }

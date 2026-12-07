@@ -106,7 +106,7 @@ impl PreparedChrome {
         self.draw_clipped(renderer, Rectangle::with_size(self.bounds.size()));
     }
 
-    pub(super) fn draw_badge(&self, renderer: &mut iced::Renderer) {
+    pub(super) fn draw_badge(&self, renderer: &mut iced::Renderer) -> bool {
         // An independent clip keeps the badge from sharing a renderer layer
         // with indicator labels, whose text could otherwise paint over its quad.
         if let Some((quad, _)) = self.quads.first()
@@ -115,7 +115,9 @@ impl PreparedChrome {
                 .intersection(&Rectangle::with_size(self.bounds.size()))
         {
             self.draw_clipped(renderer, clip);
+            return true;
         }
+        false
     }
 
     fn draw_clipped(&self, renderer: &mut iced::Renderer, clip: Rectangle) {

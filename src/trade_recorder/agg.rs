@@ -241,6 +241,77 @@ pub(crate) fn load_bounded(
     Some(out)
 }
 
+/// The newest `keep` kept trades in `[from, to)` (sorted by id), for ranges that hold more
+/// trades than fit in memory at once: frames are decoded one at a time and the oldest
+/// trades are dropped as the buffer grows. Pending (not yet flushed) trades are included.
+pub(crate) fn load_newest(ticker: &Ticker, from: u64, to: u64, keep: usize) -> Vec<AggTrade> {
+    if to <= from || keep == 0 {
+        return Vec::new();
+    }
+    let dir = market_dir(ticker);
+    let (files, pending_trades) = {
+        let Ok(_moving) = MOVING.lock() else {
+            return Vec::new();
+        };
+        let mut files = Vec::new();
+        let mut day = from - from % DAY_MS;
+        while day < to {
+            let path = dir.join(format!("{}.{EXT}", day_name(day)));
+            if let Ok(file) = std::fs::File::open(&path)
+                && let Ok(metadata) = file.metadata()
+            {
+                files.push((file, metadata.len()));
+            }
+            day += DAY_MS;
+        }
+        let pending_trades: Vec<_> = pending()
+            .lock()
+            .ok()
+            .and_then(|pending| pending.get(ticker).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|trade| (from..to).contains(&trade.time))
+            .collect();
+        (files, pending_trades)
+    };
+    let slack = keep.min(1_000_000);
+    let mut out: Vec<AggTrade> = Vec::new();
+    let trim = |out: &mut Vec<AggTrade>| {
+        out.sort_unstable_by_key(|t| t.id);
+        out.dedup_by_key(|t| t.id);
+        if out.len() > keep {
+            out.drain(..out.len() - keep);
+        }
+    };
+    let (mut header, mut payload, mut frame) = ([0u8; 4], Vec::new(), Vec::new());
+    for (file, len) in files {
+        let mut reader = BufReader::new(file);
+        let mut remaining = len;
+        while remaining >= 4 && reader.read_exact(&mut header).is_ok() {
+            remaining -= 4;
+            let size = u32::from_le_bytes(header);
+            if u64::from(size) > remaining {
+                break;
+            }
+            remaining -= u64::from(size);
+            payload.resize(size as usize, 0);
+            if reader.read_exact(&mut payload).is_err() {
+                break;
+            }
+            frame.clear();
+            if decode_frame_into(&payload, Some(from..to), &mut frame).is_some() {
+                out.extend_from_slice(&frame);
+                if out.len() > keep + slack {
+                    trim(&mut out);
+                }
+            }
+        }
+    }
+    out.extend(pending_trades);
+    trim(&mut out);
+    out
+}
+
 /// A small shared hot cache across panes and adjacent history windows. The on-disk
 /// aggregate trade IDs remain the source of truth and the file stamp invalidates
 /// the decoded data as soon as a recorder flush adds another frame.

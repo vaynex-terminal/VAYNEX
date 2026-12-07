@@ -399,6 +399,7 @@ impl WsAdapter for TradeAdapter {
 
     async fn on_text(&mut self, payload: &[u8]) -> Result<Vec<Event>, String> {
         if let Ok(StreamData::Trade(ticker, de_trade)) = feed_de(payload, self.market) {
+            crate::adapter::aggtrades::note_live_arrival(ticker, de_trade.id);
             if de_trade.id != 0 && crate::adapter::aggtrades::tap_installed() {
                 self.raw.push((
                     ticker,

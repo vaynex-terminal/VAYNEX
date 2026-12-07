@@ -204,20 +204,29 @@ pub(super) fn coalesce_price_rows(
 const FOOTPRINT_TEXT_HORIZONTAL_INSET_PX: f32 = 2.0;
 const FOOTPRINT_TEXT_VERTICAL_INSET_PX: f32 = 1.0;
 const FOOTPRINT_TEXT_SIZE_STEP_PX: f32 = 1.0;
-const FOOTPRINT_TEXT_MIN_WIDTH_CHARS: usize = 4;
-const FOOTPRINT_TEXT_MIN_SIZE_PX: f32 = 5.0;
+const FOOTPRINT_TEXT_TYPICAL_CHARS: usize = 4;
+const FOOTPRINT_TEXT_MIN_SIZE_PX: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug)]
 enum FootprintTextMode {
     Hidden,
     FixedSize(f32),
+    Compact(f32),
 }
 
 impl FootprintTextMode {
     fn size(self) -> Option<f32> {
         match self {
             Self::Hidden => None,
-            Self::FixedSize(size) => Some(size),
+            Self::FixedSize(size) | Self::Compact(size) => Some(size),
+        }
+    }
+
+    fn quantity(self, value: f64) -> String {
+        if matches!(self, Self::Compact(_)) {
+            fmt_qty_compact(value)
+        } else {
+            fmt_qty(value)
         }
     }
 
@@ -237,7 +246,7 @@ impl FootprintTextMode {
     fn bar_alpha(self) -> f32 {
         match self {
             Self::Hidden => 1.0,
-            Self::FixedSize(_) => 0.25,
+            Self::FixedSize(_) | Self::Compact(_) => 0.25,
         }
     }
 }
@@ -326,6 +335,76 @@ struct FootprintImbalance<'a> {
 #[cfg(test)]
 mod footprint_summary_tests {
     use super::*;
+
+    #[test]
+    fn narrow_cells_abbreviate_without_changing_the_stored_quantity() {
+        let layout = FootprintColumnLayout::new(0.0, 40.0, false);
+        let value = 50_260.0;
+        let mode = resolve_footprint_text_mode(layout, ClusterKind::BidAsk, 14.0, value, 0.0);
+        assert!(matches!(mode, FootprintTextMode::Compact(6.0)));
+        assert_eq!(mode.quantity(value), "50k");
+        assert_eq!(fmt_qty(value), "50.3k");
+        assert_eq!(fmt_qty_compact(0.00012), fmt_qty(0.00012));
+    }
+
+    #[test]
+    fn short_cells_remain_visible_when_another_row_has_a_long_number() {
+        let layout = FootprintColumnLayout::new(0.0, 40.0, false);
+        assert_eq!(
+            resolve_footprint_text_mode(layout, ClusterKind::BidAsk, 14.0, 700.0, 0.0).size(),
+            Some(6.0)
+        );
+        assert_eq!(
+            resolve_footprint_text_mode(layout, ClusterKind::BidAsk, 14.0, 0.00012, 0.0).size(),
+            None
+        );
+        assert_eq!(
+            resolve_footprint_text_mode(layout, ClusterKind::VolumeProfile, 14.0, 0.00012, 0.0)
+                .size(),
+            Some(9.0)
+        );
+        assert_eq!(
+            resolve_footprint_text_mode(layout, ClusterKind::BidAsk, 5.0, 700.0, 0.0).size(),
+            None
+        );
+    }
+
+    #[test]
+    fn merged_footprint_rows_show_their_share_of_the_whole_bar() {
+        use data::chart::kline::footprint::GroupedTrades;
+        let first = Price::from_f64(100.0);
+        let second = Price::from_f64(101.0);
+        let mut footprint = KlineTrades::default();
+        footprint.trades.insert(
+            first,
+            GroupedTrades {
+                buy_qty: Qty::from_f64(20.0),
+                ..Default::default()
+            },
+        );
+        footprint.trades.insert(
+            second,
+            GroupedTrades {
+                buy_qty: Qty::from_f64(40.0),
+                sell_qty: Qty::from_f64(40.0),
+                ..Default::default()
+            },
+        );
+        let rows = grouped_footprint_rows(
+            &footprint,
+            PriceStep {
+                units: Price::from_f64(1.0).units,
+            },
+            2,
+        );
+        assert_eq!(rows.len(), 1);
+        PCT_MODE.set(true);
+        set_footprint_percent_base(&footprint);
+        let result = (fmt_qty(rows[0].1.to_f64()), fmt_qty(rows[0].2.to_f64()));
+        PCT_MODE.set(false);
+        PCT_BASE.set(None);
+        assert_eq!(result, ("60%".into(), "40%".into()));
+    }
 
     #[test]
     fn summary_clears_tall_merged_rows_and_text_taller_than_raw_rows() {
@@ -620,38 +699,54 @@ impl FootprintColumnLayout {
 }
 
 fn resolve_footprint_text_mode(
-    column_width: f32,
-    reserve_marker_lanes: bool,
-    minimum_row_height: Option<f32>,
-    maximum_content_chars: usize,
-    candle_placement: FootprintCandleBody,
+    layout: FootprintColumnLayout,
+    kind: ClusterKind,
+    row_height: f32,
+    sell: f64,
+    buy: f64,
 ) -> FootprintTextMode {
-    let layout = FootprintColumnLayout::new(0.0, column_width, reserve_marker_lanes)
-        .with_candle_placement(candle_placement);
-    let required_width = FOOTPRINT_TEXT_HORIZONTAL_INSET_PX * 2.0
-        + FOOTPRINT_TEXT_MIN_WIDTH_CHARS as f32 * (CHAR_W / TEXT_SIZE) * FOOTPRINT_TEXT_MIN_SIZE_PX;
-    if layout.minimum_cluster_width() < required_width {
-        return FootprintTextMode::Hidden;
-    }
-
-    let Some(minimum_row_height) = minimum_row_height else {
-        return FootprintTextMode::Hidden;
+    let lane_width = match kind {
+        ClusterKind::VolumeProfile | ClusterKind::DeltaProfile | ClusterKind::Compact => {
+            layout.profile_cluster.width
+        }
+        ClusterKind::BidAskDelta => layout.profile_cluster.width / 3.0,
+        _ => layout.minimum_cluster_width(),
     };
-    if maximum_content_chars == 0 {
+    let available_width = lane_width - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX * 2.0;
+    let available_height = row_height - FOOTPRINT_TEXT_VERTICAL_INSET_PX;
+    let per_char = CHAR_W / TEXT_SIZE;
+    if available_width < per_char * FOOTPRINT_TEXT_MIN_SIZE_PX
+        || available_height < FOOTPRINT_TEXT_MIN_SIZE_PX
+    {
         return FootprintTextMode::Hidden;
     }
-
-    let available_width = layout.minimum_cluster_width() - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX * 2.0;
-    let available_height = minimum_row_height - FOOTPRINT_TEXT_VERTICAL_INSET_PX;
-    if available_width <= 0.0 || available_height <= 0.0 {
+    let chars = footprint_text_content_length(kind, sell, buy, fmt_qty);
+    if chars == 0 {
         return FootprintTextMode::Hidden;
     }
-
-    let width_per_size = maximum_content_chars as f32 * (CHAR_W / TEXT_SIZE);
-    let text_size = available_height
-        .min(available_width / width_per_size)
-        .min(TEXT_SIZE);
-    let text_size = (text_size / FOOTPRINT_TEXT_SIZE_STEP_PX).floor() * FOOTPRINT_TEXT_SIZE_STEP_PX;
+    // Keep ordinary labels uniform. Long values shrink independently, and
+    // short values remain legible after the ordinary width no longer fits.
+    let typical_size = (available_width / (FOOTPRINT_TEXT_TYPICAL_CHARS as f32 * per_char))
+        .max(FOOTPRINT_TEXT_MIN_SIZE_PX);
+    let size_for = |chars: usize| {
+        let fitted = available_height
+            .min(available_width / (chars.max(1) as f32 * per_char))
+            .min(typical_size)
+            .min(TEXT_SIZE);
+        (fitted / FOOTPRINT_TEXT_SIZE_STEP_PX).floor() * FOOTPRINT_TEXT_SIZE_STEP_PX
+    };
+    let text_size = size_for(chars);
+    if text_size < 8.0 {
+        let compact = size_for(footprint_text_content_length(
+            kind,
+            sell,
+            buy,
+            fmt_qty_compact,
+        ));
+        if compact >= FOOTPRINT_TEXT_MIN_SIZE_PX && compact > text_size {
+            return FootprintTextMode::Compact(compact);
+        }
+    }
 
     if text_size >= FOOTPRINT_TEXT_MIN_SIZE_PX {
         FootprintTextMode::FixedSize(text_size)
@@ -660,49 +755,27 @@ fn resolve_footprint_text_mode(
     }
 }
 
-fn footprint_text_content_lengths(
+fn footprint_text_content_length(
     cluster_kind: ClusterKind,
     sell_qty: f64,
     buy_qty: f64,
-) -> [usize; 2] {
-    let formatted_length = |quantity| fmt_qty(quantity).chars().count();
-
-    if cluster_kind == ClusterKind::BidAskDelta {
-        // three numbers share the column: as wide as one and a half of the widest
-        let widest = [sell_qty, buy_qty, (buy_qty - sell_qty).abs()]
-            .into_iter()
-            .filter(|q| *q > 0.0)
-            .map(|q| formatted_length(q) + 1)
-            .max()
-            .unwrap_or(0);
-        return [(widest * 3).div_ceil(2), 0];
-    }
+    format: fn(f64) -> String,
+) -> usize {
+    let formatted_length = |quantity| format(quantity).chars().count();
+    let side = |qty| if qty > 0.0 { formatted_length(qty) } else { 0 };
+    let delta = buy_qty - sell_qty;
     match cluster_kind {
-        ClusterKind::BidAsk
-        | ClusterKind::BidAskDelta
-        | ClusterKind::Imbalance
-        | ClusterKind::Heatmap => [
-            if sell_qty > 0.0 {
-                formatted_length(sell_qty)
-            } else {
-                0
-            },
-            if buy_qty > 0.0 {
-                formatted_length(buy_qty)
-            } else {
-                0
-            },
-        ],
-        ClusterKind::VolumeProfile | ClusterKind::Compact => {
-            let total_qty = sell_qty + buy_qty;
-            if total_qty > 0.0 {
-                [formatted_length(total_qty), 0]
-            } else {
-                [0; 2]
-            }
+        ClusterKind::BidAsk | ClusterKind::Imbalance | ClusterKind::Heatmap => {
+            side(sell_qty).max(side(buy_qty))
         }
-        ClusterKind::DeltaProfile => [formatted_length(buy_qty - sell_qty), 0],
-        ClusterKind::Table => [formatted_length(sell_qty), formatted_length(buy_qty)],
+        ClusterKind::BidAskDelta => side(sell_qty).max(side(buy_qty)).max(if delta != 0.0 {
+            formatted_length(delta.abs()) + 1
+        } else {
+            1
+        }),
+        ClusterKind::VolumeProfile | ClusterKind::Compact => side(sell_qty + buy_qty),
+        ClusterKind::DeltaProfile => formatted_length(delta),
+        ClusterKind::Table => formatted_length(sell_qty).max(formatted_length(buy_qty)),
     }
 }
 
@@ -722,8 +795,8 @@ fn draw_footprint_bid_ask_row(
     let row_top = y - row_height * 0.5;
     let cell_height = (row_height - min_row_height).max(min_row_height);
     let text_size = text_mode.size();
-    let sell_text = (sell_qty > 0.0 && text_size.is_some()).then(|| fmt_qty(sell_qty));
-    let buy_text = (buy_qty > 0.0 && text_size.is_some()).then(|| fmt_qty(buy_qty));
+    let sell_text = (sell_qty > 0.0 && text_size.is_some()).then(|| text_mode.quantity(sell_qty));
+    let buy_text = (buy_qty > 0.0 && text_size.is_some()).then(|| text_mode.quantity(buy_qty));
     let text_y = y + text_size.unwrap_or_default() * 0.08;
     let sell_ratio = footprint_volume_alpha(sell_qty, max_side_qty);
     let buy_ratio = footprint_volume_alpha(buy_qty, max_side_qty);
@@ -947,7 +1020,6 @@ fn draw_footprint_volume_profile_row(
         .max(min_row_height)
         .min(layout.profile_cluster.width);
     let sell_width = total_width * (sell_qty / total_qty) as f32;
-    let text_size = text_mode.size();
     let bar_alpha = text_mode.bar_alpha();
 
     if sell_width > 0.0 {
@@ -975,7 +1047,7 @@ fn draw_footprint_volume_profile_row(
             layout.profile_cluster.left + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
             y,
         ),
-        text_size,
+        text_mode,
         palette,
         iced::Alignment::Start,
     );
@@ -1003,7 +1075,6 @@ fn draw_footprint_delta_profile_row(
     } else {
         0.0
     };
-    let text_size = text_mode.size();
     let bar_alpha = text_mode.bar_alpha();
 
     if bar_width > 0.0 {
@@ -1025,7 +1096,7 @@ fn draw_footprint_delta_profile_row(
             layout.profile_cluster.left + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
             y,
         ),
-        text_size,
+        text_mode,
         palette,
         iced::Alignment::Start,
     );
@@ -1078,7 +1149,7 @@ fn draw_footprint_table_row(
         let sell_text_color = footprint_table_text_color(sell_color, palette);
         draw_footprint_text(
             frame,
-            fmt_qty(sell_qty),
+            text_mode.quantity(sell_qty),
             Point::new(
                 layout.sell_cluster.right() - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
                 text_y,
@@ -1092,7 +1163,7 @@ fn draw_footprint_table_row(
         let buy_text_color = footprint_table_text_color(buy_color, palette);
         draw_footprint_text(
             frame,
-            fmt_qty(buy_qty),
+            text_mode.quantity(buy_qty),
             Point::new(
                 layout.buy_cluster.left + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
                 text_y,
@@ -1159,17 +1230,17 @@ fn draw_footprint_row_text(
     frame: &mut PaintInputs,
     quantity: f64,
     position: Point,
-    text_size: Option<f32>,
+    text_mode: FootprintTextMode,
     palette: &Extended,
     align_x: iced::Alignment,
 ) {
-    let Some(text_size) = text_size else {
+    let Some(text_size) = text_mode.size() else {
         return;
     };
 
     draw_footprint_text(
         frame,
-        fmt_qty(quantity),
+        text_mode.quantity(quantity),
         position,
         text_size,
         palette.background.weakest.text,
@@ -1214,6 +1285,16 @@ thread_local! {
     static CONTRAST: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }
 
+fn set_footprint_percent_base(footprint: &KlineTrades) {
+    PCT_BASE.set(Some(
+        footprint
+            .trades
+            .values()
+            .map(|group| group.total_qty().to_f64())
+            .sum(),
+    ));
+}
+
 /// A cell's number: its quantity, or its share of the bar's volume.
 fn fmt_qty(q: f64) -> String {
     if PCT_MODE.get() {
@@ -1230,6 +1311,31 @@ fn fmt_qty(q: f64) -> String {
         };
     }
     abbr_large_numbers(q)
+}
+
+fn fmt_qty_compact(q: f64) -> String {
+    let magnitude = q.abs();
+    if PCT_MODE.get() || magnitude < 1.0 {
+        return fmt_qty(q);
+    }
+    let (scaled, suffix) = if magnitude >= 999_500_000.0 {
+        (q / 1_000_000_000.0, "b")
+    } else if magnitude >= 999_500.0 {
+        (q / 1_000_000.0, "m")
+    } else if magnitude >= 999.5 {
+        (q / 1_000.0, "k")
+    } else {
+        (q, "")
+    };
+    if scaled.abs() >= 9.95 {
+        format!("{scaled:.0}{suffix}")
+    } else {
+        let value = format!("{scaled:.1}");
+        format!(
+            "{}{suffix}",
+            value.trim_end_matches('0').trim_end_matches('.')
+        )
+    }
 }
 
 /// A size ratio (0..1) with the user's contrast: above 1 the big cells stand out more.
@@ -1316,7 +1422,7 @@ fn draw_footprint_bid_ask_delta_row(
     if sell_qty > 0.0 {
         draw_footprint_text(
             frame,
-            fmt_qty(sell_qty),
+            text_mode.quantity(sell_qty),
             Point::new(
                 full.left + third - FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
                 text_y,
@@ -1328,9 +1434,9 @@ fn draw_footprint_bid_ask_delta_row(
     }
     if sell_qty > 0.0 || buy_qty > 0.0 {
         let content = if delta > 0.0 {
-            format!("+{}", fmt_qty(delta))
+            format!("+{}", text_mode.quantity(delta))
         } else if delta < 0.0 {
-            format!("-{}", fmt_qty(-delta))
+            format!("-{}", text_mode.quantity(-delta))
         } else {
             "0".to_owned()
         };
@@ -1343,7 +1449,7 @@ fn draw_footprint_bid_ask_delta_row(
             frame,
             content,
             Point::new(full.left + full.width * 0.5, text_y),
-            size * 0.9,
+            size,
             color,
             iced::Alignment::Center,
         );
@@ -1351,7 +1457,7 @@ fn draw_footprint_bid_ask_delta_row(
     if buy_qty > 0.0 {
         draw_footprint_text(
             frame,
-            fmt_qty(buy_qty),
+            text_mode.quantity(buy_qty),
             Point::new(
                 full.right() - third + FOOTPRINT_TEXT_HORIZONTAL_INSET_PX,
                 text_y,
@@ -1431,7 +1537,7 @@ fn draw_footprint_imbalance_row(
             };
             draw_footprint_text(
                 frame,
-                fmt_qty(qty),
+                text_mode.quantity(qty),
                 Point::new(x, y + size * 0.08),
                 size,
                 color,
@@ -1494,7 +1600,7 @@ fn draw_footprint_heatmap_row(
             };
             draw_footprint_text(
                 frame,
-                fmt_qty(qty),
+                text_mode.quantity(qty),
                 Point::new(x, y + size * 0.08),
                 size,
                 footprint_table_text_color(cell, palette),
@@ -2679,64 +2785,6 @@ impl FootprintRenderer<'_> {
         let read_rows = draw_clusters
             && (marker_color.is_some() || reads.stacked || reads.absorption || reads.exhaustion);
         let row_step_units = tick_size.units.saturating_mul(row_group).max(1);
-        let mut minimum_row_height: Option<f32> = None;
-        let mut maximum_content_chars = 0;
-        if coalesce {
-            minimum_row_height = Some(group_row_height);
-            for rows in grouped_rows.values() {
-                for &(_, buy, sell) in rows {
-                    let [sell_chars, buy_chars] = footprint_text_content_lengths(
-                        self.footprint.cluster_kind,
-                        sell.to_f64(),
-                        buy.to_f64(),
-                    );
-                    maximum_content_chars = maximum_content_chars.max(sell_chars.max(buy_chars));
-                }
-            }
-        }
-        if draw_clusters && !coalesce {
-            scene.for_each_bar(self.series, |series_index, _, _series, x_unit, point| {
-                if series_index != 0 || !in_visible_range(x_unit) {
-                    return;
-                }
-
-                let footprint = point.footprint;
-                for (price, group) in &footprint.trades {
-                    let row_height =
-                        row_height(scene, *price, tick_size, anchor).max(min_row_height);
-                    let y = scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor);
-                    let cell_height = (row_height - min_row_height).max(min_row_height);
-                    let row_top = y - cell_height * 0.5;
-                    let row_bottom = row_top + cell_height;
-                    if row_bottom < primary_plot.y || row_top > primary_plot_bottom {
-                        continue;
-                    }
-
-                    minimum_row_height = Some(
-                        minimum_row_height.map_or(row_height, |minimum| minimum.min(row_height)),
-                    );
-
-                    let [sell_chars, buy_chars] = footprint_text_content_lengths(
-                        self.footprint.cluster_kind,
-                        group.sell_qty.to_f64(),
-                        group.buy_qty.to_f64(),
-                    );
-                    let row_max_chars = sell_chars.max(buy_chars);
-                    if row_max_chars == 0 {
-                        continue;
-                    }
-
-                    maximum_content_chars = maximum_content_chars.max(row_max_chars);
-                }
-            });
-        }
-        let text_mode = resolve_footprint_text_mode(
-            footprint_width,
-            imbalance.is_some(),
-            minimum_row_height,
-            maximum_content_chars,
-            candle_placement,
-        );
         let draw_candlesticks = self.candlestick.visible
             && matches!(scene.primary.mark, MarkKind::Candle | MarkKind::Bar(_));
         let legend = super::chrome::footprint_summary_legend_rects(scene);
@@ -2785,6 +2833,10 @@ impl FootprintRenderer<'_> {
                     if slim_candle && draw_clusters && !footprint.trades.is_empty() {
                         layout = layout.with_candle_placement(candle_placement);
                     }
+                    let kind = self.footprint.cluster_kind;
+                    if draw_clusters && self.footprint.display.percent {
+                        set_footprint_percent_base(footprint);
+                    }
 
                     if let Some(rows) = grouped_rows.get(&index) {
                         let scale = self.footprint.cluster_scaling.effective_qty(
@@ -2804,6 +2856,13 @@ impl FootprintRenderer<'_> {
                             if y + cell_height * 0.5 > cells_bottom {
                                 continue;
                             }
+                            if y + (cell_height * 0.5).max(TEXT_SIZE) < primary_plot.y {
+                                continue;
+                            }
+                            let sell = sell.to_f64();
+                            let buy = buy.to_f64();
+                            let text_mode =
+                                resolve_footprint_text_mode(layout, kind, cell_height, sell, buy);
                             if !text_mode.row_intersects_plot(
                                 y,
                                 cell_height,
@@ -2820,8 +2879,8 @@ impl FootprintRenderer<'_> {
                                 y,
                                 cell_height,
                                 min_row_height,
-                                sell.to_f64(),
-                                buy.to_f64(),
+                                sell,
+                                buy,
                                 scale,
                                 text_mode,
                                 palette,
@@ -2829,15 +2888,6 @@ impl FootprintRenderer<'_> {
                             );
                         }
                     } else if draw_clusters && !coalesce {
-                        if self.footprint.display.percent {
-                            PCT_BASE.set(Some(
-                                footprint
-                                    .trades
-                                    .values()
-                                    .map(|g| g.buy_qty.to_f64() + g.sell_qty.to_f64())
-                                    .sum(),
-                            ));
-                        }
                         let cluster_scale = self.footprint.cluster_scaling.effective_qty(
                             max_cluster_qty,
                             footprint.max_cluster_qty_all(self.footprint.cluster_kind),
@@ -2850,6 +2900,13 @@ impl FootprintRenderer<'_> {
                             if y + row_height * 0.5 > cells_bottom {
                                 continue;
                             }
+                            if y + (row_height * 0.5).max(TEXT_SIZE) < primary_plot.y {
+                                continue;
+                            }
+                            let sell = group.sell_qty.to_f64();
+                            let buy = group.buy_qty.to_f64();
+                            let text_mode =
+                                resolve_footprint_text_mode(layout, kind, row_height, sell, buy);
                             if !text_mode.row_intersects_plot(
                                 y,
                                 row_height,
@@ -2866,8 +2923,8 @@ impl FootprintRenderer<'_> {
                                 y,
                                 row_height,
                                 min_row_height,
-                                group.sell_qty.to_f64(),
-                                group.buy_qty.to_f64(),
+                                sell,
+                                buy,
                                 cluster_scale,
                                 text_mode,
                                 palette,

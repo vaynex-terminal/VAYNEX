@@ -97,20 +97,35 @@ const Y_AXIS_GUTTER: f32 = 66.0;
 const X_AXIS_HEIGHT: f32 = 24.0;
 pub const MIN_FULL_CACHE_REFRESH_INTERVAL: Duration = Duration::from_micros(33_333);
 
+#[derive(Clone, Copy)]
+pub(crate) struct LivePriceTiming {
+    pub(crate) trade: exchange::UnixMs,
+    pub(crate) price: exchange::unit::price::Price,
+    pub(crate) applied: std::time::Instant,
+    pub(crate) aggregate_id: u64,
+}
+
+pub(crate) fn profile_live_price() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("VAYNEX_PROFILE_LIVE_PRICE").is_some())
+}
+
 /// The submission order used by [`KlineWidget::draw`]; Iced may merge compatible layers.
 ///
 /// # Note
 ///
 /// Keep plot, widget, and legend passes separate because `iced_wgpu` renders
 /// quads before meshes and text within each renderer layer.
-const PAINT_ORDER: [PaintStep; 17] = [
+const PAINT_ORDER: [PaintStep; 19] = [
     PaintStep::Canvas(CanvasLayer::PlotUnderlay),
     PaintStep::Canvas(CanvasLayer::StudyUnderlay),
     PaintStep::Canvas(CanvasLayer::SeriesPlots),
+    PaintStep::Canvas(CanvasLayer::LivePriceLine),
     PaintStep::Canvas(CanvasLayer::SavedDrawings),
     PaintStep::Canvas(CanvasLayer::PriceBars),
     PaintStep::Canvas(CanvasLayer::YAxisLabels),
     PaintStep::Canvas(CanvasLayer::XAxisLabels),
+    PaintStep::Canvas(CanvasLayer::MarketOverlay),
     PaintStep::Canvas(CanvasLayer::Overlay),
     PaintStep::Canvas(CanvasLayer::SelectionMarquee),
     PaintStep::AxisBadges,
@@ -161,6 +176,12 @@ struct State {
     scheduler: RenderScheduler,
     axis_badge_inputs: Option<overlay::AxisBadgeInputs>,
     axis_badges: Option<overlay::ResolvedAxisBadges>,
+    price_scene: Option<(exchange::Ticker, Scene)>,
+    fast_price_badge: Option<chrome::PreparedChrome>,
+    fast_price_key: Option<(exchange::unit::price::Price, bool, u64)>,
+    live_price_timing: Option<LivePriceTiming>,
+    last_drawn_trade: std::cell::Cell<Option<std::time::Instant>>,
+    last_live_price_log: std::cell::Cell<Option<std::time::Instant>>,
     panel_controls: Option<chrome::PreparedPanelControls>,
     study_chrome: Option<chrome::PreparedChrome>,
     legends: Option<chrome::PreparedChrome>,
@@ -174,6 +195,7 @@ struct State {
     indicator_level_tags: Vec<(f64, iced::Color)>,
     /// Level labels of the last plot paint, laid out together in the overlay.
     level_labels: Vec<painting::marks::LevelLabelOut>,
+    dom_hover: Option<dom_histogram::DomHover>,
     /// The mouse was last seen over this chart (keyboard shortcuts: Windows hides the cursor
     /// position from the key after Alt).
     pointer_inside: bool,
@@ -196,6 +218,12 @@ impl Default for State {
             scheduler: RenderScheduler::default(),
             axis_badge_inputs: None,
             axis_badges: None,
+            price_scene: None,
+            fast_price_badge: None,
+            fast_price_key: None,
+            live_price_timing: None,
+            last_drawn_trade: std::cell::Cell::new(None),
+            last_live_price_log: std::cell::Cell::new(None),
             panel_controls: None,
             study_chrome: None,
             legends: None,
@@ -214,6 +242,7 @@ impl Default for State {
             order_flow_button: None,
             order_flow_panel: None,
             level_labels: Vec::new(),
+            dom_hover: None,
         }
     }
 }
@@ -346,6 +375,8 @@ pub struct KlineWidget<'a> {
     indicator_presentation: IndicatorPresentationContext,
     timezone: UserTimezone,
     version: u64,
+    live_price_timing: Option<LivePriceTiming>,
+    fast_price: bool,
     theme: &'a ThemeState,
     should_capture_escape: bool,
 }
@@ -394,6 +425,8 @@ impl<'a> KlineWidget<'a> {
             indicator_presentation,
             timezone: UserTimezone::Utc,
             version: 0,
+            live_price_timing: None,
+            fast_price: false,
             theme,
             should_capture_escape: false,
         }
@@ -499,6 +532,16 @@ impl<'a> KlineWidget<'a> {
 
     pub fn with_version(mut self, rev: u64) -> Self {
         self.version = rev;
+        self
+    }
+
+    pub(crate) fn with_live_price_timing(mut self, timing: Option<LivePriceTiming>) -> Self {
+        self.live_price_timing = timing;
+        self
+    }
+
+    pub(crate) fn with_fast_price(mut self, live: bool) -> Self {
+        self.fast_price = live;
         self
     }
 
@@ -663,8 +706,11 @@ impl<'a> KlineWidget<'a> {
                 .axis_badge_inputs
                 .as_ref()
                 .map(|prepared| prepared.resolve(utc_ms));
+            self.prepare_fast_price(state, bounds, utc_ms);
             return;
         }
+        state.fast_price_badge = None;
+        state.fast_price_key = None;
         let Some(scene) = scene else {
             let root_origin = bounds.position();
             for (layer, cache) in &mut state.layers {
@@ -679,9 +725,12 @@ impl<'a> KlineWidget<'a> {
             }
             state.axis_badge_inputs = None;
             state.axis_badges = None;
+            state.price_scene = None;
+            state.live_price_timing = None;
             state.panel_controls = None;
             state.study_chrome = None;
             state.legends = None;
+            state.dom_hover = None;
             return;
         };
         let palette = self.theme.current().extended_palette();
@@ -724,6 +773,14 @@ impl<'a> KlineWidget<'a> {
         );
         state.axis_badges = Some(prepared.resolve(utc_ms));
         state.axis_badge_inputs = Some(prepared);
+        state.live_price_timing = self.matching_live_price_timing();
+        if request == RenderRequest::All
+            && self.fast_price
+            && let Some(point) = self.series.first().and_then(|base| base.latest_point())
+        {
+            let bar = point.kline;
+            state.fast_price_key = Some((bar.close, bar.close >= bar.open, utc_ms / 1000));
+        }
 
         for step in PAINT_ORDER {
             let PaintStep::Canvas(layer) = step else {
@@ -732,6 +789,10 @@ impl<'a> KlineWidget<'a> {
             if request != RenderRequest::All
                 && !(request == RenderRequest::Interaction && layer.is_interaction())
             {
+                continue;
+            }
+            if layer == CanvasLayer::LivePriceLine && self.fast_price {
+                self.prepare_live_price_line(&mut state.layers, scene, bounds, palette);
                 continue;
             }
             let placement = match layer {
@@ -798,8 +859,13 @@ impl<'a> KlineWidget<'a> {
                     );
                     if layer == CanvasLayer::SeriesPlots {
                         self.fill_panel_titles(&mut inputs, scene, palette);
-                        self.overlay_view(scene)
-                            .paint_last_price_line(&mut inputs, scene, palette);
+                        if !self.fast_price {
+                            self.overlay_view(scene).paint_last_price_line(
+                                &mut inputs,
+                                scene,
+                                palette,
+                            );
+                        }
                         self.paint_expected_move(&mut inputs, scene, palette);
                         self.paint_gex_profile(&mut inputs, scene, palette);
                         self.paint_flow_marks(&mut inputs, scene, palette);
@@ -843,11 +909,16 @@ impl<'a> KlineWidget<'a> {
                         .x_labels(pixels)
                         .paint(&mut inputs, palette, &[])
                 }
-                CanvasLayer::Overlay => {
+                CanvasLayer::MarketOverlay => {
                     painting::set_dim(true);
                     self.paint_volume_bubbles(&mut inputs, scene);
                     painting::set_dim(true);
-                    self.paint_dom_book(&mut inputs, scene, palette);
+                    state.dom_hover = self.paint_dom_book(&mut inputs, scene, palette);
+                }
+                CanvasLayer::Overlay => {
+                    if let Some(dom) = &state.dom_hover {
+                        self.paint_dom_hover(&mut inputs, scene, dom);
+                    }
                     // the order flow panel is solid: marks behind a see-through panel printed
                     // through its text
                     painting::set_dim(false);
@@ -930,6 +1001,7 @@ impl<'a> KlineWidget<'a> {
                 CanvasLayer::ReplayEntries => {
                     self.paint_replay_entries(&mut inputs, scene, palette);
                 }
+                CanvasLayer::LivePriceLine => {}
             }
             state.layers[layer].prepare(ResolvedLayer {
                 root_origin,
@@ -940,6 +1012,86 @@ impl<'a> KlineWidget<'a> {
         }
     }
 
+    fn matching_live_price_timing(&self) -> Option<LivePriceTiming> {
+        self.live_price_timing.filter(|timing| {
+            let (Basis::Time(interval), Some(base)) = (self.basis, self.series.first()) else {
+                return false;
+            };
+            base.latest_point().is_some_and(|point| {
+                point.kline.close == timing.price
+                    && point.kline.time
+                        == timing
+                            .trade
+                            .floor_to_in(interval, base.ticker_info.exchange().trading_day())
+            })
+        })
+    }
+
+    fn prepare_fast_price(&self, state: &mut State, bounds: Rectangle, utc_ms: u64) {
+        if !self.fast_price {
+            return;
+        }
+        let (Some((ticker, scene)), Some(inputs), Some(base)) = (
+            state.price_scene.as_ref(),
+            state.axis_badge_inputs.as_ref(),
+            self.series.first(),
+        ) else {
+            return;
+        };
+        if base.ticker_info.ticker != *ticker {
+            return;
+        }
+        let Some(point) = base.latest_point() else {
+            return;
+        };
+        let bar = point.kline;
+        let key = (bar.close, bar.close >= bar.open, utc_ms / 1000);
+        if state.fast_price_key != Some(key) {
+            let palette = self.theme.current().extended_palette();
+            let timer = inputs.timer(utc_ms);
+            let mut badge = chrome::PreparedChrome::new(bounds);
+            let mut filter = drawing::AxisBadgeFilter::default();
+            let overlay = self.overlay_view(scene);
+            if let (Some(mut text), Some(timer)) = (
+                overlay.fill_last_price_axis_badge(
+                    &mut badge,
+                    scene,
+                    palette,
+                    &mut filter,
+                    timer.as_deref(),
+                ),
+                timer,
+            ) {
+                text.content = timer;
+                badge.fill_text(text);
+            }
+            state.fast_price_badge = Some(badge);
+            state.fast_price_key = Some(key);
+            self.prepare_live_price_line(&mut state.layers, scene, bounds, palette);
+        }
+        state.live_price_timing = self.matching_live_price_timing();
+    }
+
+    fn prepare_live_price_line(
+        &self,
+        layers: &mut CanvasLayers,
+        scene: &Scene,
+        bounds: Rectangle,
+        palette: &Extended,
+    ) {
+        let placement = LayerPlacement::Plot(scene.plot_rect());
+        let mut inputs = PaintInputs::default();
+        painting::set_dim(true);
+        self.overlay_view(scene)
+            .paint_last_price_line(&mut inputs, scene, palette);
+        painting::set_dim(false);
+        layers[CanvasLayer::LivePriceLine].prepare(ResolvedLayer {
+            root_origin: bounds.position(),
+            placement,
+            pixel_ratio: self.pixel_ratio,
+            inputs,
+        });
+    }
     fn drawing_view<'b>(&'b self, scene: &'b Scene) -> DrawingView<'b> {
         self.drawing_view_at(scene, None, keyboard::Modifiers::empty())
     }
@@ -2859,6 +3011,13 @@ where
                 }
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
+                if state
+                    .dom_hover
+                    .as_ref()
+                    .is_some_and(|dom| dom.needs_refresh(exchange::clock::now_ms()))
+                {
+                    state.scheduler.request(RenderRequest::All);
+                }
                 // another chart moved the shared crosshair (or the Data Window was switched)
                 let sync_version = sync::version();
                 if state.sync_seen != sync_version {
@@ -2901,6 +3060,14 @@ where
                         request,
                         utc_ms,
                     );
+                    if request == RenderRequest::All {
+                        state.price_scene = self
+                            .fast_price
+                            .then_some(scene)
+                            .flatten()
+                            .zip(self.series.first().map(|base| base.ticker_info.ticker))
+                            .map(|(scene, ticker)| (ticker, scene));
+                    }
                     // test hook (VAYNEX_PERF_FRAMES): the time to build a frame, every 60 frames
                     if request != RenderRequest::None
                         && std::env::var_os("VAYNEX_PERF_FRAMES").is_some()
@@ -2990,8 +3157,48 @@ where
                     }
                 }
                 PaintStep::LivePriceBadge => {
-                    if let Some(badges) = &state.axis_badges {
-                        badges.live_price.draw_badge(renderer);
+                    if let Some(badges) = &state.axis_badges
+                        && state
+                            .fast_price_badge
+                            .as_ref()
+                            .unwrap_or(&badges.live_price)
+                            .draw_badge(renderer)
+                        && let Some(timing) = state.live_price_timing
+                        && state.last_drawn_trade.replace(Some(timing.applied))
+                            != Some(timing.applied)
+                        && state
+                            .last_live_price_log
+                            .get()
+                            .is_none_or(|logged| logged.elapsed() >= Duration::from_secs(1))
+                        && let Some(base) = self.series.first()
+                    {
+                        let now = std::time::Instant::now();
+                        state.last_live_price_log.set(Some(now));
+                        let source = exchange::adapter::aggtrades::source_info(base.ticker_info);
+                        let socket = exchange::adapter::aggtrades::live_arrival(
+                            source.ticker,
+                            timing.aggregate_id,
+                        );
+                        let socket_metrics = socket.map_or_else(String::new, |received| {
+                            format!(
+                                " socket_to_chart_ms={} socket_to_draw_ms={}",
+                                timing
+                                    .applied
+                                    .saturating_duration_since(received)
+                                    .as_millis(),
+                                now.saturating_duration_since(received).as_millis(),
+                            )
+                        });
+                        log::info!(
+                            "perf live price {} {:?}: exchange_to_draw_ms={} apply_to_draw_ms={} trade_id={} trade_price={}{}",
+                            base.ticker_info.ticker,
+                            self.basis,
+                            exchange::clock::now_ms().saturating_sub(timing.trade.as_u64()),
+                            now.saturating_duration_since(timing.applied).as_millis(),
+                            timing.aggregate_id,
+                            timing.price.to_f64(),
+                            socket_metrics,
+                        );
                     }
                 }
                 PaintStep::CursorPriceBadge => {

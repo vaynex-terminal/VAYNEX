@@ -21,12 +21,15 @@ pub(super) enum CanvasLayer {
     StudyUnderlay,
     /// Base/comparison and indicator lines, panel titles, and the last-price line.
     SeriesPlots,
+    LivePriceLine,
     /// Committed drawing objects; previews, handles, and measurement bubbles use Overlay.
     SavedDrawings,
     /// Candles or footprints, followed by studies painted above the series.
     PriceBars,
     YAxisLabels,
     XAxisLabels,
+    /// Live market overlays which do not depend on the pointer position.
+    MarketOverlay,
     /// Crosshair, drawing/study interactions, series-end labels, and unavailable notices.
     Overlay,
     /// The plot-clipped rectangle used to select saved drawings.
@@ -351,6 +354,145 @@ fn adapt(color: iced::Color, text: bool) -> iced::Color {
     color
 }
 
+/// The visible runs of a dashed `path`, or `None` to keep it as it is (solid, or already
+/// inside `bounds`). Each run is its own path; one that starts at the edge begins with an
+/// off-screen lead-in so its dashes fall where the full path's would.
+fn visible_dash_runs(
+    path: &canvas::Path,
+    stroke: &OwnedStroke,
+    bounds: Rectangle,
+) -> Option<Vec<canvas::Path>> {
+    use canvas::path::lyon_path::{Event, iterator::PathIterator};
+
+    let sum: f32 = stroke.segments.iter().sum();
+    if !(sum > 0.0) {
+        return None;
+    }
+    // iced repeats an odd dash list twice
+    let period = if stroke.segments.len() % 2 == 1 {
+        2.0 * sum
+    } else {
+        sum
+    };
+    let pad = stroke.width.max(1.0) + 2.0;
+    let area = Rectangle::new(
+        Point::new(bounds.x - pad, bounds.y - pad),
+        Size::new(bounds.width + 2.0 * pad, bounds.height + 2.0 * pad),
+    );
+    let inside = |p: Point| {
+        p.x >= area.x && p.x <= area.x + area.width && p.y >= area.y && p.y <= area.y + area.height
+    };
+    let tolerance = 0.1;
+    let point = |p: canvas::path::lyon_path::math::Point| Point::new(p.x, p.y);
+    // a path entirely in view, or too short to matter, is left alone
+    let mut far = false;
+    let mut length = 0.0f32;
+    for event in path.raw().iter().flattened(tolerance) {
+        if let Event::Line { from, to }
+        | Event::End {
+            last: from,
+            first: to,
+            close: true,
+        } = event
+        {
+            let (a, b) = (point(from), point(to));
+            length += a.distance(b);
+            far |= !inside(a) || !inside(b);
+        }
+    }
+    if !far || length < 4.0 * (bounds.width + bounds.height) {
+        return None;
+    }
+
+    let mut runs: Vec<Vec<Point>> = Vec::new();
+    let mut open = false;
+    let mut walked = 0.0f32;
+    for event in path.raw().iter().flattened(tolerance) {
+        let (a, b) = match event {
+            Event::Line { from, to } => (point(from), point(to)),
+            Event::End {
+                last,
+                first,
+                close: true,
+            } => (point(last), point(first)),
+            Event::Begin { .. } | Event::End { .. } => {
+                open = false;
+                continue;
+            }
+            _ => continue,
+        };
+        let len = a.distance(b);
+        match clip_to(a, b, area) {
+            Some((p, q)) => {
+                let continues = open && p == a;
+                if !continues {
+                    let skipped = a.distance(p);
+                    let mut start = vec![p];
+                    if skipped > 0.0 && len > 0.0 {
+                        // step back to where this dash cycle began, outside the view
+                        let phase = (walked + skipped) % period;
+                        let t = phase / len;
+                        start.insert(0, Point::new(p.x - (b.x - a.x) * t, p.y - (b.y - a.y) * t));
+                    }
+                    runs.push(start);
+                }
+                if let Some(run) = runs.last_mut() {
+                    run.push(q);
+                }
+                open = q == b;
+            }
+            None => open = false,
+        }
+        walked += len;
+    }
+    Some(
+        runs.into_iter()
+            .filter(|run| run.len() >= 2)
+            .map(|run| {
+                canvas::Path::new(|builder| {
+                    builder.move_to(run[0]);
+                    for p in &run[1..] {
+                        builder.line_to(*p);
+                    }
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The part of segment `a`-`b` inside `area` (Liang-Barsky).
+fn clip_to(a: Point, b: Point, area: Rectangle) -> Option<(Point, Point)> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [
+        (-dx, a.x - area.x),
+        (dx, area.x + area.width - a.x),
+        (-dy, a.y - area.y),
+        (dy, area.y + area.height - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+            if t0 > t1 {
+                return None;
+            }
+        }
+    }
+    let at = |t: f32| Point::new(a.x + dx * t, a.y + dy * t);
+    Some((
+        if t0 > 0.0 { at(t0) } else { a },
+        if t1 < 1.0 { at(t1) } else { b },
+    ))
+}
+
 fn adapt_fill(mut fill: canvas::Fill) -> canvas::Fill {
     if let canvas::Style::Solid(color) = fill.style {
         fill.style = canvas::Style::Solid(adapt(color, false));
@@ -426,8 +568,34 @@ impl PaintInputs {
     pub(super) fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self)) {
         let mut inputs = Self::default();
         paint(&mut inputs);
+        inputs.trim_dashed_strokes(bounds);
         self.operations
             .push(PaintOperation::Clip { bounds, inputs });
+    }
+
+    /// Iced expands a dashed stroke into dashes along its whole length before the clip
+    /// applies, so a drawing that reaches far off screen (a Fib, channel or box spanning
+    /// years, a ray extended to the edge) costs thousands of dashes every frame. Cut each
+    /// dashed path down to the runs inside `bounds`, keeping the dash phase.
+    fn trim_dashed_strokes(&mut self, bounds: Rectangle) {
+        let mut trimmed = Vec::with_capacity(self.operations.len());
+        for operation in self.operations.drain(..) {
+            match operation {
+                PaintOperation::Stroke { path, stroke } => {
+                    match visible_dash_runs(&path.0, &stroke, bounds) {
+                        Some(runs) => {
+                            trimmed.extend(runs.into_iter().map(|run| PaintOperation::Stroke {
+                                path: OwnedPath(run),
+                                stroke: stroke.clone(),
+                            }))
+                        }
+                        None => trimmed.push(PaintOperation::Stroke { path, stroke }),
+                    }
+                }
+                other => trimmed.push(other),
+            }
+        }
+        self.operations = trimmed;
     }
 
     pub(super) fn replay(&self, frame: &mut canvas::Frame) {
@@ -721,5 +889,73 @@ pub(super) fn series_line_color(
             crate::widget::resolve_theme_color(color, palette, generated_accents)
         }
         SeriesColor::Custom(color) => color,
+    }
+}
+
+#[cfg(test)]
+mod dash_trim_tests {
+    use super::*;
+
+    fn dashed(segments: Vec<f32>) -> OwnedStroke {
+        OwnedStroke {
+            style: canvas::Style::Solid(iced::Color::WHITE),
+            width: 1.0,
+            line_cap: canvas::LineCap::default(),
+            line_join: canvas::LineJoin::default(),
+            segments,
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn long_dashed_line_keeps_only_the_visible_run_and_its_phase() {
+        let view = Rectangle::new(Point::ORIGIN, Size::new(1000.0, 400.0));
+        let path = canvas::Path::line(Point::new(-100_003.0, 200.0), Point::new(100_000.0, 200.0));
+        let runs = visible_dash_runs(&path, &dashed(vec![4.0, 4.0]), view).unwrap();
+        assert_eq!(runs.len(), 1);
+        let mut pts = Vec::new();
+        for event in runs[0].raw().iter() {
+            if let canvas::path::lyon_path::Event::Line { to, .. } = event {
+                pts.push(to.x);
+            }
+        }
+        // the run starts on a dash boundary of the full line, just left of the view
+        let start = runs[0].raw().first_endpoint().unwrap().0.x;
+        assert!((-20.0..=-3.0).contains(&start), "{start}");
+        assert!(
+            ((start + 100_003.0) % 8.0).abs() < 0.05
+                || ((start + 100_003.0) % 8.0 - 8.0).abs() < 0.05
+        );
+        assert!(pts.last().unwrap() - 1003.0 < 0.1);
+    }
+
+    #[test]
+    fn solid_or_visible_paths_are_left_alone() {
+        let view = Rectangle::new(Point::ORIGIN, Size::new(1000.0, 400.0));
+        let long = canvas::Path::line(Point::new(-100_000.0, 10.0), Point::new(100_000.0, 10.0));
+        assert!(visible_dash_runs(&long, &dashed(vec![]), view).is_none());
+        let short = canvas::Path::line(Point::new(10.0, 10.0), Point::new(900.0, 300.0));
+        assert!(visible_dash_runs(&short, &dashed(vec![4.0, 4.0]), view).is_none());
+    }
+
+    #[test]
+    fn offscreen_dashed_box_drops_hidden_edges() {
+        let view = Rectangle::new(Point::ORIGIN, Size::new(1000.0, 400.0));
+        let rect =
+            canvas::Path::rectangle(Point::new(-200_000.0, 100.0), Size::new(200_500.0, 100.0));
+        let runs = visible_dash_runs(&rect, &dashed(vec![4.0, 4.0]), view).unwrap();
+        let total: f32 = runs
+            .iter()
+            .flat_map(|r| {
+                let mut v = Vec::new();
+                for e in r.raw().iter() {
+                    if let canvas::path::lyon_path::Event::Line { from, to } = e {
+                        v.push(((to.x - from.x).powi(2) + (to.y - from.y).powi(2)).sqrt());
+                    }
+                }
+                v
+            })
+            .sum();
+        assert!(total < 1300.0, "{total}");
     }
 }

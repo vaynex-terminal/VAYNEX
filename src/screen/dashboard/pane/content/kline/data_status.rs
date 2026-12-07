@@ -12,6 +12,7 @@ pub(super) struct LiveState {
     pub trade_at: Option<UnixMs>,
     pub trade_id: u64,
     pub trade_price: Option<exchange::unit::price::Price>,
+    pub trade_applied_at: Option<std::time::Instant>,
     pub trade_latency_logged: Option<std::time::Instant>,
     pub candle_disconnected: bool,
     pub trades_disconnected: bool,
@@ -298,6 +299,55 @@ pub(super) fn view(
         .size(12),
     ]
     .spacing(7);
+    if exchange::adapter::convert::is_convert(&ticker.ticker) && !replay {
+        use exchange::adapter::convert;
+        let now = UnixMs::now();
+        let closed = convert::cfd_closed(now.as_u64());
+        let status = if closed {
+            "Market closed"
+        } else if convert::bookmap_reference_live_at(now) {
+            "Live reference"
+        } else {
+            "Awaiting a fresh reference pair"
+        };
+        let mut reference = column![
+            text(format!("CFD conversion · {status}")).size(12),
+            text(format!(
+                "Current price adjustment {:+.2} USD",
+                convert::offset()
+            ))
+            .size(11),
+        ]
+        .spacing(3);
+        if let Some(pair) = convert::last_reference_pair() {
+            reference = reference
+                .push(
+                    text(format!(
+                        "Swissquote bid {:.2} · {} UTC",
+                        pair.cfd_bid,
+                        utc(pair.cfd_time_ms)
+                    ))
+                    .size(11),
+                )
+                .push(
+                    text(format!(
+                        "Binance perpetual mid {:.2} · {} UTC",
+                        pair.perpetual_mid,
+                        utc(pair.perpetual_time_ms)
+                    ))
+                    .size(11),
+                )
+                .push(
+                    text(format!(
+                        "Last measured gap {:+.2} · projected mid vs reference {:+.2} USD",
+                        pair.cfd_bid - pair.perpetual_mid,
+                        pair.perpetual_mid + pair.applied_gap - pair.cfd_bid
+                    ))
+                    .size(11),
+                );
+        }
+        body = body.push(reference);
+    }
     let diagnostics_open = diagnostics.is_some();
     body = body.push(
         button(if diagnostics_open {

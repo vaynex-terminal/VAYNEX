@@ -163,6 +163,10 @@ pub enum IndicatorStyleCommand {
         id: IndicatorInstanceId,
         visible: bool,
     },
+    LevelAlerts {
+        id: IndicatorInstanceId,
+        on: bool,
+    },
     Opacity {
         id: IndicatorInstanceId,
         percent: u8,
@@ -504,6 +508,13 @@ impl IndicatorState {
                 visible,
             }) => {
                 if self.instances.update_fill_visibility(id, visible) {
+                    IndicatorChange::Visual
+                } else {
+                    IndicatorChange::Unchanged
+                }
+            }
+            IndicatorCommand::StyleChanged(IndicatorStyleCommand::LevelAlerts { id, on }) => {
+                if self.instances.update_level_alerts(id, on) {
                     IndicatorChange::Visual
                 } else {
                     IndicatorChange::Unchanged
