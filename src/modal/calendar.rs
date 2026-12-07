@@ -27,7 +27,7 @@ fn key(event: &Event) -> String {
 /// Scroll the list to the current time (on opening the panel).
 pub fn scroll_to_now<T>() -> iced::Task<T> {
     let filters = calendar::filters();
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = exchange::clock::now_ms() as i64;
     let shown: Vec<i64> = calendar::events()
         .iter()
         .filter(|e| filters.shows(e))
@@ -275,7 +275,7 @@ fn detail<'a>(event: &Event) -> Element<'a, Message> {
 pub fn view<'a>(timezone: data::UserTimezone) -> Element<'a, Message> {
     let filters: Filters = calendar::filters();
     let events: Vec<Event> = calendar::events();
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = exchange::clock::now_ms() as i64;
     let expanded = EXPANDED.lock().ok().and_then(|e| e.clone());
     let fmt = |ms: i64, spec: &str| {
         timezone

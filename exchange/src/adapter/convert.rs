@@ -145,9 +145,7 @@ fn set_offset(value: f64) {
 /// While the CFD is closed and the offset not yet set from its close, set it now (the bars
 /// asked for next are shifted by it).
 async fn calibrate_if_closed() {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let now_ms = crate::clock::now_ms();
     if CALIBRATED.load(Ordering::Relaxed) || !weekend_closed(now_ms) {
         return;
     }
@@ -308,9 +306,7 @@ pub fn start() {
                 // until one arrives: a stale Monday quote must not hand the reopen to easing)
                 let mut take_direct = true;
                 loop {
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis() as u64);
+                    let now_ms = crate::clock::now_ms();
                     // closed (weekend): the offset of the close, once per close
                     if weekend_closed(now_ms) {
                         LIVE_REFERENCE_MS.store(0, Ordering::Release);
@@ -709,9 +705,7 @@ static CLOSE_PRICE: std::sync::Mutex<Option<(u64, f64)>> = std::sync::Mutex::new
 /// The CFD's price while it is closed (the weekend): its close, the same as the chart's last
 /// bar. None while it trades (the live price comes from the feed then).
 pub fn closed_price() -> Option<f64> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let now = crate::clock::now_ms();
     if !weekend_closed(now) {
         return None;
     }
@@ -742,9 +736,7 @@ fn reference_bid(reply: &serde_json::Value, now_ms: u64) -> Option<f64> {
 /// The spot's range over `[from, to)`, only when every minute of it (up to now) was sampled: a
 /// minute without samples could hold a real move, so nothing is capped then.
 fn spot_range(from: u64, to: u64) -> Option<(f64, f64)> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let now = crate::clock::now_ms();
     let to = to.min(now - now % MINUTE_MS + MINUTE_MS);
     if to <= from {
         return None;
@@ -813,9 +805,7 @@ pub fn start_reference() {
                             .await
                             .ok()
                     });
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis() as u64);
+                    let now_ms = crate::clock::now_ms();
                     if let Some(bid) = reply.as_ref().and_then(|r| reference_bid(r, now_ms)) {
                         record_bid(now_ms, bid);
                     }

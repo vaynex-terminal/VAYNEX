@@ -548,6 +548,8 @@ impl WsAdapter for DepthAdapter {
     }
 
     async fn on_connected(&mut self) -> Vec<Event> {
+        self.sync_machine.connected_at = Some(std::time::Instant::now());
+        self.sync_machine.snapshot_fetches = 0;
         self.sync_machine.begin_resync();
         Vec::new()
     }
@@ -601,6 +603,9 @@ struct DepthSyncMachine {
     prev_id: u64,
     pending: VecDeque<SonicDepth>,
     current: LocalDepthCache,
+    /// Since the (re)connect, until the book first goes live: for the "live after" log line.
+    connected_at: Option<std::time::Instant>,
+    snapshot_fetches: u32,
 }
 
 impl DepthSyncMachine {
@@ -612,10 +617,13 @@ impl DepthSyncMachine {
             prev_id: 0,
             current: LocalDepthCache::default(),
             pending: VecDeque::new(),
+            connected_at: None,
+            snapshot_fetches: 0,
         }
     }
 
     fn begin_resync(&mut self) {
+        self.snapshot_fetches += 1;
         let fetch_snapshot = {
             let handle = self.handle.clone();
             let ticker = self.ticker;
@@ -668,6 +676,15 @@ impl DepthSyncMachine {
         }
 
         self.state = DepthSyncState::Live;
+        if let Some(started) = self.connected_at.take() {
+            log::info!(
+                "perf: {} order book live {} ms after connect ({} snapshot fetch{})",
+                self.ticker,
+                started.elapsed().as_millis(),
+                self.snapshot_fetches,
+                if self.snapshot_fetches == 1 { "" } else { "es" }
+            );
+        }
         Ok(())
     }
 

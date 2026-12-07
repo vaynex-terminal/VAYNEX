@@ -34,6 +34,21 @@ pub use scene::{
     PresentationMarkKind, PresentationPrecision, PresentationReadout, PresentationScale,
     PresentationSegment, PresentationStyle, PresentationViewKind, ReadoutBehavior,
 };
+/// Exchange time minus PC time (ms), set by the app's clock sync: Pine `timenow` follows the
+/// exchange clock, not a PC clock that may be off.
+static CLOCK_OFFSET_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn set_clock_offset_ms(offset: i64) {
+    CLOCK_OFFSET_MS.store(offset, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+        + CLOCK_OFFSET_MS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub use types::{
     ArrayValue, IndicatorAuthor, IndicatorConfig, IndicatorDescriptor, IndicatorId,
     InputDescriptor, InputOption, InputType, InputValue, Qualifier, SeriesInputDescriptor, Type,

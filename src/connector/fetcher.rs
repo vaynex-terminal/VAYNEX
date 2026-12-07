@@ -1286,9 +1286,7 @@ fn advance_kline_page(
 fn newest_first_windows(from: UnixMs, to: UnixMs) -> Vec<(UnixMs, UnixMs)> {
     const WINDOW: u64 = 15 * 60_000;
     const DAY: u64 = 86_400_000;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let now = exchange::clock::now_ms();
     let today = now - now % DAY;
     let (from, to) = (from.as_u64(), to.as_u64());
     let mut windows = Vec::new();

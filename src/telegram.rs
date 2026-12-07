@@ -191,7 +191,7 @@ pub fn check_news(timezone: data::UserTimezone) {
     if !crate::alert_channels::wants_news() {
         return;
     }
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = exchange::clock::now_ms() as i64;
     let lead = NEWS_LEAD_MIN * 60_000;
     let due: Vec<data::calendar::Event> = data::calendar::chart_events()
         .into_iter()
@@ -368,7 +368,7 @@ fn run(rx: Receiver<Job>) {
                     set_status(Status::Error("paste the bot token first".to_owned()));
                     continue;
                 }
-                let since = chrono::Utc::now().timestamp() - 600;
+                let since = (exchange::clock::now_ms() / 1000) as i64 - 600;
                 let started = Instant::now();
                 let mut offset = 0i64;
                 let mut found = None;

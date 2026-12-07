@@ -385,7 +385,8 @@ impl KlineWidget<'_> {
         let note = |frame: &mut painting::PaintInputs, text: &str| {
             frame.fill_text(canvas::Text {
                 content: text.to_string(),
-                position: Point::new(plot.x + plot.width - 6.0, plot.y + 14.0),
+                // left of the corner arrow button and the level-size labels
+                position: Point::new(plot.x + plot.width - 72.0, plot.y + 14.0),
                 color: iced::Color::from_rgb8(200, 200, 210).scale_alpha(0.8),
                 size: 10.0.into(),
                 align_x: iced::Alignment::End.into(),
@@ -394,8 +395,21 @@ impl KlineWidget<'_> {
                 ..Default::default()
             });
         };
+        // the CFD book passes only while its Swissquote reference pair is fresh (convert.rs)
+        let cfd_paused = self.base_ticker_info().is_some_and(|info| {
+            exchange::adapter::convert::is_convert(&info.ticker)
+                && !exchange::adapter::convert::bookmap_reference_live_at(exchange::UnixMs::now())
+        });
+        const CFD_PAUSED: &str = "DOM: paused, CFD reference not fresh";
         let Some(book) = self.dom_book.filter(|b| b.updated() > 0) else {
-            note(frame, "DOM: waiting for the order book…");
+            note(
+                frame,
+                if cfd_paused {
+                    CFD_PAUSED
+                } else {
+                    "DOM: waiting for the order book…"
+                },
+            );
             return None;
         };
         let depth = book.depth();
@@ -704,7 +718,14 @@ impl KlineWidget<'_> {
                 }
             }
             if stale {
-                note(frame, "DOM: book not updating");
+                note(
+                    frame,
+                    if cfd_paused {
+                        CFD_PAUSED
+                    } else {
+                        "DOM: book not updating"
+                    },
+                );
             }
         });
 

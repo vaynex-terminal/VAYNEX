@@ -208,7 +208,7 @@ pub fn record(ticker_info: &TickerInfo, trades: &[Trade]) {
 
 /// The newest trade time in today's or yesterday's file.
 fn newest_recorded(ticker: &Ticker) -> Option<u64> {
-    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let now = exchange::clock::now_ms();
     let today = now - now % DAY_MS;
     for day in [today, today - DAY_MS] {
         let path = market_dir(ticker).join(format!("{}.bin", day_name(day)));

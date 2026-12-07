@@ -38,8 +38,9 @@ impl FixedWindowBucket {
     }
 
     fn refill(&mut self) {
-        if let Ok(current_time) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        // Binance's weight windows follow its server clock
         {
+            let current_time = std::time::Duration::from_millis(crate::clock::now_ms());
             let now = Instant::now();
             let period_seconds = self.refill_rate.as_secs();
             let seconds_in_current_period = current_time.as_secs() % period_seconds;

@@ -563,7 +563,7 @@ fn decode_frame_into(
 /// Expired days go first; then, while the folder is over SIZE_CAP, the oldest days of
 /// any market (today's files are never deleted).
 fn prune(root: &Path) {
-    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let now = exchange::clock::now_ms();
     prune_at(root, now, SIZE_CAP);
 }
 

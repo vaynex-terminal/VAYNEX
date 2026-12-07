@@ -535,9 +535,7 @@ impl AdapterHandles {
             }
             Venue::Mt5 => Err(Self::missing_venue_error(venue)),
             Venue::Dukascopy => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
+                let now = crate::clock::now_ms();
                 let (from, to) = match range {
                     Some((from, to)) => (from.as_u64(), to.as_u64().saturating_add(1)),
                     None => (
@@ -751,8 +749,6 @@ impl std::hash::Hash for AdapterHandles {
 /// yesterday (UTC), on the bar grid of `timeframe`.
 fn spot_split(timeframe: Timeframe) -> u64 {
     const DAY_MS: u64 = 86_400_000;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let now = crate::clock::now_ms();
     timeframe.bucket_start(now - now % DAY_MS - DAY_MS)
 }

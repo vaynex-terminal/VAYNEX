@@ -83,7 +83,7 @@ async fn download(
                     chrono::DateTime::parse_from_rfc2822(value)
                         .ok()
                         .and_then(|at| {
-                            (at.timestamp() - chrono::Utc::now().timestamp())
+                            (at.timestamp() - (exchange::clock::now_ms() / 1000) as i64)
                                 .max(0)
                                 .try_into()
                                 .ok()

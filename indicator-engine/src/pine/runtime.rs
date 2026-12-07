@@ -2071,11 +2071,7 @@ impl Run<'_> {
             }
             BuiltinVar::LastBarIndex => self.info.last_index.map_or(V::Na, V::Int),
             BuiltinVar::LastBarTime => self.info.last_time.map_or(V::Na, V::Int),
-            BuiltinVar::TimeNow => V::Int(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as i64),
-            ),
+            BuiltinVar::TimeNow => V::Int(crate::now_ms()),
             BuiltinVar::TimeClose => {
                 if self.info.interval_ms > 0 {
                     V::Int(self.info.time + self.info.interval_ms as i64)

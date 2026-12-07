@@ -84,6 +84,7 @@ pub fn start() {
                         Some((offset, rtt, source)) => {
                             if (offset - exchange::clock::offset_ms()).abs() >= MIN_CHANGE_MS {
                                 exchange::clock::set_offset_ms(offset);
+                                indicator_engine::set_clock_offset_ms(offset);
                             }
                             if offset.abs() >= WARN_OFFSET_MS {
                                 log::warn!(

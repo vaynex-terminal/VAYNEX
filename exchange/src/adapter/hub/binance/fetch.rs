@@ -763,7 +763,8 @@ pub(super) async fn fetch_trades(
         ));
     };
 
-    let today_midnight = chrono::Utc::now()
+    let today_midnight = chrono::DateTime::from_timestamp_millis(crate::clock::now_ms() as i64)
+        .unwrap_or_default()
         .date_naive()
         .and_hms_opt(0, 0, 0)
         .ok_or_else(|| {

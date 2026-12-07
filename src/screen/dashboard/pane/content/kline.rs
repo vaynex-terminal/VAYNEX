@@ -2757,7 +2757,7 @@ impl KlineChart {
         let point = self.data.base_series()?.latest_point()?;
         // lines are measured now (never before the live bar opened)
         let open = point.kline.time.as_u64() as f64;
-        let now = chrono::Utc::now().timestamp_millis() as f64;
+        let now = exchange::clock::now_ms() as f64;
         Some(now.max(open))
     }
 

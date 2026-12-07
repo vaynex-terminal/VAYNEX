@@ -5359,7 +5359,7 @@ impl KlineWidget<'_> {
             return;
         }
         let plot = *scene.primary_plot();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = exchange::clock::now_ms() as i64;
         // events at the same minute share one marker
         let mut groups: Vec<(i64, Vec<&data::calendar::Event>)> = Vec::new();
         for event in &events {
@@ -7202,13 +7202,7 @@ impl KlineWidget<'_> {
             if !view.status {
                 return;
             }
-            let now = if walls.binance_gold() {
-                exchange::clock::now_ms() as f64 / 1000.0
-            } else {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0.0, |d| d.as_secs_f64())
-            };
+            let now = exchange::clock::now_ms() as f64 / 1000.0;
             let age = |h: f64| {
                 if h < 1.0 {
                     format!("{:.0}m", (h * 60.0).max(0.0))

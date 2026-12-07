@@ -86,7 +86,7 @@ pub fn start() {
                     return;
                 };
                 let age_ms = data::calendar::fetched_ms();
-                let now_ms = chrono::Utc::now().timestamp_millis();
+                let now_ms = exchange::clock::now_ms() as i64;
                 // the cache counts as a fetch: no request at launch when it is fresh
                 let mut last: Option<Instant> = None;
                 let mut due_in = if now_ms - age_ms < REFRESH.as_millis() as i64 {
@@ -133,10 +133,8 @@ pub fn start() {
                         last_actuals = Some(Instant::now());
                         match result {
                             Ok(changed) => {
-                                ACTUALS_OK_MS.store(
-                                    chrono::Utc::now().timestamp_millis(),
-                                    Ordering::Relaxed,
-                                );
+                                ACTUALS_OK_MS
+                                    .store(exchange::clock::now_ms() as i64, Ordering::Relaxed);
                                 actuals_paused_until = None;
                                 if changed > 0 {
                                     log::info!(
@@ -168,7 +166,7 @@ fn actuals_due(last: Option<Instant>) -> bool {
     if ACTUALS_REQUESTED.load(Ordering::Relaxed) {
         return true;
     }
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = exchange::clock::now_ms() as i64;
     let events = data::calendar::events();
     let just_released = events.iter().any(|e| {
         matches!(
@@ -195,7 +193,7 @@ async fn fetch_actuals(client: &reqwest::Client) -> Result<usize, String> {
 }
 
 async fn fetch(client: &reqwest::Client) -> Result<(), String> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = exchange::clock::now_ms() as i64;
     let this_week = get(client, data::calendar::FEED_THIS_WEEK).await?;
     data::calendar::merge_week(data::calendar::parse_feed(&this_week)?, now_ms);
     // next week is published late in the week; a 404 before that is normal
