@@ -11,6 +11,11 @@ use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
 
 pub const HEIGHT: f32 = 44.0;
 
+/// The narrow top bar's horizontal scroller.
+pub fn scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("vaynex-top-bar")
+}
+
 /// Timeframes shown as one-click buttons; every other basis stays in the pane's own picker.
 pub const QUICK_TIMEFRAMES: [Timeframe; 9] = [
     Timeframe::M1,
@@ -96,10 +101,14 @@ pub enum Message {
     /// Footprint mode of the chart: Clean / Pro / Institutional / Custom.
     FootprintMode(data::chart::kline::FootprintMode),
     SymbolSearch,
+    /// Scan many markets for a plain-language setup.
+    Screener,
     Layouts,
     Settings,
     /// Switch between VAYNEX (dark) and VAYNEX Light.
     ToggleTheme,
+    /// Mouse wheel over a narrow top bar: scroll it sideways by this many pixels.
+    ScrollBar(f32),
 }
 
 /// What the top bar shows about the pane it acts on.
@@ -142,12 +151,13 @@ pub fn view<'a>(target: Target, menus: MenuState) -> Element<'a, Message> {
 fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Message> {
     let compact = width < 1500.0;
     let tight = width < 1200.0;
-    let logo = row![
-        canvas_widget(LogoMark).width(24).height(24),
-        text("VAYNEX").font(style::UI_BOLD).size(14),
-    ]
-    .spacing(9)
-    .align_y(Alignment::Center);
+    let mut logo = row![canvas_widget(LogoMark).width(24).height(24)]
+        .spacing(9)
+        .align_y(Alignment::Center);
+    // a narrow window keeps the mark only, so the right-hand buttons still fit
+    if width >= 1000.0 {
+        logo = logo.push(text("VAYNEX").font(style::UI_BOLD).size(14));
+    }
 
     let symbol = {
         let (name, venue) = match target.ticker {
@@ -272,7 +282,13 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
             Message::PriceChartType,
         )
         .placeholder("Trade bars")
-        .width(if tight { 106 } else { 126 })
+        .width(if width < 1000.0 {
+            92
+        } else if tight {
+            106
+        } else {
+            126
+        })
         .text_size(12)
         .padding([4, 6])
         .into()
@@ -315,12 +331,14 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
     // while the menu is open, it would cover the menu's title
     let templates_button: Element<'a, Message> = {
         let button = crate::widget::decorate::decorate(
-            button(text("Templates").size(12.5))
-                .padding([5, 10])
-                .style(move |theme, status| {
-                    style::button::top_bar(theme, status, menus.templates_open)
-                })
-                .on_press_maybe(target.chart.is_some().then_some(Message::Templates)),
+            button(if tight {
+                row![icon_text(Icon::Layers, 13)]
+            } else {
+                row![text("Templates").size(12.5)]
+            })
+            .padding([5, 10])
+            .style(move |theme, status| style::button::top_bar(theme, status, menus.templates_open))
+            .on_press_maybe(target.chart.is_some().then_some(Message::Templates)),
         )
         .draw(
             |_state: &(),
@@ -346,7 +364,7 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
         } else {
             tooltip(
                 button,
-                container(text("Save, apply and share chart templates (indicators, their settings, candle colours).").size(11.5))
+                container(text("Templates: save, apply and share chart templates (indicators, their settings, candle colours).").size(11.5))
                     .padding([4, 8])
                     .style(style::tooltip),
                 tooltip::Position::Bottom,
@@ -404,6 +422,20 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
             .padding([5, 10])
             .style(|theme, status| style::button::top_bar(theme, status, false))
             .on_press(Message::Alert),
+        tooltip(
+            button(if tight {
+                row![icon_text(Icon::Search, 13)]
+            } else {
+                row![text("Screener").size(12.5)]
+            })
+                .padding([5, 10])
+                .style(|theme, status| style::button::top_bar(theme, status, false))
+                .on_press(Message::Screener),
+            container(text("Screener: scan your watchlist or the busiest markets for trend, RSI, volume spikes, 20-bar breakouts").size(11.5).width(300))
+                .padding([4, 8])
+                .style(style::tooltip),
+            tooltip::Position::Bottom,
+        ),
         if target.update {
             Element::from(
                 button(text("\u{2B06} Update").size(12.5))
@@ -414,7 +446,11 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
         } else {
             iced::widget::Space::new().into()
         },
-        space::horizontal(),
+        if tight {
+            Element::from(space().width(12))
+        } else {
+            space::horizontal().into()
+        },
         tooltip(
             button(text(match (menus.light, compact) {
                 (true, false) => "Dark",
@@ -458,6 +494,40 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
     .padding([0, 10])
     .height(HEIGHT)
     .align_y(Alignment::Center);
+
+    // a narrow window scrolls the bar sideways (mouse wheel) instead of cutting buttons off
+    let bar: Element<'a, Message> = if tight {
+        let scroller = iced::widget::scrollable::Scrollable::with_direction(
+            bar,
+            iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(2)
+                    .scroller_width(2)
+                    .margin(0),
+            ),
+        )
+        .id(scroll_id())
+        .style(style::scroll_bar)
+        .width(Length::Fill);
+        // a plain (vertical) mouse wheel scrolls the bar sideways too
+        iced::widget::mouse_area(scroller)
+            .on_scroll(|delta| {
+                let pixels = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (if y == 0.0 { x } else { y }) * 60.0,
+                    mouse::ScrollDelta::Pixels { x, y } => {
+                        if y == 0.0 {
+                            x
+                        } else {
+                            y
+                        }
+                    }
+                };
+                Message::ScrollBar(-pixels)
+            })
+            .into()
+    } else {
+        bar.into()
+    };
 
     container(bar)
         .width(Length::Fill)

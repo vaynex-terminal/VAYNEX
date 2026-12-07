@@ -392,11 +392,18 @@ where
     // candles of the chart being opened waited behind all of them ("Fetching Klines...").
     let (sender, mut receiver) = tokio::sync::mpsc::channel(COMMAND_BUFFER_CAPACITY);
     let (low_sender, mut low_receiver) = tokio::sync::mpsc::channel(COMMAND_BUFFER_CAPACITY);
+    // Order book snapshots start (or repair) a live book: they jump the candle queue, which
+    // holds dozens of history pages while a layout of several charts opens.
+    let (urgent_sender, mut urgent_receiver) = tokio::sync::mpsc::channel(32);
     tokio::spawn(async move {
         // a trade page held back while the venue's weight is half used: the candles and
         // books asked for meanwhile go first, so a footprint backfill never stalls a chart
         let mut held: Option<FetchCommand<M>> = None;
         loop {
+            if let Ok(urgent) = urgent_receiver.try_recv() {
+                handle_fetch_command(&mut worker, urgent).await;
+                continue;
+            }
             if let Some(command) = held.take() {
                 if command.receiver_closed() {
                     continue;
@@ -415,6 +422,7 @@ where
                     held = Some(command);
                     tokio::select! {
                         biased;
+                        Some(urgent) = urgent_receiver.recv() => handle_fetch_command(&mut worker, urgent).await,
                         Some(urgent) = receiver.recv() => handle_fetch_command(&mut worker, urgent).await,
                         _ = tokio::time::sleep(wait.min(std::time::Duration::from_secs(2))) => {}
                     }
@@ -425,6 +433,7 @@ where
             }
             let command = tokio::select! {
                 biased;
+                Some(command) = urgent_receiver.recv() => command,
                 Some(command) = receiver.recv() => command,
                 Some(command) = low_receiver.recv() => {
                     held = Some(command);
@@ -440,6 +449,9 @@ where
             command,
             FetchCommand::Trades { .. } | FetchCommand::AggTrades { repair: false, .. }
         )
+    })
+    .with_urgent(urgent_sender, |command: &FetchCommand<M>| {
+        matches!(command, FetchCommand::DepthSnapshot { .. })
     })
 }
 
@@ -541,6 +553,8 @@ pub(super) struct RequestPort<C> {
     sender: mpsc::Sender<C>,
     /// Commands the classifier marks go to this queue, served after the main one.
     low: Option<(mpsc::Sender<C>, fn(&C) -> bool)>,
+    /// Commands this classifier marks go to a queue served before the main one.
+    urgent: Option<(mpsc::Sender<C>, fn(&C) -> bool)>,
 }
 
 impl<C> Clone for RequestPort<C> {
@@ -548,6 +562,7 @@ impl<C> Clone for RequestPort<C> {
         Self {
             sender: self.sender.clone(),
             low: self.low.clone(),
+            urgent: self.urgent.clone(),
         }
     }
 }
@@ -561,7 +576,17 @@ impl<C> RequestPort<C> {
         Self {
             sender,
             low: Some((low, is_low)),
+            urgent: None,
         }
+    }
+
+    pub(super) fn with_urgent(
+        mut self,
+        urgent: mpsc::Sender<C>,
+        is_urgent: fn(&C) -> bool,
+    ) -> Self {
+        self.urgent = Some((urgent, is_urgent));
+        self
     }
 
     pub(super) async fn request<T>(
@@ -571,8 +596,9 @@ impl<C> RequestPort<C> {
         let (reply_tx, reply_rx) = oneshot::channel();
 
         let command = build(reply_tx);
-        let sender = match &self.low {
-            Some((low, is_low)) if is_low(&command) => low,
+        let sender = match (&self.urgent, &self.low) {
+            (Some((urgent, is_urgent)), _) if is_urgent(&command) => urgent,
+            (_, Some((low, is_low))) if is_low(&command) => low,
             _ => &self.sender,
         };
         sender

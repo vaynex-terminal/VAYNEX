@@ -406,7 +406,7 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                     F::ArrayMedian => {
                         let s = sorted(values, false);
                         let mid = s.len() / 2;
-                        V::float(if s.len() % 2 == 0 {
+                        V::float(if s.len().is_multiple_of(2) {
                             (s[mid - 1] + s[mid]) / 2.0
                         } else {
                             s[mid]

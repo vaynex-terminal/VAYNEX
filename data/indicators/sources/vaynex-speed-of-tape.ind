@@ -1,0 +1,24 @@
+language(1)
+indicator("VAYNEX Speed of Tape", id = "core.vaynex-speed-of-tape", max_bars_back = 200, description = "How fast trades are printing: trades per minute in each bar (trade count / the chart's bar length in minutes; time charts of 1 minute and up). Bars at least 'Spike' times the average of the last bars are coloured by who traded more in them - green buyers, red sellers - the tape speeding up, often at the start or the end of a push. Needs trade data (Binance and recorded charts); the DOM panel's header shows the live speed of the last 10 seconds against its 5-minute average.")
+display(attachment = "panel", layer_name = "Speed of Tape")
+format(precision = "fixed_step:0.1")
+avg_len = input.int(20, "Average (bars)", min = 3, max = 200)
+spike = input.float(2.0, "Spike (x average)", min = 1.1, max = 10.0, step = 0.1)
+has = chart.trade.available
+mins = time.day(chart.time) * 1440 + time.hour(chart.time) * 60 + time.minute(chart.time)
+dt = mins - mins[1]
+// the bar length in minutes: the shortest spacing over recent bars (weekend and data gaps are longer)
+bar_min = ta.lowest(select(dt > 0, dt, na), 50)
+rate = select(has && bar_min > 0, chart.trade.count / bar_min, na)
+avg_now = ta.sma(rate, avg_len)
+avg = avg_now[1]
+fast = !na(avg) && avg > 0 && rate >= spike * avg
+buyers = chart.trade.buy_count >= chart.trade.sell_count
+plot(select(fast, na, rate), id = "value", title = "Trades / min", style = "histogram", color_slot = "normal")
+plot(buyers, id = "buyers", title = "Buyers led", display = "none", overlay = false, layer = false)
+plot(select(fast, rate, na), id = "spike", title = "Spike", style = "histogram", style_by = "buyers", true_color_slot = "buy", false_color_slot = "sell")
+plot(avg, id = "avg", title = "Average", color_slot = "avg", width = 1.2)
+style("normal", title = "Normal speed", role = "neutral")
+style("buy", title = "Fast, buyers", role = "success")
+style("sell", title = "Fast, sellers", role = "danger")
+style("avg", title = "Average", role = "warning")

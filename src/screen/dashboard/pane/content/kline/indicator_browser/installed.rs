@@ -720,17 +720,30 @@ fn indicator_row_with(
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    let toggle = unavailable_reason.is_none().then_some(if opens_settings {
-        BrowserMessage::OpenIndicatorSettings(indicator)
-    } else {
-        BrowserMessage::ToggleIndicator(indicator)
-    });
+    // missing only the chart's trade data: a click turns it on and adds the indicator
+    let needs_trades_only = matches!(
+        unavailable_reason,
+        Some(IndicatorUnsupportedReason::MissingRequiredInput {
+            source: data::chart::kline::indicators::IndicatorInputSource::Trades
+        })
+    );
+    let toggle = (unavailable_reason.is_none() || needs_trades_only).then_some(
+        if opens_settings && !needs_trades_only {
+            BrowserMessage::OpenIndicatorSettings(indicator)
+        } else {
+            BrowserMessage::ToggleIndicator(indicator)
+        },
+    );
 
     let row = picker_button(content, toggle, active);
 
     availability_tooltip(
         row,
-        unavailable_reason.map(|reason| reason.indicator_unavailable_tooltip().to_owned()),
+        if needs_trades_only {
+            Some("Uses every trade: adding it turns on this chart's trade data".to_owned())
+        } else {
+            unavailable_reason.map(|reason| reason.indicator_unavailable_tooltip().to_owned())
+        },
     )
 }
 

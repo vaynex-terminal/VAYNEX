@@ -106,6 +106,9 @@ pub enum Message {
     /// Once a second while the watchlist shows: last prices of the Binance perpetuals.
     QuickPriceTick,
     QuickPrices(HashMap<String, f64>),
+    /// Once a minute while the symbol card shows a Binance perpetual: funding and basis.
+    FundingTick,
+    Funding(HashMap<String, Funding>),
     /// Metadata for a venue, tagged with its origin. A fresh network result
     /// is always applied; a cache seed carries the venue's on-disk freshness
     /// stamp and is applied only if nothing newer has landed. A stale seed is
@@ -153,6 +156,18 @@ pub struct TickersTable {
     watch_rsi_filter: WatchRsi,
     watch_rsi: FxHashMap<Ticker, f64>,
     watch_rsi_pending: bool,
+    /// Binance USD-M funding and basis by symbol (premiumIndex, one request for all).
+    funding: HashMap<String, Funding>,
+}
+
+/// A Binance perpetual's funding: the rate of the coming payment, when it is paid, and the
+/// mark price against the index (basis).
+#[derive(Debug, Clone, Copy)]
+pub struct Funding {
+    pub rate: f64,
+    pub next_ms: u64,
+    pub mark: f64,
+    pub index: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +291,7 @@ impl TickersTable {
                 watch_rsi_filter: WatchRsi::Any,
                 watch_rsi: FxHashMap::default(),
                 watch_rsi_pending: false,
+                funding: HashMap::new(),
                 selected_sort_option: settings.selected_sort_option,
                 expand_ticker_card: None,
                 scroll_offset: AbsoluteOffset::default(),
@@ -293,6 +309,37 @@ impl TickersTable {
             },
             Task::batch(fetch_metadata),
         )
+    }
+
+    /// Markets for the screener: the watchlist, or the busiest by 24 h volume.
+    pub fn screener_markets(&self, watchlist: bool, limit: usize) -> Vec<(TickerInfo, String)> {
+        let mut rows: Vec<&TickerRowData> = self
+            .ticker_rows
+            .iter()
+            .filter(|row| !watchlist || self.favorited_tickers.contains(&row.ticker))
+            .collect();
+        rows.sort_by(|a, b| {
+            b.stats
+                .daily_volume
+                .to_f64()
+                .total_cmp(&a.stats.daily_volume.to_f64())
+        });
+        rows.into_iter()
+            .filter_map(|row| {
+                let info = self
+                    .metadata
+                    .tickers()
+                    .get(&row.ticker)
+                    .copied()
+                    .flatten()?;
+                Some((info, crate::screen::symbols::describe(&row.ticker).symbol))
+            })
+            .take(limit)
+            .collect()
+    }
+
+    pub fn adapter_handles(&self) -> AdapterHandles {
+        self.handles.clone()
     }
 
     /// The watchlist's 24 h stats of a market (price, change), when it has them.
@@ -501,6 +548,17 @@ impl TickersTable {
                     Message::QuickPrices,
                 )));
             }
+            Message::FundingTick => {
+                return Some(Action::Fetch(Task::perform(
+                    fetch_binance_funding(),
+                    Message::Funding,
+                )));
+            }
+            Message::Funding(funding) => {
+                if !funding.is_empty() {
+                    self.funding = funding;
+                }
+            }
             Message::QuickPrices(prices) => {
                 // only the price moves; 24h change is kept against the same day open
                 let offset = exchange::adapter::convert::offset();
@@ -675,7 +733,21 @@ impl TickersTable {
             Subscription::none()
         };
 
-        Subscription::batch([stats_fetch, debounce_tick, quick])
+        // funding / basis of the shown Binance perpetual (or the CFD's XAUUSDT) once a minute
+        let funding = if self.is_shown
+            && self
+                .active_ticker
+                .get()
+                .is_some_and(|t| t.exchange == Exchange::BinanceLinear)
+        {
+            // soon after the card first shows, then once a minute
+            let every = if self.funding.is_empty() { 5 } else { 60 };
+            iced::time::every(Duration::from_secs(every)).map(|_| Message::FundingTick)
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch([stats_fetch, debounce_tick, quick, funding])
     }
 
     pub fn is_metadata_loading(&self) -> bool {
@@ -1232,6 +1304,72 @@ impl TickersTable {
                 )
             })
             .unwrap_or_else(|| ("-".to_owned(), 0.0, "-".to_owned()));
+        // a perpetual's funding (the CFD shows its Binance XAUUSDT's: who pays to hold it)
+        let funding_symbol = if exchange::adapter::convert::is_convert(&ticker) {
+            Some("XAUUSDT".to_string())
+        } else {
+            (ticker.exchange == Exchange::BinanceLinear).then(|| ticker.to_string())
+        };
+        let funding_rows: Element<'_, Message> = match funding_symbol
+            .as_ref()
+            .and_then(|symbol| Some((symbol, self.funding.get(symbol)?)))
+        {
+            Some((symbol, f)) => {
+                let (rate, basis) = funding_lines(f, exchange::clock::now_ms());
+                let label = if exchange::adapter::convert::is_convert(&ticker) {
+                    format!("{symbol} funding")
+                } else {
+                    "Funding".to_string()
+                };
+                let sign_color = move |positive: bool| {
+                    move |theme: &Theme| {
+                        let palette = theme.extended_palette();
+                        iced::widget::text::Style {
+                            color: Some(if positive {
+                                palette.success.base.color
+                            } else {
+                                palette.danger.base.color
+                            }),
+                        }
+                    }
+                };
+                let rate_positive = f.rate >= 0.0;
+                let basis_positive = f.mark >= f.index;
+                iced::widget::tooltip(
+                    column![
+                        row![
+                            text(label).size(11).style(style::text_color::muted),
+                            Space::new().width(Length::Fill).height(Length::Shrink),
+                            text(rate)
+                                .size(12)
+                                .font(style::UI_SEMIBOLD)
+                                .style(sign_color(rate_positive)),
+                        ],
+                        row![
+                            text("Basis (mark vs index)")
+                                .size(11)
+                                .style(style::text_color::muted),
+                            Space::new().width(Length::Fill).height(Length::Shrink),
+                            text(basis)
+                                .size(12)
+                                .font(style::UI_SEMIBOLD)
+                                .style(sign_color(basis_positive)),
+                        ],
+                    ]
+                    .spacing(5),
+                    container(
+                        text("Funding is paid every 8 hours between long and short holders of the perpetual. Positive: longs pay shorts (more traders are long). Negative: shorts pay longs. Basis: the perpetual's mark price against the spot index; positive = trading above spot.")
+                            .size(11.5)
+                            .width(280),
+                    )
+                    .padding([4, 8])
+                    .style(style::tooltip),
+                    iced::widget::tooltip::Position::Top,
+                )
+                .into()
+            }
+            None => column![].into(),
+        };
         let negative = change < 0.0;
         let price_now = row.map_or(0.0, |r| r.stats.mark_price.to_f64());
         let change_abs = if price_now > 0.0 {
@@ -1330,6 +1468,7 @@ impl TickersTable {
                 Space::new().width(Length::Fill).height(Length::Shrink),
                 text(format!("${volume}")).size(12).font(style::UI_SEMIBOLD),
             ],
+            funding_rows,
             text(info.data_note)
                 .size(10.5)
                 .style(style::text_color::muted),
@@ -2979,6 +3118,78 @@ async fn fetch_quick_prices(dexes: Vec<String>) -> HashMap<String, f64> {
         }
     }
     prices
+}
+
+/// Funding of every Binance USD-M perpetual in one request (premiumIndex, weight 10).
+async fn fetch_binance_funding() -> HashMap<String, Funding> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_default()
+    });
+    let Ok(response) = client
+        .get("https://fapi.binance.com/fapi/v1/premiumIndex")
+        .send()
+        .await
+    else {
+        return HashMap::new();
+    };
+    let Ok(rows) = response.json::<Vec<serde_json::Value>>().await else {
+        return HashMap::new();
+    };
+    let num = |row: &serde_json::Value, key: &str| -> Option<f64> {
+        row.get(key)?.as_str()?.parse::<f64>().ok()
+    };
+    rows.iter()
+        .filter_map(|row| {
+            Some((
+                row.get("symbol")?.as_str()?.to_string(),
+                Funding {
+                    rate: num(row, "lastFundingRate")?,
+                    next_ms: row.get("nextFundingTime")?.as_u64()?,
+                    mark: num(row, "markPrice")?,
+                    index: num(row, "indexPrice")?,
+                },
+            ))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod funding_tests {
+    #[test]
+    fn funding_lines_read_rate_countdown_and_basis() {
+        let f = super::Funding {
+            rate: 0.0001,
+            next_ms: 3 * 3_600_000 + 12 * 60_000,
+            mark: 100.02,
+            index: 100.0,
+        };
+        let (rate, basis) = super::funding_lines(&f, 0);
+        assert_eq!(rate, "+0.0100% · in 3h 12m");
+        assert_eq!(basis, "+0.020%");
+    }
+}
+
+/// "Funding +0.0100% · in 3h 12m" and "Basis +0.02%" for the symbol card.
+fn funding_lines(f: &Funding, now_ms: u64) -> (String, String) {
+    let left = f.next_ms.saturating_sub(now_ms) / 60_000;
+    let next = if left >= 60 {
+        format!("{}h {:02}m", left / 60, left % 60)
+    } else {
+        format!("{left}m")
+    };
+    let basis = if f.index > 0.0 {
+        (f.mark / f.index - 1.0) * 100.0
+    } else {
+        0.0
+    };
+    (
+        format!("{:+.4}% · in {next}", f.rate * 100.0),
+        format!("{basis:+.3}%"),
+    )
 }
 
 async fn fetch_binance_last_prices() -> HashMap<String, f64> {

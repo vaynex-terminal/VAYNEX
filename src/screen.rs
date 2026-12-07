@@ -1,6 +1,7 @@
 pub mod alert_dialog;
 pub mod dashboard;
 pub mod oi_settings;
+pub mod screener;
 pub mod sidebar;
 pub mod symbol_search;
 pub mod symbols;

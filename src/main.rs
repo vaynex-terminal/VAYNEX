@@ -4,6 +4,7 @@ mod alert_channels;
 mod alert_sound;
 mod alerts;
 mod audio;
+mod backup;
 mod calendar_feed;
 mod chart_image;
 mod clock_sync;
@@ -71,6 +72,8 @@ fn main() {
     #[cfg(windows)]
     let fast_renderer = renderer_startup::enable_fast_renderer();
     logger::install_panic_hook();
+    // a restore picked in Settings > Data is applied before anything reads the files
+    backup::apply_pending_restore();
     clock_sync::start();
     calendar_feed::start();
     exchange::asset_class::init(data::data_path(Some("asset-classes.json")));
@@ -91,6 +94,7 @@ fn main() {
     }
 
     std::thread::spawn(data::cleanup_old_market_data);
+    std::thread::spawn(backup::auto_backup_if_due);
 
     let boot = data::load_boot_settings();
 
@@ -166,6 +170,7 @@ struct Flowsurface {
     window_scale_factors: window::WindowScaleFactors,
     network: Deferred<data::Network>,
     symbol_search: Option<screen::symbol_search::State>,
+    screener: Option<screen::screener::State>,
     /// The OI Zones settings panel is open.
     oi_settings_open: bool,
     /// The top bar's Templates menu, while open.
@@ -190,6 +195,8 @@ enum Message {
     },
     Tick(std::time::Instant),
     Updater(updater::Message),
+    /// A backup / restore finished: Ok(what happened) or Err(why not).
+    BackupResult(Result<String, String>),
     /// The chart history download finished: (markets loaded, failed).
     HistoryReady((usize, usize)),
     WindowEvent(window::Event),
@@ -208,6 +215,7 @@ enum Message {
     Calendar(modal::calendar::Message),
     TopBar(screen::topbar::Message),
     SymbolSearch(screen::symbol_search::Message),
+    Screener(screen::screener::Message),
     AlertDialog(screen::alert_dialog::Message),
     OiSettings(screen::oi_settings::Message),
     TemplatesMenu(screen::templates_menu::Message),
@@ -294,6 +302,7 @@ impl Flowsurface {
             network_editor: NetworkEditor::new(&network),
             network,
             symbol_search: None,
+            screener: None,
             oi_settings_open: false,
             templates_menu: None,
             updater: updater::State::default(),
@@ -1369,6 +1378,13 @@ impl Flowsurface {
                     None => {}
                 }
             }
+            Message::BackupResult(result) => match result {
+                Ok(note) if note.is_empty() => {}
+                Ok(note) => self.notifications.push(Toast::info(note)),
+                Err(error) => self
+                    .notifications
+                    .push(Toast::error(format!("Backup: {error}"))),
+            },
             Message::HistoryReady((loaded, failed)) => {
                 if failed == 0 {
                     let _ = std::fs::write(data::data_path(Some("history-ready")), b"ok");
@@ -1423,6 +1439,7 @@ impl Flowsurface {
                         return self
                             .update(Message::TopBar(screen::topbar::Message::ChartSettings));
                     }
+                    Some(Action::Backup(what)) => return self.backup(what),
                     Some(Action::OpenDataFolder) => {
                         if let Err(err) = data::open_data_folder() {
                             self.notifications
@@ -1600,6 +1617,44 @@ impl Flowsurface {
                     A::TgDisconnect => telegram::disconnect(),
                 }
             }
+            Message::Screener(message) => {
+                use screen::screener::Message as S;
+                let Some(state) = &mut self.screener else {
+                    return Task::none();
+                };
+                match message {
+                    S::Universe(universe) => state.universe = universe,
+                    S::Timeframe(timeframe) => state.timeframe = timeframe,
+                    S::Preset(preset) => state.preset = preset,
+                    S::Sort(sort) => state.sort = sort,
+                    S::Scan => {
+                        let table = &self.sidebar.tickers_table;
+                        let markets = table.screener_markets(
+                            state.universe == screen::screener::Universe::Watchlist,
+                            screen::screener::MAX_MARKETS,
+                        );
+                        return state
+                            .scan(table.adapter_handles(), markets)
+                            .map(Message::Screener);
+                    }
+                    S::Scanned(rows, failed) => {
+                        state.rows = rows;
+                        state.failed = failed;
+                        state.scanning = false;
+                    }
+                    S::Close => self.screener = None,
+                    S::Select(ticker) => {
+                        self.screener = None;
+                        return self.update(Message::Sidebar(
+                            screen::sidebar::Message::TickersTable(
+                                screen::sidebar::tickers_table::Message::TickerSelected(
+                                    ticker, None,
+                                ),
+                            ),
+                        ));
+                    }
+                }
+            }
             Message::SymbolSearch(message) => {
                 use screen::symbol_search::Message as S;
                 match message {
@@ -1753,6 +1808,88 @@ impl Flowsurface {
             }
         }
         Task::none()
+    }
+
+    fn backup(&mut self, what: modal::settings::Backup) -> Task<Message> {
+        use modal::settings::Backup;
+        let done = |result: Option<Result<String, String>>| match result {
+            Some(result) => Message::BackupResult(result),
+            None => Message::BackupResult(Ok(String::new())),
+        };
+        match what {
+            Backup::Now => {
+                // the layouts as they are now, not as at the last exit
+                self.save_window_state();
+                Task::perform(
+                    async {
+                        let file = rfd::AsyncFileDialog::new()
+                            .add_filter("VAYNEX backup", &["zip"])
+                            .set_file_name(backup::default_name())
+                            .save_file()
+                            .await?;
+                        let mut path = file.path().to_path_buf();
+                        if path.extension().is_none() {
+                            path.set_extension("zip");
+                        }
+                        let shown = path.display().to_string();
+                        Some(
+                            tokio::task::spawn_blocking(move || backup::create(&path))
+                                .await
+                                .map_err(|e| e.to_string())
+                                .and_then(|r| r)
+                                .map(|n| format!("Backed up {n} files to {shown}")),
+                        )
+                    },
+                    done,
+                )
+            }
+            Backup::Restore => Task::perform(
+                async {
+                    let file = rfd::AsyncFileDialog::new()
+                        .add_filter("VAYNEX backup", &["zip"])
+                        .pick_file()
+                        .await?;
+                    let path = file.path().to_path_buf();
+                    Some(
+                        tokio::task::spawn_blocking(move || backup::stage_restore(&path))
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r)
+                            .map(|n| {
+                                format!(
+                                    "Restore ready ({n} files): close and reopen VAYNEX to load it. What it replaces is kept in the data folder's backups."
+                                )
+                            }),
+                    )
+                },
+                done,
+            ),
+            Backup::ChooseAutoFolder => Task::perform(
+                async {
+                    let folder = rfd::AsyncFileDialog::new().pick_folder().await?;
+                    let folder = folder.path().to_path_buf();
+                    backup::set_auto_folder(Some(folder.clone()));
+                    let wrote = tokio::task::spawn_blocking(backup::auto_backup_if_due)
+                        .await
+                        .ok()
+                        .flatten();
+                    Some(Ok(format!(
+                        "Daily backup to {}{}",
+                        folder.display(),
+                        if wrote.is_some() {
+                            " (today's copy written)"
+                        } else {
+                            ""
+                        }
+                    )))
+                },
+                done,
+            ),
+            Backup::AutoOff => {
+                backup::set_auto_folder(None);
+                Task::done(Message::BackupResult(Ok("Daily backup off".to_string())))
+            }
+        }
     }
 
     fn save_now(&mut self) -> Task<Message> {
@@ -1941,6 +2078,13 @@ impl Flowsurface {
                 ]
                 .into(),
                 _ => base,
+            };
+            let base: Element<'_, Message> = match &self.screener {
+                Some(state) => {
+                    iced::widget::stack![base, screen::screener::view(state).map(Message::Screener)]
+                        .into()
+                }
+                None => base,
             };
             let base: Element<'_, Message> = match &self.symbol_search {
                 Some(state) => iced::widget::stack![
@@ -2411,6 +2555,10 @@ impl Flowsurface {
             Top::Settings => self.update(Message::Sidebar(
                 screen::sidebar::Message::ToggleSidebarMenu(Some(sidebar::Menu::Settings)),
             )),
+            Top::ScrollBar(pixels) => iced::widget::operation::scroll_by(
+                screen::topbar::scroll_id(),
+                iced::widget::scrollable::AbsoluteOffset { x: pixels, y: 0.0 },
+            ),
             Top::ToggleTheme => {
                 let next = if data::config::theme::is_light_theme(self.theme.current()) {
                     iced_core::Theme::Custom(data::config::theme::default_theme().into())
@@ -2421,6 +2569,12 @@ impl Flowsurface {
                 Task::none()
             }
             Top::SymbolSearch => self.open_symbol_search(),
+            Top::Screener => {
+                if self.screener.is_none() {
+                    self.screener = Some(screen::screener::State::new());
+                }
+                Task::none()
+            }
             Top::Alert => self.open_alert_settings(),
             Top::PriceChartType(kind) => match target {
                 Some((_, pane)) => self.update(pane_message(dashboard::pane::Message::PaneEvent(

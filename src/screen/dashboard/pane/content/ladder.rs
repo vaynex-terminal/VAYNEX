@@ -11,7 +11,7 @@ use iced::{
     widget::{center, container, text},
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const TEXT_SIZE: f32 = style::text_size::SMALL;
@@ -33,6 +33,12 @@ const PRICE_TEXT_SIDE_PAD_MIN: f32 = 12.0;
 const CHASE_CIRCLE_RADIUS: f32 = 4.0;
 /// Maximum interval between chase updates to consider them part of the same chase
 const CHASE_MIN_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Book imbalance: resting size on this many grouped levels each side of the spread.
+const IMBALANCE_LEVELS: usize = 10;
+/// Speed of tape: trades in the last 10 s against the 5-minute average rate.
+const TAPE_NOW_MS: u64 = 10_000;
+const TAPE_AVG_MS: u64 = 300_000;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
@@ -92,6 +98,15 @@ pub struct Ladder {
     trades: TradeStore,
     pending_tick_size: Option<PriceStep>,
     raw_price_spread: Option<Price>,
+    /// (time, is_sell) of the trades seen in the last 5 minutes, for the speed of tape.
+    tape: VecDeque<(u64, bool)>,
+}
+
+/// The speed of tape: trades per second now (last 10 s) and its 5-minute average.
+struct TapeSpeed {
+    now: f64,
+    average: f64,
+    buy_share: f64,
 }
 
 impl Ladder {
@@ -108,11 +123,68 @@ impl Ladder {
             orderbook: [GroupedDepth::new(), GroupedDepth::new()],
             raw_price_spread: None,
             pending_tick_size: None,
+            tape: VecDeque::new(),
         }
     }
 
     pub fn insert_trades(&mut self, buffer: &[Trade]) {
         self.trades.insert_trades(buffer, self.step);
+        for trade in buffer {
+            self.tape.push_back((trade.time.as_u64(), trade.is_sell));
+        }
+        if let Some(&(newest, _)) = self.tape.back() {
+            while self
+                .tape
+                .front()
+                .is_some_and(|&(t, _)| t + TAPE_AVG_MS < newest)
+            {
+                self.tape.pop_front();
+            }
+        }
+    }
+
+    /// Trades per second over the last 10 s, the 5-minute average, and the buyers' share now.
+    fn tape_speed(&self) -> Option<TapeSpeed> {
+        let &(newest, _) = self.tape.back()?;
+        let oldest = self.tape.front()?.0;
+        let span_ms = (newest - oldest).clamp(TAPE_NOW_MS, TAPE_AVG_MS);
+        let recent = self
+            .tape
+            .iter()
+            .rev()
+            .take_while(|&&(t, _)| t + TAPE_NOW_MS > newest);
+        let (mut count, mut buys) = (0usize, 0usize);
+        for &(_, is_sell) in recent {
+            count += 1;
+            buys += usize::from(!is_sell);
+        }
+        Some(TapeSpeed {
+            now: count as f64 / (TAPE_NOW_MS as f64 / 1000.0),
+            average: self.tape.len() as f64 / (span_ms as f64 / 1000.0),
+            buy_share: if count > 0 {
+                buys as f64 / count as f64
+            } else {
+                0.5
+            },
+        })
+    }
+
+    /// The bids' share of the resting size on the nearest levels each side (0.5 = balanced).
+    fn book_imbalance(&self) -> Option<f64> {
+        let bids: f64 = self
+            .grouped_bids()
+            .values()
+            .rev()
+            .take(IMBALANCE_LEVELS)
+            .map(|q| q.to_f64())
+            .sum();
+        let asks: f64 = self
+            .grouped_asks()
+            .values()
+            .take(IMBALANCE_LEVELS)
+            .map(|q| q.to_f64())
+            .sum();
+        (bids + asks > 0.0).then(|| bids / (bids + asks))
     }
 
     pub fn insert_depth(&mut self, depth: &Depth, update_t: UnixMs) {
@@ -455,6 +527,65 @@ impl canvas::Program<Message> for Ladder {
                     Size::new(bounds.width, 1.0),
                     divider_color,
                 );
+                // right of the title: book imbalance (nearest levels) and speed of tape
+                {
+                    let mut x = bounds.width - 6.0;
+                    let mut readout = |content: String, color: iced::Color, x: &mut f32| {
+                        let w = content.chars().count() as f32 * 10.0 * MONO_CHAR_ADVANCE;
+                        if *x - w < 110.0 {
+                            return;
+                        }
+                        frame.fill_text(Text {
+                            content,
+                            position: Point::new(*x, 10.0),
+                            color,
+                            size: 10.0.into(),
+                            font: style::MONO,
+                            align_x: Alignment::End.into(),
+                            align_y: Alignment::Center.into(),
+                            ..Default::default()
+                        });
+                        *x -= w + 10.0;
+                    };
+                    if let Some(share) = self.book_imbalance() {
+                        let bid_pct = (share * 100.0).round();
+                        let color = if share >= 0.6 {
+                            bid_color
+                        } else if share <= 0.4 {
+                            ask_color
+                        } else {
+                            palette.background.weak.text
+                        };
+                        readout(
+                            format!("Book B{bid_pct:.0}/A{:.0}", 100.0 - bid_pct),
+                            color,
+                            &mut x,
+                        );
+                    }
+                    if let Some(tape) = self.tape_speed() {
+                        let fast = tape.average > 0.0 && tape.now >= 2.0 * tape.average;
+                        let color = if !fast {
+                            palette.background.weak.text
+                        } else if tape.buy_share >= 0.5 {
+                            bid_color
+                        } else {
+                            ask_color
+                        };
+                        readout(
+                            format!(
+                                "Tape {:.1}/s x{:.1}",
+                                tape.now,
+                                if tape.average > 0.0 {
+                                    tape.now / tape.average
+                                } else {
+                                    0.0
+                                }
+                            ),
+                            color,
+                            &mut x,
+                        );
+                    }
+                }
                 for ((x0, x1), name, color) in [
                     (cols.bid_order, "Bids", bid_color),
                     (cols.sell, "Sold", ask_color),

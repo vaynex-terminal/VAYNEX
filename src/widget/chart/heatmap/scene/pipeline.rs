@@ -571,7 +571,7 @@ impl Pipeline {
         &mut self,
         id: u64,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         width: u32,
         height: u32,
         bands: Arc<Vec<HeatmapBand>>,

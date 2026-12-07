@@ -1035,6 +1035,25 @@ impl KlineChart {
                     if let Some(id) = newest {
                         return self.apply_browser_action(ChartCommand::RemoveIndicator(id));
                     }
+                    // indicators built from individual trades request the chart's trades first
+                    // instead of sitting greyed out
+                    if !self.trade_data_enabled()
+                        && matches!(
+                            presentation::IndicatorPresentationResolver::new(
+                                &self.indicators,
+                                &self.data,
+                                self.basis,
+                                false,
+                            )
+                            .unavailable_reason(&indicator),
+                            Some(data::chart::kline::IndicatorUnsupportedReason::MissingRequiredInput {
+                                source: data::chart::kline::indicators::IndicatorInputSource::Trades
+                            })
+                        )
+                    {
+                        // trades only: the footprint stays as it is
+                        self.options.trade_data_requested = true;
+                    }
                     return self.apply_browser_action(ChartCommand::AddIndicator(indicator));
                 }
                 indicator_browser::Message::AddAnotherIndicator(indicator) => {

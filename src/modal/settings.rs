@@ -32,6 +32,16 @@ pub enum Message {
     Updater(crate::updater::Message),
     /// The focused chart's settings (grid, candles, footprint, templates).
     OpenChartSettings,
+    Backup(Backup),
+}
+
+/// Settings > Data > Backup: what the app does with a file dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backup {
+    Now,
+    Restore,
+    ChooseAutoFolder,
+    AutoOff,
 }
 
 /// The app settings' pages.
@@ -58,6 +68,7 @@ pub enum Action {
     Sidebar(sidebar::Message),
     Updater(crate::updater::Message),
     OpenChartSettings,
+    Backup(Backup),
 }
 
 /// The settings the app owns and edits from the settings modal.
@@ -122,6 +133,7 @@ impl Settings {
             Message::SetOpeningLimit(limit) => crate::connector::fetcher::set_opening_limit(limit),
             Message::RefreshMetadata => return Some(Action::RefreshMetadata),
             Message::OpenDataFolder => return Some(Action::OpenDataFolder),
+            Message::Backup(what) => return Some(Action::Backup(what)),
             Message::OpenUrl(url) => return Some(Action::OpenUrl(url)),
             Message::Sidebar(message) => return Some(Action::Sidebar(message)),
         }
@@ -349,6 +361,43 @@ impl Settings {
             )
         };
 
+        let backup_section = {
+            let auto = crate::backup::auto_settings().folder;
+            let auto_line = match &auto {
+                Some(folder) => format!("Daily backup on: {} (the last 7 kept)", folder.display()),
+                None => "Daily backup off".to_string(),
+            };
+            let mut auto_buttons = row![
+                button(text(if auto.is_some() {
+                    "Change folder"
+                } else {
+                    "Turn on daily backup"
+                }))
+                .on_press(Message::Backup(Backup::ChooseAutoFolder)),
+            ]
+            .spacing(8);
+            if auto.is_some() {
+                auto_buttons = auto_buttons
+                    .push(button(text("Turn off")).on_press(Message::Backup(Backup::AutoOff)));
+            }
+            column![
+                row![
+                    button(text("Back up now")).on_press(Message::Backup(Backup::Now)),
+                    button(text("Restore from backup")).on_press(Message::Backup(Backup::Restore)),
+                ]
+                .spacing(8),
+                text("A .zip of your layouts, drawings, alerts and alert channels (Telegram / e-mail settings included: keep the file private), your indicator scripts, footprint presets and replay accounts / journal. Market data and caches are left out; they download again. A restore takes effect the next time VAYNEX starts, and what it replaces is kept in the data folder's backups.")
+                    .size(11.5)
+                    .style(style::secondary_text),
+                text(auto_line).size(12),
+                auto_buttons,
+                text("Pick a OneDrive / Google Drive / Dropbox folder and the daily copy is kept off this PC too.")
+                    .size(11.5)
+                    .style(style::secondary_text),
+            ]
+            .spacing(8)
+        };
+
         let version_info = {
             let (version_label, commit_label) = version::app_build_version_parts();
 
@@ -472,6 +521,7 @@ impl Settings {
                     .into(),
                 ),
                 section("Network", toggle_network_editor.into()),
+                section("Backup", backup_section.into()),
                 section("Files", open_data_folder.into()),
             ]
             .spacing(18)

@@ -143,7 +143,7 @@ impl Win {
         }
         self.buf.push_back(value);
         self.pushes += 1;
-        if self.pushes % self.cap.max(64) == 0 {
+        if self.pushes.is_multiple_of(self.cap.max(64)) {
             self.recompute();
         }
     }
@@ -308,7 +308,7 @@ pub fn tf_string(ms: u64) -> String {
         return String::new();
     }
     let day = 86_400_000;
-    if ms % (30 * day) == 0 && ms >= 28 * day {
+    if ms.is_multiple_of(30 * day) && ms >= 28 * day {
         let n = ms / (30 * day);
         return if n == 1 {
             "M".to_owned()
@@ -316,7 +316,7 @@ pub fn tf_string(ms: u64) -> String {
             format!("{n}M")
         };
     }
-    if ms % (7 * day) == 0 {
+    if ms.is_multiple_of(7 * day) {
         let n = ms / (7 * day);
         return if n == 1 {
             "W".to_owned()
@@ -324,7 +324,7 @@ pub fn tf_string(ms: u64) -> String {
             format!("{n}W")
         };
     }
-    if ms % day == 0 {
+    if ms.is_multiple_of(day) {
         let n = ms / day;
         return if n == 1 {
             "D".to_owned()
@@ -332,7 +332,7 @@ pub fn tf_string(ms: u64) -> String {
             format!("{n}D")
         };
     }
-    if ms % 60_000 == 0 {
+    if ms.is_multiple_of(60_000) {
         return (ms / 60_000).to_string();
     }
     format!("{}S", ms / 1000)
@@ -775,7 +775,7 @@ fn source_value(spec: &InputSpec, frame: &IndicatorFrame, ordinal: usize) -> f64
 }
 
 fn configured_input(spec: &InputSpec, configured: Option<&InputValue>) -> V {
-    let value = match (spec.kind, configured) {
+    match (spec.kind, configured) {
         (InputKind::Int, Some(InputValue::Int(v))) => V::Int(*v),
         (InputKind::Float, Some(InputValue::Float(v))) => V::Float(*v),
         (InputKind::Float, Some(InputValue::Int(v))) => V::Float(*v as f64),
@@ -792,8 +792,7 @@ fn configured_input(spec: &InputSpec, configured: Option<&InputValue>) -> V {
             .parse::<f64>()
             .map_or(spec.default.clone(), V::Float),
         _ => spec.default.clone(),
-    };
-    value
+    }
 }
 
 impl State {
@@ -933,7 +932,7 @@ fn run_bar(
             strategy.fill(close, close, close, close, info.index, tick, true);
         }
         strategy.mark(close);
-        out.markers.extend(strategy.fills.drain(..));
+        out.markers.append(&mut strategy.fills);
         if preview || near_end {
             strategy_table = Some(strategy.table());
             strategy_report = Some(Arc::new(strategy.report()));
@@ -2098,12 +2097,12 @@ impl Run<'_> {
                 self.info.interval_ms >= 7 * 86_400_000 && self.info.interval_ms < 28 * 86_400_000,
             ),
             BuiltinVar::TfIsMonthly => V::Bool(self.info.interval_ms >= 28 * 86_400_000),
-            BuiltinVar::TfIsMinutes => {
-                V::Bool(self.info.interval_ms % 60_000 == 0 && self.info.interval_ms < 86_400_000)
-            }
-            BuiltinVar::TfIsSeconds => {
-                V::Bool(self.info.interval_ms < 60_000 || self.info.interval_ms % 60_000 != 0)
-            }
+            BuiltinVar::TfIsMinutes => V::Bool(
+                self.info.interval_ms.is_multiple_of(60_000) && self.info.interval_ms < 86_400_000,
+            ),
+            BuiltinVar::TfIsSeconds => V::Bool(
+                self.info.interval_ms < 60_000 || !self.info.interval_ms.is_multiple_of(60_000),
+            ),
             BuiltinVar::TfIsDwm => V::Bool(self.info.interval_ms >= 86_400_000),
             BuiltinVar::SymTicker | BuiltinVar::SymRoot | BuiltinVar::SymDescription => {
                 V::Str(self.info.ticker.clone())
@@ -2323,7 +2322,7 @@ impl Run<'_> {
                         let mut sorted: Vec<f64> = win.buf.iter().copied().collect();
                         sorted.sort_by(f64::total_cmp);
                         let mid = sorted.len() / 2;
-                        V::float(if sorted.len() % 2 == 0 {
+                        V::float(if sorted.len().is_multiple_of(2) {
                             (sorted[mid - 1] + sorted[mid]) / 2.0
                         } else {
                             sorted[mid]

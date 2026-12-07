@@ -12,5 +12,6 @@ chrono.workspace = true
 serde = { version = "1.0.228", features = ["derive", "std"] }
 serde_json.workspace = true
 ring = "0.17.14"
+smallvec = "1.15.1"
 thiserror.workspace = true
 url.workspace = true
