@@ -327,6 +327,8 @@ pub enum KlineWidgetEvent {
     DeletePressed,
     /// TradingView's drawing shortcuts (Alt + T / H / J / V / C / F / R / P).
     ToolShortcut(data::chart::kline::DrawingTool),
+    /// Ctrl + Alt + H: hide every drawing (or show them again), as in TradingView.
+    ToggleHideDrawings,
     /// Ctrl+C / Ctrl+V / Ctrl+D on the chart: copy, paste, clone drawings.
     DrawingClipboard(DrawingClipboardKey),
     /// Right click on the chart, position relative to the chart widget, and what was under
@@ -1241,9 +1243,79 @@ impl<'a> KlineWidget<'a> {
         modifiers.intersects(keyboard::Modifiers::COMMAND)
     }
 
+    /// An arrow key: the selected drawings moved `bars` sideways or `pixels` up / down (ten
+    /// times that with Shift), as one drag (one undo step).
+    fn nudge_events(
+        &self,
+        scene: &Scene,
+        bars: i64,
+        pixels: f32,
+        shift: bool,
+    ) -> Option<[KlineWidgetDrawingEvent; 3]> {
+        let step = if shift { 10 } else { 1 };
+        let snapshot = &self.drawing_snapshot;
+        let drawing = snapshot.entities.iter().find(|drawing| {
+            snapshot.selected_drawings.contains(&drawing.id) && drawing.visible && !drawing.locked
+        })?;
+        let panel_id = drawing.object.panel_id()?;
+        let (from, to) =
+            self.drawing_view(scene)
+                .nudge_anchors(panel_id, bars * step, pixels * step as f32)?;
+        let id = drawing.id;
+        let target = data::chart::kline::drawing::DrawingDragTarget::Translate;
+        Some([
+            KlineWidgetDrawingEvent::DragStarted {
+                id,
+                target,
+                operation: data::chart::kline::drawing::DrawingDragOperation::Move,
+                anchor: from,
+            },
+            KlineWidgetDrawingEvent::DragMoved {
+                id,
+                target,
+                anchor: to,
+            },
+            KlineWidgetDrawingEvent::DragFinished { id },
+        ])
+    }
+
+    /// The draft's next point: held level / upright / at 45° (a square for boxes) against the
+    /// last point placed while Shift is down, else on the cursor (or the magnet's price).
+    fn draft_anchor(
+        &self,
+        scene: &Scene,
+        panel_id: PanelId,
+        cursor_pos: Point,
+        modifiers: keyboard::Modifiers,
+    ) -> Option<data::chart::kline::drawing::DrawingAnchor> {
+        let view = self.drawing_view(scene);
+        if modifiers.shift()
+            && let Some((origin, square)) = self
+                .drawing_snapshot
+                .drawing_draft
+                .and_then(|draft| draft.shift_origin())
+            && let Some(anchor) = view.shift_constrained_anchor(
+                origin,
+                cursor_pos,
+                if square {
+                    drawing::ShiftLock::Square
+                } else {
+                    drawing::ShiftLock::Angle
+                },
+            )
+        {
+            return Some(anchor);
+        }
+        view.drawing_draft_anchor_from_scene_point(
+            panel_id,
+            cursor_pos,
+            self.drawing_magnet_enabled(modifiers),
+        )
+    }
+
     fn drawing_magnet_enabled(&self, modifiers: keyboard::Modifiers) -> bool {
         self.drawing_snapshot.active_tool.supports_magnet()
-            && (self.drawing_snapshot.magnet_enabled || Self::is_command_modifier(modifiers))
+            && (self.drawing_snapshot.magnet_enabled != Self::is_command_modifier(modifiers))
     }
 
     fn apply_study_object_pointer<M>(
@@ -2497,7 +2569,7 @@ where
                 }
 
                 if cursor.is_over(layout.bounds())
-                    && let Some(event) = history_shortcut(key.as_ref(), *modifiers)
+                    && let Some(event) = history_shortcut(key.as_ref(), *physical_key, *modifiers)
                 {
                     shell.publish(M::from(event));
                     shell.capture_event();
@@ -2510,6 +2582,41 @@ where
                     && let Some(key) = drawing_clipboard_shortcut(*physical_key, *modifiers)
                 {
                     shell.publish(M::from(KlineWidgetEvent::DrawingClipboard(key)));
+                    shell.capture_event();
+                    return;
+                }
+
+                if pointer_here
+                    && modifiers.alt()
+                    && modifiers.contains(keyboard::Modifiers::COMMAND)
+                    && !modifiers.shift()
+                    && *physical_key == keyboard::key::Code::KeyH
+                {
+                    shell.publish(M::from(KlineWidgetEvent::ToggleHideDrawings));
+                    shell.capture_event();
+                    return;
+                }
+
+                // arrows move the selected drawings: a bar sideways, a pixel up / down
+                // (Shift: 10 of them)
+                if pointer_here
+                    && !modifiers.alt()
+                    && !modifiers.contains(keyboard::Modifiers::COMMAND)
+                    && let keyboard::Key::Named(named) = key.as_ref()
+                    && let Some((bars, pixels)) = match named {
+                        keyboard::key::Named::ArrowLeft => Some((-1, 0.0)),
+                        keyboard::key::Named::ArrowRight => Some((1, 0.0)),
+                        keyboard::key::Named::ArrowUp => Some((0, -1.0)),
+                        keyboard::key::Named::ArrowDown => Some((0, 1.0)),
+                        _ => None,
+                    }
+                    && let Some(scene) = self.cached_scene(state, layout, cursor)
+                    && let Some(events) = self.nudge_events(&scene, bars, pixels, modifiers.shift())
+                {
+                    for event in events {
+                        shell.publish(M::from(KlineWidgetEvent::from(event)));
+                    }
+                    state.scheduler.request(RenderRequest::All);
                     shell.capture_event();
                     return;
                 }
@@ -2834,11 +2941,16 @@ where
                             Some(CursorTarget::Drawing(hit)) => Some(hit),
                             _ => None,
                         };
+                        // Shift + click measures only with the cursor tool on empty chart: with a
+                        // drawing tool in hand, or on a drawing, Shift holds the angle instead
                         if (self.drawing_snapshot.measure.is_some()
-                            || state
+                            || (state
                                 .interaction
                                 .modifiers()
                                 .intersects(keyboard::Modifiers::SHIFT)
+                                && self.drawing_snapshot.allows_panning()
+                                && self.drawing_snapshot.drawing_draft.is_none()
+                                && drawing_hit.is_none())
                             || self.drawing_snapshot.active_tool == DrawingTool::Measure)
                             && let LayoutHitZone::PanelPlot(panel_index) = zone
                         {
@@ -2920,8 +3032,7 @@ where
                                 self.cancel_pointer(state, layout, cursor, shell);
                             }
                         } else if !self.drawing_snapshot.allows_panning() {
-                            let magnetic =
-                                self.drawing_magnet_enabled(state.interaction.modifiers());
+                            let modifiers = state.interaction.modifiers();
                             let panel_id = self.drawing_snapshot.draft_panel_id().or_else(|| {
                                 if let LayoutHitZone::PanelPlot(panel_index) = zone {
                                     self.panel_id(panel_index)
@@ -2930,10 +3041,7 @@ where
                                 }
                             });
                             let anchor = panel_id.and_then(|panel_id| {
-                                self.drawing_view(scene.as_ref()?)
-                                    .drawing_draft_anchor_from_scene_point(
-                                        panel_id, cursor_pos, magnetic,
-                                    )
+                                self.draft_anchor(scene.as_ref()?, panel_id, cursor_pos, modifiers)
                             });
 
                             if let Some(anchor) = anchor {
@@ -3034,13 +3142,12 @@ where
                                 )
                             )
                             && let Some(scene) = scene.as_ref()
-                            && let Some(anchor) = self
-                                .drawing_view(scene)
-                                .drawing_draft_anchor_from_scene_point(
-                                    draft_panel_id,
-                                    cursor_pos,
-                                    self.drawing_magnet_enabled(state.interaction.modifiers()),
-                                )
+                            && let Some(anchor) = self.draft_anchor(
+                                scene,
+                                draft_panel_id,
+                                cursor_pos,
+                                state.interaction.modifiers(),
+                            )
                         {
                             shell.publish(M::from(KlineWidgetEvent::from(
                                 KlineWidgetDrawingEvent::AnchorMoved(anchor),
@@ -3497,12 +3604,24 @@ fn drawing_clipboard_shortcut(
 
 fn history_shortcut(
     key: keyboard::Key<&str>,
+    physical_key: keyboard::key::Physical,
     modifiers: keyboard::Modifiers,
 ) -> Option<KlineWidgetEvent> {
-    let keyboard::Key::Character(character) = key else {
+    use keyboard::key::{Code, Physical};
+    if !modifiers.contains(keyboard::Modifiers::COMMAND) || modifiers.alt() {
         return None;
+    }
+    // the key's place first (with Ctrl held Windows may hand over a control character, not
+    // the letter), its letter for other layouts
+    let letter = |code: Code, name: &str| {
+        physical_key == Physical::Code(code)
+            || matches!(key, keyboard::Key::Character(c) if c.eq_ignore_ascii_case(name))
     };
-    if !character.eq_ignore_ascii_case("z") || !modifiers.contains(keyboard::Modifiers::COMMAND) {
+    // Ctrl + Y redoes too (Windows habit, TradingView)
+    if letter(Code::KeyY, "y") && !modifiers.shift() {
+        return Some(KlineWidgetEvent::RedoRequested);
+    }
+    if !letter(Code::KeyZ, "z") {
         return None;
     }
 

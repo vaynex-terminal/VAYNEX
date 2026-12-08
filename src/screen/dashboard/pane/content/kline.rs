@@ -1648,6 +1648,13 @@ impl KlineChart {
                             self.apply_drawing_update(update);
                         }
                     }
+                    KlineWidgetEvent::ToggleHideDrawings => {
+                        let update = self.drawings.update(
+                            drawing::Event::Tools(DrawingMessage::ToggleHideAll),
+                            &mut chart_settings.drawing,
+                        );
+                        self.apply_drawing_update(update);
+                    }
                     KlineWidgetEvent::DeletePressed => {
                         let update = self.drawings.update(
                             drawing::Event::Tools(DrawingMessage::DeleteSelectedDrawing),

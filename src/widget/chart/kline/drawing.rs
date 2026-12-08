@@ -422,6 +422,132 @@ impl DrawingView<'_> {
         Some(Point::new(x, y))
     }
 
+    /// Two anchors `bars` bars and `pixels` pixels apart around the middle of the panel: a
+    /// drag between them moves a drawing by that much.
+    pub(super) fn nudge_anchors(
+        &self,
+        panel_id: PanelId,
+        bars: i64,
+        pixels: f32,
+    ) -> Option<(DrawingAnchor, DrawingAnchor)> {
+        let scene = self.context.scene;
+        let panel_index = self.context.coordinates.panel_index_for_id(panel_id)?;
+        let bounds = self.panel_plot_bounds_in_overlay(panel_index)?;
+        let center = bounds.center();
+        let from = self.drawing_anchor_from_scene_point(panel_id, center)?;
+        let mut to = from;
+        if pixels != 0.0 {
+            to.y_unit = self
+                .drawing_anchor_from_scene_point(panel_id, Point::new(center.x, center.y + pixels))?
+                .y_unit;
+        }
+        if bars != 0 {
+            let x_unit = scene.unit_from_plot_x(center.x - scene.layout.regions.plot.x);
+            to.x = self.anchor_x_for_cursor_unit(x_unit + bars)?;
+        }
+        (to != from).then_some((from, to))
+    }
+
+    /// Shift held: the anchor for `point` kept level / upright / at 45° with `origin`, square
+    /// with it, or on one axis from it (`lock`). A level or upright result keeps the origin's
+    /// exact price or time.
+    pub(super) fn shift_constrained_anchor(
+        &self,
+        origin: DrawingAnchor,
+        point: Point,
+        lock: ShiftLock,
+    ) -> Option<DrawingAnchor> {
+        let origin_point = self.anchor_to_overlay_point(origin)?;
+        let (point, (same_price, same_time)) = shift_constrain(origin_point, point, lock);
+        let mut anchor = self.drawing_anchor_from_scene_point(origin.panel_id, point)?;
+        if same_price {
+            anchor.y_unit = origin.y_unit;
+        }
+        if same_time {
+            anchor.x = origin.x;
+        }
+        Some(anchor)
+    }
+
+    /// The point a handle is held against while Shift is down: the line's other end, the box's
+    /// opposite corner, the previous point of a multi-point drawing.
+    fn shift_pivot(
+        &self,
+        id: DrawingId,
+        kind: DrawingHandleKind,
+    ) -> Option<(DrawingAnchor, ShiftLock)> {
+        let entity = self.snapshot.entities.iter().find(|e| e.id == id)?;
+        match (&entity.object, kind) {
+            (
+                DrawingObject::Trendline { start, end }
+                | DrawingObject::Levels {
+                    start,
+                    end,
+                    kind: LevelsKind::Fib,
+                    ..
+                },
+                DrawingHandleKind::TrendlineStart | DrawingHandleKind::TrendlineEnd,
+            ) => Some((
+                if kind == DrawingHandleKind::TrendlineStart {
+                    *end
+                } else {
+                    *start
+                },
+                ShiftLock::Angle,
+            )),
+            (
+                DrawingObject::Box {
+                    start,
+                    end,
+                    extend_right: false,
+                },
+                DrawingHandleKind::BoxTopLeft
+                | DrawingHandleKind::BoxTopRight
+                | DrawingHandleKind::BoxBottomRight
+                | DrawingHandleKind::BoxBottomLeft,
+            ) => {
+                let (s, e) = (
+                    self.anchor_to_overlay_point(*start)?,
+                    self.anchor_to_overlay_point(*end)?,
+                );
+                let (left, right) = if s.x <= e.x {
+                    (start.x, end.x)
+                } else {
+                    (end.x, start.x)
+                };
+                let (top, bottom) = if s.y <= e.y {
+                    (start.y_unit, end.y_unit)
+                } else {
+                    (end.y_unit, start.y_unit)
+                };
+                let (x, y_unit) = match kind {
+                    DrawingHandleKind::BoxTopLeft => (right, bottom),
+                    DrawingHandleKind::BoxTopRight => (left, bottom),
+                    DrawingHandleKind::BoxBottomRight => (left, top),
+                    _ => (right, top),
+                };
+                Some((
+                    DrawingAnchor {
+                        panel_id: start.panel_id,
+                        x,
+                        y_unit,
+                    },
+                    ShiftLock::Square,
+                ))
+            }
+            (DrawingObject::Points { points, .. }, DrawingHandleKind::Point(i)) => {
+                let i = usize::from(i);
+                let pivot = if i > 0 {
+                    points.get(i - 1)
+                } else {
+                    points.get(1)
+                }?;
+                Some((*pivot, ShiftLock::Angle))
+            }
+            _ => None,
+        }
+    }
+
     fn drawing_trendline_geometry(
         &self,
         start: DrawingAnchor,
@@ -2300,6 +2426,85 @@ struct DrawingDrag {
     id: DrawingId,
     target: DrawingDragTarget,
     panel_id: PanelId,
+    /// Shift while moving a handle: the point it is held against, and whether it keeps a square.
+    shift_pivot: Option<(DrawingAnchor, ShiftLock)>,
+    /// Where the drawing was grabbed (Shift while moving it: horizontal or vertical only).
+    grab: DrawingAnchor,
+}
+
+/// How Shift holds the cursor against a fixed point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShiftLock {
+    /// Lines: 0°, 45° or 90° on screen.
+    Angle,
+    /// Boxes: a square.
+    Square,
+    /// Moving a drawing: along the time or the price axis only.
+    Axis,
+}
+
+/// `point` held against `origin` (screen space); the second value says which of the anchor's
+/// coordinates must equal the origin's exactly: (same price, same time).
+fn shift_constrain(origin: Point, point: Point, lock: ShiftLock) -> (Point, (bool, bool)) {
+    let (dx, dy) = (point.x - origin.x, point.y - origin.y);
+    match lock {
+        ShiftLock::Square => {
+            let side = dx.abs().max(dy.abs());
+            (
+                Point::new(origin.x + side.copysign(dx), origin.y + side.copysign(dy)),
+                (false, false),
+            )
+        }
+        ShiftLock::Axis => {
+            if dx.abs() >= dy.abs() {
+                (Point::new(point.x, origin.y), (true, false))
+            } else {
+                (Point::new(origin.x, point.y), (false, true))
+            }
+        }
+        ShiftLock::Angle => {
+            let angle = dy.abs().atan2(dx.abs()).to_degrees();
+            if angle < 22.5 {
+                (Point::new(point.x, origin.y), (true, false))
+            } else if angle > 67.5 {
+                (Point::new(origin.x, point.y), (false, true))
+            } else {
+                let d = (dx.abs() + dy.abs()) / 2.0;
+                (
+                    Point::new(origin.x + d.copysign(dx), origin.y + d.copysign(dy)),
+                    (false, false),
+                )
+            }
+        }
+    }
+}
+
+#[test]
+fn shift_constrain_snaps_angles_squares_and_axes() {
+    let o = Point::new(100.0, 100.0);
+    // nearly flat -> horizontal, same price
+    assert_eq!(
+        shift_constrain(o, Point::new(200.0, 110.0), ShiftLock::Angle),
+        (Point::new(200.0, 100.0), (true, false))
+    );
+    // steep -> vertical, same time
+    assert_eq!(
+        shift_constrain(o, Point::new(105.0, 20.0), ShiftLock::Angle),
+        (Point::new(100.0, 20.0), (false, true))
+    );
+    // in between -> 45° (screen y grows downwards)
+    assert_eq!(
+        shift_constrain(o, Point::new(150.0, 40.0), ShiftLock::Angle).0,
+        Point::new(155.0, 45.0)
+    );
+    assert_eq!(
+        shift_constrain(o, Point::new(60.0, 130.0), ShiftLock::Square).0,
+        Point::new(60.0, 140.0)
+    );
+    assert_eq!(
+        shift_constrain(o, Point::new(130.0, 90.0), ShiftLock::Axis),
+        (Point::new(130.0, 100.0), (true, false))
+    );
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2380,6 +2585,8 @@ impl DrawingView<'_> {
                 id,
                 target,
                 panel_id: anchor.panel_id,
+                shift_pivot: self.shift_pivot(id, kind),
+                grab: anchor,
             });
             effects.gesture = Some(LayerGesture::Drag {
                 selection: SelectionDisposition::Preserve,
@@ -2399,7 +2606,8 @@ impl DrawingView<'_> {
             return LayerEffects::default();
         };
         let mut effects = LayerEffects::captured(RenderRequest::All);
-        if !self.snapshot.selected_drawings.contains(&id) {
+        // Ctrl / Cmd keeps the selection: a click adds or removes this drawing, a drag copies
+        if !command && !self.snapshot.selected_drawings.contains(&id) {
             effects.publish(KlineWidgetDrawingEvent::Selected(Some(id)));
         }
         if let Some(anchor) = anchor {
@@ -2419,6 +2627,8 @@ impl DrawingView<'_> {
                 id,
                 target,
                 panel_id: anchor.panel_id,
+                shift_pivot: None,
+                grab: anchor,
             });
             effects.gesture = Some(LayerGesture::Drag {
                 selection: SelectionDisposition::Preserve,
@@ -2438,7 +2648,19 @@ impl DrawingView<'_> {
         let Some(point) = self.context.position else {
             return LayerEffects::default();
         };
-        let Some(anchor) = self.drawing_anchor_from_scene_point(drag.panel_id, point) else {
+        let shift = self.context.modifiers.shift();
+        let constrained = match drag.target {
+            _ if !shift => None,
+            DrawingDragTarget::Translate => {
+                self.shift_constrained_anchor(drag.grab, point, ShiftLock::Axis)
+            }
+            DrawingDragTarget::Handle(_) => drag
+                .shift_pivot
+                .and_then(|(pivot, lock)| self.shift_constrained_anchor(pivot, point, lock)),
+        };
+        let Some(anchor) =
+            constrained.or_else(|| self.drawing_anchor_from_scene_point(drag.panel_id, point))
+        else {
             return LayerEffects::default();
         };
         let mut effects = LayerEffects::captured(RenderRequest::All);

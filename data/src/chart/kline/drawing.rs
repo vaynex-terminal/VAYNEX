@@ -1425,6 +1425,20 @@ pub enum DrawingDraft {
 }
 
 impl DrawingDraft {
+    /// The point the cursor is held against while Shift is down (the last one placed), and
+    /// whether the shape is kept square (a box) rather than its angle snapped to 0/45/90°.
+    /// None for positions: a flat or 45° stop means nothing there.
+    pub fn shift_origin(&self) -> Option<(DrawingAnchor, bool)> {
+        match self {
+            Self::Trendline { start, .. } => Some((*start, false)),
+            Self::Box { start, .. } => Some((*start, true)),
+            Self::Levels { start, kind, .. } => {
+                matches!(kind, LevelsKind::Fib).then_some((*start, false))
+            }
+            Self::Points { points, .. } => points.last().map(|point| (*point, false)),
+        }
+    }
+
     /// A click while drafting a multi-point drawing: Some(true) when it completes it.
     /// None for the two-point drafts, which complete on the second click.
     pub fn push_point(&mut self, anchor: DrawingAnchor) -> Option<bool> {

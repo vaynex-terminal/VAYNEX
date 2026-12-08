@@ -216,6 +216,9 @@ struct DrawingDragState {
     target: DrawingDragTarget,
     origin_anchor: DrawingAnchor,
     dragged: Vec<DraggedDrawing>,
+    /// Ctrl / Cmd press (a copy drag): the selection before it. Released without moving, the
+    /// copies go again and the press adds the drawing to the selection or takes it out.
+    selection_before_copy: Option<Vec<DrawingId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1107,7 +1110,8 @@ impl DrawingTools {
     }
 
     fn magnet_active(&self) -> bool {
-        self.active_tool.supports_magnet() && (self.magnet_enabled || self.magnet_modifier_active)
+        // Ctrl / Cmd flips the magnet while held: on when it is off, off when it is on
+        self.active_tool.supports_magnet() && (self.magnet_enabled != self.magnet_modifier_active)
     }
 
     pub(super) fn time_drawings(&self) -> &[DrawingEntity] {
@@ -2841,7 +2845,7 @@ impl DrawingTools {
             KlineWidgetDrawingEvent::DragFinished { id } => {
                 if self.finish_drawing_drag(id) {
                     DrawingUpdate::GestureFinished {
-                        visual_changed: false,
+                        visual_changed: true,
                     }
                 } else {
                     DrawingUpdate::None
@@ -3490,7 +3494,12 @@ impl DrawingTools {
             return false;
         }
 
-        let dragged = if matches!(target, DrawingDragTarget::Translate) {
+        let copy = matches!(operation, DrawingDragOperation::Copy);
+        let selection_before_copy = copy.then(|| self.selected_drawings.clone());
+        // a copy drag of a drawing outside the selection copies that drawing only
+        let dragged = if matches!(target, DrawingDragTarget::Translate)
+            && (!copy || self.selected_drawings.contains(&id))
+        {
             let mut ids = vec![id];
             for selected in &self.selected_drawings {
                 if *selected == id {
@@ -3545,6 +3554,7 @@ impl DrawingTools {
             target,
             origin_anchor: anchor,
             dragged,
+            selection_before_copy,
         });
         true
     }
@@ -3633,13 +3643,33 @@ impl DrawingTools {
     }
 
     fn finish_drawing_drag(&mut self, id: DrawingId) -> bool {
-        if matches!(self.interaction, DrawingInteraction::Dragging(ref drag) if drag.controller_id == id)
-        {
-            self.interaction = DrawingInteraction::Idle;
-            true
-        } else {
-            false
+        let DrawingInteraction::Dragging(drag) = &self.interaction else {
+            return false;
+        };
+        if drag.controller_id != id {
+            return false;
         }
+        let drag = drag.clone();
+        self.interaction = DrawingInteraction::Idle;
+        // Ctrl + click (no move): select / deselect instead of leaving a copy on top
+        if let Some(mut selection) = drag.selection_before_copy {
+            let moved = drag.dragged.iter().any(|dragged| {
+                self.drawing_index(dragged.id)
+                    .is_some_and(|index| self.drawings[index].object != dragged.origin_object)
+            });
+            if !moved {
+                let copies: Vec<DrawingId> = drag.dragged.iter().map(|d| d.id).collect();
+                self.drawings
+                    .retain(|drawing| !copies.contains(&drawing.id));
+                if let Some(at) = selection.iter().position(|selected| *selected == id) {
+                    selection.remove(at);
+                } else {
+                    selection.push(id);
+                }
+                self.selected_drawings = selection;
+            }
+        }
+        true
     }
 
     fn select_tool(&mut self, tool: DrawingTool) -> bool {
