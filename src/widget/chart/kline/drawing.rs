@@ -458,7 +458,14 @@ impl DrawingView<'_> {
         lock: ShiftLock,
     ) -> Option<DrawingAnchor> {
         let origin_point = self.anchor_to_overlay_point(origin)?;
-        let (point, (same_price, same_time)) = shift_constrain(origin_point, point, lock);
+        let (point, (same_price, same_time)) = match lock {
+            ShiftLock::Along(end) => {
+                let end_point = self.anchor_to_overlay_point(end)?;
+                let point = project_on_line(origin_point, end_point, point)?;
+                (point, (end.y_unit == origin.y_unit, end.x == origin.x))
+            }
+            _ => shift_constrain(origin_point, point, lock),
+        };
         let mut anchor = self.drawing_anchor_from_scene_point(origin.panel_id, point)?;
         if same_price {
             anchor.y_unit = origin.y_unit;
@@ -469,8 +476,9 @@ impl DrawingView<'_> {
         Some(anchor)
     }
 
-    /// The point a handle is held against while Shift is down: the line's other end, the box's
-    /// opposite corner, the previous point of a multi-point drawing.
+    /// The point a handle is held against while Shift is down: the line's other end (the handle
+    /// then slides along the line, same slope), the box's opposite corner, the previous point of
+    /// a multi-point drawing.
     fn shift_pivot(
         &self,
         id: DrawingId,
@@ -487,14 +495,19 @@ impl DrawingView<'_> {
                     ..
                 },
                 DrawingHandleKind::TrendlineStart | DrawingHandleKind::TrendlineEnd,
-            ) => Some((
-                if kind == DrawingHandleKind::TrendlineStart {
-                    *end
+            ) => {
+                let (pivot, grabbed) = if kind == DrawingHandleKind::TrendlineStart {
+                    (*end, *start)
                 } else {
-                    *start
-                },
-                ShiftLock::Angle,
-            )),
+                    (*start, *end)
+                };
+                let lock = if grabbed == pivot {
+                    ShiftLock::Angle
+                } else {
+                    ShiftLock::Along(grabbed)
+                };
+                Some((pivot, lock))
+            }
             (
                 DrawingObject::Box {
                     start,
@@ -2433,10 +2446,13 @@ struct DrawingDrag {
 }
 
 /// How Shift holds the cursor against a fixed point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum ShiftLock {
     /// Lines: 0°, 45° or 90° on screen.
     Angle,
+    /// A line's end handle: stays on the line through the fixed point and this anchor (the
+    /// handle's place before the drag), so the line gets longer or shorter at the same slope.
+    Along(DrawingAnchor),
     /// Boxes: a square.
     Square,
     /// Moving a drawing: along the time or the price axis only.
@@ -2448,6 +2464,7 @@ pub(super) enum ShiftLock {
 fn shift_constrain(origin: Point, point: Point, lock: ShiftLock) -> (Point, (bool, bool)) {
     let (dx, dy) = (point.x - origin.x, point.y - origin.y);
     match lock {
+        ShiftLock::Along(_) => (point, (false, false)),
         ShiftLock::Square => {
             let side = dx.abs().max(dy.abs());
             (
@@ -2477,6 +2494,29 @@ fn shift_constrain(origin: Point, point: Point, lock: ShiftLock) -> (Point, (boo
             }
         }
     }
+}
+
+/// `point` moved onto the (endless) line through `a` and `b`; `None` when `a` and `b` coincide.
+fn project_on_line(a: Point, b: Point, point: Point) -> Option<Point> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1e-6 {
+        return None;
+    }
+    let t = ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2;
+    Some(Point::new(a.x + t * dx, a.y + t * dy))
+}
+
+#[test]
+fn project_on_line_keeps_the_slope() {
+    let a = Point::new(0.0, 0.0);
+    let b = Point::new(100.0, 50.0);
+    // further out along the line, past b
+    assert_eq!(
+        project_on_line(a, b, Point::new(200.0, 120.0)),
+        Some(Point::new(208.0, 104.0))
+    );
+    assert_eq!(project_on_line(a, a, b), None);
 }
 
 #[test]
