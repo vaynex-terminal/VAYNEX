@@ -72,6 +72,7 @@ mod tests {
             "show_sizes",
             "big_mult",
             "show_events",
+            "show_hover",
             "color_mode",
             "bid_color",
             "ask_color",

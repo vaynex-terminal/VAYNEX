@@ -877,6 +877,10 @@ impl KlineWidget<'_> {
         scene: &Scene,
         dom: &DomHover,
     ) {
+        // the explanation box under the mouse is off unless asked for
+        if !self.input_bool(ID, "show_hover", false) {
+            return;
+        }
         let Some(cursor) = scene.interaction.cursor else {
             return;
         };
