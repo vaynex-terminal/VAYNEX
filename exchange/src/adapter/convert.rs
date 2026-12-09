@@ -854,6 +854,11 @@ fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth {
             .iter()
             .map(|(p, q)| (shift(*p, by), *q))
             .collect(),
+        complete: depth
+            .complete
+            .iter()
+            .map(|&(low, high)| (shift(low, by), shift(high, by)))
+            .collect(),
     }
 }
 

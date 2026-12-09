@@ -395,6 +395,24 @@ impl Content {
         }
     }
 
+    pub fn venue_book_base(&self) -> Option<String> {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.venue_book_base(),
+            _ => None,
+        }
+    }
+
+    pub fn ingest_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
+        if let Self::Kline {
+            chart: Some(chart), ..
+        } = self
+        {
+            chart.insert_venue_book(book);
+        }
+    }
+
     pub fn ingest_live_depth(
         &mut self,
         stream: &StreamKind,

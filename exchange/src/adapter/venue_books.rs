@@ -1,0 +1,312 @@
+//! Order books of the same market on other exchanges, for the VAYNEX DOM: Binance sends its
+//! nearest 1000 levels per side (about +-16 USD on gold), OKX sends 5000 (+-500 USD) and Bybit
+//! 1000 over its websocket (+-75 USD). The DOM lays them over the chart's own book.
+//!
+//! - OKX: the full book (`books-full`, 5000 levels per side) asked for every few seconds;
+//!   through `okx_origin` (www.okx.com, or my.okx.com where www does not resolve), then the
+//!   other host.
+//! - Bybit: the linear perpetual's `orderbook.1000` websocket (snapshot + deltas).
+//!
+//! Sizes are in the base asset (oz for gold), or in USDT when sizes are shown in the quote
+//! currency, as for the chart's own book.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::{Stream, StreamExt};
+use serde::Deserialize;
+
+use super::{Event, Exchange, StreamTicksize};
+use crate::depth::{DeOrder, Depth, DepthPayload, DepthUpdate, LocalDepthCache};
+use crate::unit::qty::{QtyNormalization, RawQtyUnit, SizeUnit, volume_size_unit};
+use crate::{PushFrequency, Ticker, TickerInfo, Timeframe, UnixMs};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Venue {
+    Okx,
+    Bybit,
+}
+
+impl Venue {
+    pub const ALL: [Venue; 2] = [Venue::Okx, Venue::Bybit];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Venue::Okx => "OKX",
+            Venue::Bybit => "Bybit",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VenueBook {
+    /// The base asset ("XAU").
+    pub base: String,
+    pub venue: Venue,
+    pub depth: Arc<Depth>,
+    /// When the book was last updated (local clock, ms).
+    pub at: u64,
+}
+
+/// How often the OKX full book is asked for (its limit: 10 requests / 2 s per IP).
+const OKX_EVERY: Duration = Duration::from_secs(3);
+fn okx_hosts() -> [&'static str; 2] {
+    let origin = super::okx_origin();
+    let other = if origin.contains("my.okx") {
+        "https://www.okx.com"
+    } else {
+        "https://my.okx.com"
+    };
+    [origin, other]
+}
+/// Price step the venues' prices are kept to (finer than any of their ticks).
+const PRICE_TICK: f32 = 0.0001;
+
+fn quote_sizes() -> bool {
+    volume_size_unit() == SizeUnit::Quote
+}
+
+/// The other exchanges' books for `base` ("XAU", "BTC", ...) against USDT, as they come.
+pub fn stream(base: String) -> impl Stream<Item = VenueBook> {
+    let base = base.to_uppercase();
+    let tag = base.clone();
+    let mut logged = [false; 2];
+    futures::stream::select(okx_stream(base.clone()).boxed(), bybit_stream(base).boxed()).map(
+        move |mut book| {
+            book.base.clone_from(&tag);
+            let first = &mut logged[book.venue as usize];
+            if !*first {
+                *first = true;
+                log::info!(
+                    "DOM: {} {tag} book live, {} bids / {} asks",
+                    book.venue.name(),
+                    book.depth.bids.len(),
+                    book.depth.asks.len()
+                );
+            }
+            book
+        },
+    )
+}
+
+fn bybit_stream(base: String) -> impl Stream<Item = VenueBook> {
+    let info = TickerInfo::new(
+        Ticker::new(&format!("{base}USDT"), Exchange::BybitLinear),
+        PRICE_TICK,
+        0.0001,
+        None,
+    );
+    super::hub::bybit::stream::connect_depth_stream(
+        info,
+        StreamTicksize::Client,
+        // 300 ms pushes come with the 1000-level book
+        PushFrequency::Custom(Timeframe::MS300),
+        None,
+    )
+    .filter_map(|event| async move {
+        match event {
+            Event::DepthReceived(_, _, depth) => Some(VenueBook {
+                base: String::new(),
+                venue: Venue::Bybit,
+                depth,
+                at: crate::clock::now_ms(),
+            }),
+            _ => None,
+        }
+    })
+}
+
+#[derive(Deserialize)]
+struct OkxReply<T> {
+    code: String,
+    #[serde(default = "Vec::new")]
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct OkxInstrument {
+    #[serde(rename = "ctVal")]
+    ct_val: String,
+}
+
+#[derive(Deserialize)]
+struct OkxBook {
+    bids: Vec<Vec<String>>,
+    asks: Vec<Vec<String>>,
+    ts: String,
+}
+
+struct OkxState {
+    client: reqwest::Client,
+    inst_id: String,
+    host: usize,
+    contract: Option<f64>,
+    failures: u32,
+    first: bool,
+}
+
+async fn okx_get<T: for<'de> Deserialize<'de>>(
+    state: &mut OkxState,
+    path: &str,
+) -> Result<Vec<T>, String> {
+    let mut last = String::new();
+    let hosts = okx_hosts();
+    for _ in 0..hosts.len() {
+        let url = format!("{}{path}", hosts[state.host]);
+        match state.client.get(&url).send().await {
+            Ok(reply) => {
+                let reply: OkxReply<T> = reply.json().await.map_err(|e| e.to_string())?;
+                if reply.code != "0" {
+                    return Err(format!("OKX code {}", reply.code));
+                }
+                return Ok(reply.data);
+            }
+            // the host does not answer here: try the other one, and keep it
+            Err(e) => {
+                last = e.to_string();
+                state.host = (state.host + 1) % hosts.len();
+            }
+        }
+    }
+    Err(last)
+}
+
+fn okx_stream(base: String) -> impl Stream<Item = VenueBook> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_default();
+    let state = OkxState {
+        client,
+        inst_id: format!("{base}-USDT-SWAP"),
+        host: 0,
+        contract: None,
+        failures: 0,
+        first: true,
+    };
+    futures::stream::unfold(state, |mut state| async move {
+        loop {
+            if !state.first {
+                // slower after failures (an unknown market, no network): up to a minute
+                let wait = OKX_EVERY * (1 + state.failures.min(19));
+                tokio::time::sleep(wait).await;
+            }
+            state.first = false;
+            match okx_fetch(&mut state).await {
+                Ok(book) => {
+                    state.failures = 0;
+                    return Some((book, state));
+                }
+                Err(e) => {
+                    if state.failures == 0 {
+                        log::warn!("OKX {} book: {e}", state.inst_id);
+                    }
+                    state.failures += 1;
+                }
+            }
+        }
+    })
+}
+
+async fn okx_fetch(state: &mut OkxState) -> Result<VenueBook, String> {
+    let contract = match state.contract {
+        Some(contract) => contract,
+        None => {
+            let path = format!(
+                "/api/v5/public/instruments?instType=SWAP&instId={}",
+                state.inst_id
+            );
+            let found: Vec<OkxInstrument> = okx_get(state, &path).await?;
+            let contract = found
+                .first()
+                .and_then(|i| i.ct_val.parse::<f64>().ok())
+                .filter(|c| *c > 0.0)
+                .ok_or_else(|| format!("no {} on OKX", state.inst_id))?;
+            state.contract = Some(contract);
+            contract
+        }
+    };
+    let path = format!("/api/v5/market/books-full?instId={}&sz=5000", state.inst_id);
+    let books: Vec<OkxBook> = okx_get(state, &path).await?;
+    let book = books.into_iter().next().ok_or("empty OKX book")?;
+    Ok(VenueBook {
+        base: String::new(),
+        venue: Venue::Okx,
+        depth: Arc::new(okx_depth(&book, contract, &state.inst_id)),
+        at: crate::clock::now_ms(),
+    })
+}
+
+fn okx_depth(book: &OkxBook, contract: f64, inst_id: &str) -> Depth {
+    let info = TickerInfo::new(
+        Ticker::new(inst_id, Exchange::OkexLinear),
+        PRICE_TICK,
+        0.0001,
+        Some(contract as f32),
+    );
+    let norm = QtyNormalization::with_raw_qty_unit(quote_sizes(), info, RawQtyUnit::Contracts);
+    let orders = |levels: &[Vec<String>]| {
+        levels
+            .iter()
+            .filter_map(|level| {
+                Some(DeOrder {
+                    price: level.first()?.parse().ok()?,
+                    qty: level.get(1)?.parse().ok()?,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let payload = DepthPayload {
+        last_update_id: 0,
+        time: UnixMs(book.ts.parse().unwrap_or(0)),
+        bids: orders(&book.bids),
+        asks: orders(&book.asks),
+    };
+    let mut cache = LocalDepthCache::default();
+    cache.update_with_qty_norm(
+        DepthUpdate::Snapshot(payload),
+        info.min_ticksize,
+        Some(norm),
+    );
+    Arc::unwrap_or_clone(cache.depth)
+}
+
+/// The base asset whose other-exchange books go with a chart's book: a Binance USDT perpetual
+/// (the gold CFD: its Binance XAUUSDT source).
+pub fn base_of(info: TickerInfo) -> Option<String> {
+    let info = if super::convert::is_convert(&info.ticker) {
+        super::convert::source_of(info)
+    } else {
+        info
+    };
+    if info.ticker.exchange != Exchange::BinanceLinear {
+        return None;
+    }
+    let (symbol, _) = info.ticker.to_full_symbol_and_type();
+    symbol
+        .to_uppercase()
+        .strip_suffix("USDT")
+        .filter(|base| !base.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn okx_contracts_become_base_units() {
+        let book = OkxBook {
+            bids: vec![vec!["3780.5".into(), "2000".into(), "0".into(), "3".into()]],
+            asks: vec![vec!["3781".into(), "500".into(), "0".into(), "1".into()]],
+            ts: "1".into(),
+        };
+        let depth = okx_depth(&book, 0.001, "XAU-USDT-SWAP");
+        let (p, q) = depth.bids.iter().next().unwrap();
+        assert!((p.to_f64() - 3780.5).abs() < 1e-9);
+        if !quote_sizes() {
+            assert!((q.to_f64() - 2.0).abs() < 1e-9);
+        }
+        assert_eq!(depth.asks.len(), 1);
+    }
+}

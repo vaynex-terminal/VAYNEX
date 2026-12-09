@@ -75,6 +75,10 @@ fn main() {
     // a restore picked in Settings > Data is applied before anything reads the files
     backup::apply_pending_restore();
     clock_sync::start();
+    // which OKX host answers here (a DNS lookup), off the UI and network threads
+    std::thread::spawn(|| {
+        exchange::adapter::okx_origin();
+    });
     calendar_feed::start();
     exchange::asset_class::init(data::data_path(Some("asset-classes.json")));
     trade_recorder::init();
@@ -223,6 +227,8 @@ enum Message {
     DebugAddIndicators(Vec<String>),
     /// Trades of a watchlist market recorded in the background (trade_recorder).
     RecorderTrades(exchange::adapter::StreamKind, Box<[exchange::Trade]>),
+    /// Another exchange's order book for a chart's VAYNEX DOM.
+    VenueBook(Box<exchange::adapter::venue_books::VenueBook>),
     /// Test hook: the symbol search opened with this query (VAYNEX_DEBUG_OPEN=search:US100).
     DebugSearch(String),
     DebugCaptureBookmap(bool),
@@ -1271,6 +1277,10 @@ impl Flowsurface {
                     }
                     None => {}
                 }
+            }
+            Message::VenueBook(book) => {
+                let main = self.main_window.id;
+                self.active_dashboard_mut().ingest_venue_book(&book, main);
             }
             Message::RecorderTrades(stream, trades) => {
                 self.sidebar
@@ -2409,7 +2419,20 @@ impl Flowsurface {
             dock_release
         };
 
+        let venue_books = Subscription::batch(
+            self.active_dashboard()
+                .venue_book_bases(self.main_window.id)
+                .into_iter()
+                .map(|base| {
+                    Subscription::run_with(base, |base| {
+                        exchange::adapter::venue_books::stream(base.clone())
+                    })
+                    .map(|book| Message::VenueBook(Box::new(book)))
+                }),
+        );
+
         Subscription::batch(vec![
+            venue_books,
             exchange_streams,
             recorder,
             sidebar,

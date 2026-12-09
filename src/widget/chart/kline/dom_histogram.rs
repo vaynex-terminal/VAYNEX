@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use exchange::adapter::venue_books::{Venue, VenueBook};
 use exchange::depth::Depth;
 use exchange::{Trade, UnixMs};
 use iced::widget::canvas;
@@ -87,6 +88,8 @@ pub struct DomBook {
     last_price: Option<f64>,
     walls: FxHashMap<i64, Wall>,
     events: VecDeque<BookEvent>,
+    /// The same market's books on other exchanges.
+    venues: BTreeMap<Venue, VenueBook>,
 }
 
 impl Default for DomBook {
@@ -98,11 +101,21 @@ impl Default for DomBook {
             last_price: None,
             walls: FxHashMap::default(),
             events: VecDeque::new(),
+            venues: BTreeMap::new(),
         }
     }
 }
 
 impl DomBook {
+    /// Another exchange's book of the same market.
+    pub fn on_venue(&mut self, book: VenueBook) {
+        self.venues.insert(book.venue, book);
+    }
+
+    fn venues(&self) -> impl Iterator<Item = &VenueBook> {
+        self.venues.values()
+    }
+
     /// Takes a new book; `true` when the chart should redraw for it (throttled).
     pub fn on_depth(&mut self, depth: &Arc<Depth>, update_t: UnixMs) -> bool {
         let t = update_t.as_u64();
@@ -336,6 +349,24 @@ struct Row {
     height: f32,
     big: bool,
     iceberg: Option<(f64, f64)>,
+    /// Away from the part of the book the exchange sends in full: only the orders that changed
+    /// while connected are known here.
+    partial: bool,
+    /// Size by source: this chart's own book (Binance), OKX, Bybit.
+    parts: [f64; SOURCES],
+}
+
+/// The chart's own book plus the other exchanges' (see `venue_slot`).
+const SOURCES: usize = 3;
+const SOURCE_NAMES: [&str; SOURCES] = ["Binance", "OKX", "Bybit"];
+/// Another exchange's book older than this is left out.
+const VENUE_STALE_MS: u64 = 20_000;
+
+fn venue_slot(venue: Venue) -> usize {
+    match venue {
+        Venue::Okx => 1,
+        Venue::Bybit => 2,
+    }
 }
 
 pub(super) struct DomHover {
@@ -350,6 +381,8 @@ pub(super) struct DomHover {
     updated: u64,
     stale: bool,
     event_refresh_at: Option<u64>,
+    /// Rows show the biggest single order, not the sum.
+    biggest_order: bool,
 }
 
 impl DomHover {
@@ -433,6 +466,8 @@ impl KlineWidget<'_> {
         let show_sizes = self.input_bool(ID, "show_sizes", true);
         let big_mult = self.input_f64(ID, "big_mult", 0.0).clamp(0.0, 50.0);
         let show_events = self.input_bool(ID, "show_events", false);
+        let show_far = self.input_str(ID, "far_book", "Show (faint)") != "Hide";
+        let biggest_order = self.input_str(ID, "row_value", "Sum of orders") == "Biggest order";
         let (bid_color, ask_color) = if self.input_str(ID, "color_mode", "Theme") == "Custom" {
             (
                 self.input_color(ID, "bid_color", iced::Color::from_rgb8(38, 166, 154)),
@@ -520,26 +555,109 @@ impl KlineWidget<'_> {
                 (k - 1e-6).ceil() as i64
             }
         };
-        let mut ask_rows: BTreeMap<i64, f64> = BTreeMap::new();
-        for (p, q) in &depth.asks {
-            let k = bucket(p.to_f64(), false);
-            if !ask_rows.contains_key(&k) && ask_rows.len() >= max_levels {
-                break;
+        // where the book is known in full: the snapshot range around the price (Binance sends
+        // its nearest 1000 levels per side); past it only the levels that changed while
+        // connected (or nothing, for an exchange that does not keep them)
+        let around = |price: exchange::unit::Price| {
+            depth
+                .complete
+                .iter()
+                .find(|(low, high)| price >= *low && price <= *high)
+                .copied()
+        };
+        let best_bid_price = depth.bids.last_key_value().map(|(p, _)| *p);
+        let best_ask_price = depth.asks.first_key_value().map(|(p, _)| *p);
+        let (full_low, full_high) = if depth.complete.is_empty() {
+            (
+                depth.bids.first_key_value().map(|(p, _)| p.to_f64()),
+                depth.asks.last_key_value().map(|(p, _)| p.to_f64()),
+            )
+        } else {
+            (
+                best_bid_price.and_then(around).map(|(low, _)| low.to_f64()),
+                best_ask_price
+                    .and_then(around)
+                    .map(|(_, high)| high.to_f64()),
+            )
+        };
+        // the same market's books on other exchanges (OKX, Bybit), moved by the gap between
+        // their mid price and this book's, so they line up with the chart's price
+        let chart_mid = (best_bid + best_ask) / 2.0;
+        let venues: Vec<(usize, &Depth, f64, (f64, f64))> = book
+            .venues()
+            .filter(|v| now.saturating_sub(v.at) < VENUE_STALE_MS)
+            .filter(|v| match v.venue {
+                Venue::Okx => self.input_bool(ID, "src_okx", true),
+                Venue::Bybit => self.input_bool(ID, "src_bybit", true),
+            })
+            .filter_map(|v| {
+                let depth = v.depth.as_ref();
+                let bid = depth.bids.last_key_value()?.0.to_f64();
+                let ask = depth.asks.first_key_value()?.0.to_f64();
+                let shift = chart_mid - (bid + ask) / 2.0;
+                let low = depth.bids.first_key_value()?.0.to_f64() + shift;
+                let high = depth.asks.last_key_value()?.0.to_f64() + shift;
+                Some((venue_slot(v.venue), depth, shift, (low, high)))
+            })
+            .collect();
+        let in_full = |p: f64| {
+            (full_low.is_none_or(|low| p >= low - 1e-9)
+                && full_high.is_none_or(|high| p <= high + 1e-9))
+                || venues
+                    .iter()
+                    .any(|(_, _, _, (low, high))| p >= low - 1e-9 && p <= high + 1e-9)
+        };
+        let add = |rows: &mut BTreeMap<i64, [f64; SOURCES]>, k: i64, slot: usize, q: f64| {
+            let part = &mut rows.entry(k).or_default()[slot];
+            if biggest_order {
+                *part = part.max(q);
+            } else {
+                *part += q;
             }
-            *ask_rows.entry(k).or_default() += q.to_f64();
-        }
-        let mut bid_rows: BTreeMap<i64, f64> = BTreeMap::new();
-        for (p, q) in depth.bids.iter().rev() {
-            let k = bucket(p.to_f64(), true);
-            if !bid_rows.contains_key(&k) && bid_rows.len() >= max_levels {
-                break;
+        };
+        let mut ask_rows: BTreeMap<i64, [f64; SOURCES]> = BTreeMap::new();
+        let mut bid_rows: BTreeMap<i64, [f64; SOURCES]> = BTreeMap::new();
+        let sources = std::iter::once((0, depth, 0.0)).chain(
+            venues
+                .iter()
+                .map(|&(slot, depth, shift, _)| (slot, depth, shift)),
+        );
+        for (slot, source, shift) in sources {
+            for (p, q) in &source.asks {
+                let p = p.to_f64() + shift;
+                if !show_far && !in_full(p) {
+                    break;
+                }
+                let k = bucket(p, false);
+                if !ask_rows.contains_key(&k) && ask_rows.len() >= max_levels {
+                    break;
+                }
+                add(&mut ask_rows, k, slot, q.to_f64());
             }
-            *bid_rows.entry(k).or_default() += q.to_f64();
+            for (p, q) in source.bids.iter().rev() {
+                let p = p.to_f64() + shift;
+                if !show_far && !in_full(p) {
+                    break;
+                }
+                let k = bucket(p, true);
+                if !bid_rows.contains_key(&k) && bid_rows.len() >= max_levels {
+                    break;
+                }
+                add(&mut bid_rows, k, slot, q.to_f64());
+            }
         }
-        // where the exchange's book ends (Binance sends 1000 levels per side): marked, so an
-        // empty area past it reads as "no data", not as "no orders"
-        let ask_edge = depth.asks.last_key_value().map(|(p, _)| p.to_f64());
-        let bid_edge = depth.bids.first_key_value().map(|(p, _)| p.to_f64());
+        // the edges of the full books are marked, so the thinner area past them reads as
+        // "partly known", not as "few orders"
+        let ask_edge = venues
+            .iter()
+            .map(|(_, _, _, (_, high))| *high)
+            .chain(full_high)
+            .reduce(f64::max);
+        let bid_edge = venues
+            .iter()
+            .map(|(_, _, _, (low, _))| *low)
+            .chain(full_low)
+            .reduce(f64::min);
         let icebergs: Vec<&Wall> = if show_events {
             book.icebergs().collect()
         } else {
@@ -547,7 +665,12 @@ impl KlineWidget<'_> {
         };
         let mut rows: Vec<Row> = Vec::with_capacity(ask_rows.len() + bid_rows.len());
         for (is_bid, map) in [(false, &ask_rows), (true, &bid_rows)] {
-            for (&k, &qty) in map {
+            for (&k, parts) in map {
+                let qty = if biggest_order {
+                    parts.iter().copied().fold(0.0, f64::max)
+                } else {
+                    parts.iter().sum()
+                };
                 // an ask row k holds (k-1, k] steps, a bid row [k, k+1)
                 let (lo, hi) = if is_bid {
                     (k as f64 * step, (k + 1) as f64 * step)
@@ -576,6 +699,8 @@ impl KlineWidget<'_> {
                     height,
                     big: false,
                     iceberg,
+                    partial: !in_full(if is_bid { hi } else { lo }),
+                    parts: *parts,
                 });
             }
         }
@@ -640,7 +765,7 @@ impl KlineWidget<'_> {
                     (0.3 + 0.7 * (row.qty / max_qty).min(1.0).sqrt().sqrt()) as f32
                 } else {
                     0.78
-                };
+                } * if row.partial { 0.55 } else { 1.0 };
                 frame.fill_rectangle(
                     Point::new(right - length, row.top),
                     Size::new(length, h),
@@ -742,6 +867,7 @@ impl KlineWidget<'_> {
             updated: book.updated(),
             stale,
             event_refresh_at,
+            biggest_order,
         })
     }
 
@@ -852,6 +978,40 @@ impl KlineWidget<'_> {
                     10.0,
                 ),
             ];
+            let sources: Vec<String> = row
+                .parts
+                .iter()
+                .zip(SOURCE_NAMES)
+                .filter(|(q, _)| **q > 0.0)
+                .map(|(q, name)| format!("{name} {}", abbr(*q)))
+                .collect();
+            if sources.len() > 1 || row.parts[0] <= 0.0 {
+                lines.push((
+                    format!(
+                        "{}: {}",
+                        if dom.biggest_order {
+                            "Biggest order"
+                        } else {
+                            "By exchange"
+                        },
+                        sources.join(" · ")
+                    ),
+                    text_color,
+                    10.0,
+                ));
+            }
+            if row.partial {
+                lines.push((
+                    "Past the full book: only orders that changed while VAYNEX".to_string(),
+                    iced::Color::from_rgb8(255, 200, 80),
+                    10.0,
+                ));
+                lines.push((
+                    "was connected; older untouched orders here are not known.".to_string(),
+                    iced::Color::from_rgb8(255, 200, 80),
+                    10.0,
+                ));
+            }
             if let Some((traded, shown)) = row.iceberg {
                 lines.push((
                     format!(
@@ -902,7 +1062,7 @@ impl KlineWidget<'_> {
         {
             vec![
                 (
-                    format!("End of the book at {}", price_text(edge)),
+                    format!("Full book ends at {}", price_text(edge)),
                     iced::Color::from_rgb8(200, 200, 210),
                     11.0,
                 ),
@@ -912,7 +1072,7 @@ impl KlineWidget<'_> {
                     10.0,
                 ),
                 (
-                    "no book data beyond this line (not: no orders).".to_string(),
+                    "beyond this line: only orders that changed while connected.".to_string(),
                     text_color,
                     10.0,
                 ),
@@ -1047,6 +1207,7 @@ mod tests {
                 .iter()
                 .map(|(p, q)| (Price::from_f64(*p), Qty::from_f64(*q)))
                 .collect(),
+            complete: Vec::new(),
         })
     }
 

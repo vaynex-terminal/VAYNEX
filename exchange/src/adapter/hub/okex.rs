@@ -12,7 +12,28 @@ pub mod fetch;
 pub mod stream;
 
 const WS_DOMAIN: &str = "ws.okx.com";
-const REST_API_BASE: &str = "https://www.okx.com/api/v5";
+/// OKX's web origin: `https://www.okx.com`, or `https://my.okx.com` (the same public API)
+/// where www.okx.com does not resolve (it is DNS-blocked in Thailand, among others). Looked up
+/// once.
+pub fn okx_origin() -> &'static str {
+    static ORIGIN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(|| {
+        use std::net::ToSocketAddrs;
+        if ("www.okx.com", 443)
+            .to_socket_addrs()
+            .is_ok_and(|mut addrs| addrs.next().is_some())
+        {
+            "https://www.okx.com"
+        } else {
+            log::info!("www.okx.com does not resolve here: OKX through my.okx.com");
+            "https://my.okx.com"
+        }
+    })
+}
+
+fn rest_api_base() -> String {
+    format!("{}/api/v5", okx_origin())
+}
 const LIMIT: usize = 20;
 const REFILL_RATE: Duration = Duration::from_secs(2);
 const LIMITER_BUFFER_PCT: f32 = 0.05;

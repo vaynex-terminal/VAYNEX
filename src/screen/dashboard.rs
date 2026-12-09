@@ -1543,6 +1543,26 @@ impl Dashboard {
         }
     }
 
+    /// Base assets whose OKX / Bybit books a chart's DOM wants.
+    pub fn venue_book_bases(&self, main_window: window::Id) -> Vec<String> {
+        let mut bases: Vec<String> = self
+            .iter_all_panes(main_window)
+            .filter_map(|(_, _, pane_state)| pane_state.content.venue_book_base())
+            .collect();
+        bases.sort();
+        bases.dedup();
+        bases
+    }
+
+    pub fn ingest_venue_book(
+        &mut self,
+        book: &exchange::adapter::venue_books::VenueBook,
+        main_window: window::Id,
+    ) {
+        self.iter_all_panes_mut(main_window)
+            .for_each(|(_, _, pane_state)| pane_state.content.ingest_venue_book(book));
+    }
+
     pub fn ingest_live_depth(
         &mut self,
         stream: &StreamKind,

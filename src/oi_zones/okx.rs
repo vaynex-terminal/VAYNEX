@@ -1,17 +1,17 @@
 //! BTC options open interest from OKX's public API (no key). `oiCcy` is the OI in BTC, the same
-//! unit as Deribit and Bybit. OKX is DNS-blocked in some countries (Thailand among them); a
-//! failure is expected there and the other sources carry on.
+//! unit as Deribit and Bybit. www.okx.com is DNS-blocked in some countries (Thailand among
+//! them): `okx_origin` then goes through my.okx.com; a failure is not fatal, the other sources
+//! carry on.
 
 use super::deribit::{OptionRow, rows_in_horizon, sum_strikes};
 use super::{DAY_MS, Snapshot, days_from_civil, num};
 use serde_json::Value;
 
-const URL: &str =
-    "https://www.okx.com/api/v5/public/open-interest?instType=OPTION&instFamily=BTC-USD";
+const PATH: &str = "/api/v5/public/open-interest?instType=OPTION&instFamily=BTC-USD";
 
 pub async fn fetch(client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
     let value: Value = client
-        .get(URL)
+        .get(format!("{}{PATH}", exchange::adapter::okx_origin()))
         .send()
         .await
         .map_err(|_| "unreachable".to_string())?

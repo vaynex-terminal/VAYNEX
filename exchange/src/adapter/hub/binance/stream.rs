@@ -557,6 +557,7 @@ impl WsAdapter for DepthAdapter {
     async fn on_text(&mut self, payload: &[u8]) -> Result<Vec<Event>, String> {
         self.sync_machine
             .poll_snapshot_if_ready(self.ticker_info, self.qty_norm)?;
+        self.sync_machine.maybe_begin_refresh(self.market);
 
         if let Ok(StreamData::Depth(depth_type)) = feed_de(payload, self.market)
             && let Some(time) = self.sync_machine.handle_depth_update(
@@ -591,6 +592,12 @@ enum DepthSyncState {
     /// Buffers incoming diff. updates until snapshot is applied, then replays them.
     /// Never emits local orderbook to the caller in this state.
     WaitingSnapshot(oneshot::Receiver<Result<DepthPayload, AdapterError>>),
+    /// Live, with a fresh snapshot on its way to fill in the book around today's price (the
+    /// part the exchange sends in full); the diffs applied meanwhile are kept for it.
+    Refreshing(
+        oneshot::Receiver<Result<DepthPayload, AdapterError>>,
+        Vec<DepthPayload>,
+    ),
     /// Synced and applying live diff. updates, without needing snapshots.
     /// Emits local orderbook to the caller only as live diff. updates are applied.
     Live,
@@ -606,7 +613,15 @@ struct DepthSyncMachine {
     /// Since the (re)connect, until the book first goes live: for the "live after" log line.
     connected_at: Option<std::time::Instant>,
     snapshot_fetches: u32,
+    last_snapshot: Option<std::time::Instant>,
 }
+
+/// How often a live book asks for a new snapshot, so the part sent in full follows the price
+/// and the book away from it keeps what was seen (spot snapshots weigh 250, perps 20).
+const REFRESH_PERP: std::time::Duration = std::time::Duration::from_secs(120);
+const REFRESH_SPOT: std::time::Duration = std::time::Duration::from_secs(300);
+/// Most diffs kept while a refresh snapshot is on its way (~100 a second at most).
+const MAX_REFRESH_DIFFS: usize = 3000;
 
 impl DepthSyncMachine {
     fn new(handle: BinanceHandle, ticker: Ticker) -> Self {
@@ -619,6 +634,34 @@ impl DepthSyncMachine {
             pending: VecDeque::new(),
             connected_at: None,
             snapshot_fetches: 0,
+            last_snapshot: None,
+        }
+    }
+
+    fn spawn_snapshot_fetch(&self) -> oneshot::Receiver<Result<DepthPayload, AdapterError>> {
+        let handle = self.handle.clone();
+        let ticker = self.ticker;
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let result = handle.fetch_depth_snapshot(ticker).await;
+            let _ = tx.send(result);
+        });
+        rx
+    }
+
+    /// Live for long enough: ask for a snapshot to lay over the book.
+    fn maybe_begin_refresh(&mut self, market: MarketKind) {
+        let every = if market == MarketKind::Spot {
+            REFRESH_SPOT
+        } else {
+            REFRESH_PERP
+        };
+        if matches!(self.state, DepthSyncState::Live)
+            && self.last_snapshot.is_some_and(|t| t.elapsed() >= every)
+        {
+            // also stops a second request while this one is out
+            self.last_snapshot = Some(std::time::Instant::now());
+            self.state = DepthSyncState::Refreshing(self.spawn_snapshot_fetch(), Vec::new());
         }
     }
 
@@ -651,8 +694,9 @@ impl DepthSyncMachine {
             Err(e) => return Err(format!("Depth fetch failed: {e}")),
         };
 
+        self.last_snapshot = Some(std::time::Instant::now());
         self.current.update_with_qty_norm(
-            DepthUpdate::Snapshot(snapshot),
+            DepthUpdate::MergeSnapshot(snapshot),
             ticker_info.min_ticksize,
             Some(qty_norm),
         );
@@ -700,7 +744,17 @@ impl DepthSyncMachine {
             qty_norm,
             &mut self.prev_id,
         ) {
-            ApplyDepthResult::Applied(time) => Ok(Some(time)),
+            ApplyDepthResult::Applied(time) => {
+                if let DepthSyncState::Refreshing(_, applied) = &mut self.state {
+                    if applied.len() < MAX_REFRESH_DIFFS {
+                        applied.push((&diff_update).into());
+                    } else {
+                        // too long without the snapshot: give it up
+                        self.state = DepthSyncState::Live;
+                    }
+                }
+                Ok(Some(time))
+            }
             ApplyDepthResult::Skipped => Ok(None),
             ApplyDepthResult::NeedsResync(reason) => {
                 log::warn!("{}", reason);
@@ -726,6 +780,27 @@ impl DepthSyncMachine {
         ticker_info: TickerInfo,
         qty_norm: QtyNormalization,
     ) -> Result<(), String> {
+        if let DepthSyncState::Refreshing(snapshot_rx, applied) = &mut self.state {
+            match snapshot_rx.try_recv() {
+                Ok(Ok(snapshot)) => {
+                    self.current.refresh_with_snapshot(
+                        &snapshot,
+                        applied.iter(),
+                        ticker_info.min_ticksize,
+                        Some(qty_norm),
+                    );
+                    self.state = DepthSyncState::Live;
+                }
+                // a failed refresh changes nothing: the book stays live as it was
+                Ok(Err(e)) => {
+                    log::warn!("{}: order book refresh failed: {e}", self.ticker);
+                    self.state = DepthSyncState::Live;
+                }
+                Err(TryRecvError::Closed) => self.state = DepthSyncState::Live,
+                Err(TryRecvError::Empty) => {}
+            }
+            return Ok(());
+        }
         let snapshot_result = {
             let DepthSyncState::WaitingSnapshot(snapshot_rx) = &mut self.state else {
                 return Ok(());

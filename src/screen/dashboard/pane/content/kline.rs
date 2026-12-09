@@ -6319,6 +6319,40 @@ impl KlineChart {
         }
     }
 
+    /// The base asset ("XAU") whose OKX / Bybit books the DOM adds, while it is on and asks
+    /// for any of them.
+    pub fn venue_book_base(&self) -> Option<String> {
+        let dom = self
+            .indicators
+            .instances
+            .instances()
+            .iter()
+            .find(|instance| {
+                instance.kind.as_str() == crate::widget::chart::kline::dom_histogram::ID
+            })?;
+        let on = |name: &str| {
+            dom.config
+                .value()
+                .get(name)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        };
+        if !on("src_okx") && !on("src_bybit") {
+            return None;
+        }
+        exchange::adapter::venue_books::base_of(self.data.base_ticker())
+    }
+
+    /// Another exchange's book for the DOM.
+    pub fn insert_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
+        if self.venue_book_base().as_deref() != Some(book.base.as_str()) {
+            return;
+        }
+        self.dom_book.get_or_insert_default().on_venue(book.clone());
+        self.render_invalidation.request_data_redraw();
+        self.redraw_data_if_due(Instant::now());
+    }
+
     /// The chart's live trades, for the book's iceberg / pulled-wall reads.
     pub fn dom_book_trades(&mut self, ticker_info: TickerInfo, trades: &[exchange::Trade]) {
         if ticker_info == self.data.base_ticker()

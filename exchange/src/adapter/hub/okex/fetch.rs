@@ -5,8 +5,8 @@ use crate::{
 };
 
 use super::{
-    HttpHub, MarketKind, OkexLimiter, REST_API_BASE, exchange_from_market_type,
-    raw_qty_unit_from_market_type, timeframe_to_okx_bar,
+    HttpHub, MarketKind, OkexLimiter, exchange_from_market_type, raw_qty_unit_from_market_type,
+    rest_api_base, timeframe_to_okx_bar,
 };
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
@@ -27,7 +27,7 @@ pub(super) async fn fetch_ticker_metadata(
         .any(|m| matches!(m, MarketKind::LinearPerps | MarketKind::InversePerps));
 
     if include_spot {
-        let url = format!("{REST_API_BASE}/public/instruments?instType=SPOT");
+        let url = format!("{}/public/instruments?instType=SPOT", rest_api_base());
 
         let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
         let doc: Value = serde_json::from_str(&response_text)
@@ -72,7 +72,7 @@ pub(super) async fn fetch_ticker_metadata(
     }
 
     if include_perps {
-        let url = format!("{REST_API_BASE}/public/instruments?instType=SWAP");
+        let url = format!("{}/public/instruments?instType=SWAP", rest_api_base());
 
         let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
         let doc: Value = serde_json::from_str(&response_text)
@@ -140,7 +140,7 @@ pub(super) async fn fetch_ticker_stats(
         markets.contains(&MarketKind::LinearPerps) || markets.contains(&MarketKind::InversePerps);
 
     if include_spot {
-        let url = format!("{REST_API_BASE}/market/tickers?instType=SPOT");
+        let url = format!("{}/market/tickers?instType=SPOT", rest_api_base());
 
         let parsed_response: Value = hub.http_json_with_limiter(&url, 1, None, None).await?;
 
@@ -191,7 +191,7 @@ pub(super) async fn fetch_ticker_stats(
     }
 
     if include_perps {
-        let url = format!("{REST_API_BASE}/market/tickers?instType=SWAP");
+        let url = format!("{}/market/tickers?instType=SWAP", rest_api_base());
 
         let parsed_response: Value = hub.http_json_with_limiter(&url, 1, None, None).await?;
 
@@ -275,7 +275,8 @@ pub(super) async fn fetch_klines(
     })?;
 
     let mut url = format!(
-        "{REST_API_BASE}/market/history-candles?instId={}&bar={}&limit={}",
+        "{}/market/history-candles?instId={}&bar={}&limit={}",
+        rest_api_base(),
         symbol_str,
         bar,
         match range {
@@ -377,7 +378,8 @@ pub(super) async fn fetch_historical_oi(
         .ok_or_else(|| AdapterError::InvalidRequest(format!("Unsupported timeframe: {period}")))?;
 
     let mut url = format!(
-        "{REST_API_BASE}/rubik/stat/contracts/open-interest-history?instId={ticker_str}&period={bar}"
+        "{}/rubik/stat/contracts/open-interest-history?instId={ticker_str}&period={bar}",
+        rest_api_base()
     );
 
     if let Some((start, end)) = range {
