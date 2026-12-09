@@ -3,7 +3,7 @@
 ; from the repository root after `cargo build --release`.
 
 #define AppName "VAYNEX"
-#define AppVersion "0.12.79"
+#define AppVersion "0.12.80"
 #define AppExe "vaynex.exe"
 ; ISCC /DPUBLIC builds the GitHub installer from target-public (no packed chart history: it is
 ; downloaded); without it, the private installer from target\release (built --features private)

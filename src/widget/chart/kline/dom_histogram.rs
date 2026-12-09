@@ -90,7 +90,18 @@ pub struct DomBook {
     events: VecDeque<BookEvent>,
     /// The same market's books on other exchanges.
     venues: BTreeMap<Venue, VenueBook>,
+    /// Smoothed price gap to each of them, and when it was last updated.
+    venue_shift: BTreeMap<Venue, (f64, u64)>,
+    /// The bar scale last painted: (size of a full bar, when, row-size key).
+    scale: std::cell::Cell<(f64, u64, u64)>,
 }
+
+/// Time constant of the smoothed price gap to another exchange's book.
+const VENUE_SHIFT_TAU_MS: f64 = 30_000.0;
+/// A gap this far from the smoothed one is taken at once.
+const VENUE_SHIFT_RESET: f64 = 5.0;
+/// Time constant of the bar scale coming down.
+const SCALE_TAU_MS: f64 = 10_000.0;
 
 impl Default for DomBook {
     fn default() -> Self {
@@ -102,6 +113,8 @@ impl Default for DomBook {
             walls: FxHashMap::default(),
             events: VecDeque::new(),
             venues: BTreeMap::new(),
+            venue_shift: BTreeMap::new(),
+            scale: std::cell::Cell::new((0.0, 0, 0)),
         }
     }
 }
@@ -109,7 +122,46 @@ impl Default for DomBook {
 impl DomBook {
     /// Another exchange's book of the same market.
     pub fn on_venue(&mut self, book: VenueBook) {
+        // the gap between this book's mid and the other exchange's, smoothed over
+        // ~VENUE_SHIFT_TAU_MS: the raw gap moves a few cents every update (two spreads and
+        // OKX's book a few seconds old), which moved its levels between rows; the sizes
+        // themselves stay live
+        let mid = |d: &Depth| {
+            Some((d.bids.last_key_value()?.0.to_f64() + d.asks.first_key_value()?.0.to_f64()) / 2.0)
+        };
+        if let (Some(own), Some(theirs)) = (mid(&self.depth), mid(&book.depth)) {
+            let raw = own - theirs;
+            let shift = match self.venue_shift.get(&book.venue) {
+                Some(&(prev, at)) if (raw - prev).abs() < VENUE_SHIFT_RESET => {
+                    let dt = book.at.saturating_sub(at) as f64;
+                    let k = 1.0 - (-dt / VENUE_SHIFT_TAU_MS).exp();
+                    prev + (raw - prev) * k
+                }
+                // first, or a jump (a new CFD offset): take it as it is
+                _ => raw,
+            };
+            self.venue_shift.insert(book.venue, (shift, book.at));
+        }
         self.venues.insert(book.venue, book);
+    }
+
+    /// How far the other exchange's prices are moved to line up with this book.
+    fn venue_shift(&self, venue: Venue) -> Option<f64> {
+        self.venue_shift.get(&venue).map(|(shift, _)| *shift)
+    }
+
+    /// The size a full-length bar stands for: the biggest row on screen, let down slowly
+    /// (SCALE_TAU_MS) when that row shrinks or leaves, so the bars do not all jump at once.
+    fn bar_scale(&self, biggest: f64, key: u64, now: u64) -> f64 {
+        let (prev, at, prev_key) = self.scale.get();
+        let scale = if prev_key == key && prev > 0.0 {
+            let dt = now.saturating_sub(at) as f64;
+            biggest.max(prev * (-dt / SCALE_TAU_MS).exp())
+        } else {
+            biggest
+        };
+        self.scale.set((scale, now, key));
+        scale
     }
 
     fn venues(&self) -> impl Iterator<Item = &VenueBook> {
@@ -594,7 +646,9 @@ impl KlineWidget<'_> {
                 let depth = v.depth.as_ref();
                 let bid = depth.bids.last_key_value()?.0.to_f64();
                 let ask = depth.asks.first_key_value()?.0.to_f64();
-                let shift = chart_mid - (bid + ask) / 2.0;
+                let shift = book
+                    .venue_shift(v.venue)
+                    .unwrap_or(chart_mid - (bid + ask) / 2.0);
                 let low = depth.bids.first_key_value()?.0.to_f64() + shift;
                 let high = depth.asks.last_key_value()?.0.to_f64() + shift;
                 Some((venue_slot(v.venue), depth, shift, (low, high)))
@@ -727,7 +781,10 @@ impl KlineWidget<'_> {
         // the biggest level on screen is the one full-length bar; every other is in proportion
         // to it (on a square-root scale, so small levels stay visible next to a giant wall
         // while the order of sizes is kept exactly: a bigger level is always longer)
-        let max_qty = rows.iter().map(|r| r.qty).fold(0.0_f64, f64::max);
+        let biggest = rows.iter().map(|r| r.qty).fold(0.0_f64, f64::max);
+        // a new row size or sum / biggest starts a new scale
+        let scale_key = multiplier.wrapping_mul(2) | u64::from(biggest_order);
+        let max_qty = book.bar_scale(biggest, scale_key, now);
         let average = rows.iter().map(|r| r.qty).sum::<f64>() / rows.len() as f64;
         if big_mult > 0.0 {
             for row in &mut rows {
@@ -1213,6 +1270,44 @@ mod tests {
                 .collect(),
             complete: Vec::new(),
         })
+    }
+
+    #[test]
+    fn bar_scale_comes_down_slowly_and_goes_up_at_once() {
+        let book = DomBook::default();
+        assert_eq!(book.bar_scale(100.0, 1, 0), 100.0);
+        // the biggest row halves: the scale only eases down
+        let eased = book.bar_scale(50.0, 1, 1_000);
+        assert!(eased > 85.0 && eased < 100.0, "{eased}");
+        // a bigger row: at once
+        assert_eq!(book.bar_scale(300.0, 1, 2_000), 300.0);
+        // another row size: a new scale
+        assert_eq!(book.bar_scale(10.0, 2, 3_000), 10.0);
+    }
+
+    #[test]
+    fn venue_shift_is_smoothed() {
+        let mut book = DomBook::default();
+        book.on_depth(
+            &book_of(&[(99.9, 1.0)], &[(100.1, 1.0)]),
+            UnixMs::from(1_000u64),
+        );
+        let venue = |bid: f64, ask: f64, at: u64| VenueBook {
+            base: "XAU".into(),
+            venue: Venue::Okx,
+            depth: book_of(&[(bid, 1.0)], &[(ask, 1.0)]),
+            at,
+        };
+        book.on_venue(venue(98.9, 99.1, 1_000));
+        assert!((book.venue_shift(Venue::Okx).unwrap() - 1.0).abs() < 1e-9);
+        // the gap jumps to 1.4 for one update: the shift barely moves
+        book.on_venue(venue(98.5, 98.7, 4_000));
+        let shift = book.venue_shift(Venue::Okx).unwrap();
+        assert!(shift > 1.0 && shift < 1.06, "{shift}");
+    }
+
+    fn book_of(bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Arc<Depth> {
+        book(bids, asks)
     }
 
     fn ladder(mid: f64, wall_bid: Option<(f64, f64)>, wall_ask: Option<(f64, f64)>) -> Arc<Depth> {
