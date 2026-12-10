@@ -403,6 +403,47 @@ mod tests {
             .expect("plot output should be present")
     }
 
+    /// RSI, Stochastic and Stochastic RSI draw divergence lines by default: on waves whose
+    /// lows keep falling while the swings shrink (and highs rise with shrinking swings), each
+    /// finds both bullish and bearish ones.
+    #[test]
+    fn oscillators_draw_divergences_by_default() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/indicators/sources");
+        for file in ["rsi.ind", "stochastic.ind", "stochastic-rsi.ind"] {
+            let path = dir.join(file);
+            let source = std::fs::read_to_string(&path).expect("source");
+            let mut instance = compile(&source, &path)
+                .expect("compiles")
+                .instantiate(IndicatorConfig::default())
+                .expect("instance");
+            let (mut bull, mut bear) = (0, 0);
+            for index in 0..900usize {
+                let i = index as f64;
+                // a falling half (lower lows, fading swings), then a rising half
+                let trend = if index < 450 {
+                    -0.08 * i
+                } else {
+                    -36.0 + 0.08 * (i - 450.0)
+                };
+                let swing = 20.0 * (1.0 - (index % 450) as f64 / 600.0);
+                let close = 2000.0 + trend + (i * 0.25).sin() * swing + (i * 1.7).sin() * 2.0;
+                let mut bar = frame(index, 1_700_000_000_000 + index as i64 * 300_000, close);
+                bar.chart.high = Some(close + 0.5);
+                bar.chart.low = Some(close - 0.5);
+                let output = instance.evaluate_closed(bar).expect("bar");
+                for segment in output.segments.iter() {
+                    if segment.id.contains("bullish") {
+                        bull += 1;
+                    } else if segment.id.contains("bearish") {
+                        bear += 1;
+                    }
+                }
+            }
+            assert!(bull > 0 && bear > 0, "{file}: bull {bull}, bear {bear}");
+        }
+    }
+
     /// `live_only` skips closed bars, so it is only right for scripts whose closed bars
     /// draw nothing: run each such bundled script without the flag and check that.
     #[test]

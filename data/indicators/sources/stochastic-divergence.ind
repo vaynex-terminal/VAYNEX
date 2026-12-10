@@ -12,7 +12,7 @@ ll = ta.lowest(chart.low, k_len)
 k_raw = select(hh - ll > 0, 100 * (chart.close - ll) / (hh - ll), 50)
 raw = ta.sma(k_raw, k_smooth)
 d = ta.sma(raw, d_len)
-// Divergence compares RSI(source) with base-chart price pivots.
+// Divergence compares %K with base-chart price pivots.
 show_divergence = input.bool(true, "Show divergence", group = "divergence")
 pivot_left = input.int(5, "Pivot lookback left", min = 1, max = 50, group = "divergence", visible_when = "show_divergence")
 pivot_right = input.int(5, "Pivot lookback right", min = 1, max = 50, group = "divergence", visible_when = "show_divergence")
