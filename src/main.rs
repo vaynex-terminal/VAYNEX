@@ -86,11 +86,11 @@ fn main() {
     widget::chart::kline::sync::init();
     oi_zones::start();
     exchange::adapter::convert::start();
-    exchange::adapter::set_data_dir(data::data_path(None));
-
     if let Err(err) = logger::setup(cfg!(debug_assertions)) {
         logger::report_stderr(&format!("Failed to initialize logger: {err}"));
     }
+
+    exchange::adapter::set_data_dir(data::market_cache_root());
 
     if let Err(error) = data::initialize_indicator_catalog() {
         logger::report_stderr(&error);
@@ -2069,10 +2069,6 @@ impl Flowsurface {
                 }
                 None => base,
             };
-            let base: Element<'_, Message> = match self.updater.view() {
-                Some(window) => iced::widget::stack![base, window.map(Message::Updater)].into(),
-                None => base,
-            };
             let base: Element<'_, Message> = if self.oi_settings_open {
                 iced::widget::stack![base, screen::oi_settings::view().map(Message::OiSettings)]
                     .into()
@@ -2105,10 +2101,15 @@ impl Flowsurface {
                 None => base.into(),
             };
 
-            if let Some(menu) = self.sidebar.active_menu() {
-                self.view_with_modal(base.into(), dashboard, menu)
+            let base = if let Some(menu) = self.sidebar.active_menu() {
+                self.view_with_modal(base, dashboard, menu)
             } else {
-                base.into()
+                base
+            };
+            // The update dialog must also receive input over the Settings panel.
+            match self.updater.view() {
+                Some(window) => iced::widget::stack![base, window.map(Message::Updater)].into(),
+                None => base,
             }
         } else {
             container(

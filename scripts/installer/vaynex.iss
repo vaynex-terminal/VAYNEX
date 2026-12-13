@@ -3,7 +3,7 @@
 ; from the repository root after `cargo build --release`.
 
 #define AppName "VAYNEX"
-#define AppVersion "0.12.81"
+#define AppVersion "0.12.85"
 #define AppExe "vaynex.exe"
 ; ISCC /DPUBLIC builds the GitHub installer from target-public (no packed chart history: it is
 ; downloaded); without it, the private installer from target\release (built --features private)
@@ -21,6 +21,7 @@ AppVerName={#AppName} {#AppVersion}
 VersionInfoVersion={#AppVersion}
 ; a newer setup installs over the old one: same folder, VAYNEX closed first, no uninstall
 UsePreviousAppDir=yes
+PrivilegesRequiredOverridesAllowed=dialog
 DisableDirPage=auto
 DisableWelcomePage=yes
 CloseApplications=force
@@ -47,6 +48,12 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "history"; Description: "Download the chart history now (old bars of gold, stocks, indices, forex, coins; a few minutes, once)"; GroupDescription: "Chart history:"
 #endif
 
+[Dirs]
+; Only this data directory is writable by standard users. A pre-existing directory
+; (including an existing portable cache) keeps its current access permissions.
+Name: "{app}\cache"; Permissions: users-modify; Flags: uninsneveruninstall; Check: IsAdminInstallMode and NeedsCacheDirectory
+Name: "{app}\cache"; Flags: uninsneveruninstall; Check: not IsAdminInstallMode
+
 [Files]
 #ifdef PUBLIC
 Source: "..\..\target-public\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -71,6 +78,11 @@ Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait post
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsRelaunch
 
 [Code]
+function NeedsCacheDirectory: Boolean;
+begin
+  Result := not DirExists(ExpandConstant('{app}\cache'));
+end;
+
 function IsRelaunch: Boolean;
 var
   I: Integer;

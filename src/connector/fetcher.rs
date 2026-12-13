@@ -827,7 +827,7 @@ pub fn request_fetch(
                 );
                 let mode = trade_fetch_mode();
                 let server = sources.server.clone();
-                let data_path = data::data_path(Some("market_data/binance/"));
+                let data_path = data::market_cache_path("market_data/binance/");
 
                 if let Some(ref client) = server {
                     log::debug!(

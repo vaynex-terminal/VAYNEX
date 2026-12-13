@@ -123,7 +123,7 @@ impl HistoryCache {
             "_",
         );
         Self {
-            path: data::data_path(Some("heatmap")).join(name),
+            path: data::market_cache_path("heatmap").join(name),
             last_save: None,
             worker: false,
         }

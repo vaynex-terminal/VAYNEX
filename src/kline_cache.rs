@@ -32,7 +32,7 @@ fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
             }
         })
         .collect();
-    data::data_path(Some("kline_cache")).join(format!("{safe}.bin"))
+    data::market_cache_path("kline_cache").join(format!("{safe}.bin"))
 }
 
 fn offset_now(info: &TickerInfo) -> f64 {

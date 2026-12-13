@@ -49,7 +49,7 @@ struct Store {
 
 fn record_dir(symbol: &str) -> std::path::PathBuf {
     let safe: String = symbol.chars().filter(char::is_ascii_alphanumeric).collect();
-    data::data_path(Some("dom_record")).join(safe)
+    data::market_cache_path("dom_record").join(safe)
 }
 
 fn day_file(symbol: &str, day_start: u64) -> std::path::PathBuf {

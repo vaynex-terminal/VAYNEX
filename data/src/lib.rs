@@ -213,6 +213,125 @@ pub fn data_path(path_name: Option<&str>) -> PathBuf {
     }
 }
 
+// The installer creates this directory next to the executable. The profile is
+// still used for settings and for explicit QA/portable data-root overrides.
+pub fn market_cache_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let profile = data_path(None);
+        if std::env::var_os("VAYNEX_DATA_PATH").is_some() {
+            return profile;
+        }
+        let candidate = std::env::var_os("VAYNEX_WORKER_CACHE_ROOT")
+            .map(PathBuf::from)
+            .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("cache")));
+        let Some(cache) = candidate.filter(|path| path.is_absolute() && path.is_dir()) else {
+            return profile;
+        };
+        if let Err(error) = seed_market_cache(&profile, &cache) {
+            warn!("Could not initialize install-local market cache at {cache:?}: {error}");
+            return profile;
+        }
+        cache
+    })
+    .clone()
+}
+
+pub fn market_cache_path(relative: &str) -> PathBuf {
+    market_cache_root().join(relative)
+}
+
+fn seed_market_cache(profile: &std::path::Path, cache: &std::path::Path) -> std::io::Result<()> {
+    use std::fs;
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        fs::create_dir(to)?;
+        for item in fs::read_dir(from)? {
+            let item = item?;
+            let kind = item.file_type()?;
+            let output = to.join(item.file_name());
+            if kind.is_dir() {
+                copy_tree(&item.path(), &output)?;
+            } else if kind.is_file() {
+                fs::copy(item.path(), output)?;
+            }
+        }
+        Ok(())
+    }
+    // Test actual access, including Program Files ACLs, before selecting this root.
+    let stage = cache.join(format!(".cache-init-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&stage)?;
+    let result = (|| {
+        for relative in [
+            "kline_cache",
+            "footprint_record",
+            "market_data",
+            "dom_record",
+            "heatmap",
+            "liquidations",
+            "replay_book",
+            "bookmap-recorder/base",
+            "bookmap-recorder/quote",
+        ] {
+            let source = profile.join(relative);
+            let target = cache.join(relative);
+            if target.exists() || !source.is_dir() {
+                continue;
+            }
+            let staged = stage.join(relative);
+            fs::create_dir_all(staged.parent().expect("staged path has parent"))?;
+            copy_tree(&source, &staged)?;
+            fs::create_dir_all(target.parent().expect("cache path has parent"))?;
+            if let Err(error) = fs::rename(&staged, &target)
+                && !target.is_dir()
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&stage);
+    result.and(cleanup)
+}
+
+#[test]
+fn installer_cache_seeds_legacy_market_data_without_overwriting_newer_files() {
+    let root = std::env::temp_dir().join(format!(
+        "vaynex-install-cache-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let profile = root.join("old profile");
+    let cache = root.join("new install").join("cache");
+    let old_bars = profile.join("kline_cache");
+    let old_book = profile.join("bookmap-recorder/quote");
+    std::fs::create_dir_all(&old_bars).unwrap();
+    std::fs::create_dir_all(&old_book).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(old_bars.join("bars.bin"), b"old bars").unwrap();
+    std::fs::write(old_book.join("snapshot.bin"), b"book").unwrap();
+    std::fs::write(profile.join("saved-state.json"), b"layout").unwrap();
+
+    seed_market_cache(&profile, &cache).unwrap();
+    assert_eq!(
+        std::fs::read(cache.join("kline_cache/bars.bin")).unwrap(),
+        b"old bars"
+    );
+    assert_eq!(
+        std::fs::read(cache.join("bookmap-recorder/quote/snapshot.bin")).unwrap(),
+        b"book"
+    );
+    assert!(!cache.join("saved-state.json").exists());
+    std::fs::write(cache.join("kline_cache/bars.bin"), b"new bars").unwrap();
+    seed_market_cache(&profile, &cache).unwrap();
+    assert_eq!(
+        std::fs::read(cache.join("kline_cache/bars.bin")).unwrap(),
+        b"new bars"
+    );
+    assert_eq!(
+        std::fs::read(old_bars.join("bars.bin")).unwrap(),
+        b"old bars"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
 fn cleanup_directory(data_path: &PathBuf) -> usize {
     if !data_path.exists() {
         warn!("Data path {:?} does not exist, skipping cleanup", data_path);
@@ -274,10 +393,9 @@ pub fn load_boot_settings() -> BootSettings {
 
 pub fn cleanup_old_market_data() -> usize {
     let paths = ["um", "cm"].map(|market_type| {
-        data_path(Some(&format!(
-            "market_data/binance/data/futures/{}/daily/aggTrades",
-            market_type
-        )))
+        market_cache_path(&format!(
+            "market_data/binance/data/futures/{market_type}/daily/aggTrades"
+        ))
     });
 
     let total_deleted: usize = paths.iter().map(cleanup_directory).sum();

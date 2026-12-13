@@ -8,7 +8,7 @@
 
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Task};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const REPO: &str = "vaynex-terminal/VAYNEX";
@@ -259,7 +259,7 @@ impl State {
         .padding(16)
         .style(crate::style::chart_modal);
         Some(
-            container(card)
+            container(iced::widget::opaque(card))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .center_x(Length::Fill)
@@ -481,7 +481,22 @@ fn save_verified_installer(name: &str, checksum: &str, bytes: &[u8]) -> Result<P
 
 /// Start the installer silently; it closes this app, installs and starts the new version.
 fn launch(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new(path)
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    installer_command(path, &executable)?
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn installer_command(installer: &Path, executable: &Path) -> Result<std::process::Command, String> {
+    let folder = executable
+        .parent()
+        .filter(|folder| folder.is_absolute())
+        .ok_or("cannot locate the installation folder")?;
+    let mut destination = std::ffi::OsString::from("/DIR=");
+    destination.push(folder.as_os_str());
+    let mut command = std::process::Command::new(installer);
+    command
         .args([
             "/SILENT",
             "/SUPPRESSMSGBOXES",
@@ -489,9 +504,8 @@ fn launch(path: &std::path::Path) -> Result<(), String> {
             "/CLOSEAPPLICATIONS",
             "/RELAUNCH",
         ])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .arg(destination);
+    Ok(command)
 }
 
 /// SHA-256 (FIPS 180-4), hex.
@@ -565,6 +579,17 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updater_passes_the_running_apps_absolute_folder_as_one_argument() {
+        let folder = std::env::temp_dir().join("VAYNEX test installation");
+        let command =
+            installer_command(Path::new("setup.exe"), &folder.join("vaynex.exe")).unwrap();
+        let mut expected = std::ffi::OsString::from("/DIR=");
+        expected.push(&folder);
+        assert_eq!(command.get_args().last(), Some(expected.as_os_str()));
+        assert!(installer_command(Path::new("setup.exe"), Path::new("vaynex.exe")).is_err());
+    }
 
     #[test]
     fn sha256_matches_the_standard_vectors() {

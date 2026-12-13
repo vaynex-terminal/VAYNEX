@@ -35,7 +35,7 @@ fn store() -> &'static Mutex<Store> {
 }
 
 fn dir() -> std::path::PathBuf {
-    data::data_path(Some("liquidations"))
+    data::market_cache_path("liquidations")
 }
 
 fn day_file(day_start: u64) -> std::path::PathBuf {

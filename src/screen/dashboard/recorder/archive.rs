@@ -73,7 +73,7 @@ impl Sample {
 }
 
 fn root() -> PathBuf {
-    data::data_path(Some("replay_book"))
+    data::market_cache_path("replay_book")
 }
 
 fn market_path(root: &Path, ticker: TickerInfo) -> PathBuf {

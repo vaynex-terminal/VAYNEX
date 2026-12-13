@@ -66,7 +66,7 @@ pub fn needs_recording(exchange: Exchange) -> bool {
 
 fn root() -> PathBuf {
     // v2: sizes in base units (the first build stored the display unit)
-    data::data_path(Some("footprint_record"))
+    data::market_cache_path("footprint_record")
 }
 
 /// Sizes on disk are in base units; the app shows them in the unit chosen in Settings.

@@ -94,9 +94,9 @@ fn root() -> PathBuf {
 }
 
 pub(super) fn history_folder(size_unit: SizeUnit) -> PathBuf {
-    root().join(match size_unit {
-        SizeUnit::Base => "base",
-        SizeUnit::Quote => "quote",
+    data::market_cache_path(match size_unit {
+        SizeUnit::Base => "bookmap-recorder/base",
+        SizeUnit::Quote => "bookmap-recorder/quote",
     })
 }
 
@@ -279,7 +279,7 @@ fn start() -> io::Result<()> {
     }
 
     // A separate executable leaves the installed vaynex.exe available for a normal update.
-    let bin = root.join("bin");
+    let bin = data::data_path(Some("bookmap-worker-bin"));
     fs::create_dir_all(&bin)?;
     let current = std::env::current_exe()?;
     let worker = bin.join(format!("vaynex-bookmap-{:x}.exe", control.generation));
@@ -294,7 +294,10 @@ fn start() -> io::Result<()> {
     drop(lock);
 
     let mut command = Command::new(worker);
-    command.arg(WORKER_ARG).arg(control.generation.to_string());
+    command
+        .arg(WORKER_ARG)
+        .arg(control.generation.to_string())
+        .env("VAYNEX_WORKER_CACHE_ROOT", data::market_cache_root());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -383,7 +386,7 @@ fn run(root: &Path, generation: u128) -> io::Result<()> {
         .enable_all()
         .build()?;
     let _ = fs::remove_file(root.join("last-error.txt"));
-    exchange::adapter::set_data_dir(data::data_path(None));
+    exchange::adapter::set_data_dir(data::market_cache_root());
     exchange::unit::qty::set_preferred_currency(control.size_unit);
 
     runtime.block_on(async {
