@@ -430,6 +430,84 @@ impl Dashboard {
         self.get_pane(main_window, window, pane)
     }
 
+    pub fn has_copyable_charts(&self, main_window: window::Id) -> bool {
+        self.iter_all_panes(main_window)
+            .any(|(_, _, state)| matches!(state.content, pane::Content::Kline { .. }))
+    }
+
+    pub fn tab_chart_settings(
+        &self,
+        main_window: window::Id,
+    ) -> Option<data::chart::kline::SettingsSnapshot> {
+        let snapshot = |state: &pane::State| match &state.content {
+            pane::Content::Kline {
+                chart: Some(chart), ..
+            } => Some(chart.settings_snapshot()),
+            pane::Content::Kline {
+                layout: Some(layout),
+                ..
+            } => Some(layout.settings.clone()),
+            _ => None,
+        };
+        self.focused_pane(main_window)
+            .and_then(snapshot)
+            .or_else(|| {
+                self.iter_all_panes(main_window)
+                    .find_map(|(_, _, state)| snapshot(state))
+            })
+    }
+
+    pub fn copy_tab_chart_settings(
+        &mut self,
+        main_window: window::Id,
+        source: &data::chart::kline::SettingsSnapshot,
+        sections: &[data::chart::kline::CopySection],
+        data_sources: &DataSources,
+    ) -> (usize, Task<Message>) {
+        let mut updated = 0;
+        let mut tasks = Vec::new();
+        for (_, _, state) in self.iter_all_panes_mut(main_window) {
+            match &mut state.content {
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => {
+                    let mut target = chart.settings_snapshot();
+                    let previous = target.clone();
+                    target.copy_sections_from(source, sections);
+                    if target == previous {
+                        continue;
+                    }
+                    let snapshot = data::PaneSettingsSnapshot::Kline(target);
+                    if let Some(requests) = state.apply_settings_snapshot(&snapshot) {
+                        tasks.push(
+                            state
+                                .request_fetch(data_sources, requests)
+                                .map(Message::from),
+                        );
+                    }
+                    updated += 1;
+                }
+                pane::Content::Kline {
+                    chart: None,
+                    layout,
+                } => {
+                    let config = layout.get_or_insert_with(Default::default);
+                    let previous = config.settings.clone();
+                    config.settings.copy_sections_from(source, sections);
+                    if config.settings != previous {
+                        config.selected_preset = None;
+                        updated += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if updated > 0 {
+            tasks.push(self.refresh_streams(main_window));
+        }
+        (updated, Task::batch(tasks))
+    }
+
     fn set_focus(&mut self, window: window::Id, pane: pane_grid::Pane) {
         self.focus = Some((window, pane));
     }

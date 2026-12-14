@@ -1450,6 +1450,28 @@ impl KlineSeries {
         self.insert_time_trade_batch(trades, false);
     }
 
+    pub(super) fn set_calendar_footprint(
+        &mut self,
+        start: UnixMs,
+        mut footprint: KlineTrades,
+    ) -> bool {
+        let PlotData::TimeBased(series) = &mut self.data else {
+            return false;
+        };
+        if !series.interval.is_calendar() {
+            return false;
+        }
+        let Some(point) = series.datapoints.get_mut(&start) else {
+            return false;
+        };
+        let previous = point.poc_price();
+        footprint.regroup(series.tick_size);
+        point.footprint = footprint;
+        self.visible_profile_cache = None;
+        self.update_changed_footprint_pocs(&BTreeMap::from([(start, previous)]));
+        true
+    }
+
     fn insert_time_trade_batch(
         &mut self,
         trades: &[Trade],

@@ -80,6 +80,12 @@ pub(crate) fn cached_days(ticker: &Ticker) -> Vec<chrono::NaiveDate> {
     days
 }
 
+pub(crate) fn cached_day_revision(ticker: &Ticker, day: u64) -> Option<(u64, SystemTime)> {
+    let path = market_dir(ticker).join(format!("{}.{EXT}", day_name(day)));
+    let metadata = path.metadata().ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 /// Trades not on disk yet, per market.
 fn pending() -> &'static Mutex<HashMap<Ticker, Vec<AggTrade>>> {
     static PENDING: OnceLock<Mutex<HashMap<Ticker, Vec<AggTrade>>>> = OnceLock::new();

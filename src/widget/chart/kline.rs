@@ -370,6 +370,7 @@ pub struct KlineWidget<'a> {
     legend_visibility: LegendVisibility,
     candlestick: CandlestickConfig,
     footprint: FootprintConfig,
+    readability: data::chart::kline::ChartReadability,
     trade_data_enabled: bool,
     oi_walls: Option<std::sync::Arc<crate::oi_zones::Walls>>,
     dom_book: Option<&'a dom_histogram::DomBook>,
@@ -420,6 +421,7 @@ impl<'a> KlineWidget<'a> {
             legend_visibility: LegendVisibility::default(),
             candlestick: CandlestickConfig::default(),
             footprint: FootprintConfig::default(),
+            readability: Default::default(),
             trade_data_enabled: false,
             oi_walls: None,
             dom_book: None,
@@ -465,6 +467,11 @@ impl<'a> KlineWidget<'a> {
 
     pub fn with_footprint_config(mut self, config: FootprintConfig) -> Self {
         self.footprint = config;
+        self
+    }
+
+    pub fn with_readability(mut self, readability: data::chart::kline::ChartReadability) -> Self {
+        self.readability = readability;
         self
     }
 
@@ -566,6 +573,7 @@ impl<'a> KlineWidget<'a> {
             coordinates: self.coordinates(),
             indicators: self.indicators(),
             footprints: footprint::FootprintRenderer {
+                text_readability: self.readability.footprint,
                 series: self.series,
                 candlestick: &self.candlestick,
                 footprint: &self.footprint,
@@ -588,6 +596,7 @@ impl<'a> KlineWidget<'a> {
             coordinates: self.coordinates(),
             indicators: self.indicators(),
             drawing: self.drawing_view(scene),
+            price_readability: self.readability.price,
         }
     }
 
@@ -626,6 +635,7 @@ impl<'a> KlineWidget<'a> {
             scene,
             coordinates: self.coordinates(),
             indicators: self.indicators(),
+            readability: self.readability,
         }
     }
 
@@ -981,6 +991,7 @@ impl<'a> KlineWidget<'a> {
                             ))
                     {
                         footprint::FootprintRenderer {
+                            text_readability: self.readability.footprint,
                             series: self.series,
                             candlestick: &self.candlestick,
                             footprint: &self.footprint,
@@ -1116,6 +1127,7 @@ impl<'a> KlineWidget<'a> {
         DrawingView::new(
             self.drawing_snapshot,
             self.layer_context(scene, position, modifiers),
+            self.readability,
         )
     }
 
@@ -1469,6 +1481,7 @@ impl<'a> KlineWidget<'a> {
             && state.interaction.modifiers().is_empty()
             && let Some(scene) = scene.as_ref()
             && let Some(pin) = (footprint::FootprintRenderer {
+                text_readability: self.readability.footprint,
                 series: self.series,
                 candlestick: &self.candlestick,
                 footprint: &self.footprint,
@@ -2412,9 +2425,10 @@ where
             .position(|panel| panel.id.is_main())
             .unwrap_or(0);
 
+        let time_axis_height = X_AXIS_HEIGHT.max(TEXT_SIZE * self.readability.time.scale() + 10.0);
         let build_layout = |y_axis_gutter: f32| {
             let row_node = iced_layout::next_to_each_other(
-                &limits.shrink(Size::new(0.0, X_AXIS_HEIGHT)),
+                &limits.shrink(Size::new(0.0, time_axis_height)),
                 0.0,
                 |l| {
                     let stack_node = iced_layout::atomic(
@@ -2442,15 +2456,15 @@ where
                     iced_layout::atomic(
                         &l.shrink(Size::new(y_axis_gutter, 0.0)),
                         Length::Fill,
-                        X_AXIS_HEIGHT,
+                        time_axis_height,
                     )
                 },
-                |l| iced_layout::atomic(l, y_axis_gutter, X_AXIS_HEIGHT),
+                |l| iced_layout::atomic(l, y_axis_gutter, time_axis_height),
             );
 
             let row_h = row_node.size().height;
             let total_w = row_node.size().width;
-            let total_h = row_h + X_AXIS_HEIGHT;
+            let total_h = row_h + time_axis_height;
 
             iced_layout::Node::with_children(
                 Size::new(total_w, total_h),
@@ -2484,7 +2498,10 @@ where
                             })
                 });
 
-        let y_axis_gutter = if preserve_y_axis_gutter && state.gutter_cache_key.is_some() {
+        let y_axis_gutter = if preserve_y_axis_gutter
+            && state.gutter_cache_key.is_some()
+            && self.readability.price.scale() == 1.0
+        {
             state.gutter_cache_key = Some(gutter_cache_key);
             state.y_axis_gutter_width
         } else if state.gutter_cache_key == Some(gutter_cache_key) {
@@ -6547,7 +6564,9 @@ impl KlineWidget<'_> {
             .first()
             .copied()
             .flatten();
-        let height = TEXT_SIZE + 4.0;
+        let scale = self.readability.price.scale();
+        let text_size = TEXT_SIZE * scale;
+        let height = text_size + 4.0;
         let map_price = |price| scene.map_primary_plot_with_anchor_f32(price, anchor);
         for tag in tags {
             let y = map_price(tag.price as f32);
@@ -6558,20 +6577,45 @@ impl KlineWidget<'_> {
             let rect = scene.layout.y_axis_badge_bounds(
                 y - height * 0.5,
                 height,
-                content.chars().count() as f32 * CHAR_W,
+                content.chars().count() as f32 * CHAR_W * scale,
             );
             frame.fill_rectangle(rect.position(), rect.size(), tag.color);
             frame.fill_text(canvas::Text {
                 content,
                 position: Point::new(rect.x + Y_AXIS_LABEL_LEFT_INSET, y),
-                color: iced::Color::WHITE,
-                size: TEXT_SIZE.into(),
+                color: readable_foreground(self.readability.price, iced::Color::WHITE, tag.color),
+                size: text_size.into(),
                 align_x: iced::Alignment::Start.into(),
                 align_y: iced::Alignment::Center.into(),
                 font: style::MONO,
                 ..Default::default()
             });
         }
+    }
+}
+
+fn readable_foreground(
+    style: data::chart::kline::TextReadability,
+    fallback: iced::Color,
+    background: iced::Color,
+) -> iced::Color {
+    if !style.high_contrast {
+        return fallback;
+    }
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(background.r)
+        + 0.7152 * linear(background.g)
+        + 0.0722 * linear(background.b);
+    if luminance > 0.179 {
+        iced::Color::BLACK
+    } else {
+        iced::Color::WHITE
     }
 }
 

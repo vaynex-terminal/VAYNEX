@@ -1,3 +1,4 @@
+mod calendar_footprint;
 mod data_status;
 mod drawing;
 mod export;
@@ -109,6 +110,11 @@ pub enum Message {
     ToggleBarValues,
     DataStatusLoaded(Option<data_status::Coverage>),
     CachedCandlesLoaded(uuid::Uuid, std::sync::Arc<Vec<exchange::Kline>>),
+    CalendarFootprintLoaded {
+        request: uuid::Uuid,
+        ticker: TickerInfo,
+        snapshot: Option<std::sync::Arc<calendar_footprint::Snapshot>>,
+    },
     SelectDataGapTimeframe(exchange::Timeframe),
     JumpDataGap(exchange::Timeframe, data_status::Gap),
     ExportVisibleCsv,
@@ -149,6 +155,7 @@ pub enum Message {
     OpenFootprintSettings,
     /// The chart settings' tabs: Chart / Candles / Footprint.
     SettingsTab(SettingsTab),
+    ReadabilityChanged(persisted::ChartReadability),
     /// How strongly every chart draws its indicators against the candles (percent).
     IndicatorOpacity(u8),
     /// Background grid lines on every chart.
@@ -211,6 +218,7 @@ pub struct KlineChart {
     cache_gap_since: Option<Instant>,
     first_bars_logged: bool,
     cache_restore: Option<CacheRestore>,
+    calendar_footprint: calendar_footprint::State,
     render_invalidation: RenderInvalidation,
     last_maintenance_at: Instant,
     /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
@@ -437,6 +445,7 @@ impl KlineChart {
             cache_gap_since: None,
             first_bars_logged: false,
             cache_restore: None,
+            calendar_footprint: Default::default(),
         };
 
         if matches!(
@@ -651,6 +660,12 @@ impl KlineChart {
         };
         data::chart::kline::drawing::set_session_axis(session_axis);
         match message {
+            Message::ReadabilityChanged(readability) => {
+                if self.options.readability != readability {
+                    self.options.readability = readability;
+                    self.render_invalidation.invalidate();
+                }
+            }
             Message::CachedCandlesLoaded(id, bars) => {
                 if self.replay.is_none()
                     && matches!(self.cache_restore, Some(CacheRestore::Reading(current)) if current == id)
@@ -662,6 +677,41 @@ impl KlineChart {
                     });
                     self.restore_cache_batch(now);
                 }
+            }
+            Message::CalendarFootprintLoaded {
+                request,
+                ticker,
+                snapshot,
+            } => {
+                if !self
+                    .calendar_footprint
+                    .pending
+                    .is_some_and(|(id, _)| id == request)
+                {
+                    return None;
+                }
+                self.calendar_footprint.pending = None;
+                if ticker == self.data.base_ticker()
+                    && self.replay.is_none()
+                    && let Some(snapshot) = snapshot
+                {
+                    let snapshot = std::sync::Arc::unwrap_or_clone(snapshot);
+                    self.calendar_footprint
+                        .coverage
+                        .insert(snapshot.bucket, (snapshot.coverage, Instant::now()));
+                    if snapshot.coverage != calendar_footprint::Coverage::Empty
+                        && self
+                            .data
+                            .set_calendar_footprint(snapshot.bucket, snapshot.footprint)
+                    {
+                        self.indicators.mark_for_trade_ticker(
+                            &self.data,
+                            ticker,
+                            IndicatorRebuildReason::InputFetch,
+                        );
+                    }
+                }
+                self.render_invalidation.invalidate();
             }
             Message::ToggleDataStatus => {
                 self.show_data_status = !self.show_data_status;
@@ -1727,6 +1777,7 @@ impl KlineChart {
             .with_drawing_snapshot(drawing_snapshot)
             .with_candlestick_config(self.options.candlestick)
             .with_footprint_config(self.options.footprint)
+            .with_readability(self.options.readability)
             .with_trade_data_enabled(trade_data_enabled)
             .with_oi_walls(self.oi_walls())
             .with_dom_book(if self.replay.is_none() {
@@ -1801,6 +1852,36 @@ impl KlineChart {
             let loading_trades = fetch_activity
                 .iter()
                 .any(|activity| matches!(activity, fetch::FetchActivity::Trades { .. }));
+            let base_ticker = self.data.base_ticker();
+            let trade_status = match self.basis {
+                Basis::Time(timeframe) if self.replay.is_none() && self.footprint_visible() => {
+                    let issue = visible_window(
+                        self.data.series(),
+                        self.viewport.horizontal_world.offset(),
+                        timeframe,
+                        self.visible_points(),
+                    )
+                    .and_then(|(from, to)| {
+                        let margin = timeframe.to_milliseconds();
+                        self.fetch.trade_history_issue(
+                            base_ticker,
+                            from.saturating_sub(margin),
+                            to.saturating_add(margin),
+                        )
+                    });
+                    if timeframe.is_calendar() {
+                        issue.or_else(|| self.calendar_footprint_status())
+                    } else if exchange::adapter::convert::is_convert(&base_ticker.ticker)
+                        && self.viewport.horizontal_world.offset() >= -1.0
+                        && exchange::adapter::convert::cfd_closed(UnixMs::now().as_u64())
+                    {
+                        Some("CFD session closed · historical trades can still load")
+                    } else {
+                        issue
+                    }
+                }
+                _ => None,
+            };
             let opening_limit = if self.replay.is_none() && self.data_requirements().trades {
                 self.fetch.opening_trade_limit(self.data.base_ticker())
             } else {
@@ -1809,10 +1890,14 @@ impl KlineChart {
             let fetch_activity: Option<iced::Element<'_, Message>> = if fetch_activity.is_empty()
                 && !trade_history
                 && opening_limit.is_none()
+                && trade_status.is_none()
             {
                 None
             } else {
                 let mut lines = iced::widget::column![].spacing(2);
+                if let Some(status) = trade_status {
+                    lines = lines.push(iced::widget::text(status).size(11));
+                }
                 if let Some(limit) = opening_limit {
                     let from = settings::trade_history_stamp(limit.candle_start);
                     let covered = settings::trade_history_stamp(limit.covered_from);
@@ -1847,10 +1932,10 @@ impl KlineChart {
                             format!("Waiting for trade history · {fetched} loaded")
                         }
                         fetch::FetchActivity::Trades { fetched: 0, .. } => {
-                            "Loading trade history…".to_string()
+                            "Loading Footprint history…".to_string()
                         }
                         fetch::FetchActivity::Trades { fetched, .. } => {
-                            format!("Loading trade history… {fetched} loaded")
+                            format!("Loading Footprint history… {fetched} trades shown")
                         }
                         fetch::FetchActivity::OpenInterest => {
                             "Fetching Open Interest...".to_string()
@@ -2214,6 +2299,7 @@ impl KlineChart {
     ) -> Option<iced::Task<Message>> {
         let archive = self.replay_archive_task(exchange);
         let restore = self.restore_cache_task();
+        let calendar = self.calendar_footprint_task();
         let indicators = if self.cache_restore.is_none() || self.replay.is_some() {
             self.rebuild_indicator_task()
         } else {
@@ -2225,11 +2311,128 @@ impl KlineChart {
             .pending_csv
             .take()
             .map(|snapshot| iced::Task::perform(snapshot.save(), Message::VisibleCsvSaved));
-        let tasks: Vec<_> = [restore, archive, indicators, status, depth, csv]
+        let tasks: Vec<_> = [restore, archive, calendar, indicators, status, depth, csv]
             .into_iter()
             .flatten()
             .collect();
         (!tasks.is_empty()).then(|| iced::Task::batch(tasks))
+    }
+
+    fn calendar_visible_buckets(&self) -> Option<std::ops::Range<usize>> {
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
+        let series = self.data.base_series()?;
+        let (left, right) = visible_window(
+            std::slice::from_ref(series),
+            self.viewport.horizontal_world.offset(),
+            timeframe,
+            self.visible_points().max(2),
+        )?;
+        Some(series.time_index_range(left, right.min(UnixMs::now().floor_to(timeframe))))
+    }
+
+    fn calendar_footprint_status(&self) -> Option<&'static str> {
+        let series = self.data.base_series()?;
+        if !calendar_footprint::Market::supported(self.data.base_ticker()) {
+            return Some("Historical Footprint unavailable from this market's local recorder");
+        }
+        if self.calendar_footprint.pending.is_some() {
+            return Some("Loading Footprint history from the shared trade cache…");
+        }
+        let mut has_rows = false;
+        let mut missing = false;
+        for index in self.calendar_visible_buckets()?.rev() {
+            let Some(point) = series.point_at(index) else {
+                continue;
+            };
+            let bucket = point.kline.time;
+            let Basis::Time(timeframe) = self.basis else {
+                break;
+            };
+            if bucket >= UnixMs::now().floor_to(timeframe) {
+                continue;
+            }
+            match self
+                .calendar_footprint
+                .coverage
+                .get(&bucket)
+                .map(|entry| entry.0)
+            {
+                Some(calendar_footprint::Coverage::Complete) => has_rows = true,
+                Some(calendar_footprint::Coverage::Partial) => {
+                    has_rows = true;
+                    missing = true;
+                }
+                Some(calendar_footprint::Coverage::Empty) | None => missing = true,
+            }
+        }
+        match (has_rows, missing) {
+            (true, true) => Some("Footprint history · shared cache covers only part of this view"),
+            (true, false) => Some("Footprint history · shared trade cache"),
+            (false, true) => Some("No recorded Footprint history for this view"),
+            _ => None,
+        }
+    }
+
+    fn calendar_footprint_task(&mut self) -> Option<iced::Task<Message>> {
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
+        let ticker = self.data.base_ticker();
+        if !timeframe.is_calendar()
+            || self.replay.is_some()
+            || self.cache_restore.is_some()
+            || !self.footprint_visible()
+            || self.calendar_footprint.pending.is_some()
+            || !calendar_footprint::Market::supported(ticker)
+        {
+            return None;
+        }
+        let now = UnixMs::now();
+        let oldest = crate::trade_recorder::agg::oldest_kept_day(now.as_u64());
+        let series = self.data.base_series()?;
+        let day = ticker.exchange().trading_day();
+        let (bucket, from, to) = self.calendar_visible_buckets()?.rev().find_map(|index| {
+            let bucket = series.point_at(index)?.kline.time;
+            let from = timeframe.bucket_open_in(bucket.as_u64(), day);
+            let to = timeframe.bucket_open_in(timeframe.next_bucket_start(bucket.as_u64()), day);
+            if to <= oldest || to.saturating_add(120_000) > now.as_u64() {
+                return None;
+            }
+            if self
+                .calendar_footprint
+                .coverage
+                .get(&bucket)
+                .is_some_and(|&(coverage, read)| {
+                    coverage == calendar_footprint::Coverage::Complete
+                        || read.elapsed() < std::time::Duration::from_secs(300)
+                })
+            {
+                return None;
+            }
+            Some((bucket, from, to))
+        })?;
+        let request = uuid::Uuid::new_v4();
+        self.calendar_footprint.pending = Some((request, bucket));
+        let market = calendar_footprint::Market::new(ticker);
+        Some(iced::Task::perform(
+            async move {
+                let permit = calendar_footprint::DISK_WORK.acquire().await.ok()?;
+                let result = tokio::task::spawn_blocking(move || {
+                    calendar_footprint::load(market, bucket, from, to)
+                })
+                .await
+                .ok();
+                drop(permit);
+                result.map(std::sync::Arc::new)
+            },
+            move |snapshot| Message::CalendarFootprintLoaded {
+                request,
+                ticker,
+                snapshot,
+            },
+        ))
     }
 
     fn data_status_task(&mut self) -> Option<iced::Task<Message>> {
@@ -2329,6 +2532,7 @@ impl KlineChart {
             self.options.legend_visibility,
             self.trade_data_setting_lock_reason(),
             self.price_chart_type(),
+            self.options.readability,
         )
     }
 
@@ -3939,6 +4143,7 @@ impl KlineChart {
             self.drawings.tools.set_basis(self.basis);
         }
         if self.replay.take().is_some() {
+            self.calendar_footprint = Default::default();
             self.data.reset_for_basis(self.basis, false);
             self.indicators
                 .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
@@ -4312,6 +4517,7 @@ impl KlineChart {
         let basis_changed = previous_basis != basis;
         if basis_changed {
             self.drawings.clear_history();
+            self.calendar_footprint = Default::default();
         }
         self.drawings.tools.set_basis(basis);
         if matches!(basis, Basis::Tick(_) | Basis::Event(_)) {

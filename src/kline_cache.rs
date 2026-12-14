@@ -626,6 +626,62 @@ pub fn save(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) {
     }
 }
 
+/// Offline probe started by the isolated release-test installer after replacement.
+pub(crate) fn installer_smoke() -> Result<(), String> {
+    use exchange::{Ticker, adapter::Exchange};
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let install = exe.parent().ok_or("No installation folder")?;
+    let cache = install.join("cache");
+    let profile = data::data_path(None);
+    let confirmed = cache.join("installer-smoke-request");
+    if profile != cache || !confirmed.is_file() {
+        return Err("Installer smoke requires a prepared isolated cache".into());
+    }
+    let info = TickerInfo::new(
+        Ticker::new("QA-CACHE", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    let timeframe = Timeframe::M1;
+    let file = path(&info, timeframe);
+    let before = std::fs::read(&file).map_err(|error| error.to_string())?;
+    let bars = decode(&info, timeframe, &before).ok_or("Invalid old candle fixture")?;
+    let [old] = bars.as_slice() else {
+        return Err("Expected one pre-update candle".into());
+    };
+    let mut next = *old;
+    next.time = next.time.saturating_add(60_000);
+    save(&info, timeframe, &[next]);
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let persisted = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| decode(&info, timeframe, &bytes));
+        if persisted.as_deref() == Some(&[*old, next]) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("The cache writer did not preserve and extend the old candle file".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let channel = if cfg!(feature = "private") {
+        "Private"
+    } else {
+        "Public"
+    };
+    std::fs::write(
+        cache.join("installer-smoke-result"),
+        format!(
+            "{channel}\n{}\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            exe.display()
+        ),
+    )
+    .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

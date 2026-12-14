@@ -43,6 +43,7 @@ struct AxisLabel {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct AxisInputs {
     labels: Vec<AxisLabel>,
+    text: data::chart::kline::TextReadability,
 }
 
 impl AxisInputs {
@@ -78,7 +79,7 @@ impl AxisInputs {
         let widest = self
             .labels
             .iter()
-            .map(|label| label.content.chars().count() as f32 * CHAR_W)
+            .map(|label| label.content.chars().count() as f32 * CHAR_W * self.text.scale())
             .fold(0.0, f32::max);
         (widest + Y_AXIS_LABEL_LEFT_INSET * 2.0).max(Y_AXIS_GUTTER)
     }
@@ -89,12 +90,13 @@ impl AxisInputs {
         palette: &Extended,
         ticker_centers: &[f32],
     ) {
+        let size = TEXT_SIZE * self.text.scale();
         for label in &self.labels {
             let visible = label.overlap_y.is_none_or(|y| {
                 !ticker_centers
                     .iter()
                     .copied()
-                    .any(|center| label_bounds_overlap(y, TEXT_SIZE, center, TEXT_SIZE + 4.0, 2.0))
+                    .any(|center| label_bounds_overlap(y, size, center, size + 4.0, 2.0))
             });
             if visible {
                 let color = match label.color {
@@ -105,8 +107,12 @@ impl AxisInputs {
                     frame.fill_text(canvas::Text {
                         content: label.content.clone(),
                         position: label.position,
-                        color,
-                        size: TEXT_SIZE.into(),
+                        color: super::readable_foreground(
+                            self.text,
+                            color,
+                            palette.background.base.color,
+                        ),
+                        size: size.into(),
                         align_x: label.align_x,
                         align_y: iced::Alignment::Center.into(),
                         font: style::MONO,
@@ -174,13 +180,15 @@ pub(super) struct AxisView<'a> {
     pub(super) scene: &'a Scene,
     pub(super) coordinates: ChartCoordinates<'a>,
     pub(super) indicators: IndicatorView<'a>,
+    pub(super) readability: data::chart::kline::ChartReadability,
 }
 
 impl AxisView<'_> {
     fn y_axis_label_specs(&self) -> Vec<(usize, String, f32)> {
         let scene = self.scene;
+        let text_size = TEXT_SIZE * self.readability.price.scale();
         let labels_for_height =
-            |height: f32| y_labels_that_fit(height, TEXT_SIZE, Y_LABEL_DENSITY).max(2) as i32;
+            |height: f32| y_labels_that_fit(height, text_size, Y_LABEL_DENSITY).max(2) as i32;
         let mut labels = Vec::new();
         let uses_display_space_ticks = matches!(
             scene.primary.mode,
@@ -319,7 +327,7 @@ impl AxisView<'_> {
                         self.coordinates.panel_value_label_policy(panel_index),
                         panel.plot.y,
                         panel.plot.height,
-                        TEXT_SIZE,
+                        text_size,
                     )
                     .into_iter()
                     .map(|(text, y)| (panel_index, text, y)),
@@ -349,7 +357,7 @@ impl AxisView<'_> {
                 &desired_centers,
                 panel.plot.y,
                 panel.plot.y + panel.plot.height,
-                TEXT_SIZE,
+                TEXT_SIZE * self.readability.price.scale(),
                 2.0,
             );
 
@@ -384,7 +392,10 @@ impl AxisView<'_> {
 
     pub(super) fn y_labels(&self) -> AxisInputs {
         let scene = self.scene;
-        let mut inputs = AxisInputs::default();
+        let mut inputs = AxisInputs {
+            text: self.readability.price,
+            ..AxisInputs::default()
+        };
         for (panel_index, content, y) in self.y_axis_label_specs() {
             let Some(axis) = scene.layout.panel(panel_index) else {
                 continue;
@@ -392,7 +403,10 @@ impl AxisView<'_> {
             inputs.push_y_label(
                 axis.y_axis,
                 content,
-                Point::new(Y_AXIS_LABEL_LEFT_INSET, axis.y_axis_label_y(y, TEXT_SIZE)),
+                Point::new(
+                    Y_AXIS_LABEL_LEFT_INSET,
+                    axis.y_axis_label_y(y, TEXT_SIZE * self.readability.price.scale()),
+                ),
                 (panel_index == scene.primary.panel_index).then_some(y),
             );
         }
@@ -401,7 +415,11 @@ impl AxisView<'_> {
 
     pub(super) fn x_labels(&self, pixels: PixelGeometry) -> AxisInputs {
         let scene = self.scene;
-        let mut inputs = AxisInputs::default();
+        let mut inputs = AxisInputs {
+            text: self.readability.time,
+            ..AxisInputs::default()
+        };
+        let char_width = CHAR_W * self.readability.time.scale();
         let plot_width = scene.x_axis_plot_width();
         let bounds = Rectangle {
             x: 0.0,
@@ -434,8 +452,8 @@ impl AxisView<'_> {
                 latest,
                 span_ms,
                 plot_width,
-                CHAR_W,
-                x_labels_that_fit(plot_width, CHAR_W) as i32,
+                char_width,
+                x_labels_that_fit(plot_width, char_width) as i32,
                 timeframe,
                 self.coordinates.timezone,
             ) {
@@ -467,8 +485,9 @@ impl AxisView<'_> {
 
         if matches!(scene.x.axis, XAxis::Tick { .. }) {
             let trade_bars = matches!(self.coordinates.basis, data::chart::Basis::Event(_));
-            let target_spacing = data::chart::ticks::x_label_spacing_px(TEXT_SIZE)
-                .max(if trade_bars { 76.0 } else { 0.0 });
+            let target_spacing =
+                data::chart::ticks::x_label_spacing_px(TEXT_SIZE * self.readability.time.scale())
+                    .max(if trade_bars { 76.0 } else { 0.0 });
             let mut last_x: Option<f32> = None;
             let mut previous_trade_time = None;
             scene.for_each_bar(self.coordinates.series, |series_index, _, _, unit, _| {

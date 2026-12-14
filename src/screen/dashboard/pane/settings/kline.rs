@@ -1,7 +1,7 @@
 use crate::screen::dashboard::pane::content::kline::{Message, SettingsMessage};
 use crate::tooltip;
 use crate::widget::inspector::{InspectorContent, InspectorSection};
-use data::chart::kline::{LegendVisibility, PriceChartType};
+use data::chart::kline::{ChartReadability, LegendVisibility, PriceChartType, TextReadability};
 use iced::{
     Length,
     widget::{
@@ -14,6 +14,7 @@ pub fn kline_cfg_view(
     legend_visibility: LegendVisibility,
     trade_data_lock_reason: Option<&'static str>,
     chart_type: PriceChartType,
+    readability: ChartReadability,
 ) -> InspectorContent<'static, Message> {
     let trade_data_enabled_checkbox = {
         let cb = checkbox(trade_data_enabled)
@@ -70,6 +71,37 @@ pub fn kline_cfg_view(
         .with_modal_container(),
         InspectorSection::titled("Legend visibility", legend_picklist).with_modal_container(),
         InspectorSection::titled(
+            "Text size and contrast",
+            column![
+                reading_control(
+                    "Footprint numbers",
+                    readability.footprint,
+                    move |footprint| {
+                        ChartReadability {
+                            footprint,
+                            ..readability
+                        }
+                    }
+                ),
+                reading_control("Price axis and badges", readability.price, move |price| {
+                    ChartReadability {
+                        price,
+                        ..readability
+                    }
+                }),
+                reading_control("Time axis", readability.time, move |time| {
+                    ChartReadability {
+                        time,
+                        ..readability
+                    }
+                }),
+                button("Reset text settings")
+                    .on_press(Message::ReadabilityChanged(ChartReadability::default())),
+            ]
+            .spacing(10),
+        )
+        .with_modal_container(),
+        InspectorSection::titled(
             "Indicators",
             column![
                 text(format!(
@@ -105,6 +137,45 @@ pub fn kline_cfg_view(
         )
         .with_modal_container(),
     ])
+}
+
+fn reading_control(
+    name: &'static str,
+    current: TextReadability,
+    update: impl Fn(TextReadability) -> ChartReadability + Copy + 'static,
+) -> iced::Element<'static, Message> {
+    column![
+        text(format!(
+            "{name} · {}%",
+            current
+                .percent
+                .clamp(TextReadability::MIN, TextReadability::MAX)
+        ))
+        .size(crate::style::text_size::SMALL),
+        iced::widget::slider(
+            f32::from(TextReadability::MIN)..=f32::from(TextReadability::MAX),
+            f32::from(
+                current
+                    .percent
+                    .clamp(TextReadability::MIN, TextReadability::MAX)
+            ),
+            move |percent| Message::ReadabilityChanged(update(TextReadability {
+                percent: percent.round() as u8,
+                ..current
+            })),
+        )
+        .step(5.0),
+        checkbox(current.high_contrast)
+            .label("High contrast")
+            .on_toggle(move |high_contrast| {
+                Message::ReadabilityChanged(update(TextReadability {
+                    high_contrast,
+                    ..current
+                }))
+            }),
+    ]
+    .spacing(4)
+    .into()
 }
 
 pub mod presets {

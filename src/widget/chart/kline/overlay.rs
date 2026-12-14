@@ -91,6 +91,7 @@ impl CountdownVariant {
 }
 
 pub(super) struct OverlayView<'a> {
+    pub(super) price_readability: data::chart::kline::TextReadability,
     pub(super) point_figure_close_source: bool,
     pub(super) coordinates: ChartCoordinates<'a>,
     pub(super) indicators: IndicatorView<'a>,
@@ -468,6 +469,8 @@ impl OverlayView<'_> {
         palette: &Extended,
         generated_accents: &[iced::Color; ACCENT_COUNT],
     ) {
+        let scale = self.price_readability.scale();
+        let size = TEXT_SIZE * scale;
         for (index, label_y) in self.series_end_label_positions(scene) {
             let Some(series) = self.coordinates.series.get(index) else {
                 continue;
@@ -479,11 +482,12 @@ impl OverlayView<'_> {
                 a: 1.0,
                 ..painting::series_line_color(series, palette, generated_accents)
             };
-            let text_color = if data::config::theme::is_dark(color) {
+            let fallback = if data::config::theme::is_dark(color) {
                 iced::Color::WHITE
             } else {
                 iced::Color::BLACK
             };
+            let text_color = super::readable_foreground(self.price_readability, fallback, color);
             let anchor = scene
                 .primary
                 .series_percent_anchors
@@ -499,14 +503,14 @@ impl OverlayView<'_> {
                     )
                 })
                 .unwrap_or_else(|| scene.format_primary_cursor_label(bar.close.to_f32_lossy()));
-            let label_height = TEXT_SIZE + 4.0;
+            let label_height = size + 4.0;
             let value_rect = scene.layout.y_axis_badge_bounds(
                 label_y - label_height * 0.5,
                 label_height,
-                value.chars().count() as f32 * CHAR_W,
+                value.chars().count() as f32 * CHAR_W * scale,
             );
             let label = series_display_name(series);
-            let label_width = label.chars().count() as f32 * CHAR_W + 8.0;
+            let label_width = label.chars().count() as f32 * CHAR_W * scale + 8.0;
             let rect = Rectangle {
                 x: value_rect.x - label_width,
                 y: value_rect.y,
@@ -519,7 +523,7 @@ impl OverlayView<'_> {
                 content: label,
                 position: Point::new(rect.x + 4.0, label_y),
                 color: text_color,
-                size: TEXT_SIZE.into(),
+                size: size.into(),
                 align_x: iced::Alignment::Start.into(),
                 align_y: iced::Alignment::Center.into(),
                 font: style::MONO,
@@ -531,7 +535,7 @@ impl OverlayView<'_> {
                 content: value,
                 position: Point::new(value_rect.x + Y_AXIS_LABEL_LEFT_INSET, label_y),
                 color: text_color,
-                size: TEXT_SIZE.into(),
+                size: size.into(),
                 align_x: iced::Alignment::Start.into(),
                 align_y: iced::Alignment::Center.into(),
                 font: style::MONO,
@@ -581,7 +585,7 @@ impl OverlayView<'_> {
             &desired_centers,
             min_y,
             max_y,
-            TEXT_SIZE + 4.0,
+            TEXT_SIZE * self.price_readability.scale() + 4.0,
             SERIES_END_LABEL_GAP,
         );
 

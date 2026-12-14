@@ -15,7 +15,9 @@
 param(
     [switch]$Publish,
     [string]$NotesFile = "",
-    [string]$Repo = "vaynex-terminal/VAYNEX"
+    [string]$Repo = "vaynex-terminal/VAYNEX",
+    [string]$PreviousPublicBinary,
+    [string]$PreviousPrivateBinary
 )
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -51,6 +53,19 @@ if ($LASTEXITCODE -ne 0) { throw "public installer failed" }
 
 $setup = "target\installer\VAYNEX-Setup-$version.exe"
 $privateSetup = "target\installer\VAYNEX-Setup-$version-private.exe"
+foreach ($channel in 'Private', 'Public') {
+    $defines = @('/DSMOKE_TEST')
+    $previous = $PreviousPrivateBinary
+    $name = "VAYNEX-Setup-$version-private-smoke.exe"
+    if ($channel -eq 'Public') {
+        $defines += '/DPUBLIC'
+        $previous = $PreviousPublicBinary
+        $name = "VAYNEX-Setup-$version-smoke.exe"
+    }
+    & $iscc /Q @defines scripts\installer\vaynex.iss
+    if ($LASTEXITCODE -ne 0) { throw "$channel test installer failed to build" }
+    & .\scripts\installer\smoke.ps1 -Installer "target\installer\$name" -Channel $channel -Version $version -PreviousBinary $previous
+}
 foreach ($artifact in @($setup, $privateSetup)) {
     $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
     $name = Split-Path -Leaf $artifact

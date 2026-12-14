@@ -66,6 +66,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--installer-cache-smoke"))
+    {
+        if let Err(error) = kline_cache::installer_smoke() {
+            logger::report_stderr(&error);
+            std::process::exit(1);
+        }
+        return;
+    }
     if dashboard::bookmap_worker::handle_cli() {
         return;
     }
@@ -164,6 +173,7 @@ struct Flowsurface {
     window_handles: HashMap<window::Id, u64>,
     sidebar: screen::sidebar::Sidebar,
     layout_manager: LayoutManager,
+    tab_settings_copy: Option<TabSettingsCopy>,
     theme_editor: ThemeEditor,
     network_editor: NetworkEditor,
     data_sources: Arc<DataSources>,
@@ -186,6 +196,12 @@ struct Flowsurface {
     alert_dialog: Option<screen::alert_dialog::State>,
     /// Streams that dropped and have not come back yet (their debug form).
     dropped_streams: HashSet<exchange::adapter::StreamKind>,
+}
+
+struct TabSettingsCopy {
+    source: uuid::Uuid,
+    targets: HashSet<uuid::Uuid>,
+    sections: Vec<data::chart::kline::CopySection>,
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +263,11 @@ enum Message {
     WindowHandle(window::Id, u64),
     /// The tab into its own window (a second screen), without leaving a copy.
     TabPopout(uuid::Uuid),
+    TabCopyOpen(uuid::Uuid),
+    TabCopyTarget(uuid::Uuid, bool),
+    TabCopySection(data::chart::kline::CopySection, bool),
+    TabCopyApply,
+    TabCopyClose,
 }
 
 impl Flowsurface {
@@ -297,6 +318,7 @@ impl Flowsurface {
             dock: None,
             window_handles: HashMap::new(),
             layout_manager: saved_state.layout_manager,
+            tab_settings_copy: None,
             theme_editor: ThemeEditor::new(saved_state.custom_theme),
             window_scale_factors: window::WindowScaleFactors::new(main_window_id),
             audio_stream,
@@ -911,6 +933,34 @@ impl Flowsurface {
                 }
             }
             Message::TabPopout(id) => return self.tab_popout(id),
+            Message::TabCopyOpen(source) => {
+                self.tab_settings_copy = Some(TabSettingsCopy {
+                    source,
+                    targets: HashSet::new(),
+                    sections: Vec::new(),
+                });
+            }
+            Message::TabCopyClose => self.tab_settings_copy = None,
+            Message::TabCopyTarget(id, selected) => {
+                if let Some(copy) = self.tab_settings_copy.as_mut()
+                    && id != copy.source
+                {
+                    if selected {
+                        copy.targets.insert(id);
+                    } else {
+                        copy.targets.remove(&id);
+                    }
+                }
+            }
+            Message::TabCopySection(section, selected) => {
+                if let Some(copy) = self.tab_settings_copy.as_mut() {
+                    copy.sections.retain(|item| *item != section);
+                    if selected {
+                        copy.sections.push(section);
+                    }
+                }
+            }
+            Message::TabCopyApply => return self.apply_tab_settings_copy(),
             Message::TabSelect(id) => {
                 if self.layout_manager.active_layout_id().map(|l| l.unique) != Some(id) {
                     return self.update(Message::Layouts(
@@ -2004,6 +2054,7 @@ impl Flowsurface {
                 header_title,
                 top_bar,
                 self.tab_strip(),
+                self.tab_settings_copy_panel(),
                 dashboard_row.spacing(4).padding([6, 6]),
             ];
             let base: Element<'_, Message> = match &self.alert_dialog {
@@ -2281,11 +2332,132 @@ impl Flowsurface {
                 .style(|theme, status| style::button::top_bar(theme, status, false))
                 .on_press(Message::TabAdd),
         );
+        let main = self.main_window.id;
+        if let Some(source) = active
+            && self
+                .layout_manager
+                .get(source)
+                .is_some_and(|layout| layout.dashboard.has_copyable_charts(main))
+            && self.layout_manager.layouts.iter().any(|layout| {
+                layout.id.unique != source && layout.dashboard.has_copyable_charts(main)
+            })
+        {
+            tabs = tabs.push(tooltip(
+                button(style::icon_text(style::Icon::Clone, 13))
+                    .padding([4, 8])
+                    .style(|theme, status| style::button::top_bar(theme, status, false))
+                    .on_press(Message::TabCopyOpen(source)),
+                Some("Copy settings"),
+                TooltipPosition::Bottom,
+            ));
+        }
         // the whole strip (not only the tabs) takes a dropped chart
         iced::widget::stack![
             container(tabs).padding([2, 8]).width(iced::Length::Fill),
             crate::widget::dock::probe(crate::widget::dock::Key::TabStrip)
         ]
+        .into()
+    }
+
+    fn apply_tab_settings_copy(&mut self) -> Task<Message> {
+        let Some(copy) = self.tab_settings_copy.take() else {
+            return Task::none();
+        };
+        let main = self.main_window.id;
+        let Some(source) = self
+            .layout_manager
+            .get(copy.source)
+            .and_then(|layout| layout.dashboard.tab_chart_settings(main))
+        else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        let mut changed = 0;
+        for id in copy.targets {
+            if id == copy.source || copy.sections.is_empty() {
+                continue;
+            }
+            if let Some(layout) = self.layout_manager.get_mut(id) {
+                let (count, task) = layout.dashboard.copy_tab_chart_settings(
+                    main,
+                    &source,
+                    &copy.sections,
+                    &self.data_sources,
+                );
+                changed += count;
+                tasks.push(task.map(move |event| Message::Dashboard {
+                    layout_id: Some(id),
+                    event,
+                }));
+            }
+        }
+        tasks.push(Task::done(Message::Dashboard {
+            layout_id: None,
+            event: dashboard::Message::Notification(Toast::info(if changed == 0 {
+                "Selected charts already use these settings".into()
+            } else {
+                format!("Copied settings to {changed} chart(s)")
+            })),
+        }));
+        Task::batch(tasks)
+    }
+
+    fn tab_settings_copy_panel(&self) -> Element<'_, Message> {
+        use data::chart::kline::CopySection;
+        use iced::widget::{button, checkbox, column, container, row, scrollable, text};
+        let Some(copy) = &self.tab_settings_copy else {
+            return iced::widget::Space::new().into();
+        };
+        let sections = column(CopySection::ALL.into_iter().map(|section| {
+            checkbox(copy.sections.contains(&section))
+                .label(section.label())
+                .on_toggle(move |enabled| Message::TabCopySection(section, enabled))
+                .into()
+        }))
+        .spacing(6);
+        let mut selected = 0;
+        let targets = column(self.layout_manager.layouts.iter().enumerate().filter_map(
+            |(index, layout)| {
+                let id = layout.id.unique;
+                if id == copy.source || !layout.dashboard.has_copyable_charts(self.main_window.id) {
+                    return None;
+                }
+                let checked = copy.targets.contains(&id);
+                selected += usize::from(checked);
+                Some(
+                    checkbox(checked)
+                        .label(format!("{}  {}", index + 1, self.tab_title(id)))
+                        .on_toggle(move |enabled| Message::TabCopyTarget(id, enabled))
+                        .into(),
+                )
+            },
+        ))
+        .spacing(6);
+        container(
+            column![
+                text(format!("Copy from {}", self.tab_title(copy.source))).size(14),
+                row![
+                    column![text("Settings").size(12), sections].spacing(6),
+                    column![
+                        text("Destination tabs · all charts").size(12),
+                        scrollable(targets).height(100)
+                    ]
+                    .spacing(6)
+                ]
+                .spacing(22),
+                row![
+                    button("Apply").on_press_maybe(
+                        (selected > 0 && !copy.sections.is_empty())
+                            .then_some(Message::TabCopyApply)
+                    ),
+                    button("Cancel").on_press(Message::TabCopyClose)
+                ]
+                .spacing(8)
+            ]
+            .spacing(8),
+        )
+        .padding([8, 14])
+        .style(style::inspector_control)
         .into()
     }
 

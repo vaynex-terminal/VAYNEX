@@ -3,7 +3,7 @@
 ; from the repository root after `cargo build --release`.
 
 #define AppName "VAYNEX"
-#define AppVersion "0.12.85"
+#define AppVersion "0.12.86"
 #define AppExe "vaynex.exe"
 ; ISCC /DPUBLIC builds the GitHub installer from target-public (no packed chart history: it is
 ; downloaded); without it, the private installer from target\release (built --features private)
@@ -14,17 +14,28 @@
 #endif
 
 [Setup]
+#ifdef SMOKE_TEST
+AppId=VAYNEX-Isolated-Release-Smoke
+UsePreviousAppDir=no
+Uninstallable=no
+CreateUninstallRegKey=no
+PrivilegesRequired=lowest
+CloseApplications=no
+OutputBaseFilename={#SetupName}-smoke
+#else
 AppId={{6B4F2E1A-9C3D-4E57-A8B1-2D7C0E5F9A31}
+UsePreviousAppDir=yes
+CloseApplications=force
+OutputBaseFilename={#SetupName}
+#endif
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 VersionInfoVersion={#AppVersion}
 ; a newer setup installs over the old one: same folder, VAYNEX closed first, no uninstall
-UsePreviousAppDir=yes
 PrivilegesRequiredOverridesAllowed=dialog
 DisableDirPage=auto
 DisableWelcomePage=yes
-CloseApplications=force
 RestartApplications=no
 AppPublisher=VAYNEX
 AppPublisherURL=https://github.com/vaynex-terminal/VAYNEX
@@ -32,7 +43,6 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=..\..\target\installer
-OutputBaseFilename={#SetupName}
 SetupIconFile=..\..\assets\app-icon\vaynex.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/ultra
@@ -55,17 +65,23 @@ Name: "{app}\cache"; Permissions: users-modify; Flags: uninsneveruninstall; Chec
 Name: "{app}\cache"; Flags: uninsneveruninstall; Check: not IsAdminInstallMode
 
 [Files]
+#ifdef APP_SOURCE
+Source: "{#APP_SOURCE}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+#else
 #ifdef PUBLIC
 Source: "..\..\target-public\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 #else
 Source: "..\..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 #endif
+#endif
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
+#ifndef SMOKE_TEST
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+#endif
 
 [Run]
 #ifdef PUBLIC
@@ -75,7 +91,11 @@ Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait post
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
 #endif
 ; an update from inside VAYNEX installs silently and starts the new version
+#ifdef SMOKE_TEST
+Filename: "{app}\{#AppExe}"; Parameters: "--installer-cache-smoke"; Flags: nowait; Check: IsRelaunch
+#else
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsRelaunch
+#endif
 
 [Code]
 function NeedsCacheDirectory: Boolean;

@@ -141,6 +141,15 @@ impl KlineData {
         }
     }
 
+    pub fn set_calendar_footprint(
+        &mut self,
+        start: UnixMs,
+        footprint: super::footprint::KlineTrades,
+    ) -> bool {
+        self.base_series_mut()
+            .is_some_and(|series| series.set_calendar_footprint(start, footprint))
+    }
+
     pub fn configure_big_trades_threshold(&mut self, threshold: Option<u64>) {
         if let Some(base_series) = self.base_series_mut() {
             base_series.configure_big_trades_threshold(threshold);

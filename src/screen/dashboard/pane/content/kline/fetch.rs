@@ -314,6 +314,17 @@ impl FetchCoordinator {
         activity
     }
 
+    pub(super) fn trade_history_issue(
+        &self,
+        ticker: TickerInfo,
+        from: UnixMs,
+        to: UnixMs,
+    ) -> Option<&'static str> {
+        self.request_handlers
+            .get(&ticker)?
+            .trade_history_issue(from, to)
+    }
+
     pub(super) fn record_trade_batch(&mut self, req_id: uuid::Uuid, count: usize) {
         for handler in self.request_handlers.values_mut() {
             if handler.record_trade_batch(req_id, count) {

@@ -118,23 +118,28 @@ fn raw_unit(market: MarketKind) -> RawQtyUnit {
 /// history fetch deliver them.
 pub fn to_trades(info: TickerInfo, raw: &[AggTrade]) -> Vec<Trade> {
     let source = source_info(info);
-    let norm = QtyNormalization::with_raw_qty_unit(
-        volume_size_unit() == SizeUnit::Quote,
-        source,
-        raw_unit(source.market_type()),
-    );
-    let trades = raw.iter().map(|t| Trade {
-        aggregate_id: t.id,
-        time: t.time.into(),
-        is_sell: t.is_sell,
-        price: Price::from_f64(t.price).round_to_min_tick(source.min_ticksize),
-        qty: norm.normalize_qty(t.qty, t.price),
-    });
+    let trades = to_source_trades(source, raw, volume_size_unit() == SizeUnit::Quote);
     if convert::is_convert(&info.ticker) {
         convert::shift_trades(&info, trades)
     } else {
         trades.collect()
     }
+}
+
+pub fn to_source_trades(
+    source: TickerInfo,
+    raw: &[AggTrade],
+    quote_size: bool,
+) -> impl Iterator<Item = Trade> + '_ {
+    let norm =
+        QtyNormalization::with_raw_qty_unit(quote_size, source, raw_unit(source.market_type()));
+    raw.iter().map(move |t| Trade {
+        aggregate_id: t.id,
+        time: t.time.into(),
+        is_sell: t.is_sell,
+        price: Price::from_f64(t.price).round_to_min_tick(source.min_ticksize),
+        qty: norm.normalize_qty(t.qty, t.price),
+    })
 }
 
 /// Binance's daily trade file for the UTC day starting at `day` (ms): every aggregate trade of

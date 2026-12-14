@@ -584,6 +584,7 @@ struct FootprintColumnLayout {
     buy_marker: Option<FootprintLane>,
     buy_cluster: FootprintLane,
     profile_cluster: FootprintLane,
+    readability: data::chart::kline::TextReadability,
 }
 
 impl FootprintColumnLayout {
@@ -631,6 +632,7 @@ impl FootprintColumnLayout {
             buy_marker,
             buy_cluster,
             profile_cluster,
+            readability: Default::default(),
         }
     }
 
@@ -696,6 +698,18 @@ impl FootprintColumnLayout {
     fn minimum_cluster_width(self) -> f32 {
         self.sell_cluster.width.min(self.buy_cluster.width)
     }
+
+    fn cell_foreground(self, cell: iced::Color, palette: &Extended) -> iced::Color {
+        if self.readability.high_contrast {
+            super::readable_foreground(
+                self.readability,
+                palette.background.base.text,
+                composite_color(cell, palette.background.base.color),
+            )
+        } else {
+            footprint_table_text_color(cell, palette)
+        }
+    }
 }
 
 fn resolve_footprint_text_mode(
@@ -732,7 +746,7 @@ fn resolve_footprint_text_mode(
         let fitted = available_height
             .min(available_width / (chars.max(1) as f32 * per_char))
             .min(typical_size)
-            .min(TEXT_SIZE);
+            .min(TEXT_SIZE * layout.readability.scale());
         (fitted / FOOTPRINT_TEXT_SIZE_STEP_PX).floor() * FOOTPRINT_TEXT_SIZE_STEP_PX
     };
     let text_size = size_for(chars);
@@ -834,7 +848,7 @@ fn draw_footprint_bid_ask_row(
                 text_y,
             ),
             text_size,
-            footprint_table_text_color(sell_color, palette),
+            layout.cell_foreground(sell_color, palette),
             iced::Alignment::End,
         );
     }
@@ -847,7 +861,7 @@ fn draw_footprint_bid_ask_row(
                 text_y,
             ),
             text_size,
-            footprint_table_text_color(buy_color, palette),
+            layout.cell_foreground(buy_color, palette),
             iced::Alignment::Start,
         );
     }
@@ -1049,6 +1063,7 @@ fn draw_footprint_volume_profile_row(
         ),
         text_mode,
         palette,
+        layout.readability,
         iced::Alignment::Start,
     );
 }
@@ -1098,6 +1113,7 @@ fn draw_footprint_delta_profile_row(
         ),
         text_mode,
         palette,
+        layout.readability,
         iced::Alignment::Start,
     );
 }
@@ -1146,7 +1162,7 @@ fn draw_footprint_table_row(
     );
 
     if let Some(text_size) = text_size {
-        let sell_text_color = footprint_table_text_color(sell_color, palette);
+        let sell_text_color = layout.cell_foreground(sell_color, palette);
         draw_footprint_text(
             frame,
             text_mode.quantity(sell_qty),
@@ -1160,7 +1176,7 @@ fn draw_footprint_table_row(
         );
     }
     if let Some(text_size) = text_size {
-        let buy_text_color = footprint_table_text_color(buy_color, palette);
+        let buy_text_color = layout.cell_foreground(buy_color, palette);
         draw_footprint_text(
             frame,
             text_mode.quantity(buy_qty),
@@ -1232,6 +1248,7 @@ fn draw_footprint_row_text(
     position: Point,
     text_mode: FootprintTextMode,
     palette: &Extended,
+    readability: data::chart::kline::TextReadability,
     align_x: iced::Alignment,
 ) {
     let Some(text_size) = text_mode.size() else {
@@ -1243,7 +1260,11 @@ fn draw_footprint_row_text(
         text_mode.quantity(quantity),
         position,
         text_size,
-        palette.background.weakest.text,
+        super::readable_foreground(
+            readability,
+            palette.background.weakest.text,
+            palette.background.base.color,
+        ),
         align_x,
     );
 }
@@ -1418,7 +1439,12 @@ fn draw_footprint_bid_ask_delta_row(
     };
     let text_y = y + size * 0.08;
     let third = full.width / 3.0;
-    let text = palette.background.weakest.text;
+    let background = composite_color(tint.scale_alpha(fill), palette.background.base.color);
+    let text = super::readable_foreground(
+        layout.readability,
+        palette.background.weakest.text,
+        background,
+    );
     if sell_qty > 0.0 {
         draw_footprint_text(
             frame,
@@ -1450,7 +1476,7 @@ fn draw_footprint_bid_ask_delta_row(
             content,
             Point::new(full.left + full.width * 0.5, text_y),
             size,
-            color,
+            super::readable_foreground(layout.readability, color, background),
             iced::Alignment::Center,
         );
     }
@@ -1540,7 +1566,14 @@ fn draw_footprint_imbalance_row(
                 text_mode.quantity(qty),
                 Point::new(x, y + size * 0.08),
                 size,
-                color,
+                super::readable_foreground(
+                    layout.readability,
+                    color,
+                    composite_color(
+                        colors.0.scale_alpha(if hot { 0.75 } else { 0.07 }),
+                        palette.background.base.color,
+                    ),
+                ),
                 align,
             );
         }
@@ -1603,7 +1636,7 @@ fn draw_footprint_heatmap_row(
                 text_mode.quantity(qty),
                 Point::new(x, y + size * 0.08),
                 size,
-                footprint_table_text_color(cell, palette),
+                layout.cell_foreground(cell, palette),
                 align,
             );
         }
@@ -1776,6 +1809,7 @@ struct FootprintInspectRow {
 }
 
 pub(super) struct FootprintRenderer<'a> {
+    pub(super) text_readability: data::chart::kline::TextReadability,
     pub(super) series: &'a [KlineSeries],
     pub(super) candlestick: &'a CandlestickConfig,
     pub(super) footprint: &'a FootprintConfig,
@@ -2830,6 +2864,7 @@ impl FootprintRenderer<'_> {
                         footprint_width,
                         imbalance.is_some() && !footprint.trades.is_empty(),
                     );
+                    layout.readability = self.text_readability;
                     if slim_candle && draw_clusters && !footprint.trades.is_empty() {
                         layout = layout.with_candle_placement(candle_placement);
                     }
@@ -3898,22 +3933,28 @@ impl FootprintRenderer<'_> {
             } else {
                 0.0
             };
+            let background = fill.scale_alpha(0.14 + 0.62 * heat);
             frame.fill_rectangle(
                 Point::new(cell_left(x), row_top(row)),
                 Size::new((footprint_width - 1.0).max(1.0), STATS_ROW_PX - 1.0),
-                fill.scale_alpha(0.14 + 0.62 * heat),
+                background,
             );
             if !numbers {
                 return;
             }
-            let size = STATS_TEXT_PX
+            let size = (STATS_TEXT_PX * self.text_readability.scale())
+                .min(STATS_ROW_PX - 1.0)
                 .min(footprint_width / (label.len().max(4) as f32 * (CHAR_W / TEXT_SIZE)));
             draw_footprint_text(
                 frame,
                 label,
                 Point::new(x, row_top(row) + STATS_ROW_PX * 0.5),
                 size,
-                text,
+                super::readable_foreground(
+                    self.text_readability,
+                    text,
+                    composite_color(background, palette.background.base.color),
+                ),
                 iced::Alignment::Center,
             );
         };

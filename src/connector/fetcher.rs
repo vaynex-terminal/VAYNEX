@@ -334,6 +334,21 @@ impl RequestHandler {
         })
     }
 
+    pub(crate) fn trade_history_issue(&self, from: UnixMs, to: UnixMs) -> Option<&'static str> {
+        self.requests
+            .values()
+            .filter(|request| {
+                matches!(request.fetch_type, FetchRange::Trades(start, end) if start < to && from < end)
+            })
+            .filter_map(|request| match request.status {
+                RequestStatus::Failed(_) => Some((0, "Trade history incomplete · retrying when available")),
+                RequestStatus::NoData => Some((1, "No trade history returned for part of this view")),
+                _ => None,
+            })
+            .min_by_key(|(priority, _)| *priority)
+            .map(|(_, label)| label)
+    }
+
     pub fn record_trade_batch(&mut self, id: Uuid, count: usize) -> bool {
         let Some(request) = self.requests.get_mut(&id) else {
             return false;
@@ -1372,11 +1387,71 @@ fn binance_usdm_rest_start(now: u64) -> u64 {
 fn use_binance_trade_archive(day_start: u64, span: u64, busy: bool, rest_start: u64) -> bool {
     day_start < rest_start || span >= ARCHIVE_GAP_MS || busy
 }
+
+/// A time Footprint never displays off-session CFD trades. Keep those hours out
+/// of repair requests while preserving raw Binance history for native charts.
+fn cfd_trade_repair_spans(start: u64, end: u64, include_end_ids: bool) -> Vec<(u64, u64)> {
+    use exchange::adapter::convert::cfd_closed;
+    const HOUR: u64 = 3_600_000;
+    if start == end {
+        return (include_end_ids && !cfd_closed(start))
+            .then_some((start, end))
+            .into_iter()
+            .collect();
+    }
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let mut cursor = start;
+    while cursor < end {
+        let next = (cursor - cursor % HOUR).saturating_add(HOUR).min(end);
+        if !cfd_closed(cursor) {
+            if let Some(last) = spans.last_mut().filter(|last| last.1 == cursor) {
+                last.1 = next;
+            } else {
+                spans.push((cursor, next));
+            }
+        }
+        cursor = next;
+    }
+    if include_end_ids && !cfd_closed(end) && spans.last().is_none_or(|span| span.1 < end) {
+        // At the reopen millisecond, earlier IDs can precede the first cached ID.
+        spans.push((end, end));
+    }
+    spans
+}
 /// A day's part of a gap with this many trades or more comes from the day file (about 2 s of
 /// download for a busy BTC day, against a page of 1000 trades every half second).
 const ARCHIVE_TRADES: u128 = 40_000;
 
 type TradeArchive = std::sync::Arc<[exchange::adapter::aggtrades::AggTrade]>;
+
+fn archived_repair_rows(
+    archive: &[exchange::adapter::aggtrades::AggTrade],
+    start: u64,
+    end: u64,
+    after_id: Option<u64>,
+    stop_id: Option<u64>,
+) -> Option<&[exchange::adapter::aggtrades::AggTrade]> {
+    let left =
+        archive.partition_point(|row| row.time < start || after_id.is_some_and(|id| row.id <= id));
+    let right = archive.partition_point(|row| stop_id.map_or(row.time < end, |id| row.id < id));
+    let rows = archive.get(left..right)?;
+    if let (Some(after), Some(stop)) = (after_id, stop_id)
+        && stop.saturating_sub(after.saturating_add(1)) != rows.len() as u64
+    {
+        return None;
+    }
+    if let Some(first) = rows.first().filter(|_| after_id.is_some())
+        && after_id.and_then(|id| id.checked_add(1)) != Some(first.id)
+    {
+        return None;
+    }
+    if let Some(last) = rows.last().filter(|_| stop_id.is_some())
+        && last.id.checked_add(1) != stop_id
+    {
+        return None;
+    }
+    Some(rows)
+}
 type SharedTradeArchive = std::sync::Arc<tokio::sync::OnceCell<Option<TradeArchive>>>;
 type TradeArchiveRequests =
     FxHashMap<(exchange::Ticker, u64), (std::time::Instant, SharedTradeArchive)>;
@@ -1431,7 +1506,16 @@ async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
     slot.get_or_init(|| async {
         let started = Instant::now();
         match exchange::adapter::aggtrades::fetch_day_archive(info, day).await {
-            Ok(Some(trades)) if !trades.is_empty() => {
+            Ok(Some(trades))
+                if !trades.is_empty()
+                    && trades
+                        .iter()
+                        .all(|row| (day..day + DAY_MS).contains(&row.time))
+                    && trades.windows(2).all(|pair| {
+                        pair[0].id.checked_add(1) == Some(pair[1].id)
+                            && pair[0].time <= pair[1].time
+                    }) =>
+            {
                 log::info!(
                     "trade fetch {ticker}: day file {} with {} trades in {} ms",
                     day / DAY_MS,
@@ -1444,7 +1528,14 @@ async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
                 log::warn!("trade fetch {ticker}: day file failed: {err}");
                 None
             }
-            Ok(_) => None,
+            Ok(Some(_)) => {
+                log::warn!(
+                    "trade fetch {ticker}: daily archive {} is incomplete",
+                    day / DAY_MS
+                );
+                None
+            }
+            Ok(None) => None,
         }
     })
     .await
@@ -1900,7 +1991,7 @@ async fn page_walk(
         cursor = AggFrom::Time(rest_start);
     }
     if let AggFrom::Time(t) = cursor
-        && t >= stop_time
+        && (t > stop_time || (t == stop_time && stop_id.is_none()))
     {
         return Ok((cursor, 0, 0, false));
     }
@@ -2577,6 +2668,8 @@ async fn fetch_binance_kept(
     let mut had_data = early_kept > 0;
     let mut upper = to;
     let mut upper_min_id: Option<u64> = None;
+    let mut unavailable = 0usize;
+    let mut repair_spans = 0usize;
     for gap in &gaps {
         let g_start = gap.after.map_or(from, |(_, t)| t.max(from));
         let g_end = gap.before.map_or(to, |(_, t)| t.min(to));
@@ -2597,126 +2690,86 @@ async fn fetch_binance_kept(
         }
         upper = g_start;
         upper_min_id = None;
-        let (after_id, stop_id) = gap.page_ids(from, to);
+        let (gap_after_id, gap_stop_id) = gap.page_ids(from, to);
+        let spans = if prefer_cached && exchange::adapter::convert::is_convert(&ticker_info.ticker)
+        {
+            cfd_trade_repair_spans(g_start, g_end, gap_stop_id.is_some())
+        } else {
+            vec![(g_start, g_end)]
+        };
         // Past slices outside Binance's REST window always need their daily archive.
         let missing = gap
             .after
             .zip(gap.before)
             .map(|((a, _), (b, _))| b.saturating_sub(a + 1));
-        let mut file_days: Vec<u64> = Vec::new();
-        let mut d = g_start - g_start % DAY_MS;
-        while d < g_end.min(today) {
-            let day_start = g_start.max(d);
-            let span = g_end.min(d + DAY_MS) - day_start;
-            let busy = missing.is_some_and(|m| {
-                m as u128 * span as u128 / g_end.saturating_sub(g_start).max(1) as u128
-                    >= ARCHIVE_TRADES
-            });
-            if use_binance_trade_archive(day_start, span, busy, rest_start) {
-                file_days.push(d);
-            }
-            d += DAY_MS;
-        }
-        // the newest part of the hole (today, the part after the last day file) by pages
-        let tail_from = file_days.last().map(|d| d + DAY_MS);
-        let tail_cursor = match (tail_from, after_id) {
-            (Some(t), _) if t > g_start => AggFrom::Time(t),
-            (_, Some(id)) => AggFrom::Id(id + 1),
-            _ => AggFrom::Time(from),
-        };
-        if tail_from.is_none_or(|t| t < g_end) {
-            let (_, n, p, data) = page_walk(
-                handles,
-                ticker_info,
-                &source,
-                tail_cursor,
-                stop_id,
-                tail_from.unwrap_or(g_start),
-                g_end,
-                from,
-                progress,
-                false,
-            )
-            .await?;
-            fetched += n;
-            pages += p;
-            had_data |= data;
-        }
-        // then the day files, newest first (a day not published yet: by pages)
-        for &d in file_days.iter().rev() {
-            let day_end = (d + DAY_MS).min(g_end);
-            let day_start = d.max(g_start);
-            match archive_day(ticker_info, d).await {
-                Some(file) => {
+        for (start, end) in spans.into_iter().rev() {
+            repair_spans += 1;
+            let include_end_ids = gap_stop_id.is_some()
+                && end == g_end
+                && (!prefer_cached
+                    || !exchange::adapter::convert::is_convert(&ticker_info.ticker)
+                    || !exchange::adapter::convert::cfd_closed(end));
+            let last = end.saturating_sub(u64::from(end > start && !include_end_ids));
+            let mut d = last - last % DAY_MS;
+            loop {
+                let day_start = d.max(start);
+                let day_end = (d + DAY_MS).min(end);
+                let after_id = gap_after_id.filter(|_| day_start == g_start);
+                let stop_id =
+                    gap_stop_id.filter(|_| include_end_ids && d == g_end - g_end % DAY_MS);
+                let width = day_end - day_start;
+                let busy = missing.is_some_and(|count| {
+                    count as u128 * width as u128 / (g_end - g_start).max(1) as u128
+                        >= ARCHIVE_TRADES
+                });
+                let file =
+                    if d < today && use_binance_trade_archive(day_start, width, busy, rest_start) {
+                        archive_day(ticker_info, d).await
+                    } else {
+                        None
+                    };
+                if let Some(rows) = file.as_deref().and_then(|file| {
+                    archived_repair_rows(file, day_start, day_end, after_id, stop_id)
+                }) {
                     day_files += 1;
-                    let new: Vec<_> = file
-                        .iter()
-                        .copied()
-                        .filter(|t| t.time >= day_start && t.time < day_end)
-                        .filter(|t| {
-                            after_id.is_none_or(|id| t.id > id)
-                                && stop_id.is_none_or(|id| t.id < id)
-                        })
-                        .collect();
-                    archived += new.len();
-                    let shown: Vec<_> = new
-                        .iter()
-                        .filter(|t| t.time >= from && t.time < to)
-                        .copied()
-                        .collect();
-                    for chunk in shown.rchunks(50_000) {
+                    archived += rows.len();
+                    for chunk in rows.rchunks(8_192) {
                         had_data |= progress.send(ticker_info, chunk).await > 0;
                     }
                     if d >= agg::oldest_kept_day(now) {
-                        agg::keep(&source, new);
+                        agg::keep(&source, rows.to_vec());
+                    }
+                } else {
+                    unavailable += usize::from(day_start < rest_start);
+                    if day_end >= rest_start {
+                        let cursor = if day_start < rest_start {
+                            AggFrom::Time(rest_start)
+                        } else {
+                            after_id.map_or(AggFrom::Time(day_start), |id| AggFrom::Id(id + 1))
+                        };
+                        let (_, n, p, data) = page_walk(
+                            handles,
+                            ticker_info,
+                            &source,
+                            cursor,
+                            stop_id,
+                            day_start.max(rest_start),
+                            day_end,
+                            from,
+                            progress,
+                            false,
+                        )
+                        .await?;
+                        fetched += n;
+                        pages += p;
+                        had_data |= data;
                     }
                 }
-                None => {
-                    let cursor = if d <= g_start {
-                        after_id.map_or(AggFrom::Time(from), |id| AggFrom::Id(id + 1))
-                    } else {
-                        AggFrom::Time(d)
-                    };
-                    let (_, n, p, data) = page_walk(
-                        handles,
-                        ticker_info,
-                        &source,
-                        cursor,
-                        stop_id.filter(|_| day_end == g_end),
-                        day_start,
-                        day_end,
-                        from,
-                        progress,
-                        false,
-                    )
-                    .await?;
-                    fetched += n;
-                    pages += p;
-                    had_data |= data;
+                if d <= start {
+                    break;
                 }
+                d -= DAY_MS;
             }
-        }
-        // the oldest part of the hole, before its first day file, by pages
-        if let Some(&oldest_file) = file_days.first()
-            && oldest_file > g_start
-        {
-            let cursor = after_id.map_or(AggFrom::Time(from), |id| AggFrom::Id(id + 1));
-            let (_, n, p, data) = page_walk(
-                handles,
-                ticker_info,
-                &source,
-                cursor,
-                None,
-                g_start,
-                oldest_file,
-                from,
-                progress,
-                false,
-            )
-            .await?;
-            fetched += n;
-            pages += p;
-            had_data |= data;
         }
         // the kept stretch below continues from the trade before the hole
         if let Some((id, t)) = gap.after {
@@ -2740,11 +2793,16 @@ async fn fetch_binance_kept(
         had_data |= n > 0;
     }
     log::info!(
-        "trade fetch {} [{from}, {to}): {sent} kept trades from disk (scan {scan_ms} ms), {} gaps -> {day_files} day files ({archived} trades) + {pages} pages ({fetched} trades), done in {} ms",
+        "trade fetch {} [{from}, {to}): {sent} kept trades from disk (scan {scan_ms} ms), {} gaps -> {repair_spans} repair spans, {day_files} day files ({archived} trades) + {pages} pages ({fetched} trades), {unavailable} unavailable, done in {} ms",
         ticker_info.ticker,
         gaps.len(),
         started.elapsed().as_millis()
     );
+    if unavailable > 0 {
+        return Err(AdapterError::InvalidRequest(format!(
+            "Trade history partial: Binance archive unavailable for {unavailable} slices."
+        )));
+    }
     Ok(had_data)
 }
 
@@ -2960,7 +3018,7 @@ pub fn fetch_trades_paged(
 #[cfg(test)]
 mod binance_history_tests {
     use super::*;
-    use exchange::adapter::aggtrades::{AggFrom, AggTrade, PAGE_LIMIT, PAGE_WAVE};
+    use exchange::adapter::aggtrades::{self, AggFrom, AggTrade, PAGE_LIMIT, PAGE_WAVE};
 
     fn raw_ids(ids: std::ops::Range<u64>) -> Vec<AggTrade> {
         ids.map(|id| AggTrade {
@@ -2971,6 +3029,155 @@ mod binance_history_tests {
             is_sell: false,
         })
         .collect()
+    }
+
+    #[test]
+    fn archive_repair_verifies_both_ids_even_when_timestamps_match() {
+        let rows = raw_ids(100..108);
+        assert_eq!(
+            archived_repair_rows(&rows, 60_000, 60_000, Some(101), Some(107)),
+            Some(&rows[2..7])
+        );
+        assert!(archived_repair_rows(&rows[4..], 60_000, 60_000, Some(101), Some(107)).is_none());
+        assert!(archived_repair_rows(&rows[..6], 60_000, 60_000, Some(101), Some(107)).is_none());
+        assert_eq!(
+            archived_repair_rows(&rows, 60_000, 60_000, None, Some(103)),
+            Some(&rows[..3])
+        );
+    }
+
+    #[test]
+    fn cfd_repair_keeps_open_sessions_across_weekend_and_ny_roll() {
+        let time = |date: &str| {
+            chrono::DateTime::parse_from_rfc3339(date)
+                .unwrap()
+                .timestamp_millis() as u64
+        };
+        let friday = time("2026-12-11T21:30:00Z");
+        let sunday = time("2026-12-13T23:00:00Z");
+        let monday = time("2026-12-14T23:30:00Z");
+        assert_eq!(
+            cfd_trade_repair_spans(friday, monday, false),
+            [
+                (friday, time("2026-12-11T22:00:00Z")),
+                (sunday, time("2026-12-14T22:00:00Z")),
+                (time("2026-12-14T23:00:00Z"), monday),
+            ]
+        );
+        let saturday = time("2026-12-12T12:00:00Z");
+        assert!(cfd_trade_repair_spans(saturday, saturday, true).is_empty());
+        assert_eq!(
+            cfd_trade_repair_spans(sunday, sunday, true),
+            [(sunday, sunday)]
+        );
+        assert_eq!(
+            cfd_trade_repair_spans(saturday, sunday, true),
+            [(sunday, sunday)]
+        );
+        assert!(cfd_trade_repair_spans(saturday, sunday, false).is_empty());
+    }
+
+    #[test]
+    fn cfd_trade_cache_source_is_independent_of_chart_timeframe() {
+        use exchange::adapter::{Venue, convert};
+        let info = TickerInfo::new(convert::ticker(), 0.01, 0.001, None);
+        let source = convert::source_of(info).ticker;
+        assert_eq!(source.to_full_symbol_and_type().0, "XAUUSDT");
+        assert_eq!(source.exchange.venue(), Venue::Binance);
+        let time = chrono::DateTime::parse_from_rfc3339("2026-12-14T02:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        let raw = AggTrade {
+            time,
+            ..raw_ids(10..11)[0]
+        };
+        for timeframe in Timeframe::KLINE {
+            let key = timeframe.bucket_start(time);
+            assert!(key <= time, "{timeframe:?}");
+            assert!(
+                !cfd_trade_repair_spans(time, time + 1, false).is_empty(),
+                "{timeframe:?}"
+            );
+            assert_eq!(aggtrades::source_info(info).ticker, source, "{timeframe:?}");
+            let trades = aggtrades::to_trades(info, std::slice::from_ref(&raw));
+            assert_eq!(
+                trades.first().map(|trade| trade.aggregate_id),
+                Some(raw.id),
+                "{timeframe:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "uses an isolated copy of the recorded XAUUSDT tape"]
+    fn measure_cfd_repair_with_recorded_tape() {
+        use exchange::adapter::convert;
+        let dir = std::env::var("VAYNEX_DATA_PATH").expect("isolated QA cache");
+        assert!(
+            std::path::Path::new(&dir)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("testdata-")
+        );
+        let info = TickerInfo::new(convert::ticker(), 0.01, 0.001, None);
+        let source = aggtrades::source_info(info).ticker;
+        let from = 1_796_980_200_000;
+        let to = 1_797_216_000_000;
+        let tape = crate::trade_recorder::agg::load(&source, from, to);
+        assert!(tape.len() > 100_000, "missing test tape");
+        assert!(tape.windows(2).all(|pair| pair[0].id + 1 == pair[1].id));
+        let gaps = [
+            (from + 7_200_000, from + 7_800_000),
+            (1_797_008_400_000, 1_797_205_800_000),
+            (to - 3_600_000, to - 3_000_000),
+        ];
+        let slice = |start, end| {
+            let first = tape.partition_point(|row| row.time < start);
+            let last = tape.partition_point(|row| row.time < end);
+            &tape[first..last]
+        };
+        let old: Vec<_> = gaps
+            .iter()
+            .flat_map(|&(start, end)| slice(start, end))
+            .copied()
+            .collect();
+        let new: Vec<_> = gaps
+            .iter()
+            .flat_map(|&(start, end)| cfd_trade_repair_spans(start, end, false))
+            .flat_map(|(start, end)| slice(start, end))
+            .copied()
+            .collect();
+        let old_display = aggtrades::to_trades(info, &old);
+        let new_display = aggtrades::to_trades(info, &new);
+        let key = |trade: &Trade| {
+            (
+                trade.aggregate_id,
+                trade.time,
+                trade.is_sell,
+                trade.price,
+                trade.qty,
+            )
+        };
+        assert!(old_display.iter().map(key).eq(new_display.iter().map(key)));
+        let median = |rows: &[AggTrade]| {
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let started = std::time::Instant::now();
+                std::hint::black_box(aggtrades::to_trades(info, rows));
+                samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+            }
+            samples.sort_by(f64::total_cmp);
+            samples[3]
+        };
+        println!(
+            "XAUUSD CFD recorded tape: {} raw trades -> {}; {} identical displayed trades; offline conversion median {:.2} ms -> {:.2} ms",
+            old.len(),
+            new.len(),
+            new_display.len(),
+            median(&old),
+            median(&new)
+        );
     }
 
     #[test]

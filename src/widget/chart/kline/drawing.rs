@@ -98,7 +98,7 @@ pub use data::chart::kline::drawing::{
     AxisLabelAnchor, DrawingAnchor, DrawingColor, DrawingDraft, DrawingDragOperation,
     DrawingDragTarget, DrawingEntity, DrawingHandleKind, DrawingId, DrawingMeasure, DrawingObject,
     DrawingSnapshot, DrawingStyle, DrawingTool, DrawingX, KlineWidgetDrawingEvent, LevelsKind,
-    MAX_DRAWING_STROKE_WIDTH, MIN_DRAWING_STROKE_WIDTH, MeasureState,
+    MAX_DRAWING_STROKE_WIDTH, MIN_DRAWING_STROKE_WIDTH, MeasureState, PointsKind,
 };
 
 thread_local! {
@@ -157,11 +157,20 @@ fn nearest_y_unit(target: YUnit, candidates: impl IntoIterator<Item = YUnit>) ->
 pub(super) struct DrawingView<'a> {
     snapshot: DrawingSnapshot<'a>,
     context: LayerContext<'a>,
+    readability: data::chart::kline::ChartReadability,
 }
 
 impl<'a> DrawingView<'a> {
-    pub(super) fn new(snapshot: DrawingSnapshot<'a>, context: LayerContext<'a>) -> Self {
-        Self { snapshot, context }
+    pub(super) fn new(
+        snapshot: DrawingSnapshot<'a>,
+        context: LayerContext<'a>,
+        readability: data::chart::kline::ChartReadability,
+    ) -> Self {
+        Self {
+            snapshot,
+            context,
+            readability,
+        }
     }
 }
 
@@ -245,6 +254,15 @@ impl DrawingView<'_> {
         panel_id: PanelId,
         cursor_local: Point,
     ) -> Option<DrawingAnchor> {
+        self.drawing_anchor_from_position(panel_id, cursor_local, true)
+    }
+
+    fn drawing_anchor_from_position(
+        &self,
+        panel_id: PanelId,
+        cursor_local: Point,
+        clamp_y: bool,
+    ) -> Option<DrawingAnchor> {
         let scene = self.context.scene;
         let panel_index = self.context.coordinates.panel_index_for_id(panel_id)?;
         let panel = scene.layout.panel(panel_index)?;
@@ -255,12 +273,23 @@ impl DrawingView<'_> {
 
         let panel_h = panel.plot.height.max(1.0);
         let y_in_panel = cursor_local.y - scene.layout.regions.plot.y - panel.plot.y;
-        let ratio = (1.0 - (y_in_panel / panel_h)).clamp(0.0, 1.0);
+        let screen_ratio = y_in_panel / panel_h;
+        let ratio = if clamp_y {
+            (1.0 - screen_ratio).clamp(0.0, 1.0)
+        } else {
+            1.0 - screen_ratio
+        };
         let value_scale = self.context.coordinates.panel_value_scale(panel_index);
 
         let y_unit = match panel.kind {
             KlinePanelKind::PrimaryChart => {
-                let primary_ratio = scene.primary_value_ratio_at_plot_y(y_in_panel);
+                let primary_ratio = if clamp_y {
+                    scene.primary_value_ratio_at_plot_y(y_in_panel)
+                } else if scene.primary.inverted {
+                    screen_ratio
+                } else {
+                    ratio
+                };
                 let uses_display_space = matches!(
                     scene.primary.mode,
                     PanelScaleMode::PercentFromBase | PanelScaleMode::Logarithmic
@@ -462,7 +491,22 @@ impl DrawingView<'_> {
             ShiftLock::Along(end) => {
                 let end_point = self.anchor_to_overlay_point(end)?;
                 let point = project_on_line(origin_point, end_point, point)?;
-                (point, (end.y_unit == origin.y_unit, end.x == origin.x))
+                let mut anchor =
+                    self.drawing_anchor_from_position(origin.panel_id, point, false)?;
+                if end.x == origin.x {
+                    anchor.x = origin.x;
+                } else if end.y_unit == origin.y_unit {
+                    anchor.y_unit = origin.y_unit;
+                } else {
+                    // Convert the snapped bar back to screen space before solving for price.
+                    // Snapping only the time after projection otherwise changes the slope.
+                    let x = self.x_overlay_for_anchor(anchor.x)?;
+                    let y = line_y_at_x(origin_point, end_point, x)?;
+                    anchor.y_unit = self
+                        .drawing_anchor_from_position(origin.panel_id, Point::new(x, y), false)?
+                        .y_unit;
+                }
+                return Some(anchor);
             }
             _ => shift_constrain(origin_point, point, lock),
         };
@@ -501,12 +545,7 @@ impl DrawingView<'_> {
                 } else {
                     (*start, *end)
                 };
-                let lock = if grabbed == pivot {
-                    ShiftLock::Angle
-                } else {
-                    ShiftLock::Along(grabbed)
-                };
-                Some((pivot, lock))
+                Some(shift_line_pivot(pivot, grabbed))
             }
             (
                 DrawingObject::Box {
@@ -548,6 +587,14 @@ impl DrawingView<'_> {
                     ShiftLock::Square,
                 ))
             }
+            (
+                DrawingObject::Points {
+                    kind: PointsKind::ParallelChannel | PointsKind::FibChannel,
+                    points,
+                    ..
+                },
+                DrawingHandleKind::Point(i),
+            ) => channel_shift_pivot(points, i),
             (DrawingObject::Points { points, .. }, DrawingHandleKind::Point(i)) => {
                 let i = usize::from(i);
                 let pivot = if i > 0 {
@@ -2006,8 +2053,11 @@ impl DrawingView<'_> {
         filter: &mut AxisBadgeFilter,
     ) {
         let scene = self.context.scene;
-        let x_label_w = (text.chars().count() as f32 * TEXT_SIZE * 0.67 + 12.0).clamp(100.0, 240.0);
-        let x_label_h = TEXT_SIZE + 6.0;
+        let text_size = TEXT_SIZE * self.readability.time.scale();
+        let x_label_w = (text.chars().count() as f32 * text_size * 0.67 + 12.0)
+            .clamp(100.0, 330.0)
+            .min(scene.layout.regions.plot.width);
+        let x_label_h = text_size + 6.0;
         let x_label_x = (x - x_label_w / 2.0).clamp(
             scene.layout.regions.plot.x,
             scene.layout.regions.plot.x + scene.layout.regions.plot.width - x_label_w,
@@ -2033,8 +2083,12 @@ impl DrawingView<'_> {
         frame.fill_text(canvas::Text {
             content: text.to_string(),
             position: Point::new(x_label_x + x_label_w / 2.0, x_label_y + x_label_h / 2.0),
-            color: palette.background.strong.text,
-            size: TEXT_SIZE.into(),
+            color: super::readable_foreground(
+                self.readability.time,
+                palette.background.strong.text,
+                palette.background.strong.color,
+            ),
+            size: text_size.into(),
             align_x: iced::Alignment::Center.into(),
             align_y: iced::Alignment::Center.into(),
             font: style::MONO,
@@ -2073,14 +2127,16 @@ impl DrawingView<'_> {
         filter: &mut AxisBadgeFilter,
     ) {
         let scene = self.context.scene;
-        let y_label_h = TEXT_SIZE + 6.0;
+        let scale = self.readability.price.scale();
+        let text_size = TEXT_SIZE * scale;
+        let y_label_h = text_size + 6.0;
         let y_min = clamp_bounds.y;
         let y_max = (clamp_bounds.y + clamp_bounds.height - y_label_h).max(y_min);
         let y_label_y = (y - (y_label_h / 2.0)).clamp(y_min, y_max);
         let label_bounds = scene.layout.y_axis_badge_bounds(
             y_label_y,
             y_label_h,
-            text.chars().count() as f32 * CHAR_W,
+            text.chars().count() as f32 * CHAR_W * scale,
         );
 
         if !filter.reserve(label_bounds) {
@@ -2099,8 +2155,8 @@ impl DrawingView<'_> {
                 label_bounds.x + Y_AXIS_LABEL_LEFT_INSET,
                 y_label_y + y_label_h / 2.0,
             ),
-            color: text_color,
-            size: TEXT_SIZE.into(),
+            color: super::readable_foreground(self.readability.price, text_color, background_color),
+            size: text_size.into(),
             align_x: iced::Alignment::Start.into(),
             align_y: iced::Alignment::Center.into(),
             font: style::MONO,
@@ -2121,17 +2177,19 @@ impl DrawingView<'_> {
         filter: &mut AxisBadgeFilter,
     ) -> Option<canvas::Text> {
         let scene = self.context.scene;
+        let scale = self.readability.price.scale();
+        let text_size = TEXT_SIZE * scale;
         let y_label_h = if timer_text.is_some() {
-            TEXT_SIZE * 2.0 + 4.0
+            text_size * 2.0 + 4.0
         } else {
-            TEXT_SIZE + 6.0
+            text_size + 6.0
         };
         let y_min = clamp_bounds.y;
         let y_max = (clamp_bounds.y + clamp_bounds.height - y_label_h).max(y_min);
         let y_label_y = (y - (y_label_h / 2.0)).clamp(y_min, y_max);
-        let value_width = value_text.chars().count() as f32 * CHAR_W;
+        let value_width = value_text.chars().count() as f32 * CHAR_W * scale;
         let timer_width = timer_text.map_or(0.0, |text| {
-            text.chars().count() as f32 * CHAR_W * (TEXT_SIZE - 1.0) / TEXT_SIZE
+            text.chars().count() as f32 * CHAR_W * scale * (text_size - 1.0) / text_size
         });
         let label_bounds =
             scene
@@ -2156,8 +2214,12 @@ impl DrawingView<'_> {
         frame.fill_text(canvas::Text {
             content: value_text.to_string(),
             position: Point::new(text_x, value_y),
-            color: value_text_color,
-            size: TEXT_SIZE.into(),
+            color: super::readable_foreground(
+                self.readability.price,
+                value_text_color,
+                background_color,
+            ),
+            size: text_size.into(),
             align_x: iced::Alignment::Start.into(),
             align_y: if timer_text.is_some() {
                 iced::Alignment::Start.into()
@@ -2170,9 +2232,13 @@ impl DrawingView<'_> {
 
         timer_text.map(|timer_text| canvas::Text {
             content: timer_text.to_string(),
-            position: Point::new(text_x, y_label_y + 15.0),
-            color: timer_text_color,
-            size: (TEXT_SIZE - 1.0).into(),
+            position: Point::new(text_x, y_label_y + text_size + 3.0),
+            color: super::readable_foreground(
+                self.readability.price,
+                timer_text_color,
+                background_color,
+            ),
+            size: (text_size - 1.0).into(),
             align_x: iced::Alignment::Start.into(),
             align_y: iced::Alignment::Start.into(),
             font: style::MONO,
@@ -2453,10 +2519,54 @@ pub(super) enum ShiftLock {
     /// A line's end handle: stays on the line through the fixed point and this anchor (the
     /// handle's place before the drag), so the line gets longer or shorter at the same slope.
     Along(DrawingAnchor),
+    /// The channel width handle moves in price at its original time.
+    Vertical,
     /// Boxes: a square.
     Square,
     /// Moving a drawing: along the time or the price axis only.
     Axis,
+}
+
+fn shift_line_pivot(pivot: DrawingAnchor, grabbed: DrawingAnchor) -> (DrawingAnchor, ShiftLock) {
+    let lock = if grabbed == pivot {
+        ShiftLock::Angle
+    } else {
+        ShiftLock::Along(grabbed)
+    };
+    (pivot, lock)
+}
+
+fn channel_shift_pivot(points: &[DrawingAnchor], handle: u8) -> Option<(DrawingAnchor, ShiftLock)> {
+    let [start, end, width, ..] = points else {
+        return None;
+    };
+    match handle {
+        0 => Some(shift_line_pivot(*end, *start)),
+        1 => Some(shift_line_pivot(*start, *end)),
+        2 => Some((*width, ShiftLock::Vertical)),
+        _ => None,
+    }
+}
+
+fn constrained_handle_drag_x(
+    anchor: DrawingX,
+    grab: DrawingX,
+    pivot: DrawingAnchor,
+    lock: ShiftLock,
+) -> DrawingX {
+    let grabbed = match lock {
+        ShiftLock::Along(end) => end.x,
+        ShiftLock::Vertical => pivot.x,
+        _ => return anchor,
+    };
+    // Tick handle edits apply the cursor delta to the original handle's trade index.
+    // Invert that transform so a grab beside the handle does not undo the constraint.
+    match (anchor, grab, grabbed) {
+        (DrawingX::Tick(target), DrawingX::Tick(cursor), DrawingX::Tick(handle)) => {
+            DrawingX::Tick(cursor + (target - handle))
+        }
+        _ => anchor,
+    }
 }
 
 /// `point` held against `origin` (screen space); the second value says which of the anchor's
@@ -2465,6 +2575,7 @@ fn shift_constrain(origin: Point, point: Point, lock: ShiftLock) -> (Point, (boo
     let (dx, dy) = (point.x - origin.x, point.y - origin.y);
     match lock {
         ShiftLock::Along(_) => (point, (false, false)),
+        ShiftLock::Vertical => (Point::new(origin.x, point.y), (false, true)),
         ShiftLock::Square => {
             let side = dx.abs().max(dy.abs());
             (
@@ -2507,6 +2618,11 @@ fn project_on_line(a: Point, b: Point, point: Point) -> Option<Point> {
     Some(Point::new(a.x + t * dx, a.y + t * dy))
 }
 
+fn line_y_at_x(a: Point, b: Point, x: f32) -> Option<f32> {
+    let dx = b.x - a.x;
+    (dx.abs() >= 1e-6).then(|| a.y + (x - a.x) * (b.y - a.y) / dx)
+}
+
 #[test]
 fn project_on_line_keeps_the_slope() {
     let a = Point::new(0.0, 0.0);
@@ -2517,6 +2633,71 @@ fn project_on_line_keeps_the_slope() {
         Some(Point::new(208.0, 104.0))
     );
     assert_eq!(project_on_line(a, a, b), None);
+    assert_eq!(line_y_at_x(a, b, 210.0), Some(105.0));
+    assert_eq!(
+        line_y_at_x(a, Point::new(100.0, -50.0), 210.0),
+        Some(-105.0)
+    );
+}
+
+#[test]
+fn channel_shift_drag_keeps_base_slope_and_locks_width_to_price_axis() {
+    let point = |x, y| DrawingAnchor {
+        panel_id: PanelId::Main,
+        x: DrawingX::Tick(x),
+        y_unit: YUnit(y),
+    };
+    let (start, end, width) = (point(10.0, 30), point(20.0, 10), point(15.0, 25));
+    let channel = [start, end, width];
+    assert_eq!(
+        channel_shift_pivot(&channel, 0),
+        Some((end, ShiftLock::Along(start)))
+    );
+    assert_eq!(
+        channel_shift_pivot(&channel, 1),
+        Some((start, ShiftLock::Along(end)))
+    );
+    assert_eq!(
+        channel_shift_pivot(&channel, 2),
+        Some((width, ShiftLock::Vertical))
+    );
+    assert_eq!(channel_shift_pivot(&channel, 3), None);
+    assert_eq!(channel_shift_pivot(&channel[..2], 0), None);
+    assert_eq!(
+        shift_constrain(
+            Point::new(30.0, 10.0),
+            Point::new(90.0, 12.0),
+            ShiftLock::Vertical
+        ),
+        (Point::new(30.0, 12.0), (false, true)),
+    );
+
+    let object = DrawingObject::Points {
+        kind: PointsKind::ParallelChannel,
+        points: channel.to_vec(),
+        text: String::new(),
+    };
+    let grab = point(19.0, 10);
+    let mut target = point(30.0, -10);
+    target.x = constrained_handle_drag_x(target.x, grab.x, start, ShiftLock::Along(end));
+    let edited = object
+        .handle_dragged(DrawingHandleKind::Point(1), grab, target)
+        .unwrap();
+    let DrawingObject::Points { points, .. } = edited else {
+        panic!("expected channel points");
+    };
+    assert_eq!(points, [start, point(30.0, -10), width]);
+
+    let grab = point(16.0, 25);
+    let mut target = point(15.0, 35);
+    target.x = constrained_handle_drag_x(target.x, grab.x, width, ShiftLock::Vertical);
+    let edited = object
+        .handle_dragged(DrawingHandleKind::Point(2), grab, target)
+        .unwrap();
+    let DrawingObject::Points { points, .. } = edited else {
+        panic!("expected channel points");
+    };
+    assert_eq!(points, [start, end, point(15.0, 35)]);
 }
 
 #[test]
@@ -2694,9 +2875,11 @@ impl DrawingView<'_> {
             DrawingDragTarget::Translate => {
                 self.shift_constrained_anchor(drag.grab, point, ShiftLock::Axis)
             }
-            DrawingDragTarget::Handle(_) => drag
-                .shift_pivot
-                .and_then(|(pivot, lock)| self.shift_constrained_anchor(pivot, point, lock)),
+            DrawingDragTarget::Handle(_) => drag.shift_pivot.and_then(|(pivot, lock)| {
+                let mut anchor = self.shift_constrained_anchor(pivot, point, lock)?;
+                anchor.x = constrained_handle_drag_x(anchor.x, drag.grab.x, pivot, lock);
+                Some(anchor)
+            }),
         };
         let Some(anchor) =
             constrained.or_else(|| self.drawing_anchor_from_scene_point(drag.panel_id, point))

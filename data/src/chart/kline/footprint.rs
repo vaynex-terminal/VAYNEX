@@ -109,9 +109,9 @@ pub struct BigFlow {
 }
 
 impl BigFlow {
-    fn add(&mut self, trade: &Trade) {
+    fn add(&mut self, trade: &Trade, quote_size: bool) {
         let qty = trade.qty.to_f64();
-        let value = if exchange::unit::qty::volume_size_unit() == exchange::SizeUnit::Quote {
+        let value = if quote_size {
             qty
         } else {
             qty * trade.price.to_f64()
@@ -225,17 +225,55 @@ impl KlineTrades {
     /// Ties (exactly half a step) round up to the higher multiple.
     /// Intended for footprint/OHLC trade aggregation
     pub fn add_trade_to_nearest_bin(&mut self, trade: &Trade, step: PriceStep) {
-        self.big.add(trade);
-        self.exact_trades
-            .entry(trade.price)
-            .and_modify(|group| group.add_trade(trade))
-            .or_insert_with(|| GroupedTrades::new(trade));
+        self.add_exact_trade(trade);
         let price = trade.price.round_to_step(step);
 
         self.trades
             .entry(price)
             .and_modify(|group| group.add_trade(trade))
             .or_insert_with(|| GroupedTrades::new(trade));
+    }
+
+    pub fn add_exact_trade(&mut self, trade: &Trade) {
+        self.add_exact_trade_in(
+            trade,
+            exchange::unit::qty::volume_size_unit() == exchange::SizeUnit::Quote,
+        );
+    }
+
+    pub fn add_exact_trade_in(&mut self, trade: &Trade, quote_size: bool) {
+        self.big.add(trade, quote_size);
+        self.exact_trades
+            .entry(trade.price)
+            .and_modify(|group| group.add_trade(trade))
+            .or_insert_with(|| GroupedTrades::new(trade));
+    }
+
+    pub fn merge_exact_trades(&mut self, source: &Self) {
+        for (&price, group) in &source.exact_trades {
+            self.exact_trades
+                .entry(price)
+                .and_modify(|current| current.merge(group))
+                .or_insert_with(|| group.clone());
+        }
+        for index in 0..BIG_FLOW_TIERS.len() {
+            self.big.buy[index] += source.big.buy[index];
+            self.big.sell[index] += source.big.sell[index];
+        }
+    }
+
+    pub fn exact_price_count(&self) -> usize {
+        self.exact_trades.len()
+    }
+
+    /// Apply a constant display-price offset before binning quote-volume history.
+    pub fn shift_exact_quote_prices(&mut self, units: i64) {
+        if units != 0 {
+            self.exact_trades = std::mem::take(&mut self.exact_trades)
+                .into_iter()
+                .map(|(price, groups)| (Price::from_units(price.units + units), groups))
+                .collect();
+        }
     }
 
     /// Rebins retained exact-price trades without replaying individual trades.

@@ -2225,8 +2225,68 @@ pub struct ChartOptions {
     pub legend_visibility: LegendVisibility,
     pub candlestick: CandlestickConfig,
     pub footprint: FootprintConfig,
+    pub readability: ChartReadability,
     /// VAYNEX: draw options open-interest walls (OI Zones) on this chart.
     pub oi_zones: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartReadability {
+    pub footprint: TextReadability,
+    pub price: TextReadability,
+    pub time: TextReadability,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextReadability {
+    pub percent: u8,
+    pub high_contrast: bool,
+}
+
+impl Default for TextReadability {
+    fn default() -> Self {
+        Self {
+            percent: 100,
+            high_contrast: false,
+        }
+    }
+}
+
+impl TextReadability {
+    pub const MIN: u8 = 80;
+    pub const MAX: u8 = 150;
+
+    pub fn scale(self) -> f32 {
+        f32::from(self.percent.clamp(Self::MIN, Self::MAX)) / 100.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopySection {
+    Candles,
+    Footprint,
+    Indicators,
+    Readability,
+}
+
+impl CopySection {
+    pub const ALL: [Self; 4] = [
+        Self::Candles,
+        Self::Footprint,
+        Self::Indicators,
+        Self::Readability,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Candles => "Candle style",
+            Self::Footprint => "Footprint settings",
+            Self::Indicators => "Indicators and studies",
+            Self::Readability => "Text size and contrast",
+        }
+    }
 }
 
 impl ChartOptions {
@@ -2270,6 +2330,97 @@ pub struct ChartSettings {
 }
 
 impl SettingsSnapshot {
+    pub fn copy_sections_from(&mut self, source: &Self, sections: &[CopySection]) {
+        for section in sections {
+            match section {
+                CopySection::Candles => {
+                    self.options.candlestick.colors = source.options.candlestick.colors;
+                    self.options.candlestick.opacity_percent =
+                        source.options.candlestick.opacity_percent;
+                    self.primary_series_style = source.primary_series_style;
+                }
+                CopySection::Footprint => {
+                    self.options.footprint = source
+                        .options
+                        .footprint
+                        .with_visible(self.options.footprint.visible);
+                }
+                CopySection::Readability => self.options.readability = source.options.readability,
+                CopySection::Indicators => {
+                    self.copy_indicator_panels(source);
+                    self.indicator_instances
+                        .clone_from(&source.indicator_instances);
+                    self.active_studies.clone_from(&source.active_studies);
+                    self.study_configs.clone_from(&source.study_configs);
+                }
+            }
+        }
+    }
+
+    fn copy_indicator_panels(&mut self, source: &Self) {
+        use composition::PanelId;
+        let is_indicator =
+            |layer: &LayerConfig| matches!(layer.source, LayerSource::IndicatorOutput(_));
+        if self.panels.is_empty() {
+            self.panels = composition::ChartComposition::prototype_kline()
+                .panels
+                .iter()
+                .map(panel_config_from_spec)
+                .collect();
+        }
+        let mut next_layer = self
+            .panels
+            .iter()
+            .flat_map(|p| &p.layers)
+            .map(|layer| layer.id)
+            .max()
+            .unwrap_or_default();
+        for panel in &mut self.panels {
+            panel.layers.retain(|layer| !is_indicator(layer));
+            if panel
+                .base_layer
+                .is_some_and(|id| !panel.layers.iter().any(|layer| layer.id == id))
+            {
+                panel.base_layer = panel.layers.first().map(|layer| layer.id);
+            }
+        }
+        for provider in &source.panels {
+            if !provider.layers.iter().any(is_indicator) {
+                continue;
+            }
+            let index = self
+                .panels
+                .iter()
+                .position(|panel| panel.id == provider.id)
+                .or_else(|| {
+                    if provider.id.is_main() {
+                        return None;
+                    }
+                    self.panels.iter().position(|panel| {
+                        panel.id.is_aux()
+                            && panel.layers.is_empty()
+                            && !source.panels.iter().any(|source| source.id == panel.id)
+                    })
+                })
+                .unwrap_or_else(|| {
+                    let mut panel = provider.clone();
+                    panel.layers.clear();
+                    panel.base_layer = None;
+                    self.panels.push(panel);
+                    self.panels.len() - 1
+                });
+            let panel = &mut self.panels[index];
+            for layer in provider.layers.iter().filter(|layer| is_indicator(layer)) {
+                let mut layer = layer.clone();
+                next_layer = next_layer.saturating_add(1);
+                layer.id = next_layer;
+                panel.layers.push(layer);
+            }
+            if panel.id != PanelId::Main && panel.base_layer.is_none() {
+                panel.base_layer = panel.layers.first().map(|layer| layer.id);
+            }
+        }
+    }
     pub fn normalized_preset(self) -> Self {
         let mut settings = self.preset_settings();
         settings.indicator_instances = settings
@@ -2388,6 +2539,91 @@ pub use composition::{
 };
 pub type ComparisonPolicy = composition::PanelComparisonPolicy;
 pub type ValueLabelPolicy = composition::PanelValueLabelPolicy;
+
+#[cfg(test)]
+mod settings_transfer_tests {
+    use super::*;
+
+    #[test]
+    fn selective_copy_preserves_target_mode_history_and_other_settings() {
+        let mut source = SettingsSnapshot::default();
+        source.options.candlestick.opacity_percent = 65;
+        source.options.footprint.visible = true;
+        source.options.readability.time.percent = 135;
+        let mut target = SettingsSnapshot::default();
+        target.options.candlestick.trade_bar_start_utc = Some(42_000);
+        target.options.oi_zones = true;
+        target.copy_sections_from(&source, &[CopySection::Candles, CopySection::Readability]);
+        assert_eq!(target.options.candlestick.opacity_percent, 65);
+        assert_eq!(target.options.candlestick.trade_bar_start_utc, Some(42_000));
+        assert_eq!(target.options.readability.time.percent, 135);
+        assert_eq!(target.options.readability.price, TextReadability::default());
+        assert!(target.options.oi_zones);
+        target.copy_sections_from(&source, &[CopySection::Footprint]);
+        assert!(!target.options.footprint.visible);
+    }
+
+    #[test]
+    fn old_settings_keep_normal_size_and_contrast() {
+        let options: ChartOptions = serde_json::from_str(r#"{"oi_zones":true}"#).unwrap();
+        assert_eq!(options.readability, ChartReadability::default());
+        let mut saved = options;
+        saved.readability.price = TextReadability {
+            percent: 140,
+            high_contrast: true,
+        };
+        let restored: ChartOptions =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(restored, saved);
+        assert_eq!(restored.readability.footprint.scale(), 1.0);
+    }
+
+    #[test]
+    fn indicator_copy_preserves_target_comparison_and_panel() {
+        let mut config = composition::ChartComposition::prototype_kline();
+        let kind = IndicatorId::parse("core.volume").unwrap();
+        let instance = IndicatorInstanceId::default_for(&kind);
+        let _ = config.add_indicator(instance, kind.clone());
+        let source = SettingsSnapshot {
+            panels: config.panels.iter().map(panel_config_from_spec).collect(),
+            indicator_instances: vec![IndicatorInstance::new(instance, kind)],
+            ..Default::default()
+        };
+        let mut target = SettingsSnapshot::default();
+        let mut panel = source
+            .panels
+            .iter()
+            .find(|p| p.id.is_main())
+            .unwrap()
+            .clone();
+        let comparison =
+            exchange::Ticker::new("BTCUSDT", exchange::adapter::Exchange::BinanceLinear);
+        panel.layers.push(LayerConfig {
+            id: 1000,
+            source: LayerSource::Comparison(comparison),
+            ..Default::default()
+        });
+        target.panels.push(panel);
+        target.copy_sections_from(&source, &[CopySection::Indicators]);
+        assert_eq!(target.indicator_instances, source.indicator_instances);
+        assert!(
+            target.panels[0]
+                .layers
+                .iter()
+                .any(|l| l.id == 1000 && l.source == LayerSource::Comparison(comparison))
+        );
+        let layer_ids: std::collections::BTreeSet<_> = target
+            .panels
+            .iter()
+            .flat_map(|p| &p.layers)
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(
+            layer_ids.len(),
+            target.panels.iter().map(|p| p.layers.len()).sum::<usize>()
+        );
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LayerSource {
