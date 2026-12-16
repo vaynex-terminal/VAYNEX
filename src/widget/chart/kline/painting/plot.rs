@@ -163,6 +163,7 @@ impl PlotRenderer<'_> {
                         marks.draw_pine_drawings(frame, value_id, panel_plot, |value| {
                             scene.map_indicator_plot(indicator_panel.panel_index, value)
                         });
+                        marks.draw_pine_tables(frame, value_id, panel_plot);
                     }
                 });
 

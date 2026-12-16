@@ -10,6 +10,91 @@ use iced::widget::canvas;
 use iced::{Point, Rectangle, Size};
 use indicator_engine::{DrawAlign, DrawDash, DrawLabel, DrawTable, DrawX, LabelAnchor, LabelStyle};
 
+/// Pine `label/box/line.set_group` (VAYNEX): boxes and lines with a group show only while a
+/// label of the same group is opened by a click. One open group per indicator.
+static OPEN_GROUPS: std::sync::Mutex<Vec<(PanelValueId, String)>> = std::sync::Mutex::new(Vec::new());
+/// The grouped label under the mouse, set while the tooltip overlay is painted.
+static HOVER_GROUP: std::sync::Mutex<Option<(PanelValueId, String)>> = std::sync::Mutex::new(None);
+
+pub fn open_group(value_id: PanelValueId) -> Option<String> {
+    OPEN_GROUPS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(id, _)| *id == value_id)
+        .map(|(_, g)| g.clone())
+}
+
+/// Scroll offsets of Pine tables with `table.set_scroll`, by indicator and table position.
+static TABLE_SCROLL: std::sync::Mutex<Vec<(PanelValueId, u8, usize)>> = std::sync::Mutex::new(Vec::new());
+/// Where the scrollable tables were painted last (frame coordinates) and how far they scroll.
+static TABLE_HITS: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn table_offset(value_id: PanelValueId, position: u8) -> usize {
+    TABLE_SCROLL
+        .lock()
+        .ok()
+        .and_then(|v| {
+            v.iter()
+                .find(|(id, p, _)| *id == value_id && *p == position)
+                .map(|e| e.2)
+        })
+        .unwrap_or(0)
+}
+
+/// The mouse wheel over a scrollable Pine table: scrolls it by `rows` (positive = down).
+/// Returns true when the wheel was used.
+pub fn scroll_table_at(at: Point, rows: i32) -> bool {
+    let Some((_, id, pos, max)) = TABLE_HITS
+        .lock()
+        .ok()
+        .and_then(|h| h.iter().rev().find(|(r, ..)| r.contains(at)).copied())
+    else {
+        return false;
+    };
+    let Ok(mut v) = TABLE_SCROLL.lock() else {
+        return false;
+    };
+    let cur = v
+        .iter()
+        .find(|(i, p, _)| *i == id && *p == pos)
+        .map_or(0, |e| e.2);
+    let next = (cur as i64 + rows as i64).clamp(0, max as i64) as usize;
+    v.retain(|(i, p, _)| !(*i == id && *p == pos));
+    v.push((id, pos, next));
+    true
+}
+
+fn group_visible(group: &str, open: Option<&str>) -> bool {
+    group.is_empty() || open == Some(group)
+}
+
+pub fn set_hover_group(hit: Option<(PanelValueId, String)>) {
+    if let Ok(mut h) = HOVER_GROUP.lock() {
+        *h = hit;
+    }
+}
+
+/// A left click: opens the hovered label's group (or closes it when it is already open).
+/// Returns true when the click was used.
+pub fn click_group() -> bool {
+    let Some((id, group)) = HOVER_GROUP.lock().ok().and_then(|h| h.clone()) else {
+        return false;
+    };
+    let Ok(mut open) = OPEN_GROUPS.lock() else {
+        return false;
+    };
+    match open.iter().position(|(v, _)| *v == id) {
+        Some(i) if open[i].1 == group => {
+            open.remove(i);
+        }
+        Some(i) => open[i].1 = group,
+        None => open.push((id, group)),
+    }
+    true
+}
+
 fn stroke_style(dash: DrawDash) -> LineStrokeStyle {
     match dash {
         DrawDash::Solid => LineStrokeStyle::Solid,
@@ -109,6 +194,71 @@ impl<'a> MarkRenderer<'a> {
         .unit_at_index(0, index)
     }
 
+    fn pine_xmap<'s>(&'s self, series: &'s KlineSeries, shift: i64) -> XMap<'s, 'a> {
+        let count = series.point_count();
+        let interval = match series.basis() {
+            data::chart::Basis::Time(tf) => tf.to_milliseconds() as f64,
+            _ => {
+                let a = count.checked_sub(1).and_then(|i| series.time_at_index(i));
+                let b = count.checked_sub(2).and_then(|i| series.time_at_index(i));
+                match (a, b) {
+                    (Some(a), Some(b)) if a > b => (a.as_u64() - b.as_u64()) as f64,
+                    _ => 60_000.0,
+                }
+            }
+        };
+        XMap {
+            renderer: self,
+            series,
+            count,
+            shift,
+            interval,
+        }
+    }
+
+    /// The tooltip of the Pine label under `cursor` (primary plot coordinates); the label drawn
+    /// last (on top) wins.
+    pub fn pine_label_tooltip_at(
+        &self,
+        value_id: PanelValueId,
+        map_y: impl Fn(f64) -> Option<f32>,
+        cursor: Point,
+    ) -> Option<String> {
+        let (set, shift) = self.indicators.indicator_drawings(value_id)?;
+        let series = self.indicators.series.first()?;
+        let xmap = self.pine_xmap(series, shift);
+        set.labels.iter().rev().find_map(|label| {
+            if label.tooltip.is_empty() {
+                return None;
+            }
+            let at = label_point(&xmap, series, shift, label, &map_y)?;
+            label_rect(label, at)
+                .contains(cursor)
+                .then(|| label.tooltip.clone())
+        })
+    }
+
+    /// The group of the grouped label under `cursor` (the label drawn last wins).
+    pub fn pine_label_group_at(
+        &self,
+        value_id: PanelValueId,
+        map_y: impl Fn(f64) -> Option<f32>,
+        cursor: Point,
+    ) -> Option<String> {
+        let (set, shift) = self.indicators.indicator_drawings(value_id)?;
+        let series = self.indicators.series.first()?;
+        let xmap = self.pine_xmap(series, shift);
+        set.labels.iter().rev().find_map(|label| {
+            if label.group.is_empty() {
+                return None;
+            }
+            let at = label_point(&xmap, series, shift, label, &map_y)?;
+            label_rect(label, at)
+                .contains(cursor)
+                .then(|| label.group.clone())
+        })
+    }
+
     pub fn draw_pine_drawings(
         &self,
         frame: &mut PaintInputs,
@@ -123,25 +273,7 @@ impl<'a> MarkRenderer<'a> {
             return;
         };
         let _alpha = super::AlphaScope::percent(self.indicators.indicator_opacity(value_id));
-        let count = series.point_count();
-        let interval = match series.basis() {
-            data::chart::Basis::Time(tf) => tf.to_milliseconds() as f64,
-            _ => {
-                let a = count.checked_sub(1).and_then(|i| series.time_at_index(i));
-                let b = count.checked_sub(2).and_then(|i| series.time_at_index(i));
-                match (a, b) {
-                    (Some(a), Some(b)) if a > b => (a.as_u64() - b.as_u64()) as f64,
-                    _ => 60_000.0,
-                }
-            }
-        };
-        let xmap = XMap {
-            renderer: self,
-            series,
-            count,
-            shift,
-            interval,
-        };
+        let xmap = self.pine_xmap(series, shift);
         let (left_edge, right_edge) = (plot.x, plot.x + plot.width);
 
         for poly in &set.polylines {
@@ -179,7 +311,11 @@ impl<'a> MarkRenderer<'a> {
             }
         }
 
+        let open = open_group(value_id);
         for b in &set.boxes {
+            if !group_visible(&b.group, open.as_deref()) {
+                continue;
+            }
             let (Some(mut x0), Some(mut x1), Some(y0), Some(y1)) = (
                 xmap.x(b.left),
                 xmap.x(b.right),
@@ -266,6 +402,9 @@ impl<'a> MarkRenderer<'a> {
         }
 
         for line in &set.lines {
+            if !group_visible(&line.group, open.as_deref()) {
+                continue;
+            }
             let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
                 xmap.x(line.x1),
                 map_y(line.y1),
@@ -321,41 +460,34 @@ impl<'a> MarkRenderer<'a> {
         }
 
         for label in &set.labels {
-            let Some(x) = xmap.x(label.x) else { continue };
-            let y = match label.anchor {
-                LabelAnchor::Price => map_y(label.y),
-                LabelAnchor::AboveBar | LabelAnchor::BelowBar => {
-                    let index = if label.x.time {
-                        xmap.index_of_time(label.x.value as f64)
-                            .map(|i| i.round() as i64)
-                    } else {
-                        Some(label.x.value + shift)
-                    };
-                    index
-                        .and_then(|i| usize::try_from(i).ok())
-                        .and_then(|i| series.point_at(i))
-                        .and_then(|p| {
-                            let price = if label.anchor == LabelAnchor::AboveBar {
-                                p.kline.high.to_f64()
-                            } else {
-                                p.kline.low.to_f64()
-                            };
-                            map_y(price).map(|y| {
-                                if label.anchor == LabelAnchor::AboveBar {
-                                    y - 4.0
-                                } else {
-                                    y + 4.0
-                                }
-                            })
-                        })
-                }
+            let Some(at) = label_point(&xmap, series, shift, label, &map_y) else {
+                continue;
             };
-            let Some(y) = y else { continue };
-            self.draw_pine_label(frame, label, Point::new(x, y));
+            self.draw_pine_label(frame, label, at);
         }
+    }
 
+    /// The tables of a Pine script (`table.new`). The price panel paints them in the overlay
+    /// layer, above candles and every chart label, as TradingView does.
+    pub fn draw_pine_tables(
+        &self,
+        frame: &mut PaintInputs,
+        value_id: PanelValueId,
+        plot: Rectangle,
+    ) {
+        let Some((set, _)) = self.indicators.indicator_drawings(value_id) else {
+            return;
+        };
+        if let Ok(mut hits) = TABLE_HITS.lock() {
+            hits.retain(|(_, id, ..)| *id != value_id);
+        }
         for table in &set.tables {
-            draw_table(frame, table, plot);
+            let offset = table_offset(value_id, table.position);
+            if let Some((rect, max)) = draw_table(frame, table, plot, offset)
+                && let Ok(mut hits) = TABLE_HITS.lock()
+            {
+                hits.push((rect, value_id, table.position, max));
+            }
         }
     }
 
@@ -497,11 +629,176 @@ impl<'a> MarkRenderer<'a> {
     }
 }
 
-fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
-    if table.cells.is_empty() {
-        return;
+/// Where a label is anchored on the chart (primary plot coordinates).
+fn label_point(
+    xmap: &XMap<'_, '_>,
+    series: &KlineSeries,
+    shift: i64,
+    label: &DrawLabel,
+    map_y: &impl Fn(f64) -> Option<f32>,
+) -> Option<Point> {
+    let x = xmap.x(label.x)?;
+    let y = match label.anchor {
+        LabelAnchor::Price => map_y(label.y),
+        LabelAnchor::AboveBar | LabelAnchor::BelowBar => {
+            let index = if label.x.time {
+                xmap.index_of_time(label.x.value as f64)
+                    .map(|i| i.round() as i64)
+            } else {
+                Some(label.x.value + shift)
+            };
+            index
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| series.point_at(i))
+                .and_then(|p| {
+                    let price = if label.anchor == LabelAnchor::AboveBar {
+                        p.kline.high.to_f64()
+                    } else {
+                        p.kline.low.to_f64()
+                    };
+                    map_y(price).map(|y| {
+                        if label.anchor == LabelAnchor::AboveBar {
+                            y - 4.0
+                        } else {
+                            y + 4.0
+                        }
+                    })
+                })
+        }
+    };
+    let y = y?;
+    Some(Point::new(x, y))
+}
+
+/// The area a label covers: its box, or the shape around its point.
+fn label_rect(label: &DrawLabel, at: Point) -> Rectangle {
+    let size = if label.size > 0.0 { label.size } else { 12.0 };
+    let pad = 3.0;
+    let w = text_width(&label.text, size, label.mono) + 2.0 * pad;
+    let h = text_height(&label.text, size) + 2.0 * pad;
+    let pointer = 5.0;
+    let (x, y) = match label.style {
+        LabelStyle::LabelDown => (at.x - w / 2.0, at.y - pointer - h),
+        LabelStyle::LabelUp => (at.x - w / 2.0, at.y + pointer),
+        LabelStyle::LabelLeft => (at.x + pointer, at.y - h / 2.0),
+        LabelStyle::LabelRight => (at.x - pointer - w, at.y - h / 2.0),
+        LabelStyle::LabelCenter | LabelStyle::None | LabelStyle::TextOutline => {
+            (at.x - w / 2.0, at.y - h / 2.0)
+        }
+        LabelStyle::LabelUpperLeft => (at.x, at.y),
+        LabelStyle::LabelLowerLeft => (at.x, at.y - h),
+        LabelStyle::LabelUpperRight => (at.x - w, at.y),
+        LabelStyle::LabelLowerRight => (at.x - w, at.y - h),
+        _ => {
+            let r = size * 0.45 + 3.0;
+            return Rectangle::new(Point::new(at.x - r, at.y - r), Size::new(2.0 * r, 2.0 * r));
+        }
+    };
+    Rectangle::new(Point::new(x, y), Size::new(w, h))
+}
+
+/// A label's tooltip next to the mouse (`cursor` in the frame's coordinates), kept inside `bounds`.
+/// Long tooltip lines wrapped at word boundaries (taller rather than wider).
+fn wrap_tooltip(text: &str, max_chars: usize) -> String {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.chars().count() <= max_chars {
+            out.push(line.to_owned());
+            continue;
+        }
+        let mut cur = String::new();
+        for word in line.split(' ') {
+            let n = cur.chars().count();
+            if n > 0 && n + 1 + word.chars().count() > max_chars {
+                out.push(std::mem::take(&mut cur));
+                cur.push_str("  ");
+            } else if n > 0 {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+        if !cur.trim().is_empty() {
+            out.push(cur);
+        }
     }
-    let pad_x = 5.0;
+    out.join("
+")
+}
+
+pub fn draw_pine_tooltip(frame: &mut PaintInputs, text: &str, cursor: Point, bounds: Rectangle) {
+    let size = 12.0;
+    let pad = 8.0;
+    let max_chars = (((bounds.width * 0.4) / (size * 0.7)) as usize).clamp(34, 58);
+    let wrapped = wrap_tooltip(text, max_chars);
+    let text = wrapped.as_str();
+    let w = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * size * 0.7 + 2.0 * pad;
+    let h = text.lines().count().max(1) as f32 * size * 1.4 + 2.0 * pad - size * 0.15;
+    let mut x = cursor.x + 14.0;
+    if x + w > bounds.x + bounds.width {
+        x = (cursor.x - 14.0 - w).max(bounds.x);
+    }
+    let mut y = cursor.y + 14.0;
+    if y + h > bounds.y + bounds.height {
+        y = (cursor.y - 14.0 - h).max(bounds.y);
+    }
+    let rect = canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), 5.0.into());
+    frame.fill(&rect, iced::Color::from_rgba8(24, 28, 38, 1.0));
+    frame.stroke(
+        &rect,
+        indicator_line_stroke(
+            1.0,
+            LineStrokeStyle::Solid,
+            iced::Color::from_rgba8(120, 130, 150, 0.6),
+        ),
+    );
+    for (i, line) in text.lines().enumerate() {
+        frame.fill_text(canvas::Text {
+            content: line.to_owned(),
+            position: Point::new(x + pad, y + pad + i as f32 * size * 1.4),
+            color: if i == 0 {
+                iced::Color::from_rgb8(235, 238, 245)
+            } else {
+                iced::Color::from_rgb8(190, 196, 208)
+            },
+            size: size.into(),
+            font: style::UI,
+            align_x: iced::Alignment::Start.into(),
+            align_y: iced::Alignment::Start.into(),
+            ..Default::default()
+        });
+    }
+}
+
+/// Paints a Pine table; for a scrollable one returns its outline and the largest scroll offset.
+fn draw_table(
+    frame: &mut PaintInputs,
+    table: &DrawTable,
+    plot: Rectangle,
+    offset: usize,
+) -> Option<(Rectangle, usize)> {
+    if table.cells.is_empty() {
+        return None;
+    }
+    // scrollable body rows: only `visible` of them, from the scroll offset
+    let body = table.scroll.map(|(first, last, visible)| {
+        let last = last.min(table.rows.saturating_sub(1));
+        // the last row of the body that has a cell
+        let used = table
+            .cells
+            .iter()
+            .filter(|c| c.row >= first && c.row <= last)
+            .map(|c| c.row)
+            .max()
+            .unwrap_or(first);
+        let count = used + 1 - first;
+        let max = count.saturating_sub(visible);
+        let start = first + offset.min(max);
+        (first, used, start, start + visible.min(count), max)
+    });
+    let hidden = |r: usize| {
+        body.is_some_and(|(first, used, start, end, _)| r >= first && r <= used && (r < start || r >= end))
+    };
+    let pad_x = 6.0;
     let mut widths = vec![0f32; table.columns];
     let mut heights = vec![0f32; table.rows];
     for cell in &table.cells {
@@ -514,19 +811,36 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
         let h = if cell.height > 0.0 {
             plot.height * cell.height / 100.0
         } else {
-            text_height(&cell.text, size) + 4.0
+            text_height(&cell.text, size) + 7.0
         };
         if cell.columns == 1 {
             widths[cell.column] = widths[cell.column].max(w);
         }
-        if cell.rows == 1 {
+        if cell.rows == 1 && !hidden(cell.row) {
             heights[cell.row] = heights[cell.row].max(h);
+        }
+    }
+    // a merged cell's text needs room across the columns it spans: they widen evenly
+    for cell in table
+        .cells
+        .iter()
+        .filter(|cell| cell.columns > 1 && cell.width <= 0.0)
+    {
+        let size = if cell.size > 0.0 { cell.size } else { 12.0 };
+        let need = text_width(&cell.text, size, cell.mono) + 2.0 * pad_x;
+        let end = (cell.column + cell.columns).min(table.columns);
+        let have: f32 = widths[cell.column..end].iter().sum();
+        if need > have && end > cell.column {
+            let extra = (need - have) / (end - cell.column) as f32;
+            for w in &mut widths[cell.column..end] {
+                *w += extra;
+            }
         }
     }
     let total_w: f32 = widths.iter().sum();
     let total_h: f32 = heights.iter().sum();
     if total_w <= 0.0 || total_h <= 0.0 {
-        return;
+        return None;
     }
     let margin = 8.0;
     let x0 = match table.position % 3 {
@@ -539,16 +853,20 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
         1 => plot.y + (plot.height - total_h) / 2.0,
         _ => plot.y + plot.height - total_h - margin,
     };
+    let outline = canvas::Path::rounded_rectangle(
+        Point::new(x0, y0),
+        Size::new(total_w, total_h),
+        6.0.into(),
+    );
     if let Some(bg) = table.bg {
-        frame.fill_rectangle(
-            Point::new(x0, y0),
-            Size::new(total_w, total_h),
-            resolve_indicator_color(bg),
-        );
+        frame.fill(&outline, resolve_indicator_color(bg));
     }
     let col_x = |c: usize| x0 + widths[..c].iter().sum::<f32>();
     let row_y = |r: usize| y0 + heights[..r].iter().sum::<f32>();
     for cell in &table.cells {
+        if hidden(cell.row) {
+            continue;
+        }
         let x = col_x(cell.column);
         let y = row_y(cell.row);
         let w = col_x((cell.column + cell.columns).min(table.columns)) - x;
@@ -598,7 +916,7 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
         && table.frame_width > 0.0
     {
         frame.stroke(
-            &canvas::Path::rectangle(Point::new(x0, y0), Size::new(total_w, total_h)),
+            &outline,
             indicator_line_stroke(
                 table.frame_width,
                 LineStrokeStyle::Solid,
@@ -606,4 +924,28 @@ fn draw_table(frame: &mut PaintInputs, table: &DrawTable, plot: Rectangle) {
             ),
         );
     }
+    // a thin scroll bar beside the scrolling rows
+    let (first, used, start, end, max) = body?;
+    if max > 0 {
+        let top = row_y(first);
+        let bottom = row_y(used + 1);
+        let span = (bottom - top).max(1.0);
+        let count = (used + 1 - first) as f32;
+        let bar_h = (span * (end - start) as f32 / count).max(8.0);
+        let bar_y = top + (span - bar_h) * (start - first) as f32 / max as f32;
+        frame.fill_rectangle(
+            Point::new(x0 + total_w - 4.0, bar_y),
+            Size::new(3.0, bar_h),
+            iced::Color::from_rgba8(150, 160, 180, 0.55),
+        );
+    }
+    Some((
+        Rectangle {
+            x: x0,
+            y: y0,
+            width: total_w,
+            height: total_h,
+        },
+        max,
+    ))
 }

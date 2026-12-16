@@ -77,6 +77,11 @@ fn color_literal(color: u32) -> String {
 }
 
 pub fn generate(program: &Program, id: &str) -> String {
+    generate_with(program, id, None)
+}
+
+/// `generate` with the description a bundled Pine source gives in its header.
+pub fn generate_with(program: &Program, id: &str, description: Option<&str>) -> String {
     let mut out = String::new();
     let title = &program.title;
     let _ = writeln!(out, "language(1)");
@@ -85,7 +90,7 @@ pub fn generate(program: &Program, id: &str) -> String {
         "indicator({}, id = {}, sourceable = true, description = {})",
         quote(title),
         quote(id),
-        quote("Imported TradingView Pine Script indicator.")
+        quote(description.unwrap_or("Imported TradingView Pine Script indicator."))
     );
     let layer = program.short_title.as_deref().unwrap_or(title);
     if program.overlay {

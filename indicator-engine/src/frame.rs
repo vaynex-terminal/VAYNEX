@@ -440,6 +440,9 @@ pub struct DrawLine {
     pub arrow_start: bool,
     pub arrow_end: bool,
     pub width: f32,
+    /// VAYNEX: drawings that share a non-empty group with a label show only while that label is
+    /// clicked (`line/label/box.set_group`). Labels with a group are the click targets.
+    pub group: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -455,6 +458,11 @@ pub struct DrawLabel {
     pub size: f32,
     pub align: DrawAlign,
     pub mono: bool,
+    /// Pine `tooltip`: shown while the mouse is over the label (empty = none).
+    pub tooltip: String,
+    /// VAYNEX: drawings that share a non-empty group with a label show only while that label is
+    /// clicked (`line/label/box.set_group`). Labels with a group are the click targets.
+    pub group: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -476,6 +484,9 @@ pub struct DrawBox {
     pub halign: DrawAlign,
     pub valign: DrawAlign,
     pub mono: bool,
+    /// VAYNEX: drawings that share a non-empty group with a label show only while that label is
+    /// clicked (`line/label/box.set_group`). Labels with a group are the click targets.
+    pub group: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -519,6 +530,9 @@ pub struct DrawTable {
     pub border_color: Option<Color>,
     pub border_width: f32,
     pub cells: Vec<DrawCell>,
+    /// VAYNEX `table.set_scroll`: rows `first..=last` scroll with the mouse wheel, `visible` at a
+    /// time (the rows above and below stay put).
+    pub scroll: Option<(usize, usize, usize)>,
 }
 
 /// Every live drawing of a script (Pine `line` / `label` / `box` / `polyline` /

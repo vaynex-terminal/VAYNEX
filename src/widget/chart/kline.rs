@@ -2890,6 +2890,18 @@ where
 
                 match mouse_event {
                     mouse::Event::WheelScrolled { delta } => {
+                        // over a scrollable Pine table (`table.set_scroll`): scroll its rows
+                        let dy = match delta {
+                            mouse::ScrollDelta::Lines { y, .. } => *y,
+                            mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
+                        };
+                        let rows = if dy > 0.0 { -1 } else if dy < 0.0 { 1 } else { 0 };
+                        if rows != 0 && painting::pine::scroll_table_at(cursor_pos, rows) {
+                            state.scheduler.request(RenderRequest::All);
+                            shell.request_redraw();
+                            shell.capture_event();
+                            return;
+                        }
                         let effects = self.navigation().wheel(
                             *delta,
                             zone,
@@ -2925,6 +2937,13 @@ where
                                 long, entry, stop, target,
                             )));
                             state.scheduler.request(RenderRequest::All);
+                            shell.capture_event();
+                            return;
+                        }
+                        // a Pine label with a group: show / hide its boxes and lines
+                        if painting::pine::click_group() {
+                            state.scheduler.request(RenderRequest::All);
+                            shell.request_redraw();
                             shell.capture_event();
                             return;
                         }

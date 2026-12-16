@@ -1105,6 +1105,7 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
         visible: None,
     });
     let mut last = None;
+    let mut strategy = None;
     for (index, r) in bars.iter().enumerate() {
         let frame = IndicatorFrame {
             index,
@@ -1147,9 +1148,30 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
                 );
             }
         }
+        if let Some(report) = output.drawings.as_ref().and_then(|d| d.strategy.clone()) {
+            strategy = Some(report);
+        }
         last = Some(output);
     }
     let output = last.ok_or("no bars")?;
+    // a Pine strategy's closed trades: entry/exit bar times, prices, side, profit, run-up, drawdown
+    if let Some(report) = &strategy {
+        for t in &report.trades {
+            let time = |bar: i64| bars.get(bar.max(0) as usize).map_or(0, |r| r[0] as i64);
+            println!(
+                "trade	{}	{}	{}	{}	{}	{}	{}	{}	{}",
+                t.side,
+                time(t.entry_bar),
+                t.entry_price,
+                time(t.exit_bar),
+                t.exit_price,
+                t.qty,
+                t.profit,
+                t.run_up,
+                t.drawdown
+            );
+        }
+    }
     println!("bars\t{total}\tlast_time\t{}", output.time);
     for s in output.segments.iter() {
         println!(

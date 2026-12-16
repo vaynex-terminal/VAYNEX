@@ -566,6 +566,9 @@ impl std::fmt::Debug for PineInstance {
     }
 }
 
+/// Higher-time-frame bars asked for before the chart's first bar (request.security warm-up).
+const HTF_WARMUP_BARS: i64 = 1000;
+
 pub fn input_id(index: usize) -> String {
     format!("in{index}")
 }
@@ -1786,13 +1789,19 @@ impl Run<'_> {
             } else {
                 crate::htf::bars(self.info.htf_key, tf)
             };
-            // ask the host for this time frame back to the chart's first bar (TradingView has it all)
+            // ask the host for this time frame back to the chart's first bar and a warm-up before it
+            // (TradingView has it all): averages and swings are settled where the chart begins, so
+            // the values do not depend on where the loaded history happens to start
+            let wanted = self
+                .info
+                .first_time
+                .saturating_sub(HTF_WARMUP_BARS.saturating_mul(tf as i64));
             if source
                 .as_ref()
-                .is_none_or(|s| s.first().is_none_or(|b| b.time > self.info.first_time))
+                .is_none_or(|s| s.first().is_none_or(|b| b.time > wanted))
                 && tf < 28 * 86_400_000
             {
-                crate::htf::request_coverage(self.info.htf_key, tf, self.info.first_time);
+                crate::htf::request_coverage(self.info.htf_key, tf, wanted);
             }
             let Some(source) = source.filter(|s| !s.is_empty()) else {
                 // the bars of that time frame are not loaded (yet): the chart rebuilds when they arrive

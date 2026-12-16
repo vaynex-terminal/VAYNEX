@@ -137,6 +137,42 @@ pub fn indicator_id_for(path: &Path) -> String {
     format!("{namespace}.{stem}")
 }
 
+/// A header comment `// @<key> <value>` before the first statement, e.g. `// @vaynex-id core.x`.
+fn header_tag<'a>(source: &'a str, key: &str) -> Option<&'a str> {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rest = trimmed.strip_prefix("//")?.trim_start();
+        if let Some(value) = rest.strip_prefix('@').and_then(|r| r.strip_prefix(key)) {
+            if value.starts_with(char::is_whitespace) {
+                let value = value.trim();
+                return (!value.is_empty()).then_some(value);
+            }
+        }
+    }
+    None
+}
+
+/// A Pine file shipped with VAYNEX (`indicators/sources/*.ind`) names its own built-in id and
+/// description in its header (`// @vaynex-id core.…`, `// @vaynex-description …`); a user's
+/// imported script keeps the folder-based id, so it can never take a built-in id.
+fn bundled_header(source: &str, path: &Path) -> Option<(String, Option<String>)> {
+    let in_sources = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        == Some("sources");
+    let id = header_tag(source, "vaynex-id")?;
+    (in_sources && id.starts_with("core.")).then(|| {
+        (
+            id.to_owned(),
+            header_tag(source, "vaynex-description").map(str::to_owned),
+        )
+    })
+}
+
 /// Compile a Pine program without building the host descriptor.
 pub fn compile_program(source: &str) -> Result<Program, Vec<PineError>> {
     let Some((offset, version)) = version_annotation(source) else {
@@ -174,8 +210,9 @@ pub fn compile(source: &str, path: &Path) -> Result<crate::CompiledIndicator, Ve
             .map(|error| diagnostic(source, path, error))
             .collect::<Vec<_>>()
     })?;
-    let id = indicator_id_for(path);
-    let shell = shell::generate(&program, &id);
+    let (id, description) = bundled_header(source, path)
+        .map_or_else(|| (indicator_id_for(path), None), |(id, d)| (id, d));
+    let shell = shell::generate_with(&program, &id, description.as_deref());
     let mut compiled = crate::compile_with_limits(&shell, path, crate::CompileLimits::default())
         .map_err(|diagnostics| {
             diagnostics

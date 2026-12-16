@@ -240,6 +240,142 @@ impl OverlayView<'_> {
 
         self.fill_primary_series_end_labels(frame, scene, palette, generated_accents);
         self.fill_unavailable_indicator_messages(frame, scene, palette);
+        self.fill_pine_tables(frame, scene, palette, generated_accents, pixels);
+        self.fill_pine_tooltip(frame, scene, palette, generated_accents, pixels);
+    }
+
+    /// A Pine label's `tooltip` while the mouse is over the label.
+    /// Pine tables of the price panel's indicators, above the candles and chart labels.
+    fn fill_pine_tables(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &Extended,
+        generated_accents: &[iced::Color; ACCENT_COUNT],
+        pixels: PixelGeometry,
+    ) {
+        let Some(panel) = self
+            .coordinates
+            .composition
+            .primary_panel_id()
+            .and_then(|id| self.coordinates.composition.panel(id))
+        else {
+            return;
+        };
+        let marks = painting::marks::MarkRenderer {
+            indicators: self.indicators,
+            scene,
+            palette,
+            generated_accents,
+            pixels,
+        };
+        let region = scene.layout.regions.plot;
+        let primary = *scene.primary_plot();
+        let plot = iced::Rectangle {
+            x: region.x + primary.x,
+            y: region.y + primary.y,
+            ..primary
+        };
+        let mut seen = Vec::new();
+        for layer in &panel.layers {
+            let Some(output) = layer.source.indicator_output() else {
+                continue;
+            };
+            if !layer.visible || seen.contains(&output.instance_id) {
+                continue;
+            }
+            seen.push(output.instance_id);
+            marks.draw_pine_tables(frame, output.instance_id, plot);
+        }
+    }
+
+    fn fill_pine_tooltip(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &Extended,
+        generated_accents: &[iced::Color; ACCENT_COUNT],
+        pixels: PixelGeometry,
+    ) {
+        painting::pine::set_hover_group(None);
+        let Some(cursor) = scene.interaction.cursor else {
+            return;
+        };
+        if cursor.panel_index != scene.primary.panel_index {
+            return;
+        }
+        let Some(panel) = self
+            .coordinates
+            .composition
+            .primary_panel_id()
+            .and_then(|id| self.coordinates.composition.panel(id))
+        else {
+            return;
+        };
+        let marks = painting::marks::MarkRenderer {
+            indicators: self.indicators,
+            scene,
+            palette,
+            generated_accents,
+            pixels,
+        };
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        // labels are painted in the plot region's coordinates, as the cursor is kept
+        let at = Point::new(cursor.x_plot, cursor.y_plot);
+        // a label with a group (Pine `label.set_group`) opens its boxes / lines on click
+        let mut hover = None;
+        let mut seen = Vec::new();
+        for layer in &panel.layers {
+            let Some(output) = layer.source.indicator_output() else {
+                continue;
+            };
+            if !layer.visible || seen.contains(&output.instance_id) {
+                continue;
+            }
+            seen.push(output.instance_id);
+            if let Some(group) = marks.pine_label_group_at(
+                output.instance_id,
+                |value| scene.map_primary_plot_with_anchor(value, anchor),
+                at,
+            ) {
+                hover = Some((output.instance_id, group));
+                break;
+            }
+        }
+        painting::pine::set_hover_group(hover);
+        let mut seen = Vec::new();
+        for layer in &panel.layers {
+            let Some(output) = layer.source.indicator_output() else {
+                continue;
+            };
+            if !layer.visible || seen.contains(&output.instance_id) {
+                continue;
+            }
+            seen.push(output.instance_id);
+            if let Some(text) = marks.pine_label_tooltip_at(
+                output.instance_id,
+                |value| scene.map_primary_plot_with_anchor(value, anchor),
+                at,
+            ) {
+                let region = scene.layout.regions.plot;
+                // its own layer: iced draws a layer's text after its shapes, so table text
+                // painted earlier in this layer would print through the tooltip
+                frame.with_clip(region, |frame| {
+                    painting::pine::draw_pine_tooltip(
+                        frame,
+                        &text,
+                        Point::new(region.x + cursor.x_plot, region.y + cursor.y_plot),
+                        region,
+                    );
+                });
+                return;
+            }
+        }
     }
 
     pub(super) fn axis_badge_inputs(

@@ -81,4 +81,22 @@ mod tests {
             assert!(source.contains(&format!("{input} = input.")), "{input}");
         }
     }
+
+    /// VAYNEX Gold Signals is written in Pine; its header gives it a built-in id and description.
+    #[test]
+    fn vaynex_gold_signals_is_built_in() {
+        let report = super::load_bundled_sources();
+        let problems: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.contains("vaynex-gold-signals"))
+            .collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(
+            report
+                .registrations
+                .iter()
+                .any(|r| r.id.id() == "core.vaynex-gold-signals")
+        );
+    }
 }

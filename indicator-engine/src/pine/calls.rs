@@ -826,6 +826,7 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 } else {
                     1.0
                 },
+                group: String::new(),
                 deleted: false,
             };
             let id = heap.alloc(Obj::Line(obj));
@@ -858,6 +859,7 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 align: string(args, o + 7).map_or(DrawAlign::Center, |s| align_of(&s)),
                 tooltip: string(args, o + 8).unwrap_or_default(),
                 mono: mono(args, o + 9),
+                group: String::new(),
                 deleted: false,
             };
             let id = heap.alloc(Obj::Label(obj));
@@ -906,6 +908,7 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 halign: string(args, o + 9).map_or(DrawAlign::Center, |s| align_of(&s)),
                 valign: string(args, o + 10).map_or(DrawAlign::Center, |s| align_of(&s)),
                 mono: mono(args, o + 12),
+                group: String::new(),
                 deleted: false,
             };
             let id = heap.alloc(Obj::Box(obj));
@@ -970,6 +973,7 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 border_width: num(args, 7).max(0.0) as f32,
                 cells: vec![None; columns * rows],
                 merges: Vec::new(),
+                scroll: None,
                 deleted: false,
             };
             let id = heap.alloc(Obj::Table(obj));
@@ -1081,6 +1085,10 @@ fn drawing_access(env: &mut Env, f: F, args: &[Option<V>]) -> R {
                 l.color = color(args, 1).unwrap_or(None);
                 V::Na
             }
+            F::LineSetGroup => {
+                l.group = string(args, 1).unwrap_or_default();
+                V::Na
+            }
             F::LineSetWidth => {
                 l.width = num(args, 1) as f32;
                 V::Na
@@ -1154,6 +1162,10 @@ fn drawing_access(env: &mut Env, f: F, args: &[Option<V>]) -> R {
             }
             F::LabelSetTextAlign => {
                 l.align = string(args, 1).map_or(DrawAlign::Center, |s| align_of(&s));
+                V::Na
+            }
+            F::LabelSetGroup => {
+                l.group = string(args, 1).unwrap_or_default();
                 V::Na
             }
             F::LabelSetTooltip => {
@@ -1245,6 +1257,10 @@ fn drawing_access(env: &mut Env, f: F, args: &[Option<V>]) -> R {
             }
             F::BoxSetExtend => {
                 b.extend = string(args, 1).map_or(0, |s| extend_of(&s));
+                V::Na
+            }
+            F::BoxSetGroup => {
+                b.group = string(args, 1).unwrap_or_default();
                 V::Na
             }
             F::BoxSetText => {
@@ -1345,6 +1361,13 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
         F::TableSetFrameWidth => t.frame_width = num(args, 1).max(0.0) as f32,
         F::TableSetBorderColor => t.border_color = color(args, 1).unwrap_or(None),
         F::TableSetBorderWidth => t.border_width = num(args, 1).max(0.0) as f32,
+        F::TableSetScroll => {
+            let first = int(args, 1).unwrap_or(0).max(0) as usize;
+            let last = int(args, 2).unwrap_or(0).max(0) as usize;
+            let visible = int(args, 3).unwrap_or(0).max(0) as usize;
+            t.scroll = (visible > 0 && last >= first && last < t.rows)
+                .then_some((first, last, visible));
+        }
         _ => {
             let at = cell_index(t)?;
             let cell = t.cells[at].get_or_insert_with(|| CellObj {

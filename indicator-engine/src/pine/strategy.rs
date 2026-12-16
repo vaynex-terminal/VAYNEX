@@ -775,6 +775,7 @@ impl StrategyState {
             border_color: None,
             border_width: 0.0,
             cells,
+            scroll: None,
         }
     }
 }

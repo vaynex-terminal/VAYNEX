@@ -19,6 +19,7 @@ pub struct LineObj {
     pub color: Option<u32>,
     pub style: u8,
     pub width: f32,
+    pub group: String,
     pub deleted: bool,
 }
 
@@ -36,6 +37,7 @@ pub struct LabelObj {
     pub align: DrawAlign,
     pub mono: bool,
     pub tooltip: String,
+    pub group: String,
     pub deleted: bool,
 }
 
@@ -57,6 +59,7 @@ pub struct BoxObj {
     pub halign: DrawAlign,
     pub valign: DrawAlign,
     pub mono: bool,
+    pub group: String,
     pub deleted: bool,
 }
 
@@ -106,6 +109,7 @@ pub struct TableObj {
     pub border_width: f32,
     pub cells: Vec<Option<CellObj>>,
     pub merges: Vec<(usize, usize, usize, usize)>,
+    pub scroll: Option<(usize, usize, usize)>,
     pub deleted: bool,
 }
 
@@ -229,6 +233,7 @@ impl DrawState {
                     arrow_start,
                     arrow_end,
                     width: line.width,
+                    group: line.group.clone(),
                 });
             }
         }
@@ -307,6 +312,7 @@ impl DrawState {
                     halign: b.halign,
                     valign: b.valign,
                     mono: b.mono,
+                    group: b.group.clone(),
                 });
             }
         }
@@ -350,6 +356,8 @@ impl DrawState {
                     size: l.size,
                     align: l.align,
                     mono: l.mono,
+                    tooltip: l.tooltip.clone(),
+                    group: l.group.clone(),
                 });
             }
         }
@@ -393,6 +401,7 @@ impl DrawState {
                     border_color: t.border_color.filter(|c| c >> 24 != 0).map(Color),
                     border_width: t.border_width,
                     cells,
+                    scroll: t.scroll,
                 });
             }
         }

@@ -209,6 +209,7 @@ impl Category {
         match name {
             // Both markets have zones; the displayed volume comparison is market-specific.
             "vaynex-absorption-zones" => &[Self::Gold, Self::Bitcoin],
+            "vaynex-gold-signals" => &[Self::Gold],
             _ => &[],
         }
     }
