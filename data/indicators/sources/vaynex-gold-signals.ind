@@ -5824,7 +5824,7 @@ if showLog and barstate.islast
     int allN = array.sum(nS)
     int allW = array.sum(wS)
     table.cell(tb, 3, 0, "Open " + str.tostring(array.size(oDir)) + "   TP " + str.tostring(allW) + "   SL " + str.tostring(allN - allW) + (allN > 0 ? "   " + str.tostring(100.0 * allW / allN, "#") + "%" : ""), text_color = color.rgb(214, 219, 228), text_size = size.small, text_halign = text.align_left, bgcolor = head, tooltip = "Every signal closed on this chart (all plans, all time frames): TP = closed in profit, SL = closed at a loss. Open = trades still running.")
-    table.cell(tb, 6, 0, (regD > 0 ? "▲ market up" : "▼ market down") + "  ·  " + (ladderOn ? "TP1 · TP2 · TP3" : "one target"), text_color = regD > 0 ? buyCol : sellCol, text_size = size.tiny, text_halign = text.align_right, bgcolor = head)
+    table.cell(tb, 6, 0, (regD > 0 ? "▲ market up" : "▼ market down") + "  ·  " + (ladderOn ? "TP1 · TP2 · TP3" : "one target") + "     ", text_color = regD > 0 ? buyCol : sellCol, text_size = size.tiny, text_halign = text.align_right, bgcolor = head)
     table.merge_cells(tb, 0, 0, 2, 0)
     table.merge_cells(tb, 3, 0, 5, 0)
     table.merge_cells(tb, 6, 0, 8, 0)
@@ -5873,6 +5873,9 @@ if showLog and barstate.islast
             table.cell(tb, 3, row, array.get(sv, i), text_color = i == 0 ? fg : color.rgb(178, 184, 196), text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
             table.merge_cells(tb, 3, row, 8, row)
             row += 1
+    // a click on the title bar hides the latest card and the summary (and shows them again)
+    if row > 1
+        table.set_collapse(tb, 1, row - 1)
     // column heads
     hd = array.from("AGE   ", "TF            ", "SIGNAL            ", "     ENTRY", "        SL", ladderOn ? "       TP1" : "        TP", "       TP2", "       TP3", "      RESULT")
     for c = 0 to 8
@@ -5884,7 +5887,10 @@ if showLog and barstate.islast
         if n > 0 and na(array.get(lgRes, j))
             nOpen += 1
     // rows: running trades first (newest first), then closed ones, newest first
+    int closedAt = -1
     for pass = 0 to 1
+        if pass == 1
+            closedAt := row
         if n > 0 and row < 96
             string sec = pass == 0 ? "RUNNING  " + str.tostring(nOpen) : "CLOSED  " + str.tostring(n - nOpen)
             table.cell(tb, 0, row, sec, text_color = pass == 0 ? amber : dim, text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
@@ -5921,5 +5927,7 @@ if showLog and barstate.islast
         table.cell(tb, 0, row, "No signal yet. Signals start after two days of chart history.", text_color = dim, text_size = size.tiny, text_halign = text.align_left)
         table.merge_cells(tb, 0, row, 8, row)
         row += 1
-    table.cell(tb, 0, row, "wheel: scroll  ·  bright = running  ·  faded ✓ TP / ✗ SL = closed  ·  click a row: show it on the chart  ·  R = furthest target, no spread · no promise", text_color = color.rgb(92, 99, 114), text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
+    // ... and the closed trades and this footer: collapsed, the log shows the running trades only
+    table.set_collapse(tb, closedAt >= 0 ? closedAt : row, row)
+    table.cell(tb, 0, row, "click the title: hide / show  ·  wheel: scroll  ·  bright = running  ·  faded ✓ TP / ✗ SL = closed  ·  click a row: show it on the chart  ·  R = furthest target, no spread · no promise", text_color = color.rgb(92, 99, 114), text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
     table.merge_cells(tb, 0, row, 8, row)

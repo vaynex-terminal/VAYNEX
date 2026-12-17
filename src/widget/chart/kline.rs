@@ -2912,6 +2912,13 @@ where
                         effects.apply(&mut state.scheduler, shell, M::from);
                     }
                     mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                        // the top rows of a collapsible Pine table (`table.set_collapse`)
+                        if painting::pine::click_table_toggle(cursor_pos) {
+                            state.scheduler.request(RenderRequest::All);
+                            shell.request_redraw();
+                            shell.capture_event();
+                            return;
+                        }
                         // a linked row of a Pine table (`table.cell_set_link`): move the chart
                         // so its time is in the middle and open its group
                         if let Some(pan) = painting::pine::click_table_link(cursor_pos) {
@@ -3593,7 +3600,7 @@ where
             return advanced::mouse::Interaction::default();
         }
         if let Some(p) = cursor.position_in(layout.bounds())
-            && painting::pine::table_link_at(p)
+            && (painting::pine::table_link_at(p) || painting::pine::table_toggle_at(p))
         {
             return advanced::mouse::Interaction::Pointer;
         }

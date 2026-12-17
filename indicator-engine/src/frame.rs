@@ -536,6 +536,9 @@ pub struct DrawTable {
     /// VAYNEX `table.set_scroll`: rows `first..=last` scroll with the mouse wheel, `visible` at a
     /// time (the rows above and below stay put).
     pub scroll: Option<(usize, usize, usize)>,
+    /// VAYNEX `table.set_collapse`: row ranges (`first..=last`) that a click on the title row
+    /// hides or shows. Empty = not collapsible.
+    pub collapse: Vec<(usize, usize)>,
 }
 
 /// Every live drawing of a script (Pine `line` / `label` / `box` / `polyline` /

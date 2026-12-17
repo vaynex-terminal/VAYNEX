@@ -113,6 +113,7 @@ pub struct TableObj {
     pub cells: Vec<Option<CellObj>>,
     pub merges: Vec<(usize, usize, usize, usize)>,
     pub scroll: Option<(usize, usize, usize)>,
+    pub collapse: Vec<(usize, usize)>,
     pub deleted: bool,
 }
 
@@ -406,6 +407,7 @@ impl DrawState {
                     border_width: t.border_width,
                     cells,
                     scroll: t.scroll,
+                    collapse: t.collapse.clone(),
                 });
             }
         }

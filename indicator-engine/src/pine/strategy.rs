@@ -777,6 +777,7 @@ impl StrategyState {
             border_width: 0.0,
             cells,
             scroll: None,
+            collapse: Vec::new(),
         }
     }
 }

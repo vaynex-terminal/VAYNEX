@@ -974,6 +974,7 @@ pub fn call(env: &mut Env, f: F, args: &[Option<V>], points: bool) -> R {
                 cells: vec![None; columns * rows],
                 merges: Vec::new(),
                 scroll: None,
+                collapse: Vec::new(),
                 deleted: false,
             };
             let id = heap.alloc(Obj::Table(obj));
@@ -1345,6 +1346,10 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
             t.merges.retain(|(c0, r0, _, _)| {
                 !((col..=c1).contains(&(*c0 as i64)) && (row..=r1).contains(&(*r0 as i64)))
             });
+            // clearing the whole table also clears its collapse ranges
+            if col <= 0 && row <= 0 && c1 >= t.columns as i64 - 1 && r1 >= t.rows as i64 - 1 {
+                t.collapse.clear();
+            }
         }
         F::TableMergeCells => {
             let c1 = int(args, 3).unwrap_or(col).max(col) as usize;
@@ -1362,6 +1367,14 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
         F::TableSetFrameWidth => t.frame_width = num(args, 1).max(0.0) as f32,
         F::TableSetBorderColor => t.border_color = color(args, 1).unwrap_or(None),
         F::TableSetBorderWidth => t.border_width = num(args, 1).max(0.0) as f32,
+        F::TableSetCollapse => {
+            // rows first..=last hide while the table is collapsed (several calls: several ranges)
+            let first = int(args, 1).unwrap_or(0).max(0) as usize;
+            let last = int(args, 2).unwrap_or(first as i64).max(0) as usize;
+            if last >= first && first < t.rows && !t.collapse.contains(&(first, last)) {
+                t.collapse.push((first, last.min(t.rows - 1)));
+            }
+        }
         F::TableSetScroll => {
             let first = int(args, 1).unwrap_or(0).max(0) as usize;
             let last = int(args, 2).unwrap_or(0).max(0) as usize;

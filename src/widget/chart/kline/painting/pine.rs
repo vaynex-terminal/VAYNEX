@@ -62,6 +62,43 @@ pub fn table_link_at(at: Point) -> bool {
         .is_ok_and(|v| v.iter().any(|(r, ..)| r.contains(at)))
 }
 
+/// Collapsed Pine tables (`table.set_collapse`), by indicator and table position.
+static TABLE_COLLAPSED: std::sync::Mutex<Vec<(PanelValueId, u8)>> = std::sync::Mutex::new(Vec::new());
+/// The title rows of collapsible tables (frame coordinates): a click toggles the table.
+static TABLE_TOGGLES: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn table_collapsed(value_id: PanelValueId, position: u8) -> bool {
+    TABLE_COLLAPSED
+        .lock()
+        .is_ok_and(|v| v.contains(&(value_id, position)))
+}
+
+/// A left click on a collapsible table's title row: hides or shows the rows below its kept ones.
+pub fn click_table_toggle(at: Point) -> bool {
+    let Some((_, id, pos)) = TABLE_TOGGLES
+        .lock()
+        .ok()
+        .and_then(|v| v.iter().rev().find(|(r, ..)| r.contains(at)).copied())
+    else {
+        return false;
+    };
+    if let Ok(mut v) = TABLE_COLLAPSED.lock() {
+        if let Some(i) = v.iter().position(|e| *e == (id, pos)) {
+            v.remove(i);
+        } else {
+            v.push((id, pos));
+        }
+    }
+    true
+}
+
+pub fn table_toggle_at(at: Point) -> bool {
+    TABLE_TOGGLES
+        .lock()
+        .is_ok_and(|v| v.iter().any(|(r, ..)| r.contains(at)))
+}
+
 fn table_offset(value_id: PanelValueId, position: u8) -> usize {
     TABLE_SCROLL
         .lock()
@@ -512,10 +549,23 @@ impl<'a> MarkRenderer<'a> {
         if let Ok(mut hits) = TABLE_HITS.lock() {
             hits.retain(|(_, id, ..)| *id != value_id);
         }
+        if let Ok(mut t) = TABLE_TOGGLES.lock() {
+            t.retain(|(_, id, ..)| *id != value_id);
+        }
         let mut links = Vec::new();
         for table in &set.tables {
-            let offset = table_offset(value_id, table.position);
-            if let Some((rect, max)) = draw_table(frame, table, plot, offset, &mut links)
+            let collapsed = !table.collapse.is_empty() && table_collapsed(value_id, table.position);
+            // collapsed: the scrolling rows show from their top
+            let offset = if collapsed { 0 } else { table_offset(value_id, table.position) };
+            let mut toggle = None;
+            let drawn = draw_table(frame, table, plot, offset, collapsed, &mut links, &mut toggle);
+            if let Some(rect) = toggle
+                && let Ok(mut t) = TABLE_TOGGLES.lock()
+            {
+                t.push((rect, value_id, table.position));
+            }
+            if let Some((rect, max)) = drawn
+                && !collapsed
                 && let Ok(mut hits) = TABLE_HITS.lock()
             {
                 hits.push((rect, value_id, table.position, max));
@@ -825,7 +875,9 @@ fn draw_table(
     table: &DrawTable,
     plot: Rectangle,
     offset: usize,
+    collapsed: bool,
     links: &mut Vec<(Rectangle, i64, String)>,
+    toggle: &mut Option<Rectangle>,
 ) -> Option<(Rectangle, usize)> {
     if table.cells.is_empty() {
         return None;
@@ -847,7 +899,10 @@ fn draw_table(
         (first, used, start, start + visible.min(count), max)
     });
     let hidden = |r: usize| {
-        body.is_some_and(|(first, used, start, end, _)| r >= first && r <= used && (r < start || r >= end))
+        (collapsed && table.collapse.iter().any(|(a, b)| r >= *a && r <= *b))
+            || body.is_some_and(|(first, used, start, end, _)| {
+                r >= first && r <= used && (r < start || r >= end)
+            })
     };
     let pad_x = 6.0;
     let mut widths = vec![0f32; table.columns];
@@ -982,6 +1037,25 @@ fn draw_table(
                 resolve_indicator_color(frame_color),
             ),
         );
+    }
+    // a collapsible table: its top rows open / close it, marked by a small arrow on the right
+    if !table.collapse.is_empty() {
+        // only the title row toggles: the rows below it may be links
+        let first_h = heights.first().copied().unwrap_or(0.0);
+        *toggle = Some(Rectangle::new(Point::new(x0, y0), Size::new(total_w, first_h)));
+        frame.fill_text(canvas::Text {
+            content: if collapsed { "▸".to_owned() } else { "▾".to_owned() },
+            position: Point::new(x0 + total_w - 7.0, y0 + first_h / 2.0),
+            color: iced::Color::from_rgba8(170, 178, 195, 0.9),
+            size: 11.0.into(),
+            font: style::UI,
+            align_x: iced::Alignment::Center.into(),
+            align_y: iced::Alignment::Center.into(),
+            ..Default::default()
+        });
+    }
+    if collapsed {
+        return None;
     }
     // a thin scroll bar beside the scrolling rows
     let (first, used, start, end, max) = body?;

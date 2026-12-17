@@ -466,6 +466,7 @@ pub enum F {
     TableSetBorderColor,
     TableSetBorderWidth,
     TableSetScroll,
+    TableSetCollapse,
     TableCellSetText,
     TableCellSetTextColor,
     TableCellSetBgColor,
@@ -926,6 +927,11 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
         "table.set_border_width",
         F::TableSetBorderWidth,
         &["table_id", "border_width"],
+    ),
+    (
+        "table.set_collapse",
+        F::TableSetCollapse,
+        &["table_id", "first_row", "last_row"],
     ),
     (
         "table.set_scroll",
