@@ -1,0 +1,459 @@
+//@version=5
+// @vaynex-id core.vaynex-monte-carlo
+// @vaynex-description Monte Carlo price forecast: thousands of possible price paths for the next bars, drawn as a fan (50% and 80% ranges, median), sample paths, a histogram of where they end with the most likely zone, and the odds of touching an up / down target. The model is measured on gold 2019-2026 (M5, M15, H1): no trend is assumed (the recent trend made the ranges worse), volatility is the recent level blended with the long-run level and follows the hour of day, and each path gets its own volatility level (fat tails). The panel checks on this chart how often the ranges and touch odds came true. It forecasts how far price may move, not which way: the odds of closing higher stay near 50%.
+indicator("VAYNEX Monte Carlo forecast", shorttitle = "Monte Carlo", overlay = true, max_lines_count = 100, max_labels_count = 100, max_boxes_count = 200, max_polylines_count = 100)
+
+// ───────────────────────── inputs
+gM = "1 · Model"
+horizon = input.int(40, "Bars ahead", minval = 5, maxval = 300, group = gM, tooltip = "How many bars of this chart the forecast covers.")
+nPaths = input.int(1000, "Paths", minval = 200, maxval = 3000, step = 100, group = gM, tooltip = "Simulated price paths. More = smoother numbers, slower.")
+volMode = input.string("Adaptive (recommended)", "Volatility", options = ["Adaptive (recommended)", "Simple (last 200 bars)"], group = gM, tooltip = "Adaptive: the recent volatility (fast average) blended 50/50 with the long-run level, shaped by the hour of day (busy London / New York hours, quiet Asian hours), each path with its own volatility level so big moves happen as often as they really do. On gold 2019-2026 its 50% / 80% / 95% ranges held the price 50 / 79 / 94% of the time. Simple: the standard deviation of the last 200 bars, the same for every bar and path (narrower tails: 95% range held ~92%).")
+useDrift = input.bool(false, "Add the recent trend (drift)", group = gM, tooltip = "Off by default: on gold the trend of the last 200 bars did not carry on - with it the 50% range held the price only 47-50% of the time and the odds of closing higher were worse than a coin flip.")
+gT = "2 · Targets"
+tgtMode = input.string("ATR(50)", "Target distance", options = ["ATR(50)", "Percent"], group = gT)
+upMult = input.float(2.5, "▲ up target (× ATR or %)", minval = 0.1, step = 0.1, group = gT)
+dnMult = input.float(2.0, "▼ down target (× ATR or %)", minval = 0.1, step = 0.1, group = gT)
+gD = "3 · Drawing"
+showFan = input.bool(true, "Fan: 50% and 80% ranges + median", group = gD)
+showOuter = input.bool(true, "95% range lines", group = gD)
+showPaths = input.int(16, "Sample paths drawn", minval = 0, maxval = 60, group = gD)
+showHeat = input.bool(false, "Heat bands across the forecast", group = gD, tooltip = "Price bands shaded by how many paths end there.")
+showHist = input.bool(true, "Histogram of end prices", group = gD)
+zoneCount = input.int(24, "Price zones", minval = 8, maxval = 60, group = gD)
+histWidth = input.int(30, "Histogram length (bars)", minval = 8, maxval = 120, group = gD)
+showTgt = input.bool(true, "Target lines", group = gD)
+gP = "4 · Panel"
+showPanel = input.bool(true, "Show the panel", group = gP)
+panelPos = input.string("Bottom left", "Panel position", options = ["Bottom left", "Bottom right", "Top left", "Top right"], group = gP)
+checkBars = input.int(3000, "Check the forecast on the last N bars", minval = 200, maxval = 20000, group = gP, tooltip = "How often, on this chart, the real price ended inside the ranges and touched the targets - against what the model said. Uses the same model without the sample paths.")
+colUp = input.color(color.rgb(38, 198, 140), "Up", group = gP, inline = "c")
+colDn = input.color(color.rgb(240, 83, 80), "Down", group = gP, inline = "c")
+colFan = input.color(color.rgb(64, 170, 230), "Fan", group = gP, inline = "c")
+
+// ───────────────────────── volatility model (every bar)
+adaptive = volMode == "Adaptive (recommended)"
+float r = nz(math.log(close / close[1]))
+var float vFast = na
+var float vSlow = na
+vFast := na(vFast) ? r * r : 0.97 * vFast + 0.03 * r * r
+vSlow := na(vSlow) ? r * r : 0.999 * vSlow + 0.001 * r * r
+sd200 = ta.stdev(r, 200)
+mu200 = ta.sma(r, 200)
+atr50 = ta.atr(50)
+tfMs = timeframe.in_seconds() * 1000
+useHours = adaptive and timeframe.in_seconds() < 4 * 3600
+// hour-of-day profile: average squared return of each hour (UTC), slow average
+var float[] hourVar = array.new_float(24, 0.0)
+var int[] hourN = array.new_int(24, 0)
+hNow = hour(time, "UTC")
+if bar_index > 0
+    float hv = array.get(hourVar, hNow)
+    array.set(hourVar, hNow, array.get(hourN, hNow) == 0 ? r * r : 0.99 * hv + 0.01 * r * r)
+    array.set(hourN, hNow, array.get(hourN, hNow) + 1)
+// each hour's share of an average hour's variance (refreshed once per bar)
+var float[] hourShare = array.new_float(24, 1.0)
+needShares = useHours and (bar_index >= last_bar_index - checkBars - horizon or barstate.islast)
+if needShares
+    float tot = 0.0
+    int k = 0
+    for j = 0 to 23
+        if array.get(hourN, j) > 20
+            tot += array.get(hourVar, j)
+            k += 1
+    if k > 0 and tot > 0
+        for j = 0 to 23
+            if array.get(hourN, j) > 20
+                array.set(hourShare, j, array.get(hourVar, j) / (tot / k))
+// variance of one bar now (before the hour shape) and the drift
+baseVar() =>
+    adaptive ? 0.5 * vFast + 0.5 * vSlow : sd200 * sd200
+driftPerBar() =>
+    useDrift ? nz(mu200) : 0.0
+// variance of each of the next bars
+barVars(int n) =>
+    float[] out = array.new_float(n, 0.0)
+    float b = baseVar()
+    int h0 = hour(time, "UTC")
+    int m0 = minute(time, "UTC")
+    for k = 1 to n
+        // hour of the k-th next bar, from minutes (no calendar call per bar)
+        int hk = int(((h0 * 60 + m0) + k * tfMs / 60000) / 60) % 24
+        array.set(out, k - 1, useHours ? b * array.get(hourShare, hk) : b)
+    out
+
+// total variance of the next n bars (same as the sum of barVars, without the array)
+sumVar(int n) =>
+    float b = baseVar()
+    float tot = 0.0
+    if useHours
+        int start = hour(time, "UTC") * 60 + minute(time, "UTC")
+        int stepMin = int(tfMs / 60000)
+        for k = 1 to n
+            tot += array.get(hourShare, int((start + k * stepMin) / 60) % 24)
+    else
+        tot := n
+    b * tot
+
+// ───────────────────────── math helpers
+// the model's spread of outcomes: a normal move scaled by a random volatility level per path (lognormal, sd 0.3)
+volMix = 0.3
+mixM = array.from(0.23602, 0.34937, 0.49014, 0.67235, 0.91393, 1.24232, 1.70413, 2.3908, 3.53893)
+mixW = array.from(2.2e-05, 0.002789, 0.049916, 0.244098, 0.406349, 0.244098, 0.049916, 0.002789, 2.2e-05)
+normSf(float x) =>
+    // upper tail of the standard normal (Abramowitz-Stegun 7.1.26)
+    float z = math.abs(x) / math.sqrt(2.0)
+    float t = 1.0 / (1.0 + 0.3275911 * z)
+    float erf = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-z * z)
+    x >= 0 ? 0.5 * (1.0 - erf) : 0.5 * (1.0 + erf)
+// odds that a driftless path with total spread s (log) touches a level a (log distance, > 0) at any time
+touchOdds(float a, float s) =>
+    float p = 0.0
+    if adaptive
+        for j = 0 to 8
+            p += array.get(mixW, j) * 2.0 * normSf(a / (s * array.get(mixM, j)))
+    else
+        p := 2.0 * normSf(a / s)
+    math.min(p, 1.0)
+// the model's 75 / 90 / 97.5% points of a move in units of its total spread
+q75 = adaptive ? 0.6029 : 0.6745
+q90 = adaptive ? 1.2092 : 1.2816
+q975 = adaptive ? 2.0192 : 1.96
+targetUp(float c) =>
+    tgtMode == "ATR(50)" ? c + upMult * atr50 : c * (1 + upMult / 100)
+targetDn(float c) =>
+    tgtMode == "ATR(50)" ? c - dnMult * atr50 : c * (1 - dnMult / 100)
+
+// ───────────────────────── check on this chart: what the model said H bars ago vs what happened
+var float[] ckC = array.new_float()
+var float[] ckS = array.new_float()
+var float[] ckU = array.new_float()
+var float[] ckD = array.new_float()
+var float[] ckPU = array.new_float()
+var float[] ckPD = array.new_float()
+var int in50 = 0
+var int in80 = 0
+var int in95 = 0
+var int nChk = 0
+var float sumPU = 0.0
+var float sumPD = 0.0
+var int hitU = 0
+var int hitD = 0
+var int nTch = 0
+checking = bar_index >= last_bar_index - checkBars - horizon and not na(atr50) and bar_index > 300
+if checking
+    float s = math.sqrt(sumVar(horizon))
+    float c0 = close
+    float u = targetUp(c0)
+    float d = targetDn(c0)
+    array.push(ckC, c0)
+    array.push(ckS, s)
+    array.push(ckU, u)
+    array.push(ckD, d)
+    array.push(ckPU, touchOdds(math.log(u / c0), s))
+    array.push(ckPD, touchOdds(math.log(c0 / d), s))
+    if array.size(ckC) > horizon
+        float c1 = array.shift(ckC)
+        float s1 = array.shift(ckS)
+        float u1 = array.shift(ckU)
+        float d1 = array.shift(ckD)
+        float pu = array.shift(ckPU)
+        float pd = array.shift(ckPD)
+        float z = math.log(close / c1) / s1 - driftPerBar() * horizon / s1
+        in50 += math.abs(z) <= q75 ? 1 : 0
+        in80 += math.abs(z) <= q90 ? 1 : 0
+        in95 += math.abs(z) <= q975 ? 1 : 0
+        nChk += 1
+        sumPU += pu
+        sumPD += pd
+        hitU += ta.highest(high, horizon) >= u1 ? 1 : 0
+        hitD += ta.lowest(low, horizon) <= d1 ? 1 : 0
+        nTch += 1
+
+// ───────────────────────── the simulation (last bar only)
+var int[] rng = array.from(1)
+nextU() =>
+    // Park-Miller generator: the same paths for the same bar, so the picture does not jump on every tick
+    int v = (array.get(rng, 0) * 48271) % 2147483647
+    array.set(rng, 0, v)
+    v / 2147483647.0
+var float[] spare = array.from(0.0, 0.0)
+gauss() =>
+    // Box-Muller: two normal numbers per pair of uniforms, the second kept for the next call
+    float g = 0.0
+    if array.get(spare, 1) > 0
+        array.set(spare, 1, 0.0)
+        g := array.get(spare, 0)
+    else
+        float u1 = math.max(nextU(), 1e-12)
+        float u2 = nextU()
+        float rr = math.sqrt(-2.0 * math.log(u1))
+        array.set(spare, 0, rr * math.sin(2.0 * math.pi * u2))
+        array.set(spare, 1, 1.0)
+        g := rr * math.cos(2.0 * math.pi * u2)
+    g
+
+var polyline[] polys = array.new<polyline>()
+var box[] boxes = array.new_box()
+var line[] lines = array.new_line()
+var label[] labels = array.new_label()
+var table tb = na
+var float lastCalcClose = na
+var int lastCalcBar = -1
+
+priceFmt = syminfo.mintick > 0 and syminfo.mintick < 1 ? "0." + str.repeat("0", int(math.round(-math.log10(syminfo.mintick)))) : "0.00"
+fmtP(float p) =>
+    str.tostring(p, priceFmt)
+pct(float x) =>
+    str.tostring(100.0 * x, "0.0") + "%"
+horizonText() =>
+    int sec = horizon * timeframe.in_seconds()
+    sec >= 86400 ? str.tostring(sec / 86400.0, "0.#") + " days" : sec >= 3600 ? str.tostring(math.floor(sec / 3600)) + "h" + (sec % 3600 >= 60 ? " " + str.tostring(math.floor((sec % 3600) / 60)) + "m" : "") : str.tostring(math.floor(sec / 60)) + "m"
+
+panelSect(table t, int r, string txt) =>
+    table.cell(t, 0, r, txt, text_color = colFan, text_size = size.tiny, text_halign = text.align_left, bgcolor = color.rgb(24, 29, 41))
+    table.cell(t, 1, r, "", bgcolor = color.rgb(24, 29, 41))
+    table.cell(t, 2, r, "", bgcolor = color.rgb(24, 29, 41))
+    table.merge_cells(t, 0, r, 2, r)
+panelLine(table t, int r, string a, string b, color bc, string c) =>
+    table.cell(t, 0, r, a, text_color = color.rgb(140, 148, 164), text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, r, b, text_color = bc, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 2, r, c, text_color = color.rgb(140, 148, 164), text_size = size.tiny, text_halign = text.align_left)
+
+if barstate.islast and not na(atr50)
+    float[] vs = barVars(horizon)
+    float sTot = math.sqrt(array.sum(vs))
+    // recalculate when a bar closes, or while it forms once price moved more than a typical bar from the last forecast
+    bool redo = barstate.isconfirmed or array.size(polys) + array.size(boxes) == 0 or na(lastCalcClose) or math.abs(math.log(close / lastCalcClose)) > math.sqrt(baseVar())
+    if redo
+        lastCalcBar := bar_index
+        lastCalcClose := close
+        for p in polys
+            polyline.delete(p)
+        array.clear(polys)
+        for b in boxes
+            box.delete(b)
+        array.clear(boxes)
+        for l in lines
+            line.delete(l)
+        array.clear(lines)
+        for l in labels
+            label.delete(l)
+        array.clear(labels)
+        array.set(rng, 0, int(time / 60000 % 2147483646) + 1)
+        array.set(spare, 1, 0.0)
+        float c0 = close
+        float mu = driftPerBar()
+        float upT = targetUp(c0)
+        float dnT = targetDn(c0)
+        float aU = math.log(upT / c0)
+        float aD = math.log(c0 / dnT)
+        // paths: log move after each bar, column by bar
+        float[] xs = array.new_float(nPaths * horizon, 0.0)
+        float[] ends = array.new_float(nPaths, 0.0)
+        float tU = 0.0
+        float tD = 0.0
+        // which target each path touches first, and after how many bars
+        int firstU = 0
+        int firstD = 0
+        int[] barsU = array.new_int()
+        int[] barsD = array.new_int()
+        for p = 0 to nPaths - 1
+            float m = adaptive ? math.exp(volMix * gauss() - volMix * volMix) : 1.0
+            float x = 0.0
+            // chance the path has NOT touched yet; a touch between two closes counts too (Brownian bridge)
+            float nu = 1.0
+            float nd = 1.0
+            int fu = -1
+            int fd = -1
+            for k = 0 to horizon - 1
+                float sk = math.sqrt(array.get(vs, k)) * m
+                float x0 = x
+                x += mu + sk * gauss()
+                array.set(xs, k * nPaths + p, x)
+                if nu > 0
+                    float bu = x >= aU ? 1.0 : math.exp(-2.0 * (aU - x0) * (aU - x) / (sk * sk))
+                    nu := x >= aU ? 0.0 : nu * (1.0 - bu)
+                    if fu < 0 and nextU() < bu
+                        fu := k + 1
+                if nd > 0
+                    float bd = x <= -aD ? 1.0 : math.exp(-2.0 * (aD + x0) * (aD + x) / (sk * sk))
+                    nd := x <= -aD ? 0.0 : nd * (1.0 - bd)
+                    if fd < 0 and nextU() < bd
+                        fd := k + 1
+            array.set(ends, p, x)
+            tU += 1.0 - nu
+            tD += 1.0 - nd
+            if fu > 0
+                array.push(barsU, fu)
+            if fd > 0
+                array.push(barsD, fd)
+            if fu > 0 and (fd < 0 or fu < fd or (fu == fd and nextU() < 0.5))
+                firstU += 1
+            else if fd > 0
+                firstD += 1
+        // percentiles of every bar
+        float[] p025 = array.new_float(horizon + 1, c0)
+        float[] p10 = array.new_float(horizon + 1, c0)
+        float[] p25 = array.new_float(horizon + 1, c0)
+        float[] p50 = array.new_float(horizon + 1, c0)
+        float[] p75 = array.new_float(horizon + 1, c0)
+        float[] p90 = array.new_float(horizon + 1, c0)
+        float[] p975 = array.new_float(horizon + 1, c0)
+        for k = 0 to horizon - 1
+            float[] col = array.slice(xs, k * nPaths, (k + 1) * nPaths)
+            float[] cs = array.copy(col)
+            array.sort(cs)
+            array.set(p025, k + 1, c0 * math.exp(array.get(cs, int(0.025 * (nPaths - 1)))))
+            array.set(p10, k + 1, c0 * math.exp(array.get(cs, int(0.10 * (nPaths - 1)))))
+            array.set(p25, k + 1, c0 * math.exp(array.get(cs, int(0.25 * (nPaths - 1)))))
+            array.set(p50, k + 1, c0 * math.exp(array.get(cs, int(0.50 * (nPaths - 1)))))
+            array.set(p75, k + 1, c0 * math.exp(array.get(cs, int(0.75 * (nPaths - 1)))))
+            array.set(p90, k + 1, c0 * math.exp(array.get(cs, int(0.90 * (nPaths - 1)))))
+            array.set(p975, k + 1, c0 * math.exp(array.get(cs, int(0.975 * (nPaths - 1)))))
+        float[] se = array.copy(ends)
+        array.sort(se)
+        float endMed = c0 * math.exp(array.get(se, int(0.5 * (nPaths - 1))))
+        float endAvg = 0.0
+        int nUp = 0
+        for e in ends
+            endAvg += c0 * math.exp(e)
+            nUp += e > 0 ? 1 : 0
+        endAvg /= nPaths
+        float pUpEnd = nUp / nPaths
+        int x0 = bar_index
+        int x1 = bar_index + horizon
+        // zones of end prices (0.5% .. 99.5%)
+        float zLo = c0 * math.exp(array.get(se, int(0.005 * (nPaths - 1))))
+        float zHi = c0 * math.exp(array.get(se, int(0.995 * (nPaths - 1))))
+        float zStep = (zHi - zLo) / zoneCount
+        int[] zN = array.new_int(zoneCount, 0)
+        for e in ends
+            float pr = c0 * math.exp(e)
+            int zi = int(math.floor((pr - zLo) / zStep))
+            if zi >= 0 and zi < zoneCount
+                array.set(zN, zi, array.get(zN, zi) + 1)
+        int zMax = array.max(zN)
+        int zPeak = array.indexof(zN, zMax)
+        int endAbove = 0
+        int endBelow = 0
+        for e in ends
+            endAbove += e >= aU ? 1 : 0
+            endBelow += e <= -aD ? 1 : 0
+        // heat bands
+        if showHeat
+            for zi = 0 to zoneCount - 1
+                float sh = array.get(zN, zi) / math.max(zMax, 1)
+                if sh > 0.04
+                    array.push(boxes, box.new(x0 + 1, zLo + (zi + 1) * zStep, x1, zLo + zi * zStep, border_color = na, bgcolor = color.new(colFan, 96 - int(sh * 14))))
+        // fan
+        if showFan
+            chart.point[] outer = array.new<chart.point>()
+            chart.point[] inner = array.new<chart.point>()
+            chart.point[] med = array.new<chart.point>()
+            for k = 0 to horizon
+                array.push(outer, chart.point.from_index(x0 + k, array.get(p90, k)))
+                array.push(inner, chart.point.from_index(x0 + k, array.get(p75, k)))
+                array.push(med, chart.point.from_index(x0 + k, array.get(p50, k)))
+            for k = horizon to 0
+                array.push(outer, chart.point.from_index(x0 + k, array.get(p10, k)))
+                array.push(inner, chart.point.from_index(x0 + k, array.get(p25, k)))
+            array.push(polys, polyline.new(outer, closed = true, line_color = color.new(colFan, 100), fill_color = color.new(colFan, 88)))
+            array.push(polys, polyline.new(inner, closed = true, line_color = color.new(colFan, 70), fill_color = color.new(colFan, 80)))
+            array.push(polys, polyline.new(med, line_color = color.new(color.white, 10), line_width = 2))
+        if showOuter
+            chart.point[] hiL = array.new<chart.point>()
+            chart.point[] loL = array.new<chart.point>()
+            for k = 0 to horizon
+                array.push(hiL, chart.point.from_index(x0 + k, array.get(p975, k)))
+                array.push(loL, chart.point.from_index(x0 + k, array.get(p025, k)))
+            array.push(polys, polyline.new(hiL, line_color = color.new(colFan, 45), line_style = line.style_dotted))
+            array.push(polys, polyline.new(loL, line_color = color.new(colFan, 45), line_style = line.style_dotted))
+        // sample paths, coloured by where they end
+        if showPaths > 0
+            for p = 0 to math.min(showPaths, nPaths) - 1
+                chart.point[] pts = array.new<chart.point>()
+                array.push(pts, chart.point.from_index(x0, c0))
+                for k = 0 to horizon - 1
+                    array.push(pts, chart.point.from_index(x0 + k + 1, c0 * math.exp(array.get(xs, k * nPaths + p))))
+                array.push(polys, polyline.new(pts, line_color = color.new(array.get(ends, p) >= 0 ? colUp : colDn, 86)))
+        // targets
+        if showTgt
+            int tx = showHist ? x1 + 3 + histWidth : x1
+            array.push(lines, line.new(x0, upT, tx, upT, color = color.new(colUp, 35), style = line.style_dashed))
+            array.push(lines, line.new(x0, dnT, tx, dnT, color = color.new(colDn, 35), style = line.style_dashed))
+            array.push(labels, label.new(tx, upT, "▲ " + fmtP(upT) + "  touch " + pct(tU / nPaths) + " · end above " + pct(endAbove / nPaths), style = label.style_label_left, color = color.new(colUp, 82), textcolor = colUp, size = size.small))
+            array.push(labels, label.new(tx, dnT, "▼ " + fmtP(dnT) + "  touch " + pct(tD / nPaths) + " · end below " + pct(endBelow / nPaths), style = label.style_label_left, color = color.new(colDn, 82), textcolor = colDn, size = size.small))
+        // histogram of end prices
+        if showHist
+            int hx = x1 + 2
+            for zi = 0 to zoneCount - 1
+                int n = array.get(zN, zi)
+                float sh = n / nPaths
+                float rel = n / math.max(zMax, 1)
+                float top = zLo + (zi + 1) * zStep
+                float bot = zLo + zi * zStep
+                bool peak = zi == zPeak
+                color c = peak ? colFan : color.from_gradient(rel, 0, 1, color.rgb(70, 78, 96), color.new(colFan, 25))
+                int len = math.max(1, int(math.round(histWidth * rel)))
+                if n > 0
+                    array.push(boxes, box.new(hx, top - zStep * 0.08, hx + len, bot + zStep * 0.08, border_color = peak ? color.white : na, bgcolor = color.new(c, peak ? 10 : 35), text = sh >= 0.01 ? pct(sh) : "", text_color = peak ? color.white : color.rgb(200, 206, 218), text_size = size.tiny, text_halign = text.align_left))
+            float pkTop = zLo + (zPeak + 1) * zStep
+            float pkBot = zLo + zPeak * zStep
+            array.push(labels, label.new(hx + histWidth + 1, (pkTop + pkBot) / 2, "◀ most likely  " + fmtP(pkBot) + " – " + fmtP(pkTop) + "  (" + pct(zMax / nPaths) + ")", style = label.style_label_left, color = color.new(colFan, 80), textcolor = color.white, size = size.small))
+        // panel: at the bottom, each line with what it means (click the title to hide / show)
+        if showPanel
+            if not na(tb)
+                table.delete(tb)
+            tb := table.new(panelPos == "Bottom right" ? position.bottom_right : panelPos == "Top left" ? position.top_left : panelPos == "Top right" ? position.top_right : position.bottom_left, 3, 30, bgcolor = color.rgb(19, 23, 32), frame_color = color.rgb(50, 58, 74), frame_width = 1, border_width = 0)
+            color head = color.rgb(30, 36, 50)
+            color fg = color.rgb(226, 230, 238)
+            color dim = color.rgb(140, 148, 164)
+            color sec = color.rgb(24, 29, 41)
+            int row = 0
+            table.cell(tb, 0, row, "◆ VAYNEX Monte Carlo forecast", text_color = fg, text_size = size.small, text_halign = text.align_left, bgcolor = head)
+            table.cell(tb, 1, row, str.tostring(nPaths) + " paths × " + str.tostring(horizon) + " bars (≈ " + horizonText() + ")", text_color = fg, text_size = size.small, text_halign = text.align_left, bgcolor = head)
+            table.cell(tb, 2, row, (adaptive ? "adaptive volatility" : "simple volatility") + (useDrift ? " + trend" : ", no trend") + "      ", text_color = dim, text_size = size.tiny, text_halign = text.align_right, bgcolor = head)
+            row += 1
+            int firstRow = row
+            panelSect(tb, row, "OUTLOOK AT THE END")
+            row += 1
+            panelLine(tb, row, "Price now", fmtP(c0), fg, "where every simulated path starts")
+            row += 1
+            panelLine(tb, row, "Median / average end", fmtP(endMed) + "  /  " + fmtP(endAvg), endMed >= c0 ? colUp : colDn, "half the paths end above the median")
+            row += 1
+            panelLine(tb, row, "Ends higher / lower", "▲ " + pct(pUpEnd) + "   ▼ " + pct(1 - pUpEnd), fg, math.abs(pUpEnd - 0.5) < 0.05 ? "~50 / 50 = no direction edge" : pUpEnd > 0.5 ? "more paths end higher" : "more paths end lower")
+            row += 1
+            panelSect(tb, row, "RANGES  (the fan on the chart)")
+            row += 1
+            panelLine(tb, row, "50% range", fmtP(array.get(p25, horizon)) + " – " + fmtP(array.get(p75, horizon)), fg, "half the paths end inside (inner band)")
+            row += 1
+            panelLine(tb, row, "80% range", fmtP(array.get(p10, horizon)) + " – " + fmtP(array.get(p90, horizon)), fg, "4 of 5 paths end inside (outer band)")
+            row += 1
+            panelLine(tb, row, "95% range", fmtP(array.get(p025, horizon)) + " – " + fmtP(array.get(p975, horizon)), fg, "19 of 20 paths (dotted lines)")
+            row += 1
+            panelLine(tb, row, "Most likely zone", fmtP(zLo + zPeak * zStep) + " – " + fmtP(zLo + (zPeak + 1) * zStep) + "  (" + pct(zMax / nPaths) + ")", colFan, "where most paths end (bright histogram bar)")
+            row += 1
+            panelSect(tb, row, "TARGETS  (" + (tgtMode == "ATR(50)" ? "▲ " + str.tostring(upMult) + " / ▼ " + str.tostring(dnMult) + " × ATR(50)" : "▲ " + str.tostring(upMult) + "% / ▼ " + str.tostring(dnMult) + "%") + ")")
+            row += 1
+            panelLine(tb, row, "▲ " + fmtP(upT) + " (+" + str.tostring(100 * (upT / c0 - 1), "0.00") + "%)", "touch " + pct(tU / nPaths) + "  ·  end above " + pct(endAbove / nPaths), colUp, "touch: reached any time in " + str.tostring(horizon) + " bars · end: still beyond at the end")
+            row += 1
+            panelLine(tb, row, "▼ " + fmtP(dnT) + " (" + str.tostring(100 * (dnT / c0 - 1), "0.00") + "%)", "touch " + pct(tD / nPaths) + "  ·  end below " + pct(endBelow / nPaths), colDn, "the same for the down target")
+            row += 1
+            int neither = nPaths - firstU - firstD
+            panelLine(tb, row, "Touched first", "▲ " + pct(firstU / nPaths) + "   ▼ " + pct(firstD / nPaths) + "   neither " + pct(neither / nPaths), fg, "as a trade with TP at one target, SL at the other")
+            row += 1
+            panelLine(tb, row, "Typical time to touch", (array.size(barsU) > 0 ? "▲ " + str.tostring(array.median(barsU), "0") + " bars" : "▲ -") + "   " + (array.size(barsD) > 0 ? "▼ " + str.tostring(array.median(barsD), "0") + " bars" : "▼ -"), fg, "median bars of the paths that touch")
+            row += 1
+            float volRatio = math.sqrt(vFast / math.max(vSlow, 1e-18))
+            panelLine(tb, row, "Volatility now", str.tostring(volRatio, "0.00") + "× normal", volRatio > 1.3 ? color.orange : volRatio < 0.75 ? color.rgb(120, 170, 255) : fg, volRatio > 1.3 ? "busy: wider ranges than usual" : volRatio < 0.75 ? "quiet: narrower ranges than usual" : "recent movement vs its long-run level")
+            row += 1
+            if nChk > 0
+                panelSect(tb, row, "CHECKED ON THIS CHART  (" + str.tostring(nChk) + " past forecasts)")
+                row += 1
+                panelLine(tb, row, "Ended inside 50 / 80 / 95%", str.tostring(100.0 * in50 / nChk, "0") + " / " + str.tostring(100.0 * in80 / nChk, "0") + " / " + str.tostring(100.0 * in95 / nChk, "0") + "%   vs  50 / 80 / 95%", fg, "near 50 / 80 / 95 = ranges fit this chart")
+                row += 1
+                panelLine(tb, row, "Targets touched", "▲ " + pct(hitU / nTch) + " vs " + pct(sumPU / nTch) + "   ▼ " + pct(hitD / nTch) + " vs " + pct(sumPD / nTch), fg, "happened vs model odds")
+                row += 1
+            table.cell(tb, 0, row, "click the title: hide / show  ·  a forecast of how far price may go, not a buy / sell signal  ·  no promise", text_color = dim, text_size = size.tiny, text_halign = text.align_left)
+            table.merge_cells(tb, 0, row, 2, row)
+            table.set_collapse(tb, firstRow, row)

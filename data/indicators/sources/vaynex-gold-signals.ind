@@ -16,6 +16,7 @@ usePause = input.bool(true, "Pause plans on a losing run", group = "1 · Signals
 pauseIn = input.int(2, "Pause a plan after losses in a row", minval = 1, group = "1 · Signals", tooltip = "Every plan's signals are followed on paper (TP1 at 1R or the stop, stop first), shown or not. After this many losses in a row the plan stops showing signals until it wins on paper again. Not used on D1 plans. Tested on every plan's 2025-26 trades (29,789): after 2 losses in a row the next signals made -0.01R a trade (53% reached 1R), the rest +0.09R (58%); held in 2025, Jan-Aug 2026 and Sep-Dec 2026 and on M1 / M5 / M30. Skipping the same share at random: +0.05R.")
 pauseN = usePause ? pauseIn : 0
 resumeN = input.int(1, "Show again after wins on paper", minval = 1, group = "1 · Signals", tooltip = "Wins in a row on paper before a paused plan shows signals again. 1 tested best (2 losses / 1 win: +0.09R; 3 / 3: +0.07R).")
+minStop = input.float(1.5, "Minimum stop (USD)", minval = 0.0, step = 0.1, group = "1 · Signals", tooltip = "Hide plan signals whose stop is closer than this (0 = show all). Each signal's stop sits at that moment's structure, so the SL / TP distance of one plan changes from signal to signal (the target is always the same R). Tested on every plan's 2025-26 trades with the spread: stops up to 1.5 USD (5.6% of signals) made -0.04R a trade (lost in 2025 and Sep-Dec 2026), the rest +0.08R. Hidden signals still count in the plan's record.")
 minWin = 40.0
 minRpm = 0.0
 sideF = input.string("Buy and sell", "Direction", options = ["Buy and sell", "Buy only", "Sell only"], group = "1 · Signals")
@@ -4965,6 +4966,11 @@ scan60() =>
 tfm = timeframe.in_seconds() / 60
 // markers sit a little away from the bar so neighbouring candles do not cover them
 mkGap = ta.atr(14) * 1.2
+// stacking: a marker that would cover the side's previous one (within mkBars bars) moves past it
+mkLineH = ta.atr(14) * 0.75
+mkBars = 14
+var float[] stY = array.from(0.0, 0.0)
+var int[] stX = array.from(-1000, -1000)
 [t1, c1, dr1, a0, b0, r0, a1, b1, r1, a2, b2, r2, a3, b3, r3, a4, b4, r4, a5, b5, r5] = request.security(syminfo.tickerid, "1", scan1()[1], lookahead = barmerge.lookahead_on)
 [t5, c5, dr5, e0, f0, g0, e1, f1, g1, e2, f2, g2, e3, f3, g3, e4, f4, g4, e5, f5, g5] = request.security(syminfo.tickerid, "5", scan5()[1], lookahead = barmerge.lookahead_on)
 [t15, c15, dr15, h0, i0, j0, h1, i1, j1, h2, i2, j2, h3, i3, j3, h4, i4, j4, h5, i5, j5] = request.security(syminfo.tickerid, "15", scan15()[1], lookahead = barmerge.lookahead_on)
@@ -5150,10 +5156,31 @@ keepLabel(label lb) =>
         label.delete(array.shift(keptL))
     0
 
+// every marker the same width: the first line is padded to a fixed number of characters
+mkWidth = 27
+padTo(string t, int w) =>
+    int n = str.length(t)
+    int left = math.max(0, int((w - n) / 2))
+    int right = math.max(0, w - n - left)
+    str.repeat(" ", left) + t + str.repeat(" ", right)
+// the last line of a marker: "running" until the trade closes, then its result (same height before and after)
+mkRun = "· running ·"
+NL = "\n"
+withResult(string t, string res) =>
+    string[] ls = str.split(t, "\n")
+    if array.size(ls) > 0
+        array.pop(ls)
+    array.push(ls, res)
+    array.join(ls, "\n")
 // the marker label of the trade opened last
 markLast(label lb) =>
     if array.size(oLab) > 0
         array.set(oLab, array.size(oLab) - 1, lb)
+        string t0 = label.get_text(lb)
+        if not str.endswith(t0, mkRun)
+            string[] ls = str.split(t0, NL)
+            array.set(ls, 0, padTo(array.get(ls, 0), mkWidth))
+            label.set_text(lb, array.join(ls, NL) + NL + mkRun)
     0
 
 keepBox(box b) =>
@@ -5486,7 +5513,7 @@ agree(int d) =>
 
 markerText(int side) =>
     int d = side == 0 ? 1 : -1
-    (d > 0 ? "▲ BUY  " : "▼ SELL  ") + gradeDots(array.get(mQ, side)) + "\n" + tfList(array.get(mMask, side)) + (showNames ? "\n" + array.get(mNames, side) : "")
+    padTo((d > 0 ? "▲ BUY  " : "▼ SELL  ") + gradeDots(array.get(mQ, side)), mkWidth) + "\n" + tfList(array.get(mMask, side)) + (showNames ? "\n" + array.get(mNames, side) : "") + "\n" + mkRun
 
 markerTip(int side) =>
     int d = side == 0 ? 1 : -1
@@ -5588,7 +5615,8 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
             // a plan that lost pauseN times in a row shows nothing until it wins on paper (not on D1 plans)
             bool paused = pauseN > 0 and tfx < 1440 and array.get(pPaused, i)
             paperAdd(i, d, entry, fr)
-            if sideOk and (gradeOk or anyW) and not paused
+            bool tiny = minStop > 0 and tfx < 1440 and fr < minStop
+            if sideOk and (gradeOk or anyW) and not paused and not tiny
                 shown := 1
                 int side = d > 0 ? 0 : 1
                 string nm = array.get(pId, i)
@@ -5618,7 +5646,7 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     label lb = array.get(mLab, side)
                     string old = label.get_text(lb)
                     bool ended = str.contains(old, "✓") or str.contains(old, "✗")
-                    label.set_text(lb, markerText(side) + (ended ? "\n" + array.get(str.split(old, "\n"), array.size(str.split(old, "\n")) - 1) : ""))
+                    label.set_text(lb, ended ? withResult(markerText(side), array.get(str.split(old, "\n"), array.size(str.split(old, "\n")) - 1)) : markerText(side))
                     // the side's newest marker follows the plan it now shows
                     for z = array.size(mkS) - 1 to 0
                         if array.size(mkS) == 0
@@ -5629,7 +5657,7 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                             break
                     label.set_tooltip(lb, markerTip(side))
                     if not ended
-                        label.set_color(lb, array.get(mQ, side) <= -1000000 ? color.new(col, qTier(array.get(mQ, side)) == 1 ? 0 : qTier(array.get(mQ, side)) == 2 ? 40 : 75) : array.get(mQ, side) >= 3 ? col : array.get(mQ, side) <= -2 ? color.new(col, 72) : array.get(mQ, side) < 0 ? color.new(col, 55) : color.new(col, 30))
+                        label.set_color(lb, array.get(mQ, side) <= -1000000 or array.get(mQ, side) >= 1 ? color.new(col, 8) : color.new(col, 55))
                     int at = logFind(array.get(mLog, side))
                     if at >= 0
                         array.set(lgQ, at, array.get(mQ, side))
@@ -5655,7 +5683,14 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     array.set(mT3, side, t3)
                     array.set(mTf, side, tfx)
                     array.set(mQ, side, sQ)
-                    label lab = label.new(bar_index, d > 0 ? low - mkGap : high + mkGap, markerText(side), style = d > 0 ? label.style_label_up : label.style_label_down, color = sQ <= -1000000 ? color.new(col, gTier == 1 ? 0 : gTier == 2 ? 40 : 75) : wOnly ? color.new(col, wQ <= -2 ? 72 : 55) : q >= 3 ? col : color.new(col, 30), textcolor = color.white, size = size.tiny, tooltip = markerTip(side))
+                    float my = d > 0 ? low - mkGap : high + mkGap
+                    float mh = mkLineH * (showNames ? 5 : 4)
+                    if bar_index - array.get(stX, side) <= mkBars
+                        float py = array.get(stY, side)
+                        my := d > 0 ? math.min(my, py - mh) : math.max(my, py + mh)
+                    array.set(stX, side, bar_index)
+                    array.set(stY, side, my)
+                    label lab = label.new(bar_index, my, markerText(side), style = d > 0 ? label.style_label_up : label.style_label_down, color = wOnly ? color.new(col, 55) : color.new(col, 8), textcolor = color.white, size = size.tiny, tooltip = markerTip(side))
                     keepLabel(lab)
                     array.set(mPl, side, gN > 0 ? i : -1)
                     array.push(mkL, lab)
@@ -5720,7 +5755,9 @@ while k >= 0
     int got = array.get(oGot, k)
     float pay = array.get(oPay, k)
     bool late = (src == 3 or src == 4) and time >= array.get(sEnd, src)
-    bool loss = not late and (d > 0 ? low <= sl : high >= sl)
+    // a plan trade opens at this bar's close: this bar's high / low came before the entry, so it is checked from the next bar
+    bool fresh = src == 0 and array.get(oTm, k) == time
+    bool loss = not late and not fresh and (d > 0 ? low <= sl : high >= sl)
     bool closed = false
     bool expire = false
     float px = na
@@ -5734,7 +5771,7 @@ while k >= 0
         closed := true
         px := sl
     else
-        bool more = true
+        bool more = not fresh
         while more and got < 3
             float t = got == 0 ? array.get(oT1, k) : got == 1 ? array.get(oT2, k) : array.get(oT3, k)
             if d > 0 ? high >= t : low <= t
@@ -5795,7 +5832,7 @@ while k >= 0
         label ml = array.get(oLab, k)
         if not na(ml)
             string how = got == 3 ? (array.get(oT3, k) == array.get(oT1, k) ? "✓ TP " : array.get(oT3, k) == array.get(oT2, k) ? "✓ TP2 " : "✓ TP3 ") : got > 0 ? "✓ TP" + str.tostring(got) + " " : loss ? "✗ SL " : res > 0 ? "✓ exit " : "✗ exit "
-            label.set_text(ml, label.get_text(ml) + "\n" + how + fmtR(res))
+            label.set_text(ml, withResult(label.get_text(ml), how + fmtR(res)))
             label.set_color(ml, color.new(d > 0 ? buyCol : sellCol, 65))
             label.set_textcolor(ml, color.new(color.white, 25))
         if clickBox and not na(array.get(oB1, k))
