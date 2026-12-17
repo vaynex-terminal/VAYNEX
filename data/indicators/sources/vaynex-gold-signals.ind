@@ -4969,7 +4969,8 @@ mkGap = ta.atr(14) * 1.2
 // stacking: a marker that would cover the side's previous one (within mkBars bars) moves past it
 mkLineH = ta.atr(14) * 0.75
 mkBars = 14
-var float[] stY = array.from(0.0, 0.0)
+// row (0 / 1) of each side's last marker: a marker close to the previous one takes the other row
+var int[] stRow = array.from(0, 0)
 var int[] stX = array.from(-1000, -1000)
 [t1, c1, dr1, a0, b0, r0, a1, b1, r1, a2, b2, r2, a3, b3, r3, a4, b4, r4, a5, b5, r5] = request.security(syminfo.tickerid, "1", scan1()[1], lookahead = barmerge.lookahead_on)
 [t5, c5, dr5, e0, f0, g0, e1, f1, g1, e2, f2, g2, e3, f3, g3, e4, f4, g4, e5, f5, g5] = request.security(syminfo.tickerid, "5", scan5()[1], lookahead = barmerge.lookahead_on)
@@ -5685,11 +5686,10 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     array.set(mQ, side, sQ)
                     float my = d > 0 ? low - mkGap : high + mkGap
                     float mh = mkLineH * (showNames ? 5 : 4)
-                    if bar_index - array.get(stX, side) <= mkBars
-                        float py = array.get(stY, side)
-                        my := d > 0 ? math.min(my, py - mh) : math.max(my, py + mh)
+                    int rowN = bar_index - array.get(stX, side) <= mkBars ? 1 - array.get(stRow, side) : 0
+                    my := my - d * rowN * mh
                     array.set(stX, side, bar_index)
-                    array.set(stY, side, my)
+                    array.set(stRow, side, rowN)
                     label lab = label.new(bar_index, my, markerText(side), style = d > 0 ? label.style_label_up : label.style_label_down, color = wOnly ? color.new(col, 55) : color.new(col, 8), textcolor = color.white, size = size.tiny, tooltip = markerTip(side))
                     keepLabel(lab)
                     array.set(mPl, side, gN > 0 ? i : -1)

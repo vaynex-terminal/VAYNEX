@@ -1379,8 +1379,8 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
             let first = int(args, 1).unwrap_or(0).max(0) as usize;
             let last = int(args, 2).unwrap_or(0).max(0) as usize;
             let visible = int(args, 3).unwrap_or(0).max(0) as usize;
-            t.scroll = (visible > 0 && last >= first && last < t.rows)
-                .then_some((first, last, visible));
+            t.scroll =
+                (visible > 0 && last >= first && last < t.rows).then_some((first, last, visible));
         }
         _ => {
             let at = cell_index(t)?;

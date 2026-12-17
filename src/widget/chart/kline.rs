@@ -2895,7 +2895,13 @@ where
                             mouse::ScrollDelta::Lines { y, .. } => *y,
                             mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
                         };
-                        let rows = if dy > 0.0 { -1 } else if dy < 0.0 { 1 } else { 0 };
+                        let rows = if dy > 0.0 {
+                            -1
+                        } else if dy < 0.0 {
+                            1
+                        } else {
+                            0
+                        };
                         if rows != 0 && painting::pine::scroll_table_at(cursor_pos, rows) {
                             state.scheduler.request(RenderRequest::All);
                             shell.request_redraw();

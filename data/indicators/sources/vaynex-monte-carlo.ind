@@ -219,11 +219,14 @@ panelLine(table t, int r, string a, string b, color bc, string c) =>
     table.cell(t, 1, r, b, text_color = bc, text_size = size.small, text_halign = text.align_left)
     table.cell(t, 2, r, c, text_color = color.rgb(140, 148, 164), text_size = size.tiny, text_halign = text.align_left)
 
-if barstate.islast and not na(atr50)
+// the forecast starts at the last CLOSED bar and is simulated once per bar close; the forming bar
+// (re-run on every tick) only keeps what is drawn, so the chart stays smooth
+closedLast = barstate.isconfirmed and bar_index >= last_bar_index - 1
+if (closedLast or (barstate.islast and array.size(polys) + array.size(boxes) == 0)) and not na(atr50)
     float[] vs = barVars(horizon)
     float sTot = math.sqrt(array.sum(vs))
     // recalculate when a bar closes, or while it forms once price moved more than a typical bar from the last forecast
-    bool redo = barstate.isconfirmed or array.size(polys) + array.size(boxes) == 0 or na(lastCalcClose) or math.abs(math.log(close / lastCalcClose)) > math.sqrt(baseVar())
+    bool redo = true
     if redo
         lastCalcBar := bar_index
         lastCalcClose := close
@@ -239,7 +242,8 @@ if barstate.islast and not na(atr50)
         for l in labels
             label.delete(l)
         array.clear(labels)
-        array.set(rng, 0, int(time / 60000 % 2147483646) + 1)
+        // the same random numbers every time: the fan moves smoothly with price and volatility instead of reshuffling
+        array.set(rng, 0, 20261217)
         array.set(spare, 1, 0.0)
         float c0 = close
         float mu = driftPerBar()

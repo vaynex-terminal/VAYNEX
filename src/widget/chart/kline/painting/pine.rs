@@ -12,7 +12,8 @@ use indicator_engine::{DrawAlign, DrawDash, DrawLabel, DrawTable, DrawX, LabelAn
 
 /// Pine `label/box/line.set_group` (VAYNEX): boxes and lines with a group show only while a
 /// label of the same group is opened by a click. One open group per indicator.
-static OPEN_GROUPS: std::sync::Mutex<Vec<(PanelValueId, String)>> = std::sync::Mutex::new(Vec::new());
+static OPEN_GROUPS: std::sync::Mutex<Vec<(PanelValueId, String)>> =
+    std::sync::Mutex::new(Vec::new());
 /// The grouped label under the mouse, set while the tooltip overlay is painted.
 static HOVER_GROUP: std::sync::Mutex<Option<(PanelValueId, String)>> = std::sync::Mutex::new(None);
 
@@ -26,7 +27,8 @@ pub fn open_group(value_id: PanelValueId) -> Option<String> {
 }
 
 /// Scroll offsets of Pine tables with `table.set_scroll`, by indicator and table position.
-static TABLE_SCROLL: std::sync::Mutex<Vec<(PanelValueId, u8, usize)>> = std::sync::Mutex::new(Vec::new());
+static TABLE_SCROLL: std::sync::Mutex<Vec<(PanelValueId, u8, usize)>> =
+    std::sync::Mutex::new(Vec::new());
 /// Where the scrollable tables were painted last (frame coordinates) and how far they scroll.
 static TABLE_HITS: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8, usize)>> =
     std::sync::Mutex::new(Vec::new());
@@ -63,7 +65,8 @@ pub fn table_link_at(at: Point) -> bool {
 }
 
 /// Collapsed Pine tables (`table.set_collapse`), by indicator and table position.
-static TABLE_COLLAPSED: std::sync::Mutex<Vec<(PanelValueId, u8)>> = std::sync::Mutex::new(Vec::new());
+static TABLE_COLLAPSED: std::sync::Mutex<Vec<(PanelValueId, u8)>> =
+    std::sync::Mutex::new(Vec::new());
 /// The title rows of collapsible tables (frame coordinates): a click toggles the table.
 static TABLE_TOGGLES: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8)>> =
     std::sync::Mutex::new(Vec::new());
@@ -556,9 +559,21 @@ impl<'a> MarkRenderer<'a> {
         for table in &set.tables {
             let collapsed = !table.collapse.is_empty() && table_collapsed(value_id, table.position);
             // collapsed: the scrolling rows show from their top
-            let offset = if collapsed { 0 } else { table_offset(value_id, table.position) };
+            let offset = if collapsed {
+                0
+            } else {
+                table_offset(value_id, table.position)
+            };
             let mut toggle = None;
-            let drawn = draw_table(frame, table, plot, offset, collapsed, &mut links, &mut toggle);
+            let drawn = draw_table(
+                frame,
+                table,
+                plot,
+                offset,
+                collapsed,
+                &mut links,
+                &mut toggle,
+            );
             if let Some(rect) = toggle
                 && let Ok(mut t) = TABLE_TOGGLES.lock()
             {
@@ -580,10 +595,12 @@ impl<'a> MarkRenderer<'a> {
         if let Ok(mut all) = TABLE_LINKS.lock() {
             all.retain(|(_, id, ..)| *id != value_id);
             for (rect, time, group) in links {
-                let Some(x) = xmap
-                    .as_ref()
-                    .and_then(|m| m.x(DrawX { value: time, time: true }))
-                else {
+                let Some(x) = xmap.as_ref().and_then(|m| {
+                    m.x(DrawX {
+                        value: time,
+                        time: true,
+                    })
+                }) else {
                     continue;
                 };
                 all.push((rect, value_id, centre - x, group));
@@ -821,8 +838,10 @@ fn wrap_tooltip(text: &str, max_chars: usize) -> String {
             out.push(cur);
         }
     }
-    out.join("
-")
+    out.join(
+        "
+",
+    )
 }
 
 pub fn draw_pine_tooltip(frame: &mut PaintInputs, text: &str, cursor: Point, bounds: Rectangle) {
@@ -831,7 +850,8 @@ pub fn draw_pine_tooltip(frame: &mut PaintInputs, text: &str, cursor: Point, bou
     let max_chars = (((bounds.width * 0.4) / (size * 0.7)) as usize).clamp(34, 58);
     let wrapped = wrap_tooltip(text, max_chars);
     let text = wrapped.as_str();
-    let w = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * size * 0.7 + 2.0 * pad;
+    let w =
+        text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * size * 0.7 + 2.0 * pad;
     let h = text.lines().count().max(1) as f32 * size * 1.4 + 2.0 * pad - size * 0.15;
     let mut x = cursor.x + 14.0;
     if x + w > bounds.x + bounds.width {
@@ -1042,9 +1062,16 @@ fn draw_table(
     if !table.collapse.is_empty() {
         // only the title row toggles: the rows below it may be links
         let first_h = heights.first().copied().unwrap_or(0.0);
-        *toggle = Some(Rectangle::new(Point::new(x0, y0), Size::new(total_w, first_h)));
+        *toggle = Some(Rectangle::new(
+            Point::new(x0, y0),
+            Size::new(total_w, first_h),
+        ));
         frame.fill_text(canvas::Text {
-            content: if collapsed { "▸".to_owned() } else { "▾".to_owned() },
+            content: if collapsed {
+                "▸".to_owned()
+            } else {
+                "▾".to_owned()
+            },
             position: Point::new(x0 + total_w - 7.0, y0 + first_h / 2.0),
             color: iced::Color::from_rgba8(170, 178, 195, 0.9),
             size: 11.0.into(),
