@@ -68,6 +68,17 @@ var float[] pWTpm = array.from(13.574468085106384, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
 var int[] pWTier = array.from(2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 2, 0, 0, 2, 0, 2, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 2, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 2, 0, 2, 0, 0, 2, 0, 1, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 2, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0, 0, 0, 2, 2, 0, 2, 2, 0, 2, 2, 2, 0, 0, 0, 0, 2, 2, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 1, 0, 2, 0, 0, 1, 0, 0, 0, 1, 2, 2, 0, 1, 2, 2, 1, 0, 0, 0, 0, 2, 0, 2, 2, 0, 0, 2, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 2, 0, 0, 1, 0, 0, 2, 0, 2, 0, 0, 2, 0, 2, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 // GoldFlow's own record per plan: TP and SL counts
 var int[] pGfTp = array.from(188, 25, 290, 38, 82, 80, 68, 101, 32, 12, 114, 76, 63, 98, 119, 28, 60, 91, 139, 23, 60, 31, 93, 18, 44, 56, 20, 68, 52, 49, 16, 35, 69, 53, 52, 82, 42, 42, 50, 93, 39, 34, 23, 103, 108, 11, 60, 31, 30, 56, 20, 28, 15, 36, 55, 2, 20, 13, 21, 89, 9, 50, 6, 18, 48, 13, 108, 34, 64, 13, 83, 17, 4, 17, 15, 33, 22, 38, 83, 90, 6, 38, 52, 24, 28, 10, 44, 37, 30, 19, 30, 8, 21, 71, 80, 20, 51, 40, 23, 10, 12, 38, 13, 19, 18, 100, 115, 26, 14, 47, 19, 10, 72, 42, 68, 7, 20, 32, 33, 20, 38, 24, 24, 31, 34, 37, 32, 54, 26, 6, 8, 67, 305, 33, 132, 43, 39, 128, 65, 131, 33, 96, 196, 94, 71, 33, 37, 57, 64, 83, 8, 222, 22, 30, 82, 94, 53, 25, 59, 61, 72, 11, 12, 136, 44, 30, 10, 24, 30, 51, 28, 60, 10, 15, 118, 34, 94, 18, 48, 45, 36, 22, 6, 9, 40, 40, 54, 17, 30, 22, 20, 50, 118, 6, 44, 16, 24, 29, 48, 76, 3, 46, 0, 9, 8, 15, 48, 97, 11, 28, 89, 5, 14, 4, 205, 61, 18, 16, 4, 1, 6, 2, 42, 1, 9, 33, 48, 49, 127, 23, 101, 206, 72, 124, 105, 31, 210, 71, 31, 96, 216, 47, 62, 5, 148, 30, 12, 220, 168, 10, 22, 96, 118, 8, 33, 76, 16, 34, 19, 106, 15, 84, 29, 32, 70, 27, 9, 10, 24, 34, 40, 38, 44, 7, 12, 14, 23, 26, 26, 26, 55, 62, 24, 136, 25, 9, 14, 206, 31, 15, 61, 9, 60, 10, 24, 12, 36, 52, 6, 4, 70, 100, 344, 166, 36, 11, 48, 6, 8, 16, 0, 3, 5, 2, 0, 0, 25, 5, 2, 1, 1, 0, 14, 2, 22, 1, 14, 13, 0, 1, 28, 94, 78, 10, 18, 56, 114, 6, 28, 32, 54, 46, 20, 298, 0, 1, 0, 0, 1, 8, 2, 0, 0, 2, 0)
+// the record keeps counting after the test: plans from 11 Dec 2026 (their test ends 10 Dec),
+// sessions and breakouts from 16 Dec 2026 (theirs ends 15 Dec)
+recEndP = 1796947200000  // 2026-12-11 00:00 UTC
+recEndS = 1797379200000  // 2026-12-16 00:00 UTC
+var int[] pNewTp = array.new_int(355, 0)
+var int[] pNewSl = array.new_int(355, 0)
+var int[] sNewTp = array.from(0, 0, 0, 0, 0, 0)
+var int[] sNewSl = array.from(0, 0, 0, 0, 0, 0)
+// the 2025-26 records of the sessions and breakouts (1 D1, 2 W1, 3 London, 4 Asia, 5 FA M15)
+var int[] sBaseTp = array.from(0, 38, 10, 189, 109, 96)
+var int[] sBaseSl = array.from(0, 20, 5, 241, 84, 74)
 var int[] pGfSl = array.from(131, 23, 216, 26, 54, 80, 60, 87, 30, 8, 101, 84, 39, 80, 86, 21, 50, 70, 107, 22, 34, 31, 62, 4, 33, 52, 16, 88, 45, 56, 16, 21, 51, 59, 50, 48, 32, 44, 38, 69, 32, 18, 12, 91, 90, 3, 56, 23, 24, 42, 26, 39, 6, 32, 56, 3, 12, 17, 15, 74, 3, 50, 2, 21, 28, 7, 58, 39, 58, 6, 49, 7, 4, 12, 13, 22, 18, 23, 69, 92, 2, 30, 46, 20, 9, 6, 32, 33, 14, 22, 21, 5, 16, 57, 46, 10, 36, 34, 24, 2, 10, 36, 7, 15, 11, 94, 75, 36, 2, 33, 19, 5, 32, 24, 54, 8, 18, 19, 26, 38, 34, 11, 28, 17, 33, 34, 22, 20, 20, 3, 8, 40, 231, 17, 126, 37, 33, 114, 60, 70, 40, 52, 158, 91, 25, 25, 31, 25, 51, 35, 0, 116, 2, 30, 49, 108, 49, 20, 48, 35, 66, 12, 8, 122, 30, 19, 15, 24, 34, 46, 16, 62, 12, 10, 90, 30, 60, 17, 22, 35, 26, 11, 0, 7, 41, 52, 42, 8, 29, 32, 18, 62, 94, 7, 46, 10, 24, 33, 30, 72, 7, 30, 0, 7, 16, 20, 42, 79, 13, 27, 81, 2, 8, 0, 169, 44, 13, 12, 3, 2, 8, 0, 43, 0, 14, 33, 35, 56, 91, 20, 62, 156, 56, 80, 94, 47, 148, 69, 24, 114, 176, 26, 38, 4, 90, 10, 4, 160, 170, 12, 12, 104, 88, 4, 33, 60, 12, 28, 11, 98, 7, 67, 30, 28, 34, 27, 0, 6, 21, 30, 12, 24, 22, 10, 7, 12, 21, 12, 10, 16, 61, 42, 16, 78, 17, 8, 12, 128, 30, 6, 44, 4, 32, 8, 8, 6, 24, 50, 2, 4, 76, 74, 356, 90, 36, 21, 33, 4, 0, 6, 0, 2, 3, 0, 3, 0, 23, 2, 6, 1, 3, 0, 8, 7, 19, 2, 4, 5, 0, 0, 18, 54, 66, 12, 4, 36, 72, 10, 32, 20, 16, 30, 22, 212, 0, 1, 0, 2, 0, 8, 2, 2, 0, 0, 0)
 // targets measured per plan (2025-26, stop to entry after TP1): 1 = TP1 only, 2 = TP1 + TP2, 3 = TP1-3,
 // and the % of trades that reached TP2 / TP3
@@ -4979,6 +4990,10 @@ tierOf(int tp, int sl) =>
 statOf(int tp, int sl) =>
     statCode(tierOf(tp, sl), tp, sl)
 
+// a session's / breakout's record now: its 2025-26 test plus every trade since
+srcStat(int src) =>
+    statOf(array.get(sBaseTp, src) + array.get(sNewTp, src), array.get(sBaseSl, src) + array.get(sNewSl, src))
+
 qTier(int q) =>
     q <= -1000000 ? math.floor(-q / 1000000) : 0
 
@@ -4999,12 +5014,13 @@ watchLine(int i) =>
     wr > 0 ? "  " + array.get(pId, i) + "   " + str.tostring(wr, "#.#") + "R · " + str.tostring(array.get(pWWin, i), "#") + "% · " + fmtR(array.get(pWAvg, i)) + (a + b > 0 ? " · here TP " + str.tostring(a) + " / SL " + str.tostring(b) : "") : ""
 
 planLine(int i) =>
-    int ga = array.get(pGfTp, i)
-    int gb = array.get(pGfSl, i)
+    int ga = array.get(pGfTp, i) + array.get(pNewTp, i)
+    int gb = array.get(pGfSl, i) + array.get(pNewSl, i)
+    int na2 = array.get(pNewTp, i) + array.get(pNewSl, i)
     int ha = array.get(pTpN, i)
     int hb = array.get(pSlN, i)
     int gn = math.max(ga + gb, 1)
-    "  " + array.get(pId, i) + "   2025-26: TP1 " + str.tostring(ga) + " / SL " + str.tostring(gb) + "\n     reached  TP1 " + str.tostring(100.0 * ga / gn, "#") + "%" + (array.get(pMode, i) >= 2 ? "  ·  TP2 " + str.tostring(array.get(pGf2, i), "#") + "%" : "") + (array.get(pMode, i) >= 3 ? "  ·  TP3 " + str.tostring(array.get(pGf3, i), "#") + "%" : "") + (array.get(pMode, i) == 1 ? "  ·  TP1 only (measured)" : "") + (ha + hb > 0 ? "\n     here TP " + str.tostring(ha) + " / SL " + str.tostring(hb) : "")
+    "  " + array.get(pId, i) + "   2025-now: TP1 " + str.tostring(ga) + " / SL " + str.tostring(gb) + (na2 > 0 ? "  (since 11 Dec: TP " + str.tostring(array.get(pNewTp, i)) + " / SL " + str.tostring(array.get(pNewSl, i)) + ")" : "") + "\n     reached  TP1 " + str.tostring(100.0 * ga / gn, "#") + "%" + (array.get(pMode, i) >= 2 ? "  ·  TP2 " + str.tostring(array.get(pGf2, i), "#") + "%" : "") + (array.get(pMode, i) >= 3 ? "  ·  TP3 " + str.tostring(array.get(pGf3, i), "#") + "%" : "") + (array.get(pMode, i) == 1 ? "  ·  TP1 only (measured)" : "") + (ha + hb > 0 ? "\n     here TP " + str.tostring(ha) + " / SL " + str.tostring(hb) : "")
 
 gradeTested(int q) =>
     q < 0 ? "one target; each plan's 2025-26 test is below" : ladderOn ? (q >= 3 ? "2,068 in profit / 1,531 not (57%) · +0.14R a trade with TP1-3" : q == 2 ? "3,415 in profit / 2,586 not (57%) · +0.12R a trade with TP1-3" : q == 1 ? "11,936 in profit / 9,942 not (55%) · +0.07R a trade with TP1-3" : "54,239 in profit / 47,603 not (53%) · -0.03R a trade with TP1-3") : (q >= 3 ? "2,025 TP / 1,574 SL (56%) · +0.12R a trade" : q == 2 ? "3,342 TP / 2,659 SL (56%) · +0.11R a trade" : q == 1 ? "11,703 TP / 10,175 SL (53%) · +0.06R a trade" : "55,792 TP / 46,050 SL (55%) · -0.04R a trade")
@@ -5056,6 +5072,7 @@ var int[] oSrc = array.new_int()
 var int[] oLog = array.new_int()
 var label[] oLab = array.new_label()
 var int[] oPl = array.new_int()
+var int[] oTm = array.new_int()
 var label[] keptL = array.new_label()
 var box[] keptB = array.new_box()
 // log rows (the newest last): id, time, time frames, direction, grade, entry, stop, TP1-3, targets hit,
@@ -5065,6 +5082,8 @@ var int[] lgT = array.new_int()
 var string[] lgTf = array.new_string()
 var int[] lgDir = array.new_int()
 var int[] lgQ = array.new_int()
+// whose record a row shows: a plan (0+), a session / breakout (-1 D1 .. -5 FA M15), none (-99)
+var int[] lgPl = array.new_int()
 var float[] lgEn = array.new_float()
 var float[] lgSl = array.new_float()
 var float[] lgT1 = array.new_float()
@@ -5091,7 +5110,7 @@ logFind(int id) =>
             break
     at
 
-logAdd(int d, int q, string tfs, float en, float sl, float t1, float t2, float t3) =>
+logAdd(int d, int q, string tfs, float en, float sl, float t1, float t2, float t3, int pl) =>
     int id = array.get(lgNext, 0)
     array.set(lgNext, 0, id + 1)
     array.push(lgId, id)
@@ -5099,6 +5118,7 @@ logAdd(int d, int q, string tfs, float en, float sl, float t1, float t2, float t
     array.push(lgTf, tfs)
     array.push(lgDir, d)
     array.push(lgQ, q)
+    array.push(lgPl, pl)
     array.push(lgEn, en)
     array.push(lgSl, sl)
     array.push(lgT1, t1)
@@ -5113,6 +5133,7 @@ logAdd(int d, int q, string tfs, float en, float sl, float t1, float t2, float t
         array.shift(lgTf)
         array.shift(lgDir)
         array.shift(lgQ)
+        array.shift(lgPl)
         array.shift(lgEn)
         array.shift(lgSl)
         array.shift(lgT1)
@@ -5198,6 +5219,7 @@ openTrade(int d, float entry, float sl, float t1, float t2, float t3, float risk
     array.push(oLog, logId)
     array.push(oLab, na)
     array.push(oPl, array.get(curPl, 0))
+    array.push(oTm, time)
     0
 
 // ---------------- D1 / W1 breakout of the last unbroken swing (pending stop orders) ----------------
@@ -5257,7 +5279,7 @@ boSlot(int k, bool on, float lvl, float atr, float slM, float tpM, string tag) =
                 float sl = en - d * slM * atr
                 float tp = en + d * tpM * atr
                 // 2025-26 replays on XAUUSD M1 (research/breakout bo.py / bo_tf.py)
-                int lid = logAdd(d, tag == "D1" ? statOf(38, 20) : statOf(10, 5), tag + "  breakout", en, sl, tp, tp, tp)
+                int lid = logAdd(d, srcStat(tag == "D1" ? 1 : 2), tag + "  breakout", en, sl, tp, tp, tp, tag == "D1" ? -1 : -2)
                 openTrade(d, en, sl, tp, tp, tp, slM * atr, tag == "D1" ? 1 : 2, lid, boxFor(tag == "D1" ? 1440 : 10080))
                 array.set(bBest, k, en)
                 array.set(bA, k, atr)
@@ -5299,7 +5321,7 @@ sessOk = tfm <= 15 and 15 % math.max(tfm, 1) == 0
 sessShow(int d, float en, float sl, float tp, string tag, string why, int src, int endT) =>
     color col = d > 0 ? buyCol : sellCol
     // 2025-26 replays on XAUUSD M1 (research/goldplans robust_sess.py, pine_pub.py): closed in profit / at a loss
-    int lid = logAdd(d, src == 3 ? statOf(189, 241) : src == 4 ? statOf(109, 84) : statOf(96, 74), "M15  " + str.replace(tag, " brk", ""), en, sl, tp, tp, tp)
+    int lid = logAdd(d, srcStat(src), "M15  " + str.replace(tag, " brk", ""), en, sl, tp, tp, tp, -src)
     openTrade(d, en, sl, tp, tp, tp, math.abs(en - sl), src, lid, boxFor(15))
     array.set(sEnd, src, endT)
     label sl0 = label.new(bar_index, d > 0 ? low - mkGap : high + mkGap, (d > 0 ? "▲ BUY  " : "▼ SELL  ") + tag, style = d > 0 ? label.style_label_up : label.style_label_down, color = col, textcolor = color.white, size = size.tiny, tooltip = (src == 3 ? "London breakout " : src == 4 ? "Asian range breakout " : "FA Gold Scalper M15 ") + (d > 0 ? "BUY" : "SELL") + "\nEntry " + fmtPx(en) + "   SL " + fmtPx(sl) + "   TP " + fmtPx(tp) + "\nRisk $" + fmtPx(math.abs(en - sl)) + " · " + str.tostring(math.abs(tp - en) / math.max(math.abs(en - sl), 0.01), "#.0#") + "R\n" + why + (clickBox ? "\n\nClick: show / hide the box" : ""))
@@ -5428,6 +5450,13 @@ var label[] mLab = array.new_label(2)
 var int[] mBar = array.from(-100, -100)
 var int[] mN = array.from(0, 0)
 var int[] mQ = array.from(0, 0)
+// the plan whose record a side's marker shows (-1 none)
+var int[] mPl = array.from(-1, -1)
+// markers on the chart with a plan's record: label, plan, the record they show (kept up to date)
+var label[] mkL = array.new_label()
+var int[] mkP = array.new_int()
+var int[] mkQ = array.new_int()
+var int[] mkS = array.new_int()
 var int[] mMask = array.from(0, 0)
 var string[] mNames = array.from("", "")
 var string[] mLines = array.from("", "")
@@ -5479,6 +5508,8 @@ paperStep() =>
         bool old = time - array.get(shT, k) > 3 * 86400000
         if loss or win or old
             int i = array.get(shPl, k)
+            if (loss or win) and array.get(shT, k) >= recEndP
+                array.set(win ? pNewTp : pNewSl, i, array.get(win ? pNewTp : pNewSl, i) + 1)
             if loss or win
                 if array.get(pPaused, i)
                     array.set(pWinRun, i, win ? array.get(pWinRun, i) + 1 : 0)
@@ -5544,8 +5575,9 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
             int wT = array.get(pWTier, i)
             bool watchOk = (wT == 2 ? useWatch2 : useWatch) and wR > 0 and array.get(pWWin, i) >= minWin and array.get(pWAvg, i) * array.get(pWTpm, i) >= minRpm
             bool gradeOk = q >= need
-            int gTpI = array.get(pGfTp, i)
-            int gN = gTpI + array.get(pGfSl, i)
+            // the record: the 2025-26 test plus every signal since (1R, stop first)
+            int gTpI = array.get(pGfTp, i) + array.get(pNewTp, i)
+            int gN = gTpI + array.get(pGfSl, i) + array.get(pNewSl, i)
             int gTier = tierOf(gTpI, gN - gTpI)
             bool gfOk = useGf and gN > 0 and gTier <= (showLvl == "High only" ? 1 : showLvl == "High + medium" ? 2 : 3)
             bool anyW = watchOk or gfOk
@@ -5571,8 +5603,10 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     if oq <= -1000000 and nq <= -1000000
                         if qTier(nq) < qTier(oq)
                             array.set(mQ, side, nq)
+                            array.set(mPl, side, gN > 0 ? i : -1)
                     else if nq <= -1000000
                         array.set(mQ, side, nq)
+                        array.set(mPl, side, gN > 0 ? i : -1)
                     else if oq > -1000000
                         array.set(mQ, side, math.max(oq, nq))
                     int mk = array.get(mMask, side)
@@ -5585,6 +5619,14 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     string old = label.get_text(lb)
                     bool ended = str.contains(old, "✓") or str.contains(old, "✗")
                     label.set_text(lb, markerText(side) + (ended ? "\n" + array.get(str.split(old, "\n"), array.size(str.split(old, "\n")) - 1) : ""))
+                    // the side's newest marker follows the plan it now shows
+                    for z = array.size(mkS) - 1 to 0
+                        if array.size(mkS) == 0
+                            break
+                        if array.get(mkS, z) == side
+                            array.set(mkP, z, array.get(mPl, side))
+                            array.set(mkQ, z, array.get(mQ, side))
+                            break
                     label.set_tooltip(lb, markerTip(side))
                     if not ended
                         label.set_color(lb, array.get(mQ, side) <= -1000000 ? color.new(col, qTier(array.get(mQ, side)) == 1 ? 0 : qTier(array.get(mQ, side)) == 2 ? 40 : 75) : array.get(mQ, side) >= 3 ? col : array.get(mQ, side) <= -2 ? color.new(col, 72) : array.get(mQ, side) < 0 ? color.new(col, 55) : color.new(col, 30))
@@ -5615,8 +5657,18 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     array.set(mQ, side, sQ)
                     label lab = label.new(bar_index, d > 0 ? low - mkGap : high + mkGap, markerText(side), style = d > 0 ? label.style_label_up : label.style_label_down, color = sQ <= -1000000 ? color.new(col, gTier == 1 ? 0 : gTier == 2 ? 40 : 75) : wOnly ? color.new(col, wQ <= -2 ? 72 : 55) : q >= 3 ? col : color.new(col, 30), textcolor = color.white, size = size.tiny, tooltip = markerTip(side))
                     keepLabel(lab)
+                    array.set(mPl, side, gN > 0 ? i : -1)
+                    array.push(mkL, lab)
+                    array.push(mkP, gN > 0 ? i : -1)
+                    array.push(mkQ, sQ)
+                    array.push(mkS, side)
+                    if array.size(mkL) > 2 * maxShown
+                        array.shift(mkL)
+                        array.shift(mkP)
+                        array.shift(mkQ)
+                        array.shift(mkS)
                     array.set(mLab, side, lab)
-                    int lid = logAdd(d, sQ, tfName(tfx) + "  " + nm, entry, sl, tp, t2, t3)
+                    int lid = logAdd(d, sQ, tfName(tfx) + "  " + nm, entry, sl, tp, t2, t3, gN > 0 ? i : -99)
                     array.set(mLog, side, lid)
                     if clickBox
                         label.set_group(lab, gKey(lid))
@@ -5628,6 +5680,21 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
     shown
 
 paperStep()
+// markers keep their plan's record up to date (the record counts every signal since its test)
+if barstate.islast
+    for z = 0 to array.size(mkL) - 1
+        if array.size(mkL) == 0
+            break
+        int pl = array.get(mkP, z)
+        if pl >= 0
+            int nq = statOf(array.get(pGfTp, pl) + array.get(pNewTp, pl), array.get(pGfSl, pl) + array.get(pNewSl, pl))
+            int oq = array.get(mkQ, z)
+            if nq != oq
+                label l = array.get(mkL, z)
+                string t = label.get_text(l)
+                if not na(t)
+                    label.set_text(l, str.replace(t, gradeDots(oq), gradeDots(nq)))
+                array.set(mkQ, z, nq)
 newShown := 0
 if useM1 and tfm <= 1 and t1 != t1[1]
     newShown += take(a0, b0, r0, c1, dr1, 1) + take(a1, b1, r1, c1, dr1, 1) + take(a2, b2, r2, c1, dr1, 1) + take(a3, b3, r3, c1, dr1, 1) + take(a4, b4, r4, c1, dr1, 1) + take(a5, b5, r5, c1, dr1, 1)
@@ -5708,6 +5775,8 @@ while k >= 0
         float tgt = got == 1 ? array.get(oT1, k) : got == 2 ? array.get(oT2, k) : array.get(oT3, k)
         float res = got > 0 ? d * (tgt - en) / risk : pay
         array.set(nS, src, array.get(nS, src) + 1)
+        if src >= 1 and array.get(oTm, k) >= recEndS
+            array.set(res > 0 ? sNewTp : sNewSl, src, array.get(res > 0 ? sNewTp : sNewSl, src) + 1)
         array.set(wS, src, array.get(wS, src) + (res > 0 ? 1 : 0))
         array.set(sS, src, array.get(sS, src) + res)
         int pl = array.get(oPl, k)
@@ -5753,6 +5822,7 @@ while k >= 0
         array.remove(oLog, k)
         array.remove(oLab, k)
         array.remove(oPl, k)
+        array.remove(oTm, k)
     else
         if src == 5
             // FA: stop to +0.2R once 1R in profit
@@ -5798,11 +5868,17 @@ while array.size(oDir) > 200
     array.shift(oSrc)
     array.shift(oLog)
     array.shift(oPl)
+    array.shift(oTm)
 
 // ---------------- signal log ----------------
 statText(int src) =>
     int n = array.get(nS, src)
     n == 0 ? "none closed yet" : str.tostring(n) + " trades · TP " + str.tostring(array.get(wS, src)) + " / SL " + str.tostring(n - array.get(wS, src)) + " · " + str.tostring(100.0 * array.get(wS, src) / n, "#") + "% · " + fmtR(array.get(sS, src) / n) + " a trade"
+
+// a log row's record as it stands now (it keeps counting after the signal)
+rowQ(int j) =>
+    int pl = array.get(lgPl, j)
+    pl >= 0 ? statOf(array.get(pGfTp, pl) + array.get(pNewTp, pl), array.get(pGfSl, pl) + array.get(pNewSl, pl)) : pl >= -5 ? srcStat(-pl) : array.get(lgQ, j)
 
 // where an open trade stands, or how it ended
 stateText(int j) =>
@@ -5836,7 +5912,7 @@ if showLog and barstate.islast
         int d = array.get(lgDir, j)
         color sc = d > 0 ? buyCol : sellCol
         color cb = color.new(sc, 86)
-        table.cell(tb, 0, row, "LATEST   " + (d > 0 ? "▲ BUY  " : "▼ SELL  ") + gradeDots(array.get(lgQ, j)) + "   " + array.get(lgTf, j) + "   " + ageText(time - array.get(lgT, j)) + " ago", text_color = sc, text_size = size.small, text_halign = text.align_left, bgcolor = cb)
+        table.cell(tb, 0, row, "LATEST   " + (d > 0 ? "▲ BUY  " : "▼ SELL  ") + gradeDots(rowQ(j)) + "   " + array.get(lgTf, j) + "   " + ageText(time - array.get(lgT, j)) + " ago", text_color = sc, text_size = size.small, text_halign = text.align_left, bgcolor = cb)
         table.merge_cells(tb, 0, row, 5, row)
         table.cell(tb, 6, row, stateText(j), text_color = na(array.get(lgRes, j)) ? amber : array.get(lgRes, j) > 0 ? buyCol : sellCol, text_size = size.small, text_halign = text.align_right, bgcolor = cb)
         table.merge_cells(tb, 6, row, 8, row)
@@ -5912,7 +5988,7 @@ if showLog and barstate.islast
                 color tpC = color.new(buyCol, 35)
                 table.cell(tb, 0, row, ageText(time - array.get(lgT, j)), text_color = dim, text_size = size.tiny, text_halign = text.align_left, bgcolor = rb)
                 table.cell(tb, 1, row, array.get(lgTf, j), text_color = fgr, text_size = size.tiny, text_halign = text.align_left, bgcolor = rb)
-                table.cell(tb, 2, row, (d > 0 ? "▲ BUY " : "▼ SELL ") + gradeDots(array.get(lgQ, j)), text_color = sc, text_size = size.tiny, text_halign = text.align_left, bgcolor = rb)
+                table.cell(tb, 2, row, (d > 0 ? "▲ BUY " : "▼ SELL ") + gradeDots(rowQ(j)), text_color = sc, text_size = size.tiny, text_halign = text.align_left, bgcolor = rb)
                 table.cell(tb, 3, row, fmtPx(array.get(lgEn, j)), text_color = fgr, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
                 table.cell(tb, 4, row, (done and not (res > 0) and got == 0 ? "✗" : "") + fmtPx(array.get(lgSl, j)), text_color = color.new(sellCol, done ? (res > 0 ? 60 : 0) : 15), text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
                 table.cell(tb, 5, row, (got >= 1 ? "✓" : "") + fmtPx(array.get(lgT1, j)), text_color = got >= 1 ? hitC : tpC, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
