@@ -2912,6 +2912,19 @@ where
                         effects.apply(&mut state.scheduler, shell, M::from);
                     }
                     mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                        // a linked row of a Pine table (`table.cell_set_link`): move the chart
+                        // so its time is in the middle and open its group
+                        if let Some(pan) = painting::pine::click_table_link(cursor_pos) {
+                            let offset = self.horizontal_world.offset()
+                                - pan / self.horizontal_world.spacing();
+                            shell.publish(M::from(KlineWidgetEvent::HorizontalOffsetChanged(
+                                offset,
+                            )));
+                            state.scheduler.request(RenderRequest::All);
+                            shell.request_redraw();
+                            shell.capture_event();
+                            return;
+                        }
                         let chrome_click =
                             scene
                                 .as_ref()
@@ -3578,6 +3591,11 @@ where
 
         if state.interaction.motion().is_none() && !cursor.is_over(layout.bounds()) {
             return advanced::mouse::Interaction::default();
+        }
+        if let Some(p) = cursor.position_in(layout.bounds())
+            && painting::pine::table_link_at(p)
+        {
+            return advanced::mouse::Interaction::Pointer;
         }
 
         let scene = self.cached_scene(state, layout, cursor);

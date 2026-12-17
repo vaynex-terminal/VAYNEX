@@ -476,6 +476,7 @@ pub enum F {
     TableCellSetHeight,
     TableCellSetTextFont,
     TableCellSetTooltip,
+    TableCellSetLink,
 }
 
 const ARR: &[&str] = &["id"];
@@ -980,6 +981,11 @@ pub const SIGNATURES: &[(&str, F, &[&str])] = &[
         "table.cell_set_tooltip",
         F::TableCellSetTooltip,
         &["table_id", "column", "row", "tooltip"],
+    ),
+    (
+        "table.cell_set_link",
+        F::TableCellSetLink,
+        &["table_id", "column", "row", "time", "group"],
     ),
 ];
 

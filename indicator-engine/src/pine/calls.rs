@@ -1331,6 +1331,7 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
                 bg: color(args, 10).unwrap_or(None),
                 tooltip: string(args, 11).unwrap_or_default(),
                 mono: mono(args, 12),
+                link: None,
             });
         }
         F::TableClear => {
@@ -1392,6 +1393,9 @@ fn table_access(t: &mut TableObj, f: F, args: &[Option<V>]) -> R {
                 F::TableCellSetHeight => cell.height = num(args, 3).max(0.0) as f32,
                 F::TableCellSetTextFont => cell.mono = mono(args, 3),
                 F::TableCellSetTooltip => cell.tooltip = string(args, 3).unwrap_or_default(),
+                F::TableCellSetLink => {
+                    cell.link = int(args, 3).map(|t| (t, string(args, 4).unwrap_or_default()))
+                }
                 _ => return Err(format!("{f:?} does not apply to a table")),
             }
         }

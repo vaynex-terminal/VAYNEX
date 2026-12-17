@@ -31,6 +31,37 @@ static TABLE_SCROLL: std::sync::Mutex<Vec<(PanelValueId, u8, usize)>> = std::syn
 static TABLE_HITS: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8, usize)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Rows of Pine tables with `table.cell_set_link` (frame coordinates): how far the chart must
+/// pan (pixels, positive = the content moves right) to centre the linked time, and the group to open.
+static TABLE_LINKS: std::sync::Mutex<Vec<(Rectangle, PanelValueId, f32, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A left click on a linked table row: opens its group and returns how far to pan the chart
+/// (pixels) so the linked time sits in the middle.
+pub fn click_table_link(at: Point) -> Option<f32> {
+    let (_, id, pan, group) = TABLE_LINKS
+        .lock()
+        .ok()?
+        .iter()
+        .rev()
+        .find(|(r, ..)| r.contains(at))
+        .cloned()?;
+    if !group.is_empty()
+        && let Ok(mut open) = OPEN_GROUPS.lock()
+    {
+        open.retain(|(v, _)| *v != id);
+        open.push((id, group));
+    }
+    Some(pan)
+}
+
+/// True when the mouse is over a linked table row (for a hand cursor).
+pub fn table_link_at(at: Point) -> bool {
+    TABLE_LINKS
+        .lock()
+        .is_ok_and(|v| v.iter().any(|(r, ..)| r.contains(at)))
+}
+
 fn table_offset(value_id: PanelValueId, position: u8) -> usize {
     TABLE_SCROLL
         .lock()
@@ -481,12 +512,31 @@ impl<'a> MarkRenderer<'a> {
         if let Ok(mut hits) = TABLE_HITS.lock() {
             hits.retain(|(_, id, ..)| *id != value_id);
         }
+        let mut links = Vec::new();
         for table in &set.tables {
             let offset = table_offset(value_id, table.position);
-            if let Some((rect, max)) = draw_table(frame, table, plot, offset)
+            if let Some((rect, max)) = draw_table(frame, table, plot, offset, &mut links)
                 && let Ok(mut hits) = TABLE_HITS.lock()
             {
                 hits.push((rect, value_id, table.position, max));
+            }
+        }
+        let xmap = self
+            .indicators
+            .series
+            .first()
+            .map(|series| self.pine_xmap(series, 0));
+        let centre = self.scene.x_axis_plot_width() / 2.0;
+        if let Ok(mut all) = TABLE_LINKS.lock() {
+            all.retain(|(_, id, ..)| *id != value_id);
+            for (rect, time, group) in links {
+                let Some(x) = xmap
+                    .as_ref()
+                    .and_then(|m| m.x(DrawX { value: time, time: true }))
+                else {
+                    continue;
+                };
+                all.push((rect, value_id, centre - x, group));
             }
         }
     }
@@ -775,6 +825,7 @@ fn draw_table(
     table: &DrawTable,
     plot: Rectangle,
     offset: usize,
+    links: &mut Vec<(Rectangle, i64, String)>,
 ) -> Option<(Rectangle, usize)> {
     if table.cells.is_empty() {
         return None;
@@ -871,6 +922,14 @@ fn draw_table(
         let y = row_y(cell.row);
         let w = col_x((cell.column + cell.columns).min(table.columns)) - x;
         let h = row_y((cell.row + cell.rows).min(table.rows)) - y;
+        // a linked cell makes its whole row clickable
+        if let Some((time, group)) = &cell.link {
+            links.push((
+                Rectangle::new(Point::new(x0, y), Size::new(total_w, h)),
+                *time,
+                group.clone(),
+            ));
+        }
         if let Some(bg) = cell.bg {
             frame.fill_rectangle(
                 Point::new(x, y),

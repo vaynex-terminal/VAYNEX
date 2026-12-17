@@ -515,6 +515,9 @@ pub struct DrawCell {
     /// Share of the chart width / height in percent; 0 = fit the text.
     pub width: f32,
     pub height: f32,
+    /// VAYNEX `table.cell_set_link`: a click on the cell's row moves the chart to this time
+    /// (UNIX ms) and opens this group (`label.set_group`).
+    pub link: Option<(i64, String)>,
 }
 
 /// `position.*`: 0 top_left, 1 top_center, 2 top_right, 3 middle_left, 4 middle_center,

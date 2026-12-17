@@ -750,6 +750,7 @@ impl StrategyState {
             mono: true,
             width: 0.0,
             height: 0.0,
+            link: None,
         };
         let mut cells = Vec::new();
         for (row, (name, value)) in rows.iter().enumerate() {

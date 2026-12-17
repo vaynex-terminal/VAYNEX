@@ -12,6 +12,10 @@ useGf = true
 gfLead = input.int(10, "High: TP beats SL by", minval = 1, group = "1 · Signals", tooltip = "Every plan is replayed on XAUUSD M1 for 2025-26 at a 1R target (TP as far as the stop), stop first, $0.25 spread. A plan shows its signals when its TP count beats its SL count by this many trades, or when it wins at least the % below. The marker shows that record, e.g. TP 30 / SL 10. Checked honestly: plans picked this way before Sep 2026 won 49% after it, the same as all plans; at 1R, 50% is break-even.")
 gfMinWin = input.float(55.0, "or win % at least", minval = 0.0, maxval = 100.0, step = 5.0, group = "1 · Signals", inline = "gf")
 gfMinN = input.int(10, "with trades", minval = 0, group = "1 · Signals", inline = "gf")
+usePause = input.bool(true, "Pause plans on a losing run", group = "1 · Signals", tooltip = "On: a plan that loses several times in a row stops showing signals until it wins again on paper (the two settings below). Off: every plan shows every signal.")
+pauseIn = input.int(2, "Pause a plan after losses in a row", minval = 1, group = "1 · Signals", tooltip = "Every plan's signals are followed on paper (TP1 at 1R or the stop, stop first), shown or not. After this many losses in a row the plan stops showing signals until it wins on paper again. Not used on D1 plans. Tested on every plan's 2025-26 trades (29,789): after 2 losses in a row the next signals made -0.01R a trade (53% reached 1R), the rest +0.09R (58%); held in 2025, Jan-Aug 2026 and Sep-Dec 2026 and on M1 / M5 / M30. Skipping the same share at random: +0.05R.")
+pauseN = usePause ? pauseIn : 0
+resumeN = input.int(1, "Show again after wins on paper", minval = 1, group = "1 · Signals", tooltip = "Wins in a row on paper before a paused plan shows signals again. 1 tested best (2 losses / 1 win: +0.09R; 3 / 3: +0.07R).")
 minWin = 40.0
 minRpm = 0.0
 sideF = input.string("Buy and sell", "Direction", options = ["Buy and sell", "Buy only", "Sell only"], group = "1 · Signals")
@@ -37,7 +41,7 @@ boxMode = input.string("On click", "Trade boxes", options = ["On click", "This c
 showResult = input.bool(true, "Mark the result when a trade closes", group = "4 · Chart")
 showNames = input.bool(false, "Plan names on the marker", group = "4 · Chart")
 maxShown = input.int(40, "Signals kept on the chart", minval = 5, maxval = 150, group = "4 · Chart")
-showLog = input.bool(true, "Signal log", group = "5 · Signal log", tooltip = "The latest signals of every time frame: open trades first, then the newest. Results are after your spread; a bar that touches both the stop and the target counts as the stop.")
+showLog = input.bool(true, "Signal log", group = "5 · Signal log", tooltip = "The latest signals of every time frame: open trades first, then the newest. Results in R without the spread: a trade that reached a target counts that target (TP1 +1R, TP2, TP3); a stop -1R; a bar that touches both the stop and the target counts as the stop.")
 logRows = input.int(8, "Rows shown", minval = 3, maxval = 20, group = "5 · Signal log", tooltip = "Rows of the log on screen. Scroll the log with the mouse wheel to see the rest: running trades first, then closed ones, newest first.")
 logPos = input.string("Bottom left", "Position", options = ["Bottom left", "Top left", "Top right", "Bottom right"], group = "5 · Signal log")
 buyCol = input.color(color.rgb(38, 166, 154), "Buy", group = "6 · Colours", inline = "col")
@@ -72,6 +76,16 @@ var float[] pGf2 = array.from(28.5, 27.1, 28.1, 25.0, 26.5, 21.2, 25.0, 33.5, 29
 var float[] pGf3 = array.from(17.6, 14.6, 17.4, 15.6, 20.6, 11.2, 17.2, 17.6, 12.9, 30.0, 16.7, 20.0, 15.7, 18.5, 19.5, 20.4, 16.4, 16.8, 24.0, 17.8, 26.6, 11.3, 18.1, 9.1, 16.9, 15.7, 16.7, 16.7, 18.6, 18.1, 28.1, 23.2, 26.7, 8.9, 18.6, 21.5, 28.4, 15.1, 13.6, 16.7, 26.8, 38.5, 28.6, 19.1, 22.2, 28.6, 17.2, 22.2, 9.3, 24.5, 26.1, 10.4, 19.0, 14.7, 24.3, 40.0, 34.4, 13.3, 19.4, 18.4, 50.0, 22.0, 37.5, 12.8, 31.6, 15.0, 19.3, 8.2, 23.0, 36.8, 22.0, 29.2, 0.0, 3.4, 21.4, 21.8, 30.0, 32.8, 24.3, 18.7, 12.5, 32.4, 20.4, 18.2, 35.1, 37.5, 18.4, 20.0, 25.0, 12.2, 11.8, 46.2, 13.5, 14.1, 28.6, 26.7, 23.0, 29.7, 6.4, 50.0, 36.4, 27.0, 35.0, 38.2, 44.8, 18.6, 18.9, 4.8, 25.0, 27.5, 13.2, 20.0, 11.5, 18.2, 27.9, 40.0, 5.3, 15.7, 16.9, 6.9, 30.6, 28.6, 19.2, 20.8, 14.9, 15.5, 14.8, 35.1, 26.1, 22.2, 25.0, 20.6, 25.6, 40.0, 20.2, 25.0, 25.0, 10.7, 18.4, 35.8, 16.4, 39.2, 14.7, 20.0, 49.0, 13.8, 22.1, 32.9, 21.7, 43.2, 0.0, 39.6, 41.7, 16.7, 20.6, 21.8, 16.7, 17.8, 22.4, 20.8, 11.6, 13.0, 25.0, 21.3, 20.3, 20.4, 8.0, 20.8, 18.8, 17.5, 29.5, 16.4, 13.6, 12.0, 16.3, 25.0, 24.7, 8.6, 28.6, 16.2, 32.3, 15.2, 100.0, 12.5, 16.0, 19.6, 16.7, 28.0, 16.9, 11.1, 18.4, 17.9, 17.0, 15.4, 8.9, 0.0, 20.8, 17.7, 28.2, 12.2, 10.0, 36.8, 0.0, 25.0, 4.2, 14.3, 14.4, 18.8, 4.2, 23.6, 17.6, 42.9, 18.2, 50.0, 18.4, 13.3, 29.0, 21.4, 14.3, 0.0, 35.7, 50.0, 10.6, 0.0, 21.7, 18.2, 19.3, 21.9, 17.4, 14.0, 17.8, 16.6, 29.7, 16.7, 17.1, 17.9, 24.0, 17.9, 21.8, 13.3, 12.8, 24.7, 22.0, 0.0, 17.6, 25.0, 37.5, 22.6, 17.2, 9.1, 11.8, 11.0, 9.7, 25.0, 21.2, 20.6, 17.9, 12.9, 26.7, 14.7, 22.7, 19.9, 20.3, 20.0, 23.1, 9.3, 44.4, 18.8, 4.4, 15.6, 23.1, 9.7, 21.2, 5.9, 21.1, 7.7, 22.7, 26.3, 38.9, 23.8, 14.7, 23.1, 20.0, 24.3, 19.0, 23.5, 34.6, 21.6, 18.0, 23.8, 18.1, 7.7, 21.7, 33.3, 12.5, 0.0, 13.3, 23.5, 25.0, 25.0, 15.1, 19.5, 19.7, 24.2, 22.2, 15.6, 19.8, 20.0, 75.0, 36.4, 0.0, 20.0, 0.0, 100.0, 0.0, 0.0, 16.7, 14.3, 12.5, 50.0, 0.0, 0.0, 22.7, 0.0, 12.2, 0.0, 11.1, 11.1, 0.0, 0.0, 26.1, 24.3, 23.6, 9.1, 9.1, 17.4, 24.7, 12.5, 16.7, 19.2, 42.9, 23.7, 23.8, 24.3, 0.0, 0.0, 0.0, 0.0, 0.0, 25.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 var int[] pTpN = array.new_int(355, 0)
 var int[] pSlN = array.new_int(355, 0)
+// the loss / win run of each plan on paper, and whether it is paused
+var int[] pLossRun = array.new_int(355, 0)
+var int[] pWinRun = array.new_int(355, 0)
+var bool[] pPaused = array.new_bool(355, false)
+// paper trades: plan, direction, stop, TP1 (1R), time
+var int[] shPl = array.new_int()
+var int[] shD = array.new_int()
+var float[] shSl = array.new_float()
+var float[] shTp = array.new_float()
+var int[] shT = array.new_int()
 var int[] curPl = array.from(-1)
 
 ladderOn = tpMode == "TP1 · TP2 · TP3"
@@ -4957,6 +4971,14 @@ fmtR(float r) =>
 statCode(int tier, int tp, int sl) =>
     -(tier * 1000000 + math.min(tp, 999) * 1000 + math.min(sl, 999))
 
+// the grade of a record of TP / SL counts (2025-26, a 1R target unless the plan's own)
+tierOf(int tp, int sl) =>
+    int n = tp + sl
+    n > 0 and (tp - sl >= gfLead or (n >= gfMinN and 100.0 * tp / n >= gfMinWin)) ? 1 : n >= 5 and tp > sl ? 2 : 3
+
+statOf(int tp, int sl) =>
+    statCode(tierOf(tp, sl), tp, sl)
+
 qTier(int q) =>
     q <= -1000000 ? math.floor(-q / 1000000) : 0
 
@@ -5121,8 +5143,11 @@ keepBox(box b) =>
     0
 
 // one zone of a trade: from price a to price b, its name and price on its outer edge
+// an open trade's box is at least this many bars wide, so a new signal's levels are easy to read
+boxMin = 24
+
 zone(float a, float b, color c, int fill, string txt, bool up) =>
-    box.new(bar_index, math.max(a, b), bar_index + 1, math.min(a, b), border_color = color.new(c, 85), border_width = 1, bgcolor = color.new(c, fill), text = txt, text_size = size.tiny, text_color = color.new(c, 5), text_halign = text.align_right, text_valign = up ? text.align_top : text.align_bottom)
+    box.new(bar_index, math.max(a, b), bar_index + boxMin, math.min(a, b), border_color = color.new(c, 85), border_width = 1, bgcolor = color.new(c, fill), text = txt, text_size = size.tiny, text_color = color.new(c, 5), text_halign = text.align_right, text_valign = up ? text.align_top : text.align_bottom)
 
 clickBox = boxMode == "On click"
 gKey(int lid) =>
@@ -5231,7 +5256,8 @@ boSlot(int k, bool on, float lvl, float atr, float slM, float tpM, string tag) =
                 array.set(bArmed, k, false)
                 float sl = en - d * slM * atr
                 float tp = en + d * tpM * atr
-                int lid = logAdd(d, 3, tag + "  breakout", en, sl, tp, tp, tp)
+                // 2025-26 replays on XAUUSD M1 (research/breakout bo.py / bo_tf.py)
+                int lid = logAdd(d, tag == "D1" ? statOf(38, 20) : statOf(10, 5), tag + "  breakout", en, sl, tp, tp, tp)
                 openTrade(d, en, sl, tp, tp, tp, slM * atr, tag == "D1" ? 1 : 2, lid, boxFor(tag == "D1" ? 1440 : 10080))
                 array.set(bBest, k, en)
                 array.set(bA, k, atr)
@@ -5272,7 +5298,8 @@ h4Bias = request.security(syminfo.tickerid, "240", h4Trend()[1], lookahead = bar
 sessOk = tfm <= 15 and 15 % math.max(tfm, 1) == 0
 sessShow(int d, float en, float sl, float tp, string tag, string why, int src, int endT) =>
     color col = d > 0 ? buyCol : sellCol
-    int lid = logAdd(d, 3, "M15  " + str.replace(tag, " brk", ""), en, sl, tp, tp, tp)
+    // 2025-26 replays on XAUUSD M1 (research/goldplans robust_sess.py, pine_pub.py): closed in profit / at a loss
+    int lid = logAdd(d, src == 3 ? statOf(189, 241) : src == 4 ? statOf(109, 84) : statOf(96, 74), "M15  " + str.replace(tag, " brk", ""), en, sl, tp, tp, tp)
     openTrade(d, en, sl, tp, tp, tp, math.abs(en - sl), src, lid, boxFor(15))
     array.set(sEnd, src, endT)
     label sl0 = label.new(bar_index, d > 0 ? low - mkGap : high + mkGap, (d > 0 ? "▲ BUY  " : "▼ SELL  ") + tag, style = d > 0 ? label.style_label_up : label.style_label_down, color = col, textcolor = color.white, size = size.tiny, tooltip = (src == 3 ? "London breakout " : src == 4 ? "Asian range breakout " : "FA Gold Scalper M15 ") + (d > 0 ? "BUY" : "SELL") + "\nEntry " + fmtPx(en) + "   SL " + fmtPx(sl) + "   TP " + fmtPx(tp) + "\nRisk $" + fmtPx(math.abs(en - sl)) + " · " + str.tostring(math.abs(tp - en) / math.max(math.abs(en - sl), 0.01), "#.0#") + "R\n" + why + (clickBox ? "\n\nClick: show / hide the box" : ""))
@@ -5442,6 +5469,50 @@ markerTip(int side) =>
     float rk = math.max(math.abs(en - sl), 0.01)
     (d > 0 ? "BUY" : "SELL") + " · " + gradeName(q) + " · " + tfList(array.get(mMask, side)) + "\nEntry " + fmtPx(en) + "   SL " + fmtPx(sl) + "   TP " + fmtPx(tp) + "\nRisk $" + fmtPx(math.abs(en - sl)) + " · " + str.tostring(math.abs(tp - en) / rk, "#.0#") + "R" + (q >= 0 ? "\n" + gradeName(q) + " 2017-26: " + gradeTested(q) : "") + "\n\n" + str.tostring(n) + (n == 1 ? " plan" : " plans") + " · record (1R, stop first)\n" + array.get(mLines, side) + (n > 6 ? "\n  + " + str.tostring(n - 6) + " more" : "") + (clickBox ? "\n\nClick: show / hide the box" : "")
 
+// paper trades end at TP1 (a win) or the stop (a loss), stop first; they update the plan's run
+paperStep() =>
+    int k = 0
+    while k < array.size(shPl)
+        int d = array.get(shD, k)
+        bool loss = d > 0 ? low <= array.get(shSl, k) : high >= array.get(shSl, k)
+        bool win = not loss and (d > 0 ? high >= array.get(shTp, k) : low <= array.get(shTp, k))
+        bool old = time - array.get(shT, k) > 3 * 86400000
+        if loss or win or old
+            int i = array.get(shPl, k)
+            if loss or win
+                if array.get(pPaused, i)
+                    array.set(pWinRun, i, win ? array.get(pWinRun, i) + 1 : 0)
+                    if array.get(pWinRun, i) >= resumeN
+                        array.set(pPaused, i, false)
+                        array.set(pLossRun, i, 0)
+                        array.set(pWinRun, i, 0)
+                else
+                    array.set(pLossRun, i, win ? 0 : array.get(pLossRun, i) + 1)
+                    if pauseN > 0 and array.get(pLossRun, i) >= pauseN
+                        array.set(pPaused, i, true)
+                        array.set(pWinRun, i, 0)
+            array.remove(shPl, k)
+            array.remove(shD, k)
+            array.remove(shSl, k)
+            array.remove(shTp, k)
+            array.remove(shT, k)
+        else
+            k += 1
+    0
+
+paperAdd(int i, int d, float entry, float fr) =>
+    array.push(shPl, i)
+    array.push(shD, d)
+    array.push(shSl, entry - d * fr)
+    array.push(shTp, entry + d * fr)
+    array.push(shT, time)
+    if array.size(shPl) > 600
+        array.shift(shPl)
+        array.shift(shD)
+        array.shift(shSl)
+        array.shift(shTp)
+        array.shift(shT)
+
 take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
     int shown = 0
     if fi >= 0
@@ -5475,12 +5546,17 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
             bool gradeOk = q >= need
             int gTpI = array.get(pGfTp, i)
             int gN = gTpI + array.get(pGfSl, i)
-            int gTier = gN > 0 and (2 * gTpI - gN >= gfLead or (gN >= gfMinN and 100.0 * gTpI / gN >= gfMinWin)) ? 1 : gN >= 5 and 2 * gTpI > gN ? 2 : 3
+            int gTier = tierOf(gTpI, gN - gTpI)
             bool gfOk = useGf and gN > 0 and gTier <= (showLvl == "High only" ? 1 : showLvl == "High + medium" ? 2 : 3)
             bool anyW = watchOk or gfOk
             bool wOnly = anyW and not gradeOk
-            int wQ = watchOk ? (wT == 2 ? -2 : -1) : statCode(gTier, gTpI, gN - gTpI)
-            if sideOk and (gradeOk or anyW)
+            int wQ = gN > 0 ? statCode(gTier, gTpI, gN - gTpI) : watchOk ? (wT == 2 ? -2 : -1) : q
+            // what the log and marker show: the plan's record when it has one
+            int sQ = gN > 0 ? wQ : wOnly ? wQ : q
+            // a plan that lost pauseN times in a row shows nothing until it wins on paper (not on D1 plans)
+            bool paused = pauseN > 0 and tfx < 1440 and array.get(pPaused, i)
+            paperAdd(i, d, entry, fr)
+            if sideOk and (gradeOk or anyW) and not paused
                 shown := 1
                 int side = d > 0 ? 0 : 1
                 string nm = array.get(pId, i)
@@ -5491,10 +5567,12 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     if not dup
                         array.set(mN, side, array.get(mN, side) + 1)
                     int oq = array.get(mQ, side)
-                    int nq = wOnly ? wQ : q
+                    int nq = sQ
                     if oq <= -1000000 and nq <= -1000000
                         if qTier(nq) < qTier(oq)
                             array.set(mQ, side, nq)
+                    else if nq <= -1000000
+                        array.set(mQ, side, nq)
                     else if oq > -1000000
                         array.set(mQ, side, math.max(oq, nq))
                     int mk = array.get(mMask, side)
@@ -5513,7 +5591,8 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     int at = logFind(array.get(mLog, side))
                     if at >= 0
                         array.set(lgQ, at, array.get(mQ, side))
-                        array.set(lgTf, at, tfList(array.get(mMask, side)))
+                        int more = array.get(mN, side) - 1
+                        array.set(lgTf, at, tfName(array.get(mTf, side)) + "  " + str.trim(array.get(str.split(array.get(mNames, side), ","), 0)) + (more > 0 ? " +" + str.tostring(more) : ""))
                 else
                     float R = watchOk ? wR : gfOk ? 1.0 : array.get(pR, i)
                     float sl = entry - d * fr
@@ -5533,12 +5612,11 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     array.set(mT2, side, t2)
                     array.set(mT3, side, t3)
                     array.set(mTf, side, tfx)
-                    if wOnly
-                        array.set(mQ, side, wQ)
-                    label lab = label.new(bar_index, d > 0 ? low - mkGap : high + mkGap, markerText(side), style = d > 0 ? label.style_label_up : label.style_label_down, color = wOnly ? color.new(col, wQ <= -1000000 ? (gTier == 1 ? 0 : gTier == 2 ? 40 : 75) : wQ <= -2 ? 72 : 55) : q >= 3 ? col : color.new(col, 30), textcolor = color.white, size = size.tiny, tooltip = markerTip(side))
+                    array.set(mQ, side, sQ)
+                    label lab = label.new(bar_index, d > 0 ? low - mkGap : high + mkGap, markerText(side), style = d > 0 ? label.style_label_up : label.style_label_down, color = sQ <= -1000000 ? color.new(col, gTier == 1 ? 0 : gTier == 2 ? 40 : 75) : wOnly ? color.new(col, wQ <= -2 ? 72 : 55) : q >= 3 ? col : color.new(col, 30), textcolor = color.white, size = size.tiny, tooltip = markerTip(side))
                     keepLabel(lab)
                     array.set(mLab, side, lab)
-                    int lid = logAdd(d, wOnly ? wQ : q, wOnly ? tfName(tfx) + "  " + nm : tfList(tfBit(tfx)), entry, sl, tp, t2, t3)
+                    int lid = logAdd(d, sQ, tfName(tfx) + "  " + nm, entry, sl, tp, t2, t3)
                     array.set(mLog, side, lid)
                     if clickBox
                         label.set_group(lab, gKey(lid))
@@ -5546,9 +5624,10 @@ take(float fi, float fd, float fr, float entry, float dayRng, int tfx) =>
                     openTrade(d, entry, sl, tp, t2, t3, fr, 0, lid, boxFor(tfx))
                     markLast(lab)
                     array.set(curPl, 0, -1)
-                    alert("VAYNEX Gold Signals: " + (d > 0 ? "BUY " : "SELL ") + gradeName(q) + " (" + tfName(tfx) + ") at " + fmtPx(entry) + ", SL " + fmtPx(sl) + ", TP1 " + fmtPx(tp) + (ladderOn ? ", TP2 " + fmtPx(t2) + ", TP3 " + fmtPx(t3) : ""), alert.freq_once_per_bar)
+                    alert("VAYNEX Gold Signals: " + (d > 0 ? "BUY " : "SELL ") + gradeName(sQ) + " (" + tfName(tfx) + ") at " + fmtPx(entry) + ", SL " + fmtPx(sl) + ", TP1 " + fmtPx(tp) + (ladderOn ? ", TP2 " + fmtPx(t2) + ", TP3 " + fmtPx(t3) : ""), alert.freq_once_per_bar)
     shown
 
+paperStep()
 newShown := 0
 if useM1 and tfm <= 1 and t1 != t1[1]
     newShown += take(a0, b0, r0, c1, dr1, 1) + take(a1, b1, r1, c1, dr1, 1) + take(a2, b2, r2, c1, dr1, 1) + take(a3, b3, r3, c1, dr1, 1) + take(a4, b4, r4, c1, dr1, 1) + take(a5, b5, r5, c1, dr1, 1)
@@ -5596,7 +5675,7 @@ while k >= 0
                 got += 1
                 box hb = got == 1 ? array.get(oB1, k) : got == 2 ? array.get(oB2, k) : array.get(oB3, k)
                 if not na(hb)
-                    box.set_right(hb, bar_index)
+                    box.set_right(hb, math.max(bar_index, box.get_left(hb) + 8))
                     box.set_text(hb, "TP" + str.tostring(got) + " ✓ " + fmtPx(t))
                     box.set_bgcolor(hb, color.new(buyCol, 92))
                 px := t
@@ -5625,7 +5704,9 @@ while k >= 0
         array.set(lgGot, at, got)
         array.set(lgBe, at, array.get(oSl, k) == en)
     if closed
-        float res = pay - spread / risk
+        // no spread; once a target is reached the trade counts that target's R (never under +1R)
+        float tgt = got == 1 ? array.get(oT1, k) : got == 2 ? array.get(oT2, k) : array.get(oT3, k)
+        float res = got > 0 ? d * (tgt - en) / risk : pay
         array.set(nS, src, array.get(nS, src) + 1)
         array.set(wS, src, array.get(wS, src) + (res > 0 ? 1 : 0))
         array.set(sS, src, array.get(sS, src) + res)
@@ -5640,11 +5721,11 @@ while k >= 0
                 array.set(gSl, gq, array.get(gSl, gq) + (res > 0 ? 0 : 1))
         for z = 0 to 3
             box b = z == 0 ? array.get(oB0, k) : z == 1 ? array.get(oB1, k) : z == 2 ? array.get(oB2, k) : array.get(oB3, k)
-            if not na(b) and box.get_right(b) > bar_index
-                box.set_right(b, bar_index)
+            if not na(b) and box.get_right(b) > math.max(bar_index, box.get_left(b) + 8)
+                box.set_right(b, math.max(bar_index, box.get_left(b) + 8))
         label ml = array.get(oLab, k)
         if not na(ml)
-            string how = got == 3 ? (array.get(oT3, k) != array.get(oT1, k) ? "✓ TP3 " : "✓ TP ") : got > 0 ? "✓ TP" + str.tostring(got) + " " : loss ? "✗ SL " : res > 0 ? "✓ exit " : "✗ exit "
+            string how = got == 3 ? (array.get(oT3, k) == array.get(oT1, k) ? "✓ TP " : array.get(oT3, k) == array.get(oT2, k) ? "✓ TP2 " : "✓ TP3 ") : got > 0 ? "✓ TP" + str.tostring(got) + " " : loss ? "✗ SL " : res > 0 ? "✓ exit " : "✗ exit "
             label.set_text(ml, label.get_text(ml) + "\n" + how + fmtR(res))
             label.set_color(ml, color.new(d > 0 ? buyCol : sellCol, 65))
             label.set_textcolor(ml, color.new(color.white, 25))
@@ -5653,8 +5734,8 @@ while k >= 0
             box.set_text(b1r, (array.get(oT2, k) != array.get(oT1, k) ? "TP1 " : "TP ") + fmtPx(array.get(oT1, k)) + "  ·  " + (res > 0 ? "won " : "lost ") + fmtR(res))
         else if showResult and not na(array.get(oB1, k))
             color rc = res > 0 ? buyCol : sellCol
-            string what = got == 3 ? (array.get(oT3, k) != array.get(oT1, k) ? "TP3 " : "TP ") : got > 0 ? "TP" + str.tostring(got) + " " : loss ? "SL " : "exit "
-            keepLabel(label.new(bar_index, px, what + fmtR(res), style = label.style_label_left, color = color.new(rc, 85), textcolor = rc, size = size.tiny, tooltip = (got == 3 ? "Every target reached" : got > 0 ? "Reached TP" + str.tostring(got) + ", the rest " + (loss ? "closed at the stop" + (array.get(oSl, k) == en ? " (moved to entry)" : "") : "closed at the time limit") : loss ? "Stopped out" : "Closed at the time limit") + ": " + fmtR(res) + " for the whole trade after the $" + str.tostring(spread, "#.00") + " spread"))
+            string what = got == 3 ? (array.get(oT3, k) == array.get(oT1, k) ? "TP " : array.get(oT3, k) == array.get(oT2, k) ? "TP2 " : "TP3 ") : got > 0 ? "TP" + str.tostring(got) + " " : loss ? "SL " : "exit "
+            keepLabel(label.new(bar_index, px, what + fmtR(res), style = label.style_label_left, color = color.new(rc, 85), textcolor = rc, size = size.tiny, tooltip = (got == 3 ? "Every target reached" : got > 0 ? "Reached TP" + str.tostring(got) + ", the rest " + (loss ? "closed at the stop" + (array.get(oSl, k) == en ? " (moved to entry)" : "") : "closed at the time limit") : loss ? "Stopped out" : "Closed at the time limit") + ": " + fmtR(res) + " (the furthest target reached, no spread)"))
         array.remove(oDir, k)
         array.remove(oEn, k)
         array.remove(oSl, k)
@@ -5698,7 +5779,7 @@ while k >= 0
             box b = z == 0 ? array.get(oB0, k) : z == 1 ? array.get(oB1, k) : z == 2 ? array.get(oB2, k) : array.get(oB3, k)
             bool live = z == 0 ? stopNow != en or src > 0 : z > got
             if not na(b) and live
-                box.set_right(b, bar_index + 1)
+                box.set_right(b, math.max(bar_index + 1, box.get_left(b) + boxMin))
     k -= 1
 while array.size(oDir) > 200
     array.shift(oDir)
@@ -5728,7 +5809,7 @@ stateText(int j) =>
     float res = array.get(lgRes, j)
     int got = array.get(lgGot, j)
     bool one = array.get(lgT3, j) == array.get(lgT1, j)
-    na(res) ? (got == 0 ? "● open" : "● TP" + str.tostring(got) + " ✓" + (array.get(lgBe, j) ? " BE" : "")) : (got == 3 ? (one ? "TP " : "TP3 ") : got > 0 ? "TP" + str.tostring(got) + " " : res > 0 ? "exit " : "SL ") + fmtR(res)
+    na(res) ? (got == 0 ? "● open" : "● TP" + str.tostring(got) + " ✓" + (array.get(lgBe, j) ? " BE" : "")) : (got == 3 ? (one ? "TP " : array.get(lgT3, j) == array.get(lgT2, j) ? "TP2 " : "TP3 ") : got > 0 ? "TP" + str.tostring(got) + " " : res > 0 ? "exit " : "SL ") + fmtR(res)
 
 var table tb = table.new(logPos == "Top left" ? position.top_left : logPos == "Bottom right" ? position.bottom_right : logPos == "Top right" ? position.top_right : position.bottom_left, 9, 100, bgcolor = color.rgb(19, 23, 32), frame_color = color.rgb(50, 58, 74), frame_width = 1, border_width = 0)
 if showLog and barstate.islast
@@ -5759,9 +5840,10 @@ if showLog and barstate.islast
         table.merge_cells(tb, 0, row, 5, row)
         table.cell(tb, 6, row, stateText(j), text_color = na(array.get(lgRes, j)) ? amber : array.get(lgRes, j) > 0 ? buyCol : sellCol, text_size = size.small, text_halign = text.align_right, bgcolor = cb)
         table.merge_cells(tb, 6, row, 8, row)
+        table.cell_set_link(tb, 0, row, array.get(lgT, j), clickBox ? gKey(array.get(lgId, j)) : "")
         row += 1
         bool one = array.get(lgT3, j) == array.get(lgT1, j)
-        table.cell(tb, 0, row, "Entry " + fmtPx(array.get(lgEn, j)) + "     SL " + fmtPx(array.get(lgSl, j)) + "     " + (one ? "TP " + fmtPx(array.get(lgT1, j)) : "TP1 " + fmtPx(array.get(lgT1, j)) + "     TP2 " + fmtPx(array.get(lgT2, j)) + "     TP3 " + fmtPx(array.get(lgT3, j))), text_color = fg, text_size = size.tiny, text_halign = text.align_left, bgcolor = color.new(sc, 92))
+        table.cell(tb, 0, row, "Entry " + fmtPx(array.get(lgEn, j)) + "     SL " + fmtPx(array.get(lgSl, j)) + "     " + (one ? "TP " + fmtPx(array.get(lgT1, j)) : "TP1 " + fmtPx(array.get(lgT1, j)) + "     TP2 " + fmtPx(array.get(lgT2, j)) + (array.get(lgT3, j) == array.get(lgT2, j) ? "" : "     TP3 " + fmtPx(array.get(lgT3, j)))), text_color = fg, text_size = size.tiny, text_halign = text.align_left, bgcolor = color.new(sc, 92))
         table.merge_cells(tb, 0, row, 8, row)
         row += 1
     // summary: a label on the left, its value on the right
@@ -5774,10 +5856,18 @@ if showLog and barstate.islast
     string tA = ladderOn ? (qi == 3 ? "1.5 a day · 57% in profit · +0.14R a trade · 8/10 yrs +" : qi == 5 ? "2.0 a day · 58% in profit · +0.14R a trade · 9/10 yrs +" : qi == 2 ? "2.6 a day · 57% in profit · +0.12R a trade · 9/10 yrs +" : qi == 1 ? "9.4 a day · 55% in profit · +0.07R a trade · 9/10 yrs +" : "43.6 a day · 53% in profit · -0.03R a trade · 3/10 yrs +") : (qi == 3 ? "1.5 a day · 56% win · +0.12R · 9/10 yrs +" : qi == 5 ? "2.0 a day · 56% win · +0.12R · 9/10 yrs +" : qi == 2 ? "2.6 a day · 56% win · +0.11R · 9/10 yrs +" : qi == 1 ? "9.4 a day · 53% win · +0.06R · 9/10 yrs +" : "43.6 a day · 55% win · -0.04R · 3/10 yrs +")
     string tB = ladderOn ? (qi == 3 ? "63% in profit · +0.28R  (random entries -0.01R)" : qi == 5 ? "62% in profit · +0.24R  (random entries -0.00R)" : qi == 2 ? "61% in profit · +0.23R  (random entries +0.00R)" : qi == 1 ? "57% in profit · +0.14R  (random entries -0.02R)" : "56% in profit · +0.08R  (random entries -0.15R)") : (qi == 3 ? "62% win · +0.24R  (random entries -0.02R)" : qi == 5 ? "61% win · +0.21R  (random entries -0.02R)" : qi == 2 ? "61% win · +0.21R  (random entries -0.02R)" : qi == 1 ? "57% win · +0.12R  (random entries -0.04R)" : "56% win · +0.06R  (random entries -0.19R)")
     string tH = qi == 3 ? "TP1 57% · TP2 39% · TP3 30%   (random 50 · 32 · 22)" : qi == 5 or qi == 2 ? "TP1 57% · TP2 38% · TP3 28%   (random 50 · 32 · 22)" : qi == 1 ? "TP1 54% · TP2 36% · TP3 27%   (random 49 · 31 · 21)" : "TP1 56% · TP2 38% · TP3 29%   (random 50 · 33 · 24)"
-    sk = array.from("This chart", "Tested 2017-26", "2025-26", "Reached before SL", "Breakout stops", "London", "Asia", "FA M15")
-    sv = array.from(statText(0), tA, tB, tH, bo, statText(3), statText(4), statText(5))
-    for i = 0 to 7
-        if (i < 4 and quality != "Off") or (i == 4 and bo != "") or (i == 5 and useLdn) or (i == 6 and useAsia) or (i == 7 and useFa)
+    int nP = 0
+    string pNames = ""
+    for i = 0 to array.size(pPaused) - 1
+        if array.get(pPaused, i)
+            nP += 1
+            if nP <= 6
+                pNames := pNames + (nP > 1 ? ", " : "") + array.get(pId, i)
+    string pTxt = pauseN == 0 ? "" : nP == 0 ? "none (a plan pauses after " + str.tostring(pauseN) + " losses in a row)" : str.tostring(nP) + " · " + pNames + (nP > 6 ? " …" : "") + "  (back after " + str.tostring(resumeN) + (resumeN == 1 ? " win" : " wins") + " on paper)"
+    sk = array.from("This chart", "Tested 2017-26", "2025-26", "Reached before SL", "Breakout stops", "London", "Asia", "FA M15", "Paused plans")
+    sv = array.from(statText(0), tA, tB, tH, bo, statText(3), statText(4), statText(5), pTxt)
+    for i = 0 to 8
+        if (i < 4 and quality != "Off") or (i == 4 and bo != "") or (i == 5 and useLdn) or (i == 6 and useAsia) or (i == 7 and useFa) or (i == 8 and pauseN > 0)
             table.cell(tb, 0, row, array.get(sk, i), text_color = dim, text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
             table.merge_cells(tb, 0, row, 2, row)
             table.cell(tb, 3, row, array.get(sv, i), text_color = i == 0 ? fg : color.rgb(178, 184, 196), text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
@@ -5821,8 +5911,9 @@ if showLog and barstate.islast
                 table.cell(tb, 4, row, (done and not (res > 0) and got == 0 ? "✗" : "") + fmtPx(array.get(lgSl, j)), text_color = color.new(sellCol, done ? (res > 0 ? 60 : 0) : 15), text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
                 table.cell(tb, 5, row, (got >= 1 ? "✓" : "") + fmtPx(array.get(lgT1, j)), text_color = got >= 1 ? hitC : tpC, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
                 table.cell(tb, 6, row, one ? (ladderOn ? "-" : "") : (got >= 2 ? "✓" : "") + fmtPx(array.get(lgT2, j)), text_color = got >= 2 ? hitC : tpC, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
-                table.cell(tb, 7, row, one ? (ladderOn ? "-" : "") : (got >= 3 ? "✓" : "") + fmtPx(array.get(lgT3, j)), text_color = got >= 3 ? hitC : tpC, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
+                table.cell(tb, 7, row, one or array.get(lgT3, j) == array.get(lgT2, j) ? (ladderOn ? "-" : "") : (got >= 3 ? "✓" : "") + fmtPx(array.get(lgT3, j)), text_color = got >= 3 ? hitC : tpC, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
                 table.cell(tb, 8, row, stateText(j), text_color = na(res) ? amber : res > 0 ? buyCol : sellCol, text_size = size.tiny, text_halign = text.align_right, bgcolor = rb)
+                table.cell_set_link(tb, 0, row, array.get(lgT, j), clickBox ? gKey(array.get(lgId, j)) : "")
                 row += 1
     if n > 0
         table.set_scroll(tb, first, row - 1, logRows + 2)
@@ -5830,5 +5921,5 @@ if showLog and barstate.islast
         table.cell(tb, 0, row, "No signal yet. Signals start after two days of chart history.", text_color = dim, text_size = size.tiny, text_halign = text.align_left)
         table.merge_cells(tb, 0, row, 8, row)
         row += 1
-    table.cell(tb, 0, row, "wheel: scroll  ·  bright = running  ·  faded ✓ TP / ✗ SL = closed  ·  $" + str.tostring(spread, "#.00") + " spread · no promise", text_color = color.rgb(92, 99, 114), text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
+    table.cell(tb, 0, row, "wheel: scroll  ·  bright = running  ·  faded ✓ TP / ✗ SL = closed  ·  click a row: show it on the chart  ·  R = furthest target, no spread · no promise", text_color = color.rgb(92, 99, 114), text_size = size.tiny, text_halign = text.align_left, bgcolor = head)
     table.merge_cells(tb, 0, row, 8, row)

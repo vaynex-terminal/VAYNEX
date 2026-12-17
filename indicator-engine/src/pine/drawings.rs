@@ -95,6 +95,9 @@ pub struct CellObj {
     pub bg: Option<u32>,
     pub mono: bool,
     pub tooltip: String,
+    /// VAYNEX `table.cell_set_link`: a click on the row moves the chart to this time and
+    /// opens this group.
+    pub link: Option<(i64, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -388,6 +391,7 @@ impl DrawState {
                             mono: cell.mono,
                             width: cell.width,
                             height: cell.height,
+                            link: cell.link.clone(),
                         });
                     }
                 }
