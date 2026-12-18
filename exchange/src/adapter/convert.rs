@@ -122,6 +122,105 @@ fn saved_offset() -> Option<f64> {
     })
 }
 
+/// The offsets applied over time (one every few minutes, kept on disk): a past bar is shifted
+/// by the offset of its own time, so the CFD's history shows the same prices every time the
+/// app opens instead of moving with today's offset.
+fn offset_log_file() -> Option<std::path::PathBuf> {
+    Some(
+        super::data_dir()?
+            .join("market_data")
+            .join("xauusd_cfd_offsets.csv"),
+    )
+}
+
+/// A new entry once the last is this old, or sooner when the offset moved this much.
+const OFFSET_LOG_EVERY_MS: u64 = 5 * 60_000;
+const OFFSET_LOG_MOVE: f64 = 0.25;
+
+fn offset_log() -> &'static std::sync::RwLock<Vec<(u64, f64)>> {
+    static LOG: OnceLock<std::sync::RwLock<Vec<(u64, f64)>>> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let mut log: Vec<(u64, f64)> = offset_log_file()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|text| parse_offset_log(&text))
+            .unwrap_or_default();
+        if log.is_empty()
+            && let Some(saved) = saved_offset()
+        {
+            // the level the CFD had when the app last ran: older history keeps it from now on
+            log.push((crate::clock::now_ms(), saved));
+            append_offset_log(log[0]);
+        }
+        std::sync::RwLock::new(log)
+    })
+}
+
+fn parse_offset_log(text: &str) -> Vec<(u64, f64)> {
+    let mut log: Vec<(u64, f64)> = text
+        .lines()
+        .filter_map(|line| {
+            let (time, value) = line.split_once(',')?;
+            let time = time.trim().parse::<u64>().ok()?;
+            let value = value.trim().parse::<f64>().ok()?;
+            ((value - DEFAULT_OFFSET).abs() < 15.0).then_some((time, value))
+        })
+        .collect();
+    log.sort_by_key(|entry| entry.0);
+    log.dedup_by_key(|entry| entry.0);
+    log
+}
+
+fn append_offset_log((time, value): (u64, f64)) {
+    use std::io::Write;
+    let Some(file) = offset_log_file() else {
+        return;
+    };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = writeln!(out, "{time},{value:.3}");
+    }
+}
+
+/// Notes the offset applied from `time` on (kept when it is due or moved enough).
+fn record_offset(time: u64, value: f64) {
+    let Ok(mut log) = offset_log().write() else {
+        return;
+    };
+    let due = log.last().is_none_or(|&(last, previous)| {
+        time > last
+            && (time - last >= OFFSET_LOG_EVERY_MS || (value - previous).abs() >= OFFSET_LOG_MOVE)
+    });
+    if due {
+        log.push((time, value));
+        append_offset_log((time, value));
+    }
+}
+
+/// The offset in force at `time` from `log` (the entry at or before it; before the first entry
+/// the first one), or `now` after the last entry.
+fn offset_in(log: &[(u64, f64)], time: u64, now: f64) -> f64 {
+    match log.partition_point(|entry| entry.0 <= time) {
+        0 => log.first().map_or(now, |entry| entry.1),
+        at if at == log.len() => now,
+        at => log[at - 1].1,
+    }
+}
+
+/// The offset a CFD price of `time` carries: the one recorded for that time, today's for the
+/// newest minutes.
+pub fn offset_at(time_ms: u64) -> f64 {
+    let now = offset();
+    offset_log()
+        .read()
+        .map_or(now, |log| offset_in(&log, time_ms, now))
+}
+
 fn save_offset(value: f64) {
     if let Some(file) = offset_file() {
         if let Some(dir) = file.parent() {
@@ -134,6 +233,7 @@ fn save_offset(value: f64) {
 fn set_offset(value: f64) {
     OFFSET_BITS.store(value.to_bits(), Ordering::Relaxed);
     CALIBRATED.store(true, Ordering::Relaxed);
+    record_offset(crate::clock::now_ms(), value);
 }
 
 /// While the CFD is closed: the offset of the last minutes before the close, from Dukascopy's
@@ -560,6 +660,23 @@ fn offset_units(info: &TickerInfo) -> i64 {
     offset_units_for(info, offset())
 }
 
+/// The tick-rounded shift of a CFD price at `time_ms` (see `offset_at`).
+pub fn offset_units_at(info: &TickerInfo, time_ms: u64) -> i64 {
+    offset_units_for(info, offset_at(time_ms))
+}
+
+/// When a bar's level is taken: its last millisecond (the forming bar: now). A bar's close then
+/// meets the trades that made it, on every time frame.
+pub fn bar_level_time(start_ms: u64, timeframe: Timeframe) -> u64 {
+    start_ms.saturating_add(timeframe.to_milliseconds().max(1) - 1)
+}
+
+/// A Binance bar on the CFD's level of its own time.
+fn shift_kline_at(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
+    let at = bar_level_time(k.time.as_u64(), timeframe);
+    shift_kline(k, offset_units_at(info, at), timeframe)
+}
+
 impl OptionIndexPair {
     fn chart_offset(self, now_ms: u64, cfd_offset: f64) -> Option<f64> {
         (now_ms.saturating_sub(self.time_ms) <= INDEX_PAIR_MAX_AGE_MS
@@ -828,12 +945,30 @@ pub fn source_of(info: TickerInfo) -> TickerInfo {
     }
 }
 
-/// Source trades -> the converted symbol's (shifted by the offset now, none while closed).
+/// Source trades -> the converted symbol's (each shifted by the offset of its time, none while
+/// closed).
 pub fn shift_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> Vec<Trade> {
-    let by = offset_units(info);
+    let log = offset_log().read().ok();
+    let now = offset();
+    let mut last: Option<(u64, i64)> = None;
     trades
         .filter(|t| !cfd_closed(t.time.as_u64()))
-        .map(|t| shift_trade(t, by))
+        .map(|t| {
+            // trades come by the million: the shift is looked up once a minute
+            let minute = t.time.as_u64() / 60_000;
+            let by = match last {
+                Some((at, by)) if at == minute => by,
+                _ => {
+                    let value = log
+                        .as_ref()
+                        .map_or(now, |log| offset_in(log, t.time.as_u64(), now));
+                    let by = offset_units_for(info, value);
+                    last = Some((minute, by));
+                    by
+                }
+            };
+            shift_trade(t, by)
+        })
         .collect()
 }
 
@@ -917,7 +1052,7 @@ fn map_events(
                     let info = kind.ticker_info();
                     if let StreamKind::Kline { timeframe, .. } = kind {
                         let start = k.time.as_u64();
-                        let by = offset_units(&info);
+                        let by = offset_units_at(&info, bar_level_time(start, timeframe));
                         if !cfd_bar_closed(start, timeframe)
                             && cfd_partial_bar_first_open(start, timeframe).is_none()
                         {
@@ -1288,7 +1423,6 @@ impl AdapterHandles {
         if converted {
             calibrate_if_closed().await;
         }
-        let by = offset_units(&ticker_info);
         let primary_ticker = if converted {
             to_source(ticker_info)
         } else {
@@ -1308,7 +1442,7 @@ impl AdapterHandles {
         if converted {
             source.retain(|k| !cfd_bar_closed(k.time.as_u64(), timeframe));
             for k in &mut source {
-                *k = shift_kline(*k, by, timeframe);
+                *k = shift_kline_at(&ticker_info, *k, timeframe);
             }
         }
         if earlier.is_empty() {
@@ -1348,7 +1482,6 @@ impl AdapterHandles {
         if converted {
             calibrate_if_closed().await;
         }
-        let by = offset_units(&ticker_info);
         let primary_ticker = if converted {
             to_source(ticker_info)
         } else {
@@ -1370,7 +1503,7 @@ impl AdapterHandles {
                     && cfd_partial_bar_first_open(start, timeframe).is_none()
             });
             for k in &mut page.data {
-                *k = shift_kline(*k, by, timeframe);
+                *k = shift_kline_at(&ticker_info, *k, timeframe);
             }
         }
         Ok((page, earlier_until))
@@ -1426,19 +1559,39 @@ impl AdapterHandles {
                 .fetch_trades_inner(ticker_info, from_time, data_path)
                 .await;
         }
-        let by = offset_units(&ticker_info);
-        Ok(self
+        let trades = self
             .fetch_trades_inner(to_source(ticker_info), from_time, data_path)
-            .await?
-            .into_iter()
-            .filter(|t| !cfd_closed(t.time.as_u64()))
-            .map(|t| shift_trade(t, by))
-            .collect())
+            .await?;
+        Ok(shift_trades(&ticker_info, trades.into_iter()))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_past_bar_keeps_the_offset_of_its_own_time() {
+        use super::*;
+        let log = parse_offset_log(
+            "3000,-6.0
+1000,-5.0
+bad
+2000,-5.5
+2000,-9
+5,-99
+",
+        );
+        assert_eq!(log, vec![(1000, -5.0), (2000, -5.5), (3000, -6.0)]);
+        // before the first entry: the first; between: the one at or before; after: today's
+        assert_eq!(offset_in(&log, 10, -7.0), -5.0);
+        assert_eq!(offset_in(&log, 1000, -7.0), -5.0);
+        assert_eq!(offset_in(&log, 2999, -7.0), -5.5);
+        assert_eq!(offset_in(&log, 3000, -7.0), -7.0);
+        assert_eq!(offset_in(&log, 9000, -7.0), -7.0);
+        assert_eq!(offset_in(&[], 9000, -7.0), -7.0);
+        // a bar takes the level of its last millisecond
+        assert_eq!(bar_level_time(60_000, Timeframe::M1), 119_999);
+    }
+
     #[test]
     fn bookmap_requires_open_session_and_fresh_paired_quotes() {
         use super::*;

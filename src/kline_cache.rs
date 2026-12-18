@@ -18,6 +18,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 const MAGIC: &[u8; 4] = b"VXK1";
+/// Converted symbols since 0.12.96: Binance-era prices stored without the CFD offset, which is
+/// added back per bar from the offset recorded for its time.
+const MAGIC_RAW: &[u8; 4] = b"VXK2";
 
 fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
     let (symbol, _) = info.ticker.to_full_symbol_and_type();
@@ -35,23 +38,26 @@ fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
     data::market_cache_path("kline_cache").join(format!("{safe}.bin"))
 }
 
-fn offset_now(info: &TickerInfo) -> f64 {
-    if convert::is_convert(&info.ticker) {
-        convert::offset()
+/// The CFD offset a cached bar carries (0 for every other symbol and for the bars before the
+/// Binance listing).
+fn bar_offset(info: &TickerInfo, timeframe: Timeframe, time: u64) -> f64 {
+    if convert::is_convert(&info.ticker) && time >= convert::binance_bars_from() {
+        convert::offset_at(convert::bar_level_time(time, timeframe))
     } else {
         0.0
     }
 }
 
-fn encode(info: &TickerInfo, klines: &[Kline]) -> Vec<u8> {
+fn encode(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + klines.len() * 50);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&offset_now(info).to_le_bytes());
+    out.extend_from_slice(MAGIC_RAW);
+    out.extend_from_slice(&0.0f64.to_le_bytes());
     out.extend_from_slice(&(klines.len() as u32).to_le_bytes());
     for k in klines {
         out.extend_from_slice(&k.time.as_u64().to_le_bytes());
+        let level = bar_offset(info, timeframe, k.time.as_u64());
         for p in [k.open, k.high, k.low, k.close] {
-            out.extend_from_slice(&p.to_f64().to_le_bytes());
+            out.extend_from_slice(&(p.to_f64() - level).to_le_bytes());
         }
         match k.volume {
             Volume::TotalOnly(q) => {
@@ -74,16 +80,17 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
         *at += 8;
         v.is_finite().then_some(v)
     };
-    if bytes.get(0..4)? != MAGIC {
-        return None;
-    }
+    let raw = match bytes.get(0..4)? {
+        m if m == MAGIC => false,
+        m if m == MAGIC_RAW => true,
+        _ => return None,
+    };
     let mut at = 4;
     let saved_offset = f64_at(&mut at)?;
     let count = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
     at += 4;
     // a converted symbol's Binance bars move with the offset; its Dukascopy bars (before the
     // listing) do not
-    let shift = offset_now(info) - saved_offset;
     let shift_from = convert::binance_bars_from();
     let converted = convert::is_convert(&info.ticker);
     let tick = info.min_ticksize;
@@ -96,8 +103,9 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
             return None;
         }
         previous = Some(time);
-        let by = if shift != 0.0 && time >= shift_from {
-            shift
+        // stored on the offset of the save (old files) or without it: back on the bar's own
+        let by = if converted && time >= shift_from {
+            bar_offset(info, timeframe, time) - if raw { 0.0 } else { saved_offset }
         } else {
             0.0
         };
@@ -339,7 +347,7 @@ fn merge_cached(
     } else {
         let start = merged.len().saturating_sub(CACHED_KLINE_BARS);
         let bars: Vec<_> = merged.into_values().skip(start).collect();
-        Arc::<[u8]>::from(encode(info, &bars))
+        Arc::<[u8]>::from(encode(info, timeframe, &bars))
     };
     let mut shared = memory().lock().ok()?;
     if shared.len() >= 64
@@ -708,7 +716,7 @@ mod tests {
             )
         };
         let bars = [candle(60_000), candle(120_000), candle(180_000)];
-        let mut bytes = encode(&info, &bars);
+        let mut bytes = encode(&info, Timeframe::M1, &bars);
         // Second row, high field.
         bytes[81..89].copy_from_slice(&99.0_f64.to_le_bytes());
         assert_eq!(
@@ -814,7 +822,7 @@ mod tests {
                 info.min_ticksize,
             ),
         ];
-        let back = decode(&info, Timeframe::M1, &encode(&info, &klines)).unwrap();
+        let back = decode(&info, Timeframe::M1, &encode(&info, Timeframe::M1, &klines)).unwrap();
         assert_eq!(back, klines);
         assert!(decode(&info, Timeframe::M1, b"nope").is_none());
     }
@@ -907,11 +915,11 @@ mod tests {
         })
         .collect();
         assert_eq!(
-            decode(&info, Timeframe::M1, &encode(&info, &bars)).unwrap(),
+            decode(&info, Timeframe::M1, &encode(&info, Timeframe::M1, &bars)).unwrap(),
             vec![bars[0], bars[3]]
         );
         assert_eq!(
-            decode(&raw, Timeframe::M1, &encode(&raw, &bars)).unwrap(),
+            decode(&raw, Timeframe::M1, &encode(&raw, Timeframe::M1, &bars)).unwrap(),
             bars
         );
     }
