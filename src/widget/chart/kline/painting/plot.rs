@@ -160,9 +160,13 @@ impl PlotRenderer<'_> {
                         marks.draw_indicator_markers_and_levels(frame, value_id, |value| {
                             scene.map_indicator_plot(indicator_panel.panel_index, value)
                         });
-                        marks.draw_pine_drawings(frame, value_id, panel_plot, |value| {
-                            scene.map_indicator_plot(indicator_panel.panel_index, value)
-                        });
+                        marks.draw_pine_drawings(
+                            frame,
+                            value_id,
+                            panel_plot,
+                            |value| scene.map_indicator_plot(indicator_panel.panel_index, value),
+                            true,
+                        );
                         marks.draw_pine_tables(frame, value_id, panel_plot);
                     }
                 });
@@ -284,6 +288,7 @@ impl PlotRenderer<'_> {
                                 |value| {
                                     scene.map_primary_plot_with_anchor(value, base_series_anchor)
                                 },
+                                false,
                             );
                         }
                     }
@@ -458,6 +463,43 @@ impl PlotRenderer<'_> {
                 self.footprints.footprint.visible,
                 pixels,
             );
+        }
+
+        if layer == CanvasLayer::PriceBars
+            && let Some(panel) = self
+                .coordinates
+                .composition
+                .primary_panel_id()
+                .and_then(|id| self.coordinates.composition.panel(id))
+        {
+            // Pine labels above the candles (TradingView order), so a marker next to a bar
+            // is never covered by its neighbours
+            let anchor = scene
+                .primary
+                .series_percent_anchors
+                .first()
+                .copied()
+                .flatten();
+            let primary_plot = *scene.primary_plot();
+            let mut seen = FxHashSet::default();
+            frame.with_clip(primary_plot, |frame| {
+                for layer in &panel.layers {
+                    let Some(output) = layer.source.indicator_output() else {
+                        continue;
+                    };
+                    if !layer.visible
+                        || self
+                            .indicators
+                            .indicator_is_unavailable(Some(output.instance_id))
+                        || !seen.insert(output.instance_id)
+                    {
+                        continue;
+                    }
+                    marks.draw_pine_labels(frame, output.instance_id, |value| {
+                        scene.map_primary_plot_with_anchor(value, anchor)
+                    });
+                }
+            });
         }
 
         if layer == CanvasLayer::PriceBars {

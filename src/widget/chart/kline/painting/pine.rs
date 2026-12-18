@@ -298,11 +298,12 @@ impl<'a> MarkRenderer<'a> {
         let (set, shift) = self.indicators.indicator_drawings(value_id)?;
         let series = self.indicators.series.first()?;
         let xmap = self.pine_xmap(series, shift);
-        set.labels.iter().rev().find_map(|label| {
+        let points = label_points(&xmap, series, shift, &set.labels, &map_y);
+        set.labels.iter().zip(points).rev().find_map(|(label, at)| {
             if label.tooltip.is_empty() {
                 return None;
             }
-            let at = label_point(&xmap, series, shift, label, &map_y)?;
+            let (_, at) = at?;
             label_rect(label, at)
                 .contains(cursor)
                 .then(|| label.tooltip.clone())
@@ -319,11 +320,12 @@ impl<'a> MarkRenderer<'a> {
         let (set, shift) = self.indicators.indicator_drawings(value_id)?;
         let series = self.indicators.series.first()?;
         let xmap = self.pine_xmap(series, shift);
-        set.labels.iter().rev().find_map(|label| {
+        let points = label_points(&xmap, series, shift, &set.labels, &map_y);
+        set.labels.iter().zip(points).rev().find_map(|(label, at)| {
             if label.group.is_empty() {
                 return None;
             }
-            let at = label_point(&xmap, series, shift, label, &map_y)?;
+            let (_, at) = at?;
             label_rect(label, at)
                 .contains(cursor)
                 .then(|| label.group.clone())
@@ -336,6 +338,7 @@ impl<'a> MarkRenderer<'a> {
         value_id: PanelValueId,
         plot: Rectangle,
         map_y: impl Fn(f64) -> Option<f32>,
+        with_labels: bool,
     ) {
         let Some((set, shift)) = self.indicators.indicator_drawings(value_id) else {
             return;
@@ -530,10 +533,43 @@ impl<'a> MarkRenderer<'a> {
             }
         }
 
-        for label in &set.labels {
-            let Some(at) = label_point(&xmap, series, shift, label, &map_y) else {
+        if with_labels {
+            self.draw_pine_labels(frame, value_id, map_y);
+        }
+    }
+
+    /// The labels of a Pine script. The price panel paints them after the candles (above them,
+    /// as TradingView does); indicator panels with their other drawings.
+    pub fn draw_pine_labels(
+        &self,
+        frame: &mut PaintInputs,
+        value_id: PanelValueId,
+        map_y: impl Fn(f64) -> Option<f32>,
+    ) {
+        let Some((set, shift)) = self.indicators.indicator_drawings(value_id) else {
+            return;
+        };
+        let Some(series) = self.indicators.series.first() else {
+            return;
+        };
+        let _alpha = super::AlphaScope::percent(self.indicators.indicator_opacity(value_id));
+        let xmap = self.pine_xmap(series, shift);
+        let points = label_points(&xmap, series, shift, &set.labels, &map_y);
+        for (label, at) in set.labels.iter().zip(points) {
+            let Some((anchor, at)) = at else {
                 continue;
             };
+            // a label moved off another one: a thin line back to the bar it points at
+            if (anchor.y - at.y).abs() > 1.0 {
+                let color = label
+                    .bg
+                    .map_or(iced::Color::WHITE, resolve_indicator_color)
+                    .scale_alpha(0.5);
+                frame.stroke(
+                    &canvas::Path::line(anchor, at),
+                    indicator_line_stroke(1.0, LineStrokeStyle::Dotted, color),
+                );
+            }
             self.draw_pine_label(frame, label, at);
         }
     }
@@ -785,6 +821,52 @@ fn label_point(
     };
     let y = y?;
     Some(Point::new(x, y))
+}
+
+/// Every label's (anchor, drawn point). Boxes that point at a bar (`style_label_up` /
+/// `style_label_down`) do not cover one another: a box that would overlap one drawn before it
+/// moves away from its bar (down for an up-pointer, up for a down-pointer) until it is clear,
+/// measured in pixels so it holds at every zoom.
+fn label_points(
+    xmap: &XMap<'_, '_>,
+    series: &KlineSeries,
+    shift: i64,
+    labels: &[DrawLabel],
+    map_y: &impl Fn(f64) -> Option<f32>,
+) -> Vec<Option<(Point, Point)>> {
+    const GAP: f32 = 2.0;
+    let mut placed: Vec<Rectangle> = Vec::new();
+    labels
+        .iter()
+        .map(|label| {
+            let anchor = label_point(xmap, series, shift, label, map_y)?;
+            let up = match label.style {
+                LabelStyle::LabelUp => true,
+                LabelStyle::LabelDown => false,
+                _ => return Some((anchor, anchor)),
+            };
+            let mut at = anchor;
+            for _ in 0..32 {
+                let r = label_rect(label, at);
+                let Some(hit) = placed.iter().find(|p| {
+                    r.x < p.x + p.width
+                        && p.x < r.x + r.width
+                        && r.y < p.y + p.height + GAP
+                        && p.y < r.y + r.height + GAP
+                }) else {
+                    break;
+                };
+                // the box's edge just past the one it hit
+                at.y = if up {
+                    at.y + (hit.y + hit.height + GAP - r.y)
+                } else {
+                    at.y - (r.y + r.height + GAP - hit.y)
+                };
+            }
+            placed.push(label_rect(label, at));
+            Some((anchor, at))
+        })
+        .collect()
 }
 
 /// The area a label covers: its box, or the shape around its point.
