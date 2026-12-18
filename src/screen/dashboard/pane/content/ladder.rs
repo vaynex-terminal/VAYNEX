@@ -294,22 +294,15 @@ impl Ladder {
         price.to_string(precision)
     }
 
-    fn format_quantity(&self, qty: Qty) -> String {
-        // three significant digits at most (103k, 1.65k, 26.5k): five columns share the pane
-        let q = qty.to_f64();
-        let (v, unit) = match q {
-            q if q >= 1e9 => (q / 1e9, "b"),
-            q if q >= 1e6 => (q / 1e6, "m"),
-            q if q >= 1e3 => (q / 1e3, "k"),
-            q => (q, ""),
-        };
-        if v >= 100.0 || unit.is_empty() && v >= 10.0 {
-            format!("{v:.0}{unit}")
-        } else if v >= 10.0 {
-            format!("{v:.1}{unit}")
-        } else {
-            format!("{v:.2}{unit}")
-        }
+    fn format_quantity(&self, qty: Qty, price: Price) -> String {
+        // three significant digits at most (103k, 1.65k, 26.5k): five columns share the pane,
+        // in the user's size mode (Settings > Data > Show sizes as)
+        let q = qty.to_f64()
+            / data::util::size_divisor(
+                price.to_f64(),
+                data::util::size_lot(&self.ticker_info.ticker),
+            );
+        data::util::fmt_size_value(q)
     }
 }
 
@@ -847,7 +840,7 @@ impl Ladder {
                 true,
                 0.20,
             );
-            let qty_txt = self.format_quantity(order_qty);
+            let qty_txt = self.format_quantity(order_qty, price);
             let x_text = cols.bid_order.0 + 6.0;
             Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::Start);
         } else {
@@ -862,7 +855,7 @@ impl Ladder {
                 false,
                 0.20,
             );
-            let qty_txt = self.format_quantity(order_qty);
+            let qty_txt = self.format_quantity(order_qty, price);
             let x_text = cols.ask_order.1 - 6.0;
             Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::End);
         }
@@ -880,7 +873,7 @@ impl Ladder {
             0.30,
         );
         let sell_txt = if trade_sell_qty_f32 > 0.0 {
-            self.format_quantity(trade_sell_qty)
+            self.format_quantity(trade_sell_qty, price)
         } else {
             "".into()
         };
@@ -906,7 +899,7 @@ impl Ladder {
             0.30,
         );
         let buy_txt = if trade_buy_qty_f32 > 0.0 {
-            self.format_quantity(trade_buy_qty)
+            self.format_quantity(trade_buy_qty, price)
         } else {
             "".into()
         };

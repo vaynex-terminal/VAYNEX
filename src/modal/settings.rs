@@ -20,6 +20,8 @@ pub enum Message {
     SetTradeRecording(bool),
     SetBrokerDay(crate::htf_feed::BrokerPreset),
     SetOpeningLimit(crate::connector::fetcher::OpeningLimit),
+    SetSizeDisplay(data::util::SizeDisplay),
+    SetSizeShort(bool),
     RefreshMetadata,
     SetVolumeSizeUnit(exchange::SizeUnit),
     SetAntialiasing(bool),
@@ -69,6 +71,8 @@ pub enum Action {
     Updater(crate::updater::Message),
     OpenChartSettings,
     Backup(Backup),
+    /// Chart numbers changed their unit: redraw every pane.
+    RedrawCharts,
 }
 
 /// The settings the app owns and edits from the settings modal.
@@ -131,6 +135,14 @@ impl Settings {
             }
             Message::SetBrokerDay(preset) => crate::htf_feed::set_broker_preset(preset),
             Message::SetOpeningLimit(limit) => crate::connector::fetcher::set_opening_limit(limit),
+            Message::SetSizeDisplay(mode) => {
+                data::util::set_size_display(mode);
+                return Some(Action::RedrawCharts);
+            }
+            Message::SetSizeShort(short) => {
+                data::util::set_size_short_numbers(short);
+                return Some(Action::RedrawCharts);
+            }
             Message::RefreshMetadata => return Some(Action::RefreshMetadata),
             Message::OpenDataFolder => return Some(Action::OpenDataFolder),
             Message::Backup(what) => return Some(Action::Backup(what)),
@@ -486,6 +498,25 @@ impl Settings {
                         ),
                     ]
                     .spacing(4)
+                    .into(),
+                ),
+                section(
+                    "Show sizes as",
+                    column![
+                        pick_list(
+                            &data::util::SIZE_DISPLAYS[..],
+                            Some(data::util::size_display()),
+                            Message::SetSizeDisplay,
+                        )
+                        .width(iced::Length::Fill),
+                        checkbox(data::util::size_short_numbers())
+                            .label("Short numbers (12.4k, 1.25m from 10,000 up)")
+                            .on_toggle(Message::SetSizeShort),
+                        text("Footprint, DOM, heatmap, order flow, tape, legend and volume tools. Coins / ounces is what the exchange counts, as ATAS, Bookmap and Sierra Chart show it: 12.04m USD of gold at 3,700 = 3254 oz = 32.5 lots; of BTC at 100,000 = 120 BTC. USD value is the way VAYNEX showed sizes before. Untick Short numbers to see every size in full (12,040,000). Only how numbers are written changes: signals and calculations stay the same. Applies at once.")
+                            .size(11.5)
+                            .style(style::secondary_text),
+                    ]
+                    .spacing(6)
                     .into(),
                 ),
                 section(

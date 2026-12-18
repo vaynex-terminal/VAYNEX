@@ -258,3 +258,249 @@ pub fn relative_time_label(updated: chrono::DateTime<chrono::Utc>) -> String {
         _ => format!("{} d ago", secs / 86_400),
     }
 }
+
+/// How order-flow sizes (Footprint, DOM, tape, volume) are written.
+///
+/// `Units` is what the exchange itself counts (BTC for BTCUSDT, troy ounces for XAUUSDT): the
+/// way ATAS shows crypto. `Lots` divides that by the contract (100 oz for gold, like an MT5 lot
+/// or a COMEX GC contract; 1 for the rest). `Usd` is the traded value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SizeDisplay {
+    #[default]
+    Units,
+    Lots,
+    Usd,
+}
+
+pub const SIZE_DISPLAYS: [SizeDisplay; 3] =
+    [SizeDisplay::Units, SizeDisplay::Lots, SizeDisplay::Usd];
+
+impl std::fmt::Display for SizeDisplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Units => "Coins / ounces (BTC, oz) · default",
+            Self::Lots => "Lots (gold: 1 lot = 100 oz, like MT5)",
+            Self::Usd => "USD value (as before)",
+        })
+    }
+}
+
+const SIZE_DISPLAY_FILE: &str = "size-display.txt";
+/// 0 = not read yet, else the mode + 1.
+static SIZE_DISPLAY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn size_display() -> SizeDisplay {
+    use std::sync::atomic::Ordering;
+    let mut value = SIZE_DISPLAY.load(Ordering::Relaxed);
+    if value == 0 {
+        value = match std::fs::read_to_string(crate::data_path(Some(SIZE_DISPLAY_FILE)))
+            .unwrap_or_default()
+            .trim()
+        {
+            "lots" => 2,
+            "usd" => 3,
+            _ => 1,
+        };
+        SIZE_DISPLAY.store(value, Ordering::Relaxed);
+    }
+    match value {
+        2 => SizeDisplay::Lots,
+        3 => SizeDisplay::Usd,
+        _ => SizeDisplay::Units,
+    }
+}
+
+pub fn set_size_display(mode: SizeDisplay) {
+    let (value, name) = match mode {
+        SizeDisplay::Units => (1, "units"),
+        SizeDisplay::Lots => (2, "lots"),
+        SizeDisplay::Usd => (3, "usd"),
+    };
+    SIZE_DISPLAY.store(value, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::write(crate::data_path(Some(SIZE_DISPLAY_FILE)), name);
+}
+
+/// Units in one lot of `symbol`: 100 troy ounces for gold, 1 otherwise.
+pub fn lot_units(symbol: &str) -> f64 {
+    let s = symbol.to_ascii_uppercase();
+    if s.starts_with("XAU") || s.starts_with("PAXG") || s.contains("GOLD") {
+        100.0
+    } else {
+        1.0
+    }
+}
+
+/// [`lot_units`] for a chart's market, or 0 when its sizes are not traded quantities (MT5
+/// CFDs and Dukascopy spot count ticks or estimates): those are shown as they are.
+pub fn size_lot(ticker: &exchange::Ticker) -> f64 {
+    use exchange::adapter::Exchange;
+    if matches!(ticker.exchange, Exchange::Mt5Cfd | Exchange::DukascopySpot) {
+        0.0
+    } else {
+        lot_units(&ticker.to_string())
+    }
+}
+
+/// What a stored size is divided by to be shown in `mode`: sizes are stored in USD when
+/// `stored_in_usd` (Settings > Data > Size in quote currency), else in exchange units.
+/// `price` is the price the size traded / rests at.
+pub fn size_divisor_for(mode: SizeDisplay, stored_in_usd: bool, price: f64, lot: f64) -> f64 {
+    // lot 0: a market whose sizes are not traded quantities (see `size_lot`)
+    if !(price.is_finite() && price > 0.0 && lot.is_finite() && lot > 0.0) {
+        return 1.0;
+    }
+    match (mode, stored_in_usd) {
+        (SizeDisplay::Usd, true) => 1.0,
+        (SizeDisplay::Usd, false) => 1.0 / price,
+        (SizeDisplay::Units, true) => price,
+        (SizeDisplay::Units, false) => 1.0,
+        (SizeDisplay::Lots, true) => price * lot,
+        (SizeDisplay::Lots, false) => lot,
+    }
+}
+
+/// [`size_divisor_for`] with the user's mode and storage unit.
+pub fn size_divisor(price: f64, lot: f64) -> f64 {
+    let stored_in_usd =
+        exchange::unit::qty::volume_size_unit() == exchange::unit::qty::SizeUnit::Quote;
+    size_divisor_for(size_display(), stored_in_usd, price, lot)
+}
+
+const SIZE_SHORT_FILE: &str = "size-short-numbers.txt";
+/// 0 = not read yet, 1 = short (k/m), 2 = full numbers.
+static SIZE_SHORT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sizes of 10,000 and more are written 12.4k / 1.25m (Settings > Data > Short numbers).
+pub fn size_short_numbers() -> bool {
+    use std::sync::atomic::Ordering;
+    let mut value = SIZE_SHORT.load(Ordering::Relaxed);
+    if value == 0 {
+        value = match std::fs::read_to_string(crate::data_path(Some(SIZE_SHORT_FILE)))
+            .unwrap_or_default()
+            .trim()
+        {
+            "full" => 2,
+            _ => 1,
+        };
+        SIZE_SHORT.store(value, Ordering::Relaxed);
+    }
+    value == 1
+}
+
+pub fn set_size_short_numbers(short: bool) {
+    SIZE_SHORT.store(
+        if short { 1 } else { 2 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let _ = std::fs::write(
+        crate::data_path(Some(SIZE_SHORT_FILE)),
+        if short { "short" } else { "full" },
+    );
+}
+
+/// A size already in the user's unit: whole numbers up to 9,999 are written in full (3254, as
+/// Sierra Chart and ATAS do, so neighbouring cells compare at a glance), larger ones 12.4k /
+/// 1.25m / 2.1b; small ones keep their decimals (32.5, 0.53). With short numbers off every size
+/// is written in full with thousands separators (12,040,000).
+pub fn fmt_size_value(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    let magnitude = value.abs();
+    let sign = if value < 0.0 { "-" } else { "" };
+    let trimmed = |text: String| {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        }
+    };
+    if magnitude >= 9_999.5 {
+        if !size_short_numbers() {
+            return format_with_commas(value.round());
+        }
+        let (scaled, suffix) = if magnitude >= 999_500_000.0 {
+            (magnitude / 1e9, "b")
+        } else if magnitude >= 999_500.0 {
+            (magnitude / 1e6, "m")
+        } else {
+            (magnitude / 1e3, "k")
+        };
+        // k: 12.4k / 150k; m and b keep two decimals (12.04m), as before
+        let digits = match suffix {
+            "k" if scaled >= 99.95 => format!("{scaled:.0}"),
+            "k" => trimmed(format!("{scaled:.1}")),
+            _ => trimmed(format!("{scaled:.2}")),
+        };
+        return format!("{sign}{digits}{suffix}");
+    }
+    let digits = match magnitude {
+        m if m >= 99.95 => format!("{m:.0}"),
+        m if m >= 9.995 => trimmed(format!("{m:.1}")),
+        m if m >= 0.0995 => trimmed(format!("{m:.2}")),
+        0.0 => "0".to_owned(),
+        m if m >= 0.001 => trimmed(format!("{m:.3}")),
+        m if m >= 0.0001 => trimmed(format!("{m:.4}")),
+        m => trimmed(format!("{m:.5}")),
+    };
+    if digits == "0" {
+        return "0".to_owned();
+    }
+    format!("{sign}{digits}")
+}
+
+/// A stored size written in the user's size mode, e.g. 12.04m (USD) -> 3254 (oz) -> 32.5 (lots).
+pub fn size_text(value: f64, price: f64, lot: f64) -> String {
+    fmt_size_value(value / size_divisor(price, lot))
+}
+
+/// [`size_text`] for a size the exchange sent in its own units (not converted to USD).
+pub fn size_text_units(value: f64, price: f64, lot: f64) -> String {
+    fmt_size_value(value / size_divisor_for(size_display(), false, price, lot))
+}
+
+#[cfg(test)]
+mod size_display_tests {
+    use super::*;
+
+    #[test]
+    fn usd_sizes_shrink_to_units_and_lots() {
+        // 12m USD of gold at 3,700: 3,243 oz = 32.4 lots; of BTC at 100k: 120 BTC.
+        let gold = 12_000_000.0 / size_divisor_for(SizeDisplay::Units, true, 3700.0, 100.0);
+        assert!((gold - 3243.24).abs() < 0.01);
+        let lots = 12_000_000.0 / size_divisor_for(SizeDisplay::Lots, true, 3700.0, 100.0);
+        assert!((lots - 32.43).abs() < 0.01);
+        let btc = 12_000_000.0 / size_divisor_for(SizeDisplay::Units, true, 100_000.0, 1.0);
+        assert!((btc - 120.0).abs() < 1e-9);
+        assert_eq!(size_divisor_for(SizeDisplay::Usd, true, 3700.0, 100.0), 1.0);
+        // sizes stored in coins: USD multiplies by the price
+        let usd = 2.0 / size_divisor_for(SizeDisplay::Usd, false, 3700.0, 100.0);
+        assert!((usd - 7400.0).abs() < 1e-9);
+        assert_eq!(
+            size_divisor_for(SizeDisplay::Units, true, f64::NAN, 1.0),
+            1.0
+        );
+        assert_eq!(lot_units("XAUUSDT"), 100.0);
+        assert_eq!(lot_units("BTCUSDT"), 1.0);
+        assert_eq!(size_divisor_for(SizeDisplay::Units, true, 3700.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn sizes_are_full_up_to_four_digits_then_short() {
+        SIZE_SHORT.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(fmt_size_value(3254.4), "3254");
+        assert_eq!(fmt_size_value(9999.0), "9999");
+        assert_eq!(fmt_size_value(12_400.0), "12.4k");
+        assert_eq!(fmt_size_value(-12_400.0), "-12.4k");
+        assert_eq!(fmt_size_value(12_040_000.0), "12.04m");
+        assert_eq!(fmt_size_value(150_000.0), "150k");
+        assert_eq!(fmt_size_value(32.45), "32.5");
+        assert_eq!(fmt_size_value(0.532), "0.53");
+        assert_eq!(fmt_size_value(5.0), "5");
+        assert_eq!(fmt_size_value(0.0), "0");
+        SIZE_SHORT.store(2, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(fmt_size_value(12_040_000.0), "12,040,000");
+        assert_eq!(fmt_size_value(3254.4), "3254");
+        SIZE_SHORT.store(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}

@@ -4062,7 +4062,18 @@ impl KlineWidget<'_> {
                             .with_color(line_color)
                             .with_width(1.0),
                         );
-                        let volume: f64 = bars.iter().map(|k| k.volume.total().to_f64()).sum();
+                        // in the user's size mode (Settings > Data > Show sizes as), bar by bar
+                        let lot = self
+                            .series
+                            .first()
+                            .map_or(1.0, |s| data::util::size_lot(&s.ticker_info.ticker));
+                        let volume: f64 = bars
+                            .iter()
+                            .map(|k| {
+                                k.volume.total().to_f64()
+                                    / data::util::size_divisor(k.close.to_f64(), lot)
+                            })
+                            .sum();
                         let change = if pa != 0.0 {
                             100.0 * (pb - pa) / pa
                         } else {
@@ -4072,7 +4083,7 @@ impl KlineWidget<'_> {
                             content: format!(
                                 "{}{change:+.2}%  V {}",
                                 if live { "now " } else { "" },
-                                goldflow_profiles::kfmt(volume)
+                                data::util::fmt_size_value(volume)
                             ),
                             position: Point::new(
                                 x1 - bar_px,
@@ -6883,7 +6894,11 @@ impl KlineWidget<'_> {
                     continue;
                 }
                 frame.fill_text(canvas::Text {
-                    content: data::util::abbr_large_numbers(level.qty),
+                    content: data::util::size_text_units(
+                        level.qty,
+                        level.price,
+                        data::util::lot_units(&symbol),
+                    ),
                     position: Point::new(right - length - 4.0, y),
                     color: color.scale_alpha(0.95),
                     size: 10.0.into(),

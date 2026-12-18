@@ -106,9 +106,10 @@ impl TimeAndSales {
         let now = UnixMs::now().as_u64();
         let minute = now / MINUTE_MS;
         let covered = self.flow_since.map_or(0, |since| now.saturating_sub(since));
-        let prefix = self.recent_trades.front().map_or("", |entry| {
-            entry.quantity_prefix(self.multiple_tickers, volume_size_unit())
-        });
+        let (prefix, divisor) = self
+            .recent_trades
+            .front()
+            .map_or(("", 1.0), |entry| entry.size_view(self.multiple_tickers));
         use iced::widget::{responsive, stack};
         let caption = |label| text(label).size(10).style(style::text_color::muted);
         let mut rows = column![stack![
@@ -135,20 +136,23 @@ impl TimeAndSales {
             };
             let filled = covered >= minutes * MINUTE_MS;
             let quantity = |value, is_sell| {
-                text(format!("{prefix}{}", data::util::abbr_large_numbers(value)))
-                    .size(TEXT_SIZE)
-                    .font(style::MONO)
-                    .style(move |theme: &Theme| {
-                        let palette = theme.extended_palette();
-                        let ink = if is_sell {
-                            palette.danger.base.color
-                        } else {
-                            palette.success.base.color
-                        };
-                        iced::widget::text::Style {
-                            color: Some(ink.scale_alpha(if filled { 1.0 } else { 0.68 })),
-                        }
-                    })
+                text(format!(
+                    "{prefix}{}",
+                    data::util::fmt_size_value(value / divisor)
+                ))
+                .size(TEXT_SIZE)
+                .font(style::MONO)
+                .style(move |theme: &Theme| {
+                    let palette = theme.extended_palette();
+                    let ink = if is_sell {
+                        palette.danger.base.color
+                    } else {
+                        palette.success.base.color
+                    };
+                    iced::widget::text::Style {
+                        color: Some(ink.scale_alpha(if filled { 1.0 } else { 0.68 })),
+                    }
+                })
             };
             let meter = container(responsive(move |size| {
                 let buy_width = size.width * buy_share;
@@ -481,9 +485,10 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
         let palette = theme.extended_palette();
         let is_scroll_paused = self.panel.is_paused;
         let stacked_bar_h = self.panel.stacked_bar_height();
-        let quantity_prefix = self.panel.recent_trades.front().map_or("", |entry| {
-            entry.quantity_prefix(self.panel.multiple_tickers, volume_size_unit())
-        });
+        let (quantity_prefix, size_divisor) =
+            self.panel.recent_trades.front().map_or(("", 1.0), |entry| {
+                entry.size_view(self.panel.multiple_tickers)
+            });
 
         let content = self.panel.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), palette.background.base.color);
@@ -539,11 +544,11 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                                 buy_ratio,
                                 format!(
                                     "{prefix}{}",
-                                    data::util::abbr_large_numbers(buy_val as f64)
+                                    data::util::fmt_size_value(buy_val as f64 / size_divisor)
                                 ),
                                 format!(
                                     "{prefix}{}",
-                                    data::util::abbr_large_numbers(sell_val as f64)
+                                    data::util::fmt_size_value(sell_val as f64 / size_divisor)
                                 ),
                             )
                         }

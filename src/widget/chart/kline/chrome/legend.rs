@@ -318,18 +318,32 @@ impl<'a> LegendView<'a> {
         {
             return "DOM (live order book)".to_owned();
         }
-        if primary_overlay || self.indicators.panel_indicator_value_ids(panel_index).len() > 1 {
-            return self
-                .indicators
+        let title = if primary_overlay
+            || self.indicators.panel_indicator_value_ids(panel_index).len() > 1
+        {
+            self.indicators
                 .indicator_kind(value_id)
                 .map(|indicator| indicator.to_string())
-                .unwrap_or_else(|| "Indicator".to_string());
+                .unwrap_or_else(|| "Indicator".to_string())
+        } else {
+            self.coordinates
+                .resolved_panel_title(panel_index, KlinePanelKind::Indicator)
+                .unwrap_or("Indicator")
+                .to_string()
+        };
+        // volume indicators add up the stored sizes (USD with "Size in quote currency"): say so
+        // when the Footprint and DOM show coins / ounces or lots
+        let in_usd = self
+            .indicators
+            .indicator_kind(value_id)
+            .is_some_and(|indicator| USD_VOLUME_INDICATORS.contains(&indicator.as_str()))
+            && data::util::size_display() != data::util::SizeDisplay::Usd
+            && exchange::unit::qty::volume_size_unit() == exchange::SizeUnit::Quote;
+        if in_usd {
+            format!("{title} ($)")
+        } else {
+            title
         }
-
-        self.coordinates
-            .resolved_panel_title(panel_index, KlinePanelKind::Indicator)
-            .unwrap_or("Indicator")
-            .to_string()
     }
 
     fn readout_bar_index(&self, scene: &Scene) -> Option<usize> {
@@ -1656,32 +1670,26 @@ impl<'a> LegendView<'a> {
             ),
             ("Change".to_owned(), format!("{change:+.2}%"), up),
         ];
+        let lot = data::util::size_lot(&base_series.ticker_info.ticker);
+        let size = |v: f64| data::util::size_text(v, close, lot);
         if !source_closes {
             rows.push((
                 "Volume".to_owned(),
-                data::util::abbr_large_numbers(bar.volume.total().to_f64()),
+                size(bar.volume.total().to_f64()),
                 text_color,
             ));
         }
         if !source_closes && let exchange::Volume::BuySell(buy, sell) = bar.volume {
             let (buy, sell) = (buy.to_f64(), sell.to_f64());
-            rows.push((
-                "Buy".to_owned(),
-                data::util::abbr_large_numbers(buy),
-                palette.success.base.color,
-            ));
-            rows.push((
-                "Sell".to_owned(),
-                data::util::abbr_large_numbers(sell),
-                palette.danger.base.color,
-            ));
+            rows.push(("Buy".to_owned(), size(buy), palette.success.base.color));
+            rows.push(("Sell".to_owned(), size(sell), palette.danger.base.color));
             let delta = buy - sell;
             rows.push((
                 "Delta".to_owned(),
                 format!(
                     "{}{}",
                     if delta >= 0.0 { "+" } else { "-" },
-                    data::util::abbr_large_numbers(delta.abs())
+                    size(delta.abs())
                 ),
                 if delta >= 0.0 {
                     palette.success.base.color
@@ -2421,3 +2429,15 @@ pub fn footprint_source(ticker_info: &exchange::TickerInfo) -> &'static str {
         }
     }
 }
+
+/// Indicators whose values are sums of traded size (written in USD when sizes are stored in
+/// quote currency, whatever Settings > Data > Show sizes as says).
+const USD_VOLUME_INDICATORS: [&str; 7] = [
+    "core.volume",
+    "core.cumulative-volume-delta",
+    "core.obv",
+    "core.vaynex-weis-wave",
+    "core.accumulation-distribution",
+    "core.price-volume-trend",
+    "core.vaynex-spot-perp-cvd",
+];

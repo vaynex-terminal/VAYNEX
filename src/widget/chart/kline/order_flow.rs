@@ -562,7 +562,8 @@ impl KlineWidget<'_> {
                 ..Default::default()
             });
         };
-        let volume_text = |v: f64| data::util::abbr_large_numbers(v);
+        let lot = data::util::size_lot(&series.ticker_info.ticker);
+        let volume_text = |v: f64, price: f64| data::util::size_text(v, price, lot);
         // the first later candle that trades through `price` (where a level stops being fresh)
         let cleared_at = |from: usize, price: f64| {
             bars[from + 1..]
@@ -679,7 +680,7 @@ impl KlineWidget<'_> {
                                     "{} Delta {}{} {}",
                                     if positive { "▲" } else { "▼" },
                                     if positive { "+" } else { "-" },
-                                    volume_text(delta.abs()),
+                                    volume_text(delta.abs(), price),
                                     if positive { "buyers" } else { "sellers" }
                                 ),
                                 color,
@@ -831,7 +832,7 @@ impl KlineWidget<'_> {
                         );
                         frame.fill(&canvas::Path::circle(Point::new(bar.x, y), if counter { 5.0 } else { 3.0 }), color);
                         let label = if side == 0 {
-                            format!("■ Big volume {} both sides", volume_text(volume))
+                            format!("■ Big volume {} both sides", volume_text(volume, price))
                         } else {
                             format!(
                                 "{} Big {}{} {}",
@@ -842,7 +843,7 @@ impl KlineWidget<'_> {
                                     (true, false) => " vs buying",
                                     _ => "",
                                 },
-                                volume_text(volume)
+                                volume_text(volume, price)
                             )
                         };
                         if fresh || counter {
@@ -1548,7 +1549,8 @@ impl KlineWidget<'_> {
         let bar_at = |t: u64| bars.iter().rposition(|b| b.time <= t);
         let iceberg = iced::Color::from_rgb8(90, 200, 255);
         let pulled = iced::Color::from_rgb8(255, 200, 80);
-        let abbr = |v: f64| data::util::abbr_large_numbers(v);
+        let lot = data::util::size_lot(&series.ticker_info.ticker);
+        let abbr = |v: f64, price: f64| data::util::size_text(v, price, lot);
         let mut latest: Option<(u64, String, iced::Color, i8)> = None;
         let mut marks = 0;
         for run in runs.iter().rev() {
@@ -1602,7 +1604,11 @@ impl KlineWidget<'_> {
                 Some((
                     name,
                     iceberg,
-                    format!("traded {} vs {} shown", abbr(traded), abbr(shown)),
+                    format!(
+                        "traded {} vs {} shown",
+                        abbr(traded, price),
+                        abbr(shown, price)
+                    ),
                     dir,
                 ))
             } else if ended
@@ -1619,7 +1625,7 @@ impl KlineWidget<'_> {
                 Some((
                     name,
                     pulled,
-                    format!("{} left before price got there", abbr(shown)),
+                    format!("{} left before price got there", abbr(shown, price)),
                     dir,
                 ))
             } else {

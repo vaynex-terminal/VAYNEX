@@ -1304,6 +1304,19 @@ thread_local! {
     static PCT_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Size contrast: cell size ratios are raised to this power.
     static CONTRAST: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// Stored sizes are divided by this when written (Settings > Data > Show sizes as).
+    static SIZE_DIV: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+    /// Units in one lot of the chart's market.
+    static SIZE_LOT: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Numbers drawn from here on are for sizes traded near `price`.
+fn set_size_price(price: f64) {
+    SIZE_DIV.set(data::util::size_divisor(price, SIZE_LOT.get()));
+}
+
+fn shown(q: f64) -> f64 {
+    q / SIZE_DIV.get()
 }
 
 fn set_footprint_percent_base(footprint: &KlineTrades) {
@@ -1331,13 +1344,17 @@ fn fmt_qty(q: f64) -> String {
             _ => "00.0%".to_owned(),
         };
     }
-    abbr_large_numbers(q)
+    data::util::fmt_size_value(shown(q))
 }
 
 fn fmt_qty_compact(q: f64) -> String {
-    let magnitude = q.abs();
-    if PCT_MODE.get() || magnitude < 1.0 {
+    if PCT_MODE.get() {
         return fmt_qty(q);
+    }
+    let q = shown(q);
+    let magnitude = q.abs();
+    if magnitude < 1.0 {
+        return data::util::fmt_size_value(q);
     }
     let (scaled, suffix) = if magnitude >= 999_500_000.0 {
         (q / 1_000_000_000.0, "b")
@@ -1657,8 +1674,15 @@ fn footprint_table_text_color(cell_color: iced::Color, palette: &Extended) -> ic
     }
 }
 
-/// Three significant digits at most: 24.2m, 572k, 9.8k, 312.
+/// Three significant digits at most: 24.2m, 572k, 9.8k, 312 (in the user's size mode).
 fn short_qty(q: f64) -> String {
+    short_qty_shown(shown(q))
+}
+
+fn short_qty_shown(q: f64) -> String {
+    if q.abs() < 10.0 || q.abs() >= 1000.0 {
+        return data::util::fmt_size_value(q);
+    }
     let (v, unit) = match q {
         q if q >= 1e9 => (q / 1e9, "b"),
         q if q >= 1e6 => (q / 1e6, "m"),
@@ -1679,9 +1703,10 @@ fn compact_delta_label(delta: f64, width: f32) -> Option<(String, f32)> {
         return None;
     }
     let capacity = ((width - 1.0) / (6.0 * 0.6)).floor() as usize;
+    let delta = shown(delta);
     let sign = if delta < 0.0 { "-" } else { "" };
     let magnitude = delta.abs();
-    let full = format!("{sign}{}", short_qty(magnitude));
+    let full = format!("{sign}{}", short_qty_shown(magnitude));
     let fitted = |text: String| {
         let size = ((width - 1.0) / (text.len().max(3) as f32 * 0.6)).clamp(6.0, 8.0);
         (text, size)
@@ -1816,6 +1841,18 @@ pub(super) struct FootprintRenderer<'a> {
 }
 
 impl FootprintRenderer<'_> {
+    /// Sizes are written for this chart's market at its latest price (bars refine it).
+    fn begin_size_text(&self) {
+        let Some(series) = self.series.first() else {
+            return;
+        };
+        SIZE_LOT.set(data::util::size_lot(&series.ticker_info.ticker));
+        let price = series
+            .latest_point()
+            .map_or(f64::NAN, |point| point.kline.close.to_f64());
+        set_size_price(price);
+    }
+
     pub(super) fn candlestick_color(
         &self,
         bullish: bool,
@@ -2452,6 +2489,7 @@ impl FootprintRenderer<'_> {
                     return;
                 }
                 let k = point.kline;
+                set_size_price(k.close.to_f64());
                 let y = |p: exchange::unit::Price| {
                     scene.map_primary_plot_with_anchor_f32(p.to_f32_lossy(), anchor)
                 };
@@ -2694,6 +2732,7 @@ impl FootprintRenderer<'_> {
             .set((f32::from(self.footprint.colors.contrast_pct.clamp(25, 250)) / 100.0).max(0.25));
         PCT_MODE.set(self.footprint.display.percent);
         PCT_BASE.set(None);
+        self.begin_size_text();
         if self.footprint.cluster_kind == ClusterKind::Compact {
             self.fill_compact(frame, scene, palette, generated_accents, pixels);
             return;
@@ -2854,6 +2893,7 @@ impl FootprintRenderer<'_> {
                         series_anchor,
                     );
                     let footprint = point.footprint;
+                    set_size_price(point.kline.close.to_f64());
                     let mut extent = FootprintBarExtent {
                         top: y_high,
                         bottom: y_low,
@@ -3775,6 +3815,7 @@ impl FootprintRenderer<'_> {
         if footprint_width < 1.0 || rows.is_empty() {
             return;
         }
+        self.begin_size_text();
         let band_px = stats_band_px(self.footprint);
         // narrow bars keep their coloured cells; the numbers come back once they fit
         let numbers = footprint_width >= STATS_MIN_WIDTH_PX;
@@ -3800,6 +3841,7 @@ impl FootprintRenderer<'_> {
             buy: f64,
             sell: f64,
             diverges: bool,
+            close: f64,
         }
         let mut bars = Vec::new();
         scene.for_each_bar(self.series, |series_index, _, _, x_unit, point| {
@@ -3826,6 +3868,7 @@ impl FootprintRenderer<'_> {
                     sell,
                     DIVERGENCE_MIN_DELTA_RATIO,
                 ),
+                close: point.kline.close.to_f64(),
             });
         });
         if bars.is_empty() {
@@ -3959,6 +4002,7 @@ impl FootprintRenderer<'_> {
             );
         };
         for (i, bar) in bars.iter().enumerate() {
+            set_size_price(bar.close);
             for (row, kind) in rows.iter().enumerate() {
                 let row = row as f32;
                 match kind {
@@ -4289,6 +4333,7 @@ impl FootprintRenderer<'_> {
         let (Some(cursor), Some(series)) = (scene.interaction.cursor, self.series.first()) else {
             return;
         };
+        self.begin_size_text();
         let at = Point::new(cursor.x_plot, cursor.y_plot);
         if !scene.primary_plot().contains(at) {
             return;
@@ -4343,6 +4388,7 @@ impl FootprintRenderer<'_> {
             let b = map_y(point.kline.high);
             if hit.is_some() || (a.min(b) - 8.0..=a.max(b) + 8.0).contains(&at.y) {
                 found = true;
+                set_size_price(point.kline.close.to_f64());
                 inspect(series, point, hit, total, at);
             }
         });

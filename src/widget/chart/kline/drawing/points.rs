@@ -1950,9 +1950,29 @@ impl DrawingView<'_> {
             }
         }
         let summary = if kind == PointsKind::VolumeProfile {
+            // each bar's volume in the user's size mode at that bar's price
+            let lot = self
+                .context
+                .coordinates
+                .series
+                .first()
+                .map_or(1.0, |s| data::util::size_lot(&s.ticker_info.ticker));
+            let stored: f64 = bars.iter().map(|k| k.volume.total().to_f64()).sum();
+            let shown: f64 = bars
+                .iter()
+                .map(|k| {
+                    k.volume.total().to_f64() / data::util::size_divisor(k.close.to_f64(), lot)
+                })
+                .sum();
+            // the profile's own total (rows) scaled the same way
+            let total = if stored > 0.0 {
+                total * shown / stored
+            } else {
+                total
+            };
             format!(
                 "Vol {} · {} bars",
-                super::super::goldflow_profiles::kfmt(total),
+                data::util::fmt_size_value(total),
                 bars.len()
             )
         } else {

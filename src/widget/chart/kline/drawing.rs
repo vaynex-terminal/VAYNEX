@@ -1746,22 +1746,30 @@ impl DrawingView<'_> {
                 .zip(self.drawing_timestamp(state.end.x))
         {
             let (first, last) = (a.min(b), a.max(b));
-            let mut sum = None::<exchange::Volume>;
+            let lot = data::util::size_lot(&series.ticker_info.ticker);
+            // (total, delta, has buy/sell) in the user's size mode, each bar at its own price
+            let mut sum = None::<(f64, f64, bool)>;
             series.for_each_point_in_range(
                 series.time_index_range(first, last),
                 Some((first, last)),
                 |p| {
-                    sum = Some(sum.map_or(p.kline.volume, |total| total.combined(p.kline.volume)));
+                    let div = data::util::size_divisor(p.kline.close.to_f64(), lot);
+                    let (total, delta, split) = match p.kline.volume {
+                        exchange::Volume::BuySell(buy, sell) => {
+                            ((buy + sell).to_f64(), (buy - sell).to_f64(), true)
+                        }
+                        exchange::Volume::TotalOnly(total) => (total.to_f64(), 0.0, false),
+                    };
+                    let (t, d, s) = sum.unwrap_or((0.0, 0.0, true));
+                    sum = Some((t + total / div, d + delta / div, s && split));
                 },
             );
-            sum.map(|volume| {
-                let short = data::util::abbr_large_numbers;
-                let total = short(volume.total().to_f64());
-                match volume {
-                    exchange::Volume::BuySell(buy, sell) => {
-                        format!("Vol {total} · Δ {}", short((buy - sell).to_f64()))
-                    }
-                    exchange::Volume::TotalOnly(_) => format!("Vol {total}"),
+            sum.map(|(total, delta, split)| {
+                let short = data::util::fmt_size_value;
+                if split {
+                    format!("Vol {} · Δ {}", short(total), short(delta))
+                } else {
+                    format!("Vol {}", short(total))
                 }
             })
         } else {

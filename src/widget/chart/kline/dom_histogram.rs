@@ -867,7 +867,11 @@ impl KlineWidget<'_> {
                 );
             }
             if show_sizes {
-                paint_sizes(frame, &rows, right, bid_color, ask_color);
+                let lot = self
+                    .series
+                    .first()
+                    .map_or(1.0, |s| data::util::size_lot(&s.ticker_info.ticker));
+                paint_sizes(frame, &rows, right, bid_color, ask_color, lot);
             }
             if show_events {
                 // walls pulled in the last two minutes: a faint dashed ghost of the size they
@@ -974,7 +978,15 @@ impl KlineWidget<'_> {
                 .to_string(ts),
             None => format!("{p:.2}"),
         };
-        let abbr = data::util::abbr_large_numbers;
+        let lot = self
+            .series
+            .first()
+            .map_or(1.0, |s| data::util::size_lot(&s.ticker_info.ticker));
+        let near = pulled
+            .map(|event| event.price)
+            .or(row.map(|r| (r.lo + r.hi) / 2.0))
+            .unwrap_or(f64::NAN);
+        let abbr = |q: f64| data::util::size_text(q, near, lot);
         let [ask_edge, bid_edge] = dom.edges;
         let [bid_color, ask_color] = dom.colors;
         let text_color = iced::Color::from_rgb8(235, 235, 240);
@@ -1199,6 +1211,7 @@ fn paint_sizes(
     right: f32,
     bid_color: iced::Color,
     ask_color: iced::Color,
+    lot: f64,
 ) {
     let mut order: Vec<&Row> = rows.iter().collect();
     order.sort_by(|a, b| b.qty.total_cmp(&a.qty));
@@ -1224,7 +1237,7 @@ fn paint_sizes(
             lighten(side)
         };
         frame.fill_text(canvas::Text {
-            content: data::util::abbr_large_numbers(row.qty),
+            content: data::util::size_text(row.qty, (row.lo + row.hi) / 2.0, lot),
             position: Point::new(right - 3.0, centre),
             color,
             size: size.into(),

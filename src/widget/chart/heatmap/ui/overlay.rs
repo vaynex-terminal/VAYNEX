@@ -5,7 +5,6 @@ use crate::widget::chart::heatmap::scene::depth_grid::GridRing;
 use crate::widget::chart::heatmap::ui;
 use crate::widget::chart::heatmap::view;
 
-use data::util::abbr_large_numbers;
 use exchange::UnixMs;
 use exchange::unit::Qty;
 use exchange::unit::{Price, PriceStep};
@@ -178,6 +177,16 @@ pub struct OverlayCanvas<'a> {
     pub volume_profile_poc_y: Option<f32>,
 
     pub is_paused: bool,
+    /// Units per lot of the market (0: sizes are not converted), see `data::util::size_lot`.
+    pub size_lot: f64,
+}
+
+impl OverlayCanvas<'_> {
+    /// A size in the user's size mode (Settings > Data > Show sizes as), at the current price.
+    fn size_text(&self, qty: f64) -> String {
+        let price = self.base_price.map_or(f64::NAN, |p| p.to_f64());
+        data::util::size_text(qty, price, self.size_lot)
+    }
 }
 
 impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
@@ -247,7 +256,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                     let x_pos = bounds.width - OVERLAY_LABEL_PAD_PX;
 
                     frame.fill_text(canvas::Text {
-                        content: abbr_large_numbers(f64::from(qty)),
+                        content: self.size_text(f64::from(qty)),
                         position: Point::new(x_pos, strip_top_y),
                         size: iced::Pixels(OVERLAY_SCALE_LABEL_TEXT_SIZE),
                         color: palette.background.base.text.scale_alpha(0.85),
@@ -303,7 +312,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                                 strip_top_y,
                                 "Order depth",
                                 "Depth",
-                                qty,
+                                self.size_text(f64::from(qty)),
                             );
                         }
                     }
@@ -378,7 +387,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                                 strip_top_y,
                                 self.volume_profile_label,
                                 "Volume",
-                                qty,
+                                self.size_text(f64::from(qty)),
                             );
                         }
                     }
@@ -575,7 +584,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                     };
 
                     frame.fill_text(canvas::Text {
-                        content: abbr_large_numbers(qty as f64),
+                        content: self.size_text(qty as f64),
                         position: layout.cell_center(row_idx, col_idx),
                         size: iced::Pixels(crate::style::text_size::TINY),
                         color: color.scale_alpha(0.95),
@@ -878,7 +887,7 @@ impl<'a> OverlayCanvas<'a> {
         bottom: f32,
         title: &str,
         short_title: &str,
-        maximum: Qty,
+        maximum: String,
     ) {
         let start = start.max(0.0);
         let end = end.min(frame.width());
@@ -899,7 +908,7 @@ impl<'a> OverlayCanvas<'a> {
         );
         for (content, y, size, alpha) in [
             (title.to_owned(), 11.0, 11.0, 1.0),
-            (abbr_large_numbers(f64::from(maximum)), 25.0, 10.0, 0.68),
+            (maximum, 25.0, 10.0, 0.68),
         ] {
             frame.fill_text(canvas::Text {
                 content,

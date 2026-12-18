@@ -717,6 +717,7 @@ impl HeatmapShader {
                 Some(data::chart::heatmap::ProfileKind::VisibleRange) => "Traded volume",
                 _ => "Recent volume",
             },
+            size_lot: data::util::size_lot(&self.ticker_info.ticker),
         };
 
         let chart = HeatmapShaderWidget::new(

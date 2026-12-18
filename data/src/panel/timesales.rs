@@ -283,11 +283,38 @@ impl TapeTrade {
     }
 
     pub fn quantity_text(&self, multiple_tickers: bool) -> String {
+        let (prefix, divisor) = self.size_view(multiple_tickers);
         format!(
-            "{}{}",
-            self.quantity_prefix(multiple_tickers, volume_size_unit()),
-            crate::util::abbr_large_numbers(self.quantity(multiple_tickers).to_f64())
+            "{prefix}{}",
+            crate::util::fmt_size_value(self.quantity(multiple_tickers).to_f64() / divisor)
         )
+    }
+
+    /// The prefix and divisor that write this market's sizes in the user's size mode
+    /// (Settings > Data > Show sizes as). Several markets in one tape stay in USD.
+    pub fn size_view(&self, multiple_tickers: bool) -> (&'static str, f64) {
+        if multiple_tickers
+            || self.ticker_info.market_type() == exchange::adapter::MarketKind::InversePerps
+        {
+            return (
+                self.quantity_prefix(multiple_tickers, volume_size_unit()),
+                1.0,
+            );
+        }
+        let mode = crate::util::size_display();
+        let lot = crate::util::size_lot(&self.ticker_info.ticker);
+        let divisor = crate::util::size_divisor_for(
+            mode,
+            volume_size_unit() == SizeUnit::Quote,
+            self.price.to_f64(),
+            lot,
+        );
+        let prefix = if mode == crate::util::SizeDisplay::Usd {
+            "$"
+        } else {
+            ""
+        };
+        (prefix, divisor)
     }
 
     pub fn quantity(&self, multiple_tickers: bool) -> Qty {

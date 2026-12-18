@@ -1493,6 +1493,11 @@ impl Flowsurface {
                     Some(Action::Updater(message)) => {
                         return self.update(Message::Updater(message));
                     }
+                    Some(Action::RedrawCharts) => {
+                        let main_window = self.main_window.id;
+                        self.active_dashboard_mut()
+                            .invalidate_all_panes(main_window);
+                    }
                     Some(Action::OpenChartSettings) => {
                         // one settings place at a time: the app's closes, the chart's opens
                         self.sidebar.set_menu(None);
