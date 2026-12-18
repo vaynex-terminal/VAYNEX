@@ -55,10 +55,23 @@ impl Replay {
         tick: f64,
         trades: &[Trade],
     ) -> bool {
-        self.clear_execution_status();
         let Some(bar) = self.current().copied() else {
             return false;
         };
+        self.market_bar(bar, end, tick, trades)
+    }
+
+    /// The orders run through `bar` (open time to `end`): through its recorded trades when they
+    /// reconcile to it, else through its OHLC. False when verified ticks are required and
+    /// missing (the replay pauses).
+    pub(in super::super) fn market_bar(
+        &mut self,
+        bar: Kline,
+        end: u64,
+        tick: f64,
+        trades: &[Trade],
+    ) -> bool {
+        self.clear_execution_status();
         let start = trades.partition_point(|trade| trade.time < bar.time);
         let stop = start + trades[start..].partition_point(|trade| trade.time.as_u64() < end);
         let trades = &trades[start..stop];
@@ -84,7 +97,7 @@ impl Replay {
                 self.pause_unverified(reason);
                 return false;
             }
-            self.on_bar();
+            self.on_ohlc(bar);
             return true;
         }
         self.execution_tick_count = trades.len();
@@ -95,6 +108,7 @@ impl Replay {
             return true;
         }
         let mut exits = Vec::new();
+        let mut partials = Vec::new();
         for trade in trades {
             let price = trade.price.to_f64();
             let at = trade.time.as_u64();
@@ -118,28 +132,55 @@ impl Replay {
                 } else {
                     price <= position.target
                 };
+                let trailed = position.exits.trail_r > 0.0
+                    && if position.long {
+                        position.stop > position.first_stop
+                    } else {
+                        position.stop < position.first_stop
+                    };
                 if stop_hit {
                     let reason = if position.stop == position.entry {
                         "break-even"
+                    } else if trailed {
+                        "trailing stop"
                     } else {
                         "stop loss"
                     };
                     exits.push((position.id, position.stop, reason));
-                } else if target_hit {
+                    continue;
+                }
+                if let Some(level) = position.partial_price().filter(|&level| {
+                    if position.long {
+                        price >= level
+                    } else {
+                        price <= level
+                    }
+                }) {
+                    partials.push((position.id, position.exits.partial_frac, level));
+                    position.partial_done = true;
+                }
+                if target_hit {
                     exits.push((position.id, position.target, "take profit"));
-                } else if self.auto_be
+                    continue;
+                }
+                if self.auto_be
                     && (position.entry - position.first_stop).abs() > 0.0
                     && movement >= (position.entry - position.first_stop).abs()
                 {
                     position.stop = position.entry;
                 }
+                // each print in order: the trailing stop follows it
+                position.reach(price);
+            }
+            for (id, fraction, level) in partials.drain(..) {
+                self.close_part(id, fraction, level, "partial take profit", at, true);
             }
             for (id, price, reason) in exits.drain(..) {
                 self.close_position_at(id, price, reason, at, true);
             }
             let mut index = 0;
             while index < self.pending.len() {
-                let order = self.pending[index];
+                let order = self.pending[index].clone();
                 let reached = match (order.kind, order.long) {
                     (OrderKind::Limit, long) => {
                         limit_reached(trade, order.price, long, self.trade_through_limits)
@@ -168,6 +209,7 @@ impl Replay {
                         order.target_dist,
                         at,
                         ExecutionSource::Recorded,
+                        order.exits,
                     );
                 } else {
                     index += 1;
@@ -281,7 +323,7 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::dashboard::pane::content::kline::replay::{OrderKind, Pending};
+    use crate::screen::dashboard::pane::content::kline::replay::{Exits, OrderKind, Pending};
     use exchange::Volume;
 
     #[test]
@@ -386,6 +428,7 @@ mod tests {
             price: 98.,
             stop_dist: 2.,
             target_dist: 2.,
+            exits: Exits::default(),
         });
         replay.pos = 1;
         replay.on_market_bar(120_000, 0.01, &ticks(&[100., 103., 97., 100.]));
@@ -490,6 +533,7 @@ mod tests {
                 price: 103.,
                 stop_dist: 2.,
                 target_dist: 2.,
+                exits: Exits::default(),
             });
             replay.pos = 1;
             let mut archive = ticks(&prices);

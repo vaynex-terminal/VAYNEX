@@ -205,6 +205,8 @@ struct State {
     zoom_box: Option<(Point, Point)>,
     /// A Bar Replay position's stop (true) / target being dragged: (position id, stop).
     replay_drag: Option<(u32, bool)>,
+    /// Bar Replay: the waiting order whose line is being dragged.
+    replay_order_drag: Option<u32>,
     footprint_pin: Option<footprint::FootprintPin>,
     footprint_hints: Vec<footprint::BehaviorHint>,
     /// The Order Flow summary panel's size button, where it was last painted.
@@ -232,6 +234,7 @@ impl Default for State {
             interaction: UserInteraction::default(),
             zoom_box: None,
             replay_drag: None,
+            replay_order_drag: None,
             footprint_pin: None,
             footprint_hints: Vec::new(),
             study_objects: StudyStates::default(),
@@ -291,6 +294,13 @@ pub enum PanelInteraction {
 #[derive(Debug, Clone)]
 pub enum KlineWidgetEvent {
     /// A Bar Replay position's stop (or target) dragged to a price.
+    /// Bar Replay: a key (Shift + arrows, Shift + B / S).
+    ReplayHotkey(ReplayHotkey),
+    /// Bar Replay: a waiting order's line dragged to this price.
+    ReplayOrderDragged {
+        id: u32,
+        price: f64,
+    },
     ReplayLevelDragged {
         id: u32,
         stop: bool,
@@ -2638,6 +2648,18 @@ where
                     return;
                 }
 
+                // Bar Replay (TradingView keys): Shift + Right / Left steps, Shift + Down plays
+                // or pauses, Shift + B / S buys / sells at market
+                if pointer_here
+                    && sync::replay_marks().is_some()
+                    && let Some(hotkey) = replay_hotkey(key.as_ref(), *physical_key, *modifiers)
+                {
+                    shell.publish(M::from(KlineWidgetEvent::ReplayHotkey(hotkey)));
+                    state.scheduler.request(RenderRequest::All);
+                    shell.capture_event();
+                    return;
+                }
+
                 if pointer_here && let Some(tool) = drawing_tool_shortcut(*physical_key, *modifiers)
                 {
                     shell.publish(M::from(KlineWidgetEvent::ToolShortcut(tool)));
@@ -2702,16 +2724,48 @@ where
                     let bounds = layout.bounds();
                     match mouse_event {
                         mouse::Event::ButtonPressed(mouse::Button::Left)
-                            if state.replay_drag.is_none() && sync::replay_marks().is_some() =>
+                            if state.replay_drag.is_none()
+                                && state.replay_order_drag.is_none()
+                                && sync::replay_marks().is_some() =>
                         {
                             if let Some(p) = cursor.position_in(bounds)
                                 && let Some(scene) = self.cached_scene(state, layout, cursor)
-                                && let Some(hit) = self.replay_level_at(&scene, p)
                             {
-                                state.replay_drag = Some(hit);
-                                shell.capture_event();
-                                return;
+                                if let Some(hit) = self.replay_level_at(&scene, p) {
+                                    state.replay_drag = Some(hit);
+                                    shell.capture_event();
+                                    return;
+                                }
+                                if let Some(id) = self.replay_order_at(&scene, p) {
+                                    state.replay_order_drag = Some(id);
+                                    shell.capture_event();
+                                    return;
+                                }
                             }
+                        }
+                        mouse::Event::CursorMoved { .. } if state.replay_order_drag.is_some() => {
+                            if let (Some(id), Some(p)) =
+                                (state.replay_order_drag, cursor.position_in(bounds))
+                                && let Some(scene) = self.cached_scene(state, layout, cursor)
+                                && let Some(price) = self.replay_price_at(&scene, p.y)
+                            {
+                                shell.publish(M::from(KlineWidgetEvent::ReplayOrderDragged {
+                                    id,
+                                    price,
+                                }));
+                                state.scheduler.request(RenderRequest::All);
+                                shell.request_redraw();
+                            }
+                            shell.capture_event();
+                            return;
+                        }
+                        mouse::Event::ButtonReleased(mouse::Button::Left)
+                            if state.replay_order_drag.is_some() =>
+                        {
+                            state.replay_order_drag = None;
+                            state.scheduler.request(RenderRequest::All);
+                            shell.capture_event();
+                            return;
                         }
                         mouse::Event::CursorMoved { .. } if state.replay_drag.is_some() => {
                             if let (Some((id, stop)), Some(p)) =
@@ -3583,13 +3637,14 @@ where
     ) -> advanced::mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
 
-        if state.replay_drag.is_some() {
+        if state.replay_drag.is_some() || state.replay_order_drag.is_some() {
             return advanced::mouse::Interaction::ResizingVertically;
         }
         if sync::replay_marks().is_some()
             && let Some(p) = cursor.position_in(layout.bounds())
             && let Some(scene) = self.cached_scene(state, layout, cursor)
-            && self.replay_level_at(&scene, p).is_some()
+            && (self.replay_level_at(&scene, p).is_some()
+                || self.replay_order_at(&scene, p).is_some())
         {
             return advanced::mouse::Interaction::ResizingVertically;
         }
@@ -3665,6 +3720,38 @@ fn drawing_clipboard_shortcut(
         keyboard::key::Physical::Code(Code::KeyC) => Some(DrawingClipboardKey::Copy),
         keyboard::key::Physical::Code(Code::KeyV) => Some(DrawingClipboardKey::Paste),
         keyboard::key::Physical::Code(Code::KeyD) => Some(DrawingClipboardKey::Duplicate),
+        _ => None,
+    }
+}
+
+/// A Bar Replay key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayHotkey {
+    Step,
+    Back,
+    PlayPause,
+    Buy,
+    Sell,
+}
+
+fn replay_hotkey(
+    key: keyboard::Key<&str>,
+    physical_key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<ReplayHotkey> {
+    use keyboard::key::{Code, Named, Physical};
+    if !modifiers.shift() || modifiers.alt() || modifiers.contains(keyboard::Modifiers::COMMAND) {
+        return None;
+    }
+    match key {
+        keyboard::Key::Named(Named::ArrowRight) => return Some(ReplayHotkey::Step),
+        keyboard::Key::Named(Named::ArrowLeft) => return Some(ReplayHotkey::Back),
+        keyboard::Key::Named(Named::ArrowDown) => return Some(ReplayHotkey::PlayPause),
+        _ => {}
+    }
+    match physical_key {
+        Physical::Code(Code::KeyB) => Some(ReplayHotkey::Buy),
+        Physical::Code(Code::KeyS) => Some(ReplayHotkey::Sell),
         _ => None,
     }
 }
@@ -5556,7 +5643,10 @@ impl KlineWidget<'_> {
             return;
         }
         let plot = *scene.primary_plot();
-        let now = exchange::clock::now_ms() as i64;
+        // in Bar Replay "now" is the replay's bar: releases after it are still to come
+        let now = sync::replay_marks()
+            .filter(|marks| marks.now > 0)
+            .map_or(exchange::clock::now_ms() as i64, |marks| marks.now as i64);
         // events at the same minute share one marker
         let mut groups: Vec<(i64, Vec<&data::calendar::Event>)> = Vec::new();
         for event in &events {

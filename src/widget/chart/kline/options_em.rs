@@ -1085,6 +1085,41 @@ impl KlineWidget<'_> {
         best.map(|(_, id, stop)| (id, stop))
     }
 
+    /// The waiting order whose line is at `p` (its number).
+    pub(super) fn replay_order_at(&self, scene: &Scene, p: Point) -> Option<u32> {
+        let marks = super::sync::replay_marks()?;
+        let series = self.coordinates().series.first()?;
+        if series.ticker_info.ticker.to_string() != marks.symbol {
+            return None;
+        }
+        let plot = *scene.primary_plot();
+        if !plot.contains(p) {
+            return None;
+        }
+        let x0 = Self::x_of_time(scene, marks.now)
+            .unwrap_or(plot.x)
+            .max(plot.x);
+        if p.x < x0 - 4.0 {
+            return None;
+        }
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        marks
+            .pending
+            .iter()
+            .map(|(id, _, price, _)| {
+                let y = scene.map_primary_plot_with_anchor_f32(*price as f32, anchor);
+                ((y - p.y).abs(), *id)
+            })
+            .filter(|(d, _)| *d <= 5.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
     /// The price at widget y on the main price scale (bisection on the scale's mapping,
     /// so linear, log and percent scales all work).
     pub(super) fn replay_price_at(&self, scene: &Scene, y: f32) -> Option<f64> {
@@ -1261,7 +1296,7 @@ impl KlineWidget<'_> {
                     None => {}
                 }
             }
-            for (buy, price, text) in &marks.pending {
+            for (_, buy, price, text) in &marks.pending {
                 let y = y_of(*price);
                 if y.is_finite() {
                     let c = if *buy { long_c } else { short_c };

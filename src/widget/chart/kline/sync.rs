@@ -226,9 +226,8 @@ pub struct ReplayTradeMark {
 pub struct ReplayMarks {
     pub symbol: String,
     pub trades: Vec<ReplayTradeMark>,
-    /// A waiting order: (buy, price, label).
-    /// Every waiting order: buy?, price, label.
-    pub pending: Vec<(bool, f64, String)>,
+    /// Every waiting order: its number, buy?, price, label (its line can be dragged).
+    pub pending: Vec<(u32, bool, f64, String)>,
     /// The replay's current bar (open time, ms).
     pub now: u64,
 }

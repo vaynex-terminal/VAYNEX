@@ -21,6 +21,11 @@ mod market;
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// A waiting order's line dragged on the chart to this price.
+    MoveOrder {
+        id: u32,
+        price: f64,
+    },
     /// An open position's stop (or target) dragged on the chart to this price.
     MoveLevel {
         id: u32,
@@ -73,6 +78,20 @@ pub enum Message {
     BreakEvenOne(u32),
     CancelOne(u32),
     AutoBreakEven(bool),
+    /// The ticket's trailing stop ("1R" / "Off"), partial take profit ("50% at 1R") and tag.
+    Trail(&'static str),
+    Partial(&'static str),
+    TagInput(String),
+    /// Where Random picks its start.
+    RandomRange(&'static str),
+    /// What Next moves by: "Bar" or a smaller time frame ("5m").
+    StepInterval(&'static str),
+    /// Other charts follow this replay's time.
+    SyncCharts(bool),
+    /// History: show only one tag's trades ("All tags" = every trade).
+    TagFilter(String),
+    /// Close half of one position at the current price.
+    CloseHalf(u32),
     Mode(&'static str),
     Spread(&'static str),
     BalanceInput(String),
@@ -127,7 +146,25 @@ enum OrderKind {
     Stop,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// What an order carries to its position beyond the stop and the target: a trailing stop, a
+/// partial take profit and the setup's tag.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Exits {
+    /// Trailing stop distance in R (0: off): the stop follows the best price by this much,
+    /// never back.
+    #[serde(default)]
+    pub trail_r: f64,
+    /// Close `partial_frac` of the position at `partial_r` R in profit (0: off).
+    #[serde(default)]
+    pub partial_r: f64,
+    #[serde(default)]
+    pub partial_frac: f64,
+    /// The setup's name, for the journal and the statistics ("" = none).
+    #[serde(default)]
+    pub tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Position {
     /// Its number, shared with the order it came from (#3).
     id: u32,
@@ -149,6 +186,63 @@ struct Position {
     worst: f64,
     /// Bars it has been open.
     bars: u32,
+    #[serde(default)]
+    exits: Exits,
+    /// The best price reached since the fill (0 = the entry): the trailing stop follows it.
+    #[serde(default)]
+    extreme: f64,
+    /// The partial take profit is done.
+    #[serde(default)]
+    partial_done: bool,
+    /// Units at the fill (0 = `units`), money taken by partial closes so far, and the exit
+    /// value (price x units) of those closes.
+    #[serde(default)]
+    initial_units: f64,
+    #[serde(default)]
+    realized: f64,
+    #[serde(default)]
+    closed_value: f64,
+}
+
+impl Position {
+    fn one_r(&self) -> f64 {
+        (self.entry - self.first_stop).abs()
+    }
+
+    /// The partial take profit's price while it is still to come.
+    fn partial_price(&self) -> Option<f64> {
+        (!self.partial_done && self.exits.partial_r > 0.0 && self.exits.partial_frac > 0.0).then(
+            || {
+                let d = self.exits.partial_r * self.one_r();
+                if self.long {
+                    self.entry + d
+                } else {
+                    self.entry - d
+                }
+            },
+        )
+    }
+
+    /// The best price moved to `price` (if it is better): the trailing stop follows.
+    fn reach(&mut self, price: f64) {
+        if self.extreme == 0.0 {
+            self.extreme = self.entry;
+        }
+        self.extreme = if self.long {
+            self.extreme.max(price)
+        } else {
+            self.extreme.min(price)
+        };
+        let d = self.exits.trail_r * self.one_r();
+        if d <= 0.0 {
+            return;
+        }
+        if self.long {
+            self.stop = self.stop.max(self.extreme - d);
+        } else {
+            self.stop = self.stop.min(self.extreme + d);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -172,7 +266,7 @@ impl ExecutionSource {
 }
 
 /// A limit or stop order waiting for price to come to it.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pending {
     id: u32,
     long: bool,
@@ -180,6 +274,8 @@ struct Pending {
     price: f64,
     stop_dist: f64,
     target_dist: f64,
+    #[serde(default)]
+    exits: Exits,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -220,6 +316,13 @@ pub struct ClosedTrade {
     /// Bars it was open.
     #[serde(default)]
     pub bars: u32,
+    /// The setup's tag ("" = none).
+    #[serde(default)]
+    pub tag: String,
+    /// Part of it was closed before the end (partial take profit or by hand); `exit` is the
+    /// average exit price.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// A practice account kept across replays (data folder, `replay-accounts.json`).
@@ -288,6 +391,8 @@ struct OpenSessionState {
 }
 
 pub(super) struct HistoryRequest {
+    /// Set when the request loads the finer candles Next steps through.
+    pub interval: Option<Timeframe>,
     pub id: uuid::Uuid,
     pub target: UnixMs,
     pub end: UnixMs,
@@ -295,8 +400,96 @@ pub(super) struct HistoryRequest {
     pub handle: Option<iced::task::Handle>,
 }
 
+/// The bar the replay stands in when the time frame was raised mid-bar: what was known up to
+/// the replay clock (built from the finer bars), and the part still to come.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Forming {
+    /// The bar so far: the bar's open time, prices and volume up to `clock`.
+    pub shown: Kline,
+    /// The rest of the bar from `clock` to its close (open time = `clock`); `None` when nothing
+    /// traded in it.
+    pub rest: Option<Kline>,
+    /// False when the finer bars do not reach the bar's close: the rest is then the whole
+    /// bar's high and low (conservative).
+    pub rest_exact: bool,
+    /// The replay clock (ms, exclusive): nothing after it is shown.
+    pub clock: u64,
+}
+
+/// What the trader chose in the replay bar and ticket, kept for the next replay.
+#[derive(Debug, Clone)]
+pub(super) struct Choices {
+    speed: f32,
+    interval: Option<Timeframe>,
+    sync_charts: bool,
+    random_range: &'static str,
+    trail_choice: &'static str,
+    partial_choice: &'static str,
+    tag_text: String,
+    verified_ticks_only: bool,
+    trade_through_limits: bool,
+}
+
+/// The replay other charts follow (TradingView's "All charts" replay): which chart leads,
+/// which replay of it, and its clock. The leading chart refreshes it while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Lead {
+    pub chart: u64,
+    pub generation: u64,
+    pub clock: u64,
+    pub at: Instant,
+}
+
+static LEAD: std::sync::Mutex<Option<Lead>> = std::sync::Mutex::new(None);
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// A lead not refreshed for this long is gone (its chart closed).
+pub(super) const LEAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) fn publish_lead(lead: Option<Lead>) {
+    if let Ok(mut slot) = LEAD.lock() {
+        *slot = lead;
+    }
+}
+
+/// The running lead, unless it is stale.
+pub(super) fn lead() -> Option<Lead> {
+    LEAD.lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .filter(|lead| lead.at.elapsed() < LEAD_TIMEOUT)
+}
+
+/// Ends `chart`'s lead (other charts stop following).
+pub(super) fn end_lead(chart: u64) {
+    if let Ok(mut slot) = LEAD.lock()
+        && slot.is_some_and(|lead| lead.chart == chart)
+    {
+        *slot = None;
+    }
+}
+
 pub struct Replay {
     pub(super) history_request: Option<HistoryRequest>,
+    /// This replay's number (followers tell one replay from the next by it).
+    pub(super) generation: u64,
+    /// This chart only follows another chart's replay: no orders, no controls.
+    pub(super) follower: bool,
+    /// The lead clock last followed.
+    pub(super) followed_clock: u64,
+    /// Other charts follow this replay's time.
+    pub(super) sync_charts: bool,
+    /// The time frame of `full`.
+    pub(super) full_tf: Option<Timeframe>,
+    /// Set while the bar the replay stands in is only partly known (time frame raised mid-bar).
+    pub(super) forming: Option<Forming>,
+    /// The finest bars this replay has seen (time frame, bars): they build a raised time frame's
+    /// bar up to the replay clock.
+    pub(super) fine: Option<(Timeframe, Vec<Kline>)>,
+    /// The time frame changed and its candles are loading: the replay clock to resume at.
+    pub(super) retime_clock: Option<u64>,
+    /// Next moves by this much inside the bar (None: a whole bar), TradingView's replay
+    /// interval.
+    pub(super) interval: Option<Timeframe>,
     pub(super) warmup_bars: usize,
     pub(super) calendar_first_year: i32,
     /// Every bar loaded when the replay started, oldest first.
@@ -333,6 +526,17 @@ pub struct Replay {
     size_in_lots: bool,
     lots_text: String,
     auto_be: bool,
+    trail_choice: &'static str,
+    partial_choice: &'static str,
+    tag_text: String,
+    /// Where Random picks its start: the loaded chart or the last N months.
+    pub(super) random_range: &'static str,
+    /// History: only trades with this tag ("" = all).
+    tag_filter: String,
+    /// The account's trades before this replay started (the baseline uses this replay's).
+    pub(super) first_trade: usize,
+    /// The random baseline, kept until a trade closes or the replay moves.
+    baseline_cache: std::cell::RefCell<Option<((usize, usize, usize), Option<Baseline>)>>,
     spread: f64,
     pending: Vec<Pending>,
     /// The next order number.
@@ -399,6 +603,79 @@ const RISKS: [&str; 7] = ["0.25%", "0.5%", "1%", "1.5%", "2%", "3%", "5%"];
 const RRS: [&str; 8] = ["0.5R", "1R", "1.5R", "2R", "2.5R", "3R", "4R", "5R"];
 const MODES: [&str; 2] = ["CFD (lots)", "Futures"];
 const KINDS: [&str; 3] = ["Market", "Limit", "Stop"];
+const INTERVALS: [&str; 6] = ["Bar", "1m", "5m", "15m", "1h", "4h"];
+
+pub(super) fn interval_of(label: &str) -> Option<Timeframe> {
+    match label {
+        "1m" => Some(Timeframe::M1),
+        "5m" => Some(Timeframe::M5),
+        "15m" => Some(Timeframe::M15),
+        "1h" => Some(Timeframe::H1),
+        "4h" => Some(Timeframe::H4),
+        _ => None,
+    }
+}
+
+fn interval_label(interval: Option<Timeframe>) -> &'static str {
+    INTERVALS
+        .iter()
+        .copied()
+        .find(|label| interval_of(label) == interval)
+        .unwrap_or("Bar")
+}
+
+pub(super) const RANDOM_RANGES: [&str; 6] = [
+    "Loaded chart",
+    "Last month",
+    "Last 3 months",
+    "Last 6 months",
+    "Last year",
+    "Last 2 years",
+];
+
+/// Days back the Random range reaches (None: the loaded chart).
+pub(super) fn random_range_days(range: &str) -> Option<u64> {
+    match range {
+        "Last month" => Some(30),
+        "Last 3 months" => Some(91),
+        "Last 6 months" => Some(182),
+        "Last year" => Some(365),
+        "Last 2 years" => Some(730),
+        _ => None,
+    }
+}
+
+/// A random weekday time (UTC, 01:00-20:00) from 1 to `days` days before `now`, as ms and
+/// "YYYY-MM-DD HH:MM". `seed` picks it.
+pub(super) fn random_start(now_ms: u64, days: u64, seed: u64) -> (u64, String) {
+    const DAY: u64 = 86_400_000;
+    let mut x = seed | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let today = now_ms / DAY * DAY;
+    let mut day = today - (1 + next() % days.max(1)) * DAY;
+    // 1970-01-01 was a Thursday: day 2 / 3 of the week are Saturday / Sunday
+    while matches!((day / DAY) % 7, 2 | 3) {
+        day -= DAY;
+    }
+    let at = day + (1 + next() % 20) * 3_600_000;
+    (at, time_text(at))
+}
+
+const TRAILS: [&str; 6] = ["Off", "0.5R", "1R", "1.5R", "2R", "3R"];
+const PARTIALS: [&str; 5] = ["Off", "50% at 1R", "50% at 1.5R", "50% at 2R", "33% at 1R"];
+
+/// "50% at 1.5R" -> (1.5, 0.5); "Off" -> (0, 0).
+fn partial_of(choice: &str) -> (f64, f64) {
+    let Some((share, at)) = choice.split_once(" at ") else {
+        return (0.0, 0.0);
+    };
+    (pct(at), pct(share) / 100.0)
+}
 const SIZE_MODES: [&str; 2] = ["Risk %", "Lots"];
 const SPREADS: [&str; 7] = ["0", "0.01", "0.1", "0.2", "0.3", "0.5", "1"];
 const LEVERAGES: [&str; 9] = [
@@ -424,6 +701,27 @@ fn parse_leverage(label: &str) -> f64 {
 }
 
 /// 10310.5 -> "10,310.50"
+/// A position's trailing stop, partial take profit, taken profit and tag, in one line.
+fn position_extras(p: &Position) -> String {
+    let mut parts = Vec::new();
+    if p.exits.trail_r > 0.0 {
+        parts.push(format!("Trailing {}R", p.exits.trail_r));
+    }
+    if let Some(price) = p.partial_price() {
+        parts.push(format!(
+            "TP1 {:.0}% at {price:.2}",
+            p.exits.partial_frac * 100.0
+        ));
+    }
+    if p.closed_value > 0.0 {
+        parts.push(format!("taken {}", signed_money(p.realized)));
+    }
+    if !p.exits.tag.is_empty() {
+        parts.push(format!("#{}", p.exits.tag));
+    }
+    parts.join("   ")
+}
+
 fn money(v: f64) -> String {
     let s = format!("{:.2}", v.abs());
     let (int, frac) = s.split_once('.').unwrap_or((&s, "00"));
@@ -572,6 +870,105 @@ pub(super) fn history_position(bars: &[Kline], target: UnixMs, end: UnixMs) -> O
     bars.get(index).filter(|bar| bar.time < end).map(|_| index)
 }
 
+/// Where the bars of a new time frame stand at the replay clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ClockPlace {
+    /// The candles loaded do not reach the clock: load them first.
+    NotLoaded,
+    /// The bar index the replay stands on and, if that bar is not finished at the clock, what
+    /// is known of it.
+    At(usize, Option<Forming>),
+    /// The finer bars do not line up with the new bar: the replay stands on the last whole bar
+    /// before the clock (the clock moves back to its close).
+    MovedBack(usize),
+}
+
+fn merged(bars: &[Kline], time: UnixMs) -> Option<Kline> {
+    let (first, rest) = bars.split_first()?;
+    let mut bar = rest.iter().fold(*first, |bar, next| bar.merged_with(next));
+    bar.time = time;
+    Some(bar)
+}
+
+/// Finds the replay clock (`clock`, ms, exclusive) in `bars`. `end_of` gives a bar's close
+/// from its open time; `fine` is the finest bars seen with their own `fine_end_of`. A bar that
+/// is still open at the clock is built from the finer bars up to the clock only, so the chart
+/// never shows a price from after it.
+pub(super) fn place_at_clock(
+    bars: &[Kline],
+    clock: u64,
+    // a hole in the candles across the clock is accepted only from the exchange (a market
+    // closure); from the local cache it means candles are missing: load them
+    accept_hole: bool,
+    end_of: impl Fn(u64) -> u64,
+    fine: Option<&[Kline]>,
+    fine_end_of: impl Fn(u64) -> u64,
+) -> ClockPlace {
+    let after = bars.partition_point(|bar| bar.time.as_u64() < clock);
+    let Some(index) = after.checked_sub(1) else {
+        return ClockPlace::NotLoaded;
+    };
+    let bar = bars[index];
+    let close = end_of(bar.time.as_u64());
+    if close <= clock {
+        // a whole bar; the candles must go on past the clock (else the cache is stale)
+        return if close == clock || (after < bars.len() && accept_hole) {
+            ClockPlace::At(index, None)
+        } else {
+            ClockPlace::NotLoaded
+        };
+    }
+    let back = || match index.checked_sub(1) {
+        Some(previous) => ClockPlace::MovedBack(previous),
+        None => ClockPlace::NotLoaded,
+    };
+    let Some(fine) = fine else {
+        return back();
+    };
+    let open = bar.time.as_u64();
+    if fine.first().is_none_or(|k| k.time.as_u64() > open) {
+        return back();
+    }
+    let first = fine.partition_point(|k| k.time.as_u64() < open);
+    let split = fine.partition_point(|k| k.time.as_u64() < clock);
+    let stop = fine.partition_point(|k| k.time.as_u64() < close);
+    let known = &fine[first..split.max(first)];
+    if known.iter().any(|k| fine_end_of(k.time.as_u64()) > clock)
+        || fine[split..stop.max(split)]
+            .iter()
+            .any(|k| fine_end_of(k.time.as_u64()) > close)
+    {
+        return back();
+    }
+    let Some(shown) = merged(known, bar.time) else {
+        // nothing traded in this bar before the clock: the last bar is whole
+        return match index.checked_sub(1) {
+            Some(previous) => ClockPlace::At(previous, None),
+            None => ClockPlace::NotLoaded,
+        };
+    };
+    let rest_exact = fine
+        .last()
+        .is_some_and(|k| fine_end_of(k.time.as_u64()) >= close);
+    let rest = if rest_exact {
+        merged(&fine[split..stop.max(split)], UnixMs::new(clock))
+    } else {
+        Some(Kline {
+            time: UnixMs::new(clock),
+            ..bar
+        })
+    };
+    ClockPlace::At(
+        index,
+        Some(Forming {
+            shown,
+            rest,
+            rest_exact,
+            clock,
+        }),
+    )
+}
+
 fn pct(s: &str) -> f64 {
     s.trim_end_matches(['%', 'x', 'R']).parse().unwrap_or(1.0)
 }
@@ -709,6 +1106,15 @@ impl Replay {
         let stop = avg * 1.5;
         Self {
             history_request: None,
+            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            follower: false,
+            followed_clock: 0,
+            sync_charts: true,
+            full_tf: None,
+            forming: None,
+            fine: None,
+            retime_clock: None,
+            interval: None,
             warmup_bars: WARMUP_BARS,
             calendar_first_year: 1970,
             full,
@@ -738,6 +1144,13 @@ impl Replay {
             size_in_lots: false,
             lots_text: "0.10".to_owned(),
             auto_be: false,
+            trail_choice: "Off",
+            partial_choice: "Off",
+            tag_text: String::new(),
+            tag_filter: String::new(),
+            random_range: RANDOM_RANGES[0],
+            first_trade: 0,
+            baseline_cache: Default::default(),
             spread: 0.0,
             pending: Vec::new(),
             next_id: 1,
@@ -775,6 +1188,12 @@ impl Replay {
             new_mode: Mode::Cfd,
         }
         .with_saved_accounts()
+        .marking_first_trade()
+    }
+
+    fn marking_first_trade(mut self) -> Self {
+        self.first_trade = self.closed.len();
+        self
     }
 
     /// The accounts kept from earlier replays (the last one used is active).
@@ -809,6 +1228,7 @@ impl Replay {
         self.peak = a.peak;
         self.max_drawdown = a.max_drawdown;
         self.closed = a.closed;
+        self.first_trade = self.closed.len();
         self.leverage = a.leverage;
         self.mode = a.mode.unwrap_or(Mode::Cfd);
         self.spread = a.spread;
@@ -981,6 +1401,7 @@ impl Replay {
         self.kind = kind;
         self.price_text = format!("{entry:.2}");
         let id = self.take_id();
+        let exits = self.exits();
         self.pending.push(Pending {
             id,
             long,
@@ -988,6 +1409,7 @@ impl Replay {
             price: entry,
             stop_dist,
             target_dist,
+            exits,
         });
         self.note = format!(
             "{} {} at {entry:.2} waiting (SL {stop:.2}, TP {target:.2})",
@@ -1001,7 +1423,114 @@ impl Replay {
     }
 
     pub fn current(&self) -> Option<&Kline> {
-        self.full.get(self.pos)
+        match &self.forming {
+            Some(forming) => Some(&forming.shown),
+            None => self.full.get(self.pos),
+        }
+    }
+
+    /// The bars the chart shows: every bar up to the current one, the current one only as far
+    /// as it is known.
+    pub(super) fn shown_bars(&self) -> Vec<Kline> {
+        let mut bars = self.full[..self.pos.min(self.full.len())].to_vec();
+        bars.extend(self.current().copied());
+        bars
+    }
+
+    /// The bars of another time frame take over at the same replay clock. The account, the
+    /// open positions, the waiting orders, the journal and the drawings stay as they are.
+    pub(super) fn rebase(
+        &mut self,
+        timeframe: Timeframe,
+        full: Vec<Kline>,
+        pos: usize,
+        forming: Option<Forming>,
+    ) {
+        self.full = full;
+        self.full_tf = Some(timeframe);
+        self.pos = pos.min(self.full.len().saturating_sub(1));
+        self.forming = forming;
+        self.retime_clock = None;
+        self.history_request = None;
+        self.scrub = None;
+        self.playing = false;
+        self.warmup_bars = self.pos.min(WARMUP_BARS);
+        self.calendar_month = None;
+        self.archive_window = None;
+        self.archive_pending = false;
+        self.queued_archive_step = 0;
+        self.contiguous_trade_spans.clear();
+        if self.archive_managed {
+            self.trades.clear();
+        }
+        self.trade_next = 0;
+        self.clear_execution_status();
+    }
+
+    /// The note about a time frame change is dropped once the replay moves on.
+    pub(super) fn clear_timeframe_note(&mut self) {
+        if self.note.starts_with("Time frame changed") || self.note.starts_with("Bar finished") {
+            self.note.clear();
+        }
+    }
+
+    pub(super) fn choices(&self) -> Choices {
+        Choices {
+            speed: self.speed,
+            interval: self.interval,
+            sync_charts: self.sync_charts,
+            random_range: self.random_range,
+            trail_choice: self.trail_choice,
+            partial_choice: self.partial_choice,
+            tag_text: self.tag_text.clone(),
+            verified_ticks_only: self.verified_ticks_only,
+            trade_through_limits: self.trade_through_limits,
+        }
+    }
+
+    pub(super) fn apply_choices(&mut self, c: Choices) {
+        self.speed = c.speed;
+        self.interval = c.interval;
+        self.sync_charts = c.sync_charts;
+        self.random_range = c.random_range;
+        self.trail_choice = c.trail_choice;
+        self.partial_choice = c.partial_choice;
+        self.tag_text = c.tag_text;
+        self.verified_ticks_only = c.verified_ticks_only;
+        self.trade_through_limits = c.trade_through_limits;
+    }
+
+    /// Finer candles to step through (or to build a bar so far from): merged with those of the
+    /// same time frame already loaded, else they replace them.
+    pub(super) fn add_fine_bars(&mut self, timeframe: Timeframe, bars: Vec<Kline>) {
+        if bars.is_empty() {
+            return;
+        }
+        match &mut self.fine {
+            Some((fine, kept)) if *fine == timeframe => {
+                kept.extend(bars);
+                kept.sort_by_key(|bar| bar.time);
+                kept.dedup_by_key(|bar| bar.time);
+            }
+            _ => self.fine = Some((timeframe, bars)),
+        }
+    }
+
+    /// Before the time frame changes: remembers the finest bars seen.
+    pub(super) fn keep_fine_bars(&mut self) {
+        let Some(timeframe) = self.full_tf else {
+            return;
+        };
+        if self.retime_clock.is_some() {
+            return;
+        }
+        let finer = self
+            .fine
+            .as_ref()
+            .is_none_or(|(fine, _)| timeframe.to_milliseconds() < fine.to_milliseconds());
+        if finer {
+            self.fine = Some((timeframe, self.full.clone()));
+        }
     }
 
     pub(super) fn first_playable_index(&self) -> usize {
@@ -1040,24 +1569,29 @@ impl Replay {
     /// The bar that just appeared: a waiting order it reaches fills; the stop and the target
     /// inside it close the position (the stop first when both are inside one bar: the cautious
     /// reading); auto break-even moves the stop to the entry once price went 1R the right way.
+    #[cfg(test)]
     pub fn on_bar(&mut self) {
-        let Some(k) = self.current().copied() else {
-            return;
-        };
+        if let Some(k) = self.current().copied() {
+            self.on_ohlc(k);
+        }
+    }
+
+    /// The orders run through one bar's high and low (open time `k.time`).
+    pub(super) fn on_ohlc(&mut self, k: Kline) {
         let (high, low) = (k.high.to_f64(), k.low.to_f64());
         let now = k.time.as_u64();
         // every waiting order this bar reaches fills (it is checked for its exits from the
         // next bar on, as before)
         let mut i = 0;
         while i < self.pending.len() {
-            let order = self.pending[i];
+            let order = &self.pending[i];
             let reached = match (order.kind, order.long) {
                 (OrderKind::Limit, true) | (OrderKind::Stop, false) => low <= order.price,
                 (OrderKind::Limit, false) | (OrderKind::Stop, true) => high >= order.price,
                 (OrderKind::Market, _) => true,
             };
             if reached {
-                self.pending.remove(i);
+                let order = self.pending.remove(i);
                 self.fill_as(
                     order.id,
                     order.long,
@@ -1066,12 +1600,14 @@ impl Replay {
                     order.target_dist,
                     now,
                     ExecutionSource::Ohlc,
+                    order.exits,
                 );
             } else {
                 i += 1;
             }
         }
         let mut exits: Vec<(u32, f64, &'static str)> = Vec::new();
+        let mut partials: Vec<(u32, f64, f64)> = Vec::new();
         let mut moved_to_entry = 0;
         let auto_be = self.auto_be;
         for p in self.positions.iter_mut().filter(|p| now > p.opened_at) {
@@ -1093,23 +1629,49 @@ impl Replay {
             } else {
                 low <= p.target
             };
+            let partial_hit = p
+                .partial_price()
+                .filter(|&price| if p.long { high >= price } else { low <= price });
+            let trailed = p.exits.trail_r > 0.0
+                && if p.long {
+                    p.stop > p.first_stop
+                } else {
+                    p.stop < p.first_stop
+                };
             if stop_hit {
-                let why = match ((p.stop - p.entry).abs() < 1e-9, target_hit) {
-                    (true, true) => "break-even (OHLC: TP/SL order unknown)",
-                    (false, true) => "stop loss (OHLC: TP/SL order unknown)",
-                    (true, false) => "break-even",
-                    (false, false) => "stop loss",
+                // the stop is taken first when the bar also reached a target (conservative)
+                let unknown = target_hit || partial_hit.is_some();
+                let why = match ((p.stop - p.entry).abs() < 1e-9, unknown, trailed) {
+                    (true, true, _) => "break-even (OHLC: TP/SL order unknown)",
+                    (false, true, _) => "stop loss (OHLC: TP/SL order unknown)",
+                    (true, false, _) => "break-even",
+                    (false, false, true) => "trailing stop",
+                    (false, false, false) => "stop loss",
                 };
                 exits.push((p.id, p.stop, why));
-            } else if target_hit {
+                continue;
+            }
+            if let Some(price) = partial_hit {
+                partials.push((p.id, p.exits.partial_frac, price));
+                p.partial_done = true;
+            }
+            if target_hit {
                 exits.push((p.id, p.target, "take profit"));
-            } else if auto_be {
+                continue;
+            }
+            if auto_be {
                 let one_r = (p.entry - p.first_stop).abs();
                 if one_r > 0.0 && fav >= one_r && (p.stop - p.entry).abs() > 1e-9 {
                     p.stop = p.entry;
                     moved_to_entry += 1;
                 }
             }
+            // the trailing stop follows this bar's best price from the next bar on: within
+            // one OHLC bar the order of the high and the low is unknown
+            p.reach(if p.long { high } else { low });
+        }
+        for (id, fraction, price) in partials {
+            self.close_part(id, fraction, price, "partial take profit", now, false);
         }
         let ambiguous = exits
             .iter()
@@ -1122,6 +1684,33 @@ impl Replay {
         } else if moved_to_entry > 0 {
             self.note = "Price went 1R: the stop moved to the entry (break-even).".to_owned();
         }
+    }
+
+    /// Drag a waiting order to another price: its stop and target keep their distances. A
+    /// limit stays on its side of the price (past it, it would be a stop order) and so does a
+    /// stop order.
+    fn move_order(&mut self, id: u32, price: f64) {
+        let Some(close) = self.current().map(|k| k.close.to_f64()) else {
+            return;
+        };
+        if !price.is_finite() || price <= 0.0 {
+            return;
+        }
+        let tick = (close.abs() * 1e-5).max(1e-9);
+        let Some(o) = self.pending.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        let below = match (o.kind, o.long) {
+            (OrderKind::Limit, true) | (OrderKind::Stop, false) => true,
+            (OrderKind::Limit, false) | (OrderKind::Stop, true) => false,
+            (OrderKind::Market, _) => return,
+        };
+        o.price = if below {
+            price.min(close - tick)
+        } else {
+            price.max(close + tick)
+        };
+        self.note = format!("#{id} moved to {:.2}", o.price);
     }
 
     /// Drag an open position's stop / target. It stays on its side of the current price
@@ -1202,15 +1791,24 @@ impl Replay {
         } else {
             p.entry - price
         };
-        let pnl = move_ * p.units;
+        let rest = move_ * p.units;
+        self.book(rest);
+        // a trade closed in parts is one trade: its result is every part together
+        let partial = p.closed_value > 0.0;
+        let pnl = p.realized + rest;
+        let units = if p.initial_units > 0.0 {
+            p.initial_units
+        } else {
+            p.units
+        };
+        let exit_price = if partial && units > 0.0 {
+            (p.closed_value + price * p.units) / units
+        } else {
+            price
+        };
         let r = if p.risk > 0.0 { pnl / p.risk } else { 0.0 };
-        self.balance += pnl;
-        self.peak = self.peak.max(self.balance);
-        if self.peak > 0.0 {
-            self.max_drawdown = self
-                .max_drawdown
-                .max((self.peak - self.balance) / self.peak * 100.0);
-        }
+        let price = exit_price;
+        let p = Position { units, ..p };
         self.closed.push(ClosedTrade {
             entry_source: p.entry_source,
             long: p.long,
@@ -1238,6 +1836,8 @@ impl Replay {
                 0.0
             },
             bars: p.bars,
+            tag: p.exits.tag.clone(),
+            partial,
         });
         journal(
             &self.label,
@@ -1266,6 +1866,60 @@ impl Replay {
             p.id,
             if p.long { "Long" } else { "Short" }
         );
+    }
+
+    /// The balance takes a closed result; the peak and the drawdown follow.
+    fn book(&mut self, pnl: f64) {
+        self.balance += pnl;
+        self.peak = self.peak.max(self.balance);
+        if self.peak > 0.0 {
+            self.max_drawdown = self
+                .max_drawdown
+                .max((self.peak - self.balance) / self.peak * 100.0);
+        }
+    }
+
+    /// Closes `fraction` of position `id` at `price` (the rest stays open with its stop and
+    /// target). The whole position closes when little would be left.
+    fn close_part(
+        &mut self,
+        id: u32,
+        fraction: f64,
+        price: f64,
+        why: &str,
+        closed_at: u64,
+        recorded_exit: bool,
+    ) {
+        if fraction >= 0.999 {
+            self.close_position_at(id, price, why, closed_at, recorded_exit);
+            return;
+        }
+        let Some(p) = self.positions.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if p.initial_units <= 0.0 {
+            p.initial_units = p.units;
+        }
+        let units = p.units * fraction.clamp(0.0, 1.0);
+        let pnl = units
+            * if p.long {
+                price - p.entry
+            } else {
+                p.entry - price
+            };
+        p.units -= units;
+        p.realized += pnl;
+        p.closed_value += price * units;
+        let (long, left) = (p.long, p.units);
+        let _ = closed_at;
+        self.book(pnl);
+        self.note = format!(
+            "#{id} {}: {:.0}% closed at {price:.2} ({why}): {pnl:+.2}; {} left open",
+            if long { "Long" } else { "Short" },
+            fraction * 100.0,
+            self.size_text(left)
+        );
+        self.save_accounts();
     }
 
     fn distances(&self) -> Result<(f64, f64), &'static str> {
@@ -1305,6 +1959,7 @@ impl Replay {
                 price: k.close.to_f64(),
                 stop_dist,
                 target_dist,
+                exits: self.exits(),
             });
             self.note = format!("#{id} waiting for the next verified trade");
             return;
@@ -1315,6 +1970,7 @@ impl Replay {
                 return;
             };
             let id = self.take_id();
+            let exits = self.exits();
             self.pending.push(Pending {
                 id,
                 long,
@@ -1322,6 +1978,7 @@ impl Replay {
                 price,
                 stop_dist,
                 target_dist,
+                exits,
             });
             self.note = format!(
                 "#{id} {} {} at {price:.2} waiting",
@@ -1354,6 +2011,7 @@ impl Replay {
 
     fn fill(&mut self, long: bool, entry: f64, stop_dist: f64, target_dist: f64, at: u64) {
         let id = self.take_id();
+        let exits = self.exits();
         self.fill_as(
             id,
             long,
@@ -1362,7 +2020,23 @@ impl Replay {
             target_dist,
             at,
             ExecutionSource::Manual,
+            exits,
         );
+    }
+
+    /// The ticket's trailing stop, partial take profit and tag.
+    fn exits(&self) -> Exits {
+        let (partial_r, partial_frac) = partial_of(self.partial_choice);
+        Exits {
+            trail_r: if self.trail_choice == "Off" {
+                0.0
+            } else {
+                pct(self.trail_choice)
+            },
+            partial_r,
+            partial_frac,
+            tag: self.tag_text.trim().to_owned(),
+        }
     }
 
     fn fill_as(
@@ -1374,6 +2048,7 @@ impl Replay {
         target_dist: f64,
         at: u64,
         entry_source: ExecutionSource,
+        exits: Exits,
     ) {
         let units = self.units_for(stop_dist);
         let risk = units * stop_dist;
@@ -1413,6 +2088,12 @@ impl Replay {
             best: 0.0,
             worst: 0.0,
             bars: 0,
+            exits,
+            extreme: entry,
+            partial_done: false,
+            initial_units: units,
+            realized: 0.0,
+            closed_value: 0.0,
         });
         self.note = format!(
             "#{id} {} {} at {entry:.2}, SL {stop:.2}, TP {target:.2}, risk {risk:.2}",
@@ -1550,6 +2231,7 @@ impl Replay {
                 .iter()
                 .map(|o| {
                     (
+                        o.id,
                         o.long,
                         o.price,
                         format!(
@@ -1574,7 +2256,14 @@ impl Replay {
         Session {
             label: self.label.clone(),
             saved: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-            at: self.current().map_or(0, |k| k.time.as_u64()),
+            // a bar known only in part resumes at the last whole bar (nothing later is shown)
+            at: if self.forming.is_some() {
+                self.full
+                    .get(self.pos.saturating_sub(1))
+                    .map_or(0, |k| k.time.as_u64())
+            } else {
+                self.current().map_or(0, |k| k.time.as_u64())
+            },
             start_balance: self.start_balance,
             balance: self.balance,
             peak: self.peak,
@@ -1661,6 +2350,7 @@ impl Replay {
         self.reward_risk = session.reward_risk;
         self.mode = session.mode;
         self.closed = session.closed;
+        self.first_trade = 0;
         if let Some(open) = session.open {
             self.positions = open.positions;
             self.pending = open.pending;
@@ -1686,6 +2376,7 @@ impl Replay {
     pub fn update(&mut self, message: &Message) {
         match message {
             Message::MoveLevel { id, stop, price } => self.move_level(*id, *stop, *price),
+            Message::MoveOrder { id, price } => self.move_order(*id, *price),
             Message::PlayPause => {
                 self.playing = !self.playing && !self.at_end();
                 self.next_at = Instant::now();
@@ -1787,6 +2478,31 @@ impl Replay {
                 }
             }
             Message::AutoBreakEven(on) => self.auto_be = *on,
+            Message::Trail(choice) => self.trail_choice = choice,
+            Message::Partial(choice) => self.partial_choice = choice,
+            Message::TagInput(tag) => self.tag_text.clone_from(tag),
+            Message::RandomRange(range) => self.random_range = range,
+            Message::StepInterval(label) => self.interval = interval_of(label),
+            Message::SyncCharts(on) => self.sync_charts = *on,
+            Message::TagFilter(tag) => {
+                self.tag_filter = if tag == ALL_TAGS {
+                    String::new()
+                } else {
+                    tag.clone()
+                }
+            }
+            Message::CloseHalf(id) => {
+                if let Some(k) = self.current().copied() {
+                    self.close_part(
+                        *id,
+                        0.5,
+                        k.close.to_f64(),
+                        "half closed by hand",
+                        k.time.as_u64(),
+                        false,
+                    );
+                }
+            }
             Message::Mode(s) => {
                 self.mode = if s.starts_with("CFD") {
                     Mode::Cfd
@@ -1813,6 +2529,7 @@ impl Replay {
                 self.peak = start;
                 self.max_drawdown = 0.0;
                 self.closed.clear();
+                self.first_trade = 0;
                 self.positions.clear();
                 self.pending.clear();
                 self.note = format!("Account \"{}\" reset to {start:.0}.", self.account_name);
@@ -2132,9 +2849,15 @@ impl Replay {
         coverage: Option<&super::data_status::Coverage>,
     ) -> Element<'_, Message> {
         let shown = self.scrub.unwrap_or(self.pos);
-        let when = self.full.get(shown).map_or_else(String::new, |k| {
-            format!("{} UTC", time_text(k.time.as_u64()))
-        });
+        let when = match self.forming {
+            // a bar known up to the replay clock: the clock, not the bar's open
+            Some(forming) if self.scrub.is_none() => {
+                format!("{} UTC (bar so far)", time_text(forming.clock))
+            }
+            _ => self.full.get(shown).map_or_else(String::new, |k| {
+                format!("{} UTC", time_text(k.time.as_u64()))
+            }),
+        };
         let small = |s: String| text(s).size(12);
         let icon = |label: &'static str, msg: Message| {
             button(text(label).size(13))
@@ -2176,6 +2899,26 @@ impl Replay {
             pick_list(SPEEDS, speed_label, Message::Speed)
                 .text_size(12)
                 .padding([2, 6]),
+            text("Step").size(11).color(DIM),
+            pick_list(
+                INTERVALS
+                    .iter()
+                    .copied()
+                    .filter(|label| interval_of(label)
+                        .is_none_or(|i| i.to_milliseconds() < timeframe.to_milliseconds()))
+                    .collect::<Vec<_>>(),
+                Some(interval_label(self.interval.filter(
+                    |i| i.to_milliseconds() < timeframe.to_milliseconds()
+                ))),
+                Message::StepInterval
+            )
+            .text_size(12)
+            .padding([2, 6]),
+            iced::widget::checkbox(self.sync_charts)
+                .label("Sync other charts")
+                .size(14)
+                .text_size(11)
+                .on_toggle(Message::SyncCharts),
             iced::widget::checkbox(self.verified_ticks_only)
                 .label("Verified ticks only")
                 .size(14)
@@ -2252,6 +2995,9 @@ impl Replay {
                 .width(170),
             icon("Go", Message::GoTo),
             icon("Random", Message::Random),
+            pick_list(RANDOM_RANGES, Some(self.random_range), Message::RandomRange)
+                .text_size(12)
+                .padding([2, 6]),
             iced::widget::space::horizontal().width(12),
             tab("Trade", Panel::Trade),
             tab("Account", Panel::Account),
@@ -2343,6 +3089,11 @@ impl Replay {
                 .push(text(self.market_status()).size(11).color(DIM))
                 .push(text(self.book_status()).size(11).color(DIM))
                 .push(text(self.note.clone()).size(12).color(DIM))
+                .push(
+                    text("Keys (mouse over the chart): Shift+\u{2192} next bar \u{00B7} Shift+\u{2190} back \u{00B7} Shift+\u{2193} play / pause \u{00B7} Shift+B buy \u{00B7} Shift+S sell \u{00B7} drag SL, TP and waiting orders on the chart")
+                        .size(10)
+                        .color(DIM),
+                )
                 .spacing(4)
                 .width(Length::Fill),
         )
@@ -2352,8 +3103,43 @@ impl Replay {
         .into()
     }
 
+    /// A chart that follows another chart's replay: one line and a way out.
+    pub fn follower_view(&self) -> Element<'_, Message> {
+        let when = match (self.forming, self.current()) {
+            (Some(forming), _) => format!("{} UTC (bar so far)", time_text(forming.clock)),
+            (None, Some(bar)) => format!("bar {} UTC", time_text(bar.time.as_u64())),
+            (None, None) => "loading…".to_owned(),
+        };
+        container(
+            row![
+                container(text("REPLAY SYNC").size(10).font(crate::style::UI_BOLD))
+                    .padding([2, 6])
+                    .style(container::rounded_box),
+                text(format!(
+                    "Follows the Bar Replay in another chart \u{00B7} {when} \u{00B7} later bars hidden until the replay reaches them"
+                ))
+                .size(11)
+                .color(DIM),
+                iced::widget::space::horizontal(),
+                button(text("Leave").size(11))
+                    .padding([2, 8])
+                    .style(iced::widget::button::secondary)
+                    .on_press(Message::Exit),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 10])
+        .style(crate::style::chart_modal)
+        .width(Length::Fill)
+        .into()
+    }
+
     /// The panel beside the chart: its tabs, then the page.
     pub fn side_view(&self) -> Option<Element<'_, Message>> {
+        if self.follower {
+            return None;
+        }
         let panel = self.panel?;
         let tab = |label: &'static str, p: Panel| {
             let on = panel == p;
@@ -2419,6 +3205,23 @@ impl Replay {
     /// "name ............ value" rows.
     fn kv<'a>(
         name: &'static str,
+        value: String,
+        color: Option<iced::Color>,
+    ) -> Element<'a, Message> {
+        let v = text(value).size(12);
+        row![
+            text(name).size(12).color(DIM).width(Length::Fill),
+            match color {
+                Some(c) => v.color(c),
+                None => v,
+            }
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn kv_owned<'a>(
+        name: String,
         value: String,
         color: Option<iced::Color>,
     ) -> Element<'a, Message> {
@@ -2592,6 +3395,38 @@ impl Replay {
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
+        ticket = ticket
+            .push(
+                row![
+                    label("Trailing stop"),
+                    pick_list(TRAILS, Some(self.trail_choice), Message::Trail)
+                        .text_size(12)
+                        .padding([2, 6]),
+                    text("behind the best price").size(11).color(DIM),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    label("Partial TP"),
+                    pick_list(PARTIALS, Some(self.partial_choice), Message::Partial)
+                        .text_size(12)
+                        .padding([2, 6]),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    label("Setup tag"),
+                    text_input("optional, e.g. sweep", &self.tag_text)
+                        .on_input(Message::TagInput)
+                        .size(12)
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         // what the order would be
         match self.distances() {
             Ok((s, t)) => {
@@ -2699,8 +3534,13 @@ impl Replay {
                             ))
                             .size(11)
                             .color(DIM),
+                            text(position_extras(p)).size(11).color(DIM),
                             row![
                                 iced::widget::space::horizontal(),
+                                button(text("Close 50%").size(11))
+                                    .padding([2, 8])
+                                    .style(iced::widget::button::secondary)
+                                    .on_press(Message::CloseHalf(p.id)),
                                 button(text("SL to entry").size(11))
                                     .padding([2, 8])
                                     .style(iced::widget::button::secondary)
@@ -3108,7 +3948,33 @@ impl Replay {
                     .color(DIM),
             );
         }
-        for (i, t) in self.closed.iter().enumerate().rev() {
+        let tags = trade_tags(&self.closed);
+        if !tags.is_empty() {
+            let mut options = vec![ALL_TAGS.to_owned()];
+            options.extend(tags);
+            let chosen = if self.tag_filter.is_empty() {
+                ALL_TAGS.to_owned()
+            } else {
+                self.tag_filter.clone()
+            };
+            col = col.push(
+                row![
+                    text("Show").size(12).color(DIM),
+                    pick_list(options, Some(chosen), Message::TagFilter)
+                        .text_size(12)
+                        .padding([2, 6]),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        for (i, t) in self
+            .closed
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, t)| self.tag_filter.is_empty() || t.tag == self.tag_filter)
+        {
             let lots = if t.units > 0.0 {
                 self.size_text(t.units)
             } else {
@@ -3198,6 +4064,16 @@ impl Replay {
                 ],
             ]
             .spacing(2);
+            if t.partial || !t.tag.is_empty() {
+                let mut extra = Vec::new();
+                if t.partial {
+                    extra.push("closed in parts (exit = average)".to_owned());
+                }
+                if !t.tag.is_empty() {
+                    extra.push(format!("#{}", t.tag));
+                }
+                card = card.push(text(extra.join("  \u{00B7}  ")).size(11).color(DIM));
+            }
             if t.cost > 0.0 {
                 card = card.push(
                     text(format!("spread paid {}", money(t.cost)))
@@ -3232,6 +4108,115 @@ impl Replay {
         }
         col = col.push(Self::section("SAVED SESSIONS", sessions.into()));
         col.into()
+    }
+
+    /// This replay's trades against random entries (cached until a trade closes or the
+    /// replay moves).
+    fn cached_baseline(&self) -> Option<Baseline> {
+        let mine = &self.closed[self.first_trade.min(self.closed.len())..];
+        let key = (self.closed.len(), self.pos, self.full.len());
+        if let Some((k, b)) = *self.baseline_cache.borrow()
+            && k == key
+        {
+            return b;
+        }
+        let seen = &self.full[..=self.pos.min(self.full.len().saturating_sub(1))];
+        let b = baseline(seen, mine);
+        *self.baseline_cache.borrow_mut() = Some((key, b));
+        b
+    }
+
+    fn baseline_view(&self) -> Element<'_, Message> {
+        let mine = self.closed.len().saturating_sub(self.first_trade);
+        let body: Element<'_, Message> = match self.cached_baseline() {
+            None => text(format!(
+                "Needs {BASELINE_MIN_TRADES} closed trades in this replay ({mine} so far). Each trade is then compared with {BASELINE_SAMPLES} random entries on the same side with the same stop and target."
+            ))
+            .size(11)
+            .color(DIM)
+            .into(),
+            Some(b) => {
+                let verdict = if b.as_good <= 0.05 {
+                    ("Better than random (5% level)", GREEN)
+                } else if b.as_good >= 0.5 {
+                    ("No better than random", RED)
+                } else {
+                    ("Not clearly better than random yet", DIM)
+                };
+                column![
+                    Self::kv(
+                        "Your trades",
+                        format!("{:+.2}R a trade, {:.0}% won", b.yours_r, b.yours_win),
+                        Some(pnl_color(b.yours_r))
+                    ),
+                    Self::kv(
+                        "Random entries",
+                        format!("{:+.2}R a trade, {:.0}% won", b.random_r, b.random_win),
+                        None
+                    ),
+                    Self::kv(
+                        "Random as good",
+                        format!(
+                            "{:.1}% of {BASELINE_RUNS} runs ({} trades)",
+                            b.as_good * 100.0,
+                            b.trades
+                        ),
+                        None
+                    ),
+                    text(verdict.0).size(12).color(verdict.1),
+                    text("Random entries use your side, stop and target only (no trailing or partial), on the bars seen in this replay.")
+                        .size(10)
+                        .color(DIM),
+                ]
+                .spacing(3)
+                .into()
+            }
+        };
+        Self::section("VS RANDOM ENTRIES (THIS REPLAY)", body)
+    }
+
+    fn groups_view(&self) -> Element<'_, Message> {
+        let rows = |groups: Vec<(String, usize, usize, f64)>| {
+            let mut col = column![].spacing(2);
+            for (name, n, won, r) in groups {
+                col = col.push(Self::kv_owned(
+                    name,
+                    format!(
+                        "{n} trade{}  {:.0}% won  {r:+.1}R",
+                        if n == 1 { "" } else { "s" },
+                        won as f64 / n.max(1) as f64 * 100.0
+                    ),
+                    Some(pnl_color(r)),
+                ));
+            }
+            col
+        };
+        let mut sessions = grouped(&self.closed, |t| session_of(t.opened_at).to_owned());
+        let order = ["Asia 00-07", "London 07-13", "New York 13-21", "Late 21-24"];
+        sessions.sort_by_key(|g| order.iter().position(|o| *o == g.0));
+        let mut days = grouped(&self.closed, |t| weekday_of(t.opened_at).to_owned());
+        let week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        days.sort_by_key(|g| week.iter().position(|o| *o == g.0));
+        let mut col = column![
+            text("By session (UTC, when opened)").size(11).color(DIM),
+            rows(sessions),
+            text("By weekday").size(11).color(DIM),
+            rows(days),
+        ]
+        .spacing(4);
+        let tagged = grouped(&self.closed, |t| {
+            if t.tag.is_empty() {
+                "(no tag)".to_owned()
+            } else {
+                t.tag.clone()
+            }
+        });
+        if tagged.len() > 1 || tagged.first().is_some_and(|g| g.0 != "(no tag)") {
+            col = col
+                .push(text("By setup tag").size(11).color(DIM))
+                .push(rows(tagged));
+        }
+        Self::section("WHEN AND WHAT WORKS", col.into())
     }
 
     fn stats_view(&self) -> Element<'_, Message> {
@@ -3350,6 +4335,8 @@ impl Replay {
                 .spacing(3)
                 .into()
             ),
+            self.baseline_view(),
+            self.groups_view(),
             Self::section(
                 "HABITS",
                 column![
@@ -3377,6 +4364,151 @@ impl Replay {
         .spacing(8)
         .into()
     }
+}
+
+const ALL_TAGS: &str = "All tags";
+
+/// Every tag the trades carry, sorted.
+fn trade_tags(closed: &[ClosedTrade]) -> Vec<String> {
+    let mut tags: Vec<String> = closed
+        .iter()
+        .filter(|t| !t.tag.is_empty())
+        .map(|t| t.tag.clone())
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+/// The trading session a trade opened in (UTC hours, gold / FX convention).
+fn session_of(ms: u64) -> &'static str {
+    match (ms / 3_600_000) % 24 {
+        0..=6 => "Asia 00-07",
+        7..=12 => "London 07-13",
+        13..=20 => "New York 13-21",
+        _ => "Late 21-24",
+    }
+}
+
+fn weekday_of(ms: u64) -> &'static str {
+    // 1970-01-01 was a Thursday
+    ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][((ms / 86_400_000) % 7) as usize]
+}
+
+/// Trades grouped by `key`: (group, trades, won, total R), in `order`'s order.
+fn grouped(
+    closed: &[ClosedTrade],
+    key: impl Fn(&ClosedTrade) -> String,
+) -> Vec<(String, usize, usize, f64)> {
+    let mut groups: Vec<(String, usize, usize, f64)> = Vec::new();
+    for t in closed.iter().filter(|t| t.opened_at > 0) {
+        let k = key(t);
+        let at = match groups.iter().position(|g| g.0 == k) {
+            Some(at) => at,
+            None => {
+                groups.push((k, 0, 0, 0.0));
+                groups.len() - 1
+            }
+        };
+        let g = &mut groups[at];
+        g.1 += 1;
+        g.2 += usize::from(t.pnl > 0.0);
+        g.3 += t.r;
+    }
+    groups
+}
+
+/// How this replay's trades compare with random entries that use the same side, stop and
+/// target, on the bars seen so far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Baseline {
+    pub trades: usize,
+    pub yours_r: f64,
+    pub yours_win: f64,
+    pub random_r: f64,
+    pub random_win: f64,
+    /// Share of 1000 random runs (one random entry per trade) that did as well or better.
+    pub as_good: f64,
+}
+
+const BASELINE_SAMPLES: usize = 200;
+const BASELINE_RUNS: usize = 1000;
+pub(super) const BASELINE_MIN_TRADES: usize = 5;
+
+/// One random-entry trade: in at bar `i`'s close, out at the stop (first when one bar
+/// reaches both) or the target, else at the last bar's close. Its result in R.
+fn random_trade(bars: &[Kline], i: usize, long: bool, stop: f64, target: f64) -> f64 {
+    let entry = bars[i].close.to_f64();
+    let dir = if long { 1.0 } else { -1.0 };
+    for k in &bars[i + 1..] {
+        let (high, low) = (k.high.to_f64(), k.low.to_f64());
+        let (worst, best) = if long {
+            (entry - low, high - entry)
+        } else {
+            (high - entry, entry - low)
+        };
+        if worst >= stop {
+            return -1.0;
+        }
+        if best >= target {
+            return target / stop;
+        }
+    }
+    (bars[bars.len() - 1].close.to_f64() - entry) * dir / stop
+}
+
+pub(super) fn baseline(bars: &[Kline], trades: &[ClosedTrade]) -> Option<Baseline> {
+    let trades: Vec<&ClosedTrade> = trades
+        .iter()
+        .filter(|t| t.risk > 0.0 && (t.entry - t.stop).abs() > 0.0)
+        .collect();
+    if trades.len() < BASELINE_MIN_TRADES || bars.len() < 30 {
+        return None;
+    }
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15 ^ (trades.len() as u64).wrapping_mul(0x2545_F491);
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let last = bars.len() - 1;
+    let samples: Vec<Vec<f64>> = trades
+        .iter()
+        .map(|t| {
+            let stop = (t.entry - t.stop).abs();
+            let target = (t.target - t.entry).abs().max(f64::MIN_POSITIVE);
+            (0..BASELINE_SAMPLES)
+                .map(|_| {
+                    let i = (next() % last as u64) as usize;
+                    random_trade(bars, i, t.long, stop, target)
+                })
+                .collect()
+        })
+        .collect();
+    let all: Vec<f64> = samples.iter().flatten().copied().collect();
+    let random_r = all.iter().sum::<f64>() / all.len() as f64;
+    let random_win = all.iter().filter(|r| **r > 0.0).count() as f64 / all.len() as f64 * 100.0;
+    let yours_total: f64 = trades.iter().map(|t| t.r).sum();
+    let as_good = (0..BASELINE_RUNS)
+        .filter(|_| {
+            let total: f64 = samples
+                .iter()
+                .map(|s| s[(next() % s.len() as u64) as usize])
+                .sum();
+            total >= yours_total - 1e-9
+        })
+        .count() as f64
+        / BASELINE_RUNS as f64;
+    Some(Baseline {
+        trades: trades.len(),
+        yours_r: yours_total / trades.len() as f64,
+        yours_win: trades.iter().filter(|t| t.pnl > 0.0).count() as f64 / trades.len() as f64
+            * 100.0,
+        random_r,
+        random_win,
+        as_good,
+    })
 }
 
 /// The account's balance after each trade, as a line.
@@ -3470,6 +4602,155 @@ mod tests {
         )
     }
 
+    const MIN5: u64 = 300_000;
+    const HOUR: u64 = 3_600_000;
+
+    /// Five-minute bars from 09:00 to 12:00, the price rising 1 a bar.
+    fn five_minute_bars() -> Vec<Kline> {
+        (0..36)
+            .map(|i| {
+                let p = 100.0 + i as f64;
+                bar(9 * HOUR + i * MIN5, p, p + 0.5, p - 0.5, p + 0.25)
+            })
+            .collect()
+    }
+
+    fn hourly(fine: &[Kline]) -> Vec<Kline> {
+        fine.chunks(12)
+            .map(|c| merged(c, c[0].time).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn raising_the_time_frame_mid_bar_shows_only_what_traded_before_the_clock() {
+        let fine = five_minute_bars();
+        let hours = hourly(&fine);
+        // the replay stood on the 10:30 five-minute bar: the clock is 10:35
+        let clock = 10 * HOUR + 35 * 60_000;
+        let place = place_at_clock(
+            &hours,
+            clock,
+            false,
+            |t| t / HOUR * HOUR + HOUR,
+            Some(&fine),
+            |t| t + MIN5,
+        );
+        let ClockPlace::At(1, Some(forming)) = place else {
+            panic!("{place:?}");
+        };
+        assert_eq!(forming.shown.time.as_u64(), 10 * HOUR);
+        assert_eq!(forming.shown.open.to_f64(), 112.0);
+        // seven bars known (10:00 .. 10:30): the high is the 10:30 bar's, nothing later
+        assert_eq!(forming.shown.high.to_f64(), 118.5);
+        assert_eq!(forming.shown.close.to_f64(), 118.25);
+        let rest = forming.rest.unwrap();
+        assert!(forming.rest_exact);
+        assert_eq!(rest.time.as_u64(), clock);
+        assert_eq!((rest.open.to_f64(), rest.low.to_f64()), (119.0, 118.5));
+        assert_eq!(rest.high.to_f64(), hours[1].high.to_f64());
+    }
+
+    #[test]
+    fn a_whole_bar_at_the_clock_needs_no_forming_bar() {
+        let fine = five_minute_bars();
+        let hours = hourly(&fine);
+        let end = |t: u64| t / HOUR * HOUR + HOUR;
+        // lowering the time frame from the 10:00 hour bar: the clock is 11:00
+        assert_eq!(
+            place_at_clock(&fine, 11 * HOUR, false, |t| t + MIN5, None, |t| t),
+            ClockPlace::At(23, None)
+        );
+        assert_eq!(
+            place_at_clock(&hours, 11 * HOUR, false, end, Some(&fine), |t| t + MIN5),
+            ClockPlace::At(1, None)
+        );
+        // candles that stop before the clock are not used (a stale cache)
+        assert_eq!(
+            place_at_clock(&hours[..1], 11 * HOUR, false, end, Some(&fine), |t| t
+                + MIN5),
+            ClockPlace::NotLoaded
+        );
+    }
+
+    #[test]
+    fn a_hole_in_the_cached_candles_across_the_clock_loads_them() {
+        let fine = five_minute_bars();
+        // the cache misses 10:30 .. 10:55; the clock is 10:45
+        let holed: Vec<Kline> = fine
+            .iter()
+            .cloned()
+            .filter(|k| !(10 * HOUR + 30 * 60_000..11 * HOUR).contains(&k.time.as_u64()))
+            .collect();
+        let clock = 10 * HOUR + 45 * 60_000;
+        assert_eq!(
+            place_at_clock(&holed, clock, false, |t| t + MIN5, None, |t| t),
+            ClockPlace::NotLoaded
+        );
+        // the exchange has no candles there either: the market was closed
+        assert_eq!(
+            place_at_clock(&holed, clock, true, |t| t + MIN5, None, |t| t),
+            ClockPlace::At(17, None)
+        );
+    }
+
+    #[test]
+    fn without_finer_bars_the_replay_stays_on_the_last_whole_bar() {
+        let fine = five_minute_bars();
+        let hours = hourly(&fine);
+        let clock = 10 * HOUR + 35 * 60_000;
+        assert_eq!(
+            place_at_clock(
+                &hours,
+                clock,
+                false,
+                |t| t / HOUR * HOUR + HOUR,
+                None,
+                |t| t
+            ),
+            ClockPlace::MovedBack(0)
+        );
+    }
+
+    #[test]
+    fn finishing_a_forming_bar_runs_only_its_rest_through_the_orders() {
+        let fine = five_minute_bars();
+        let hours = hourly(&fine);
+        let clock = 10 * HOUR + 35 * 60_000;
+        let ClockPlace::At(pos, Some(forming)) = place_at_clock(
+            &hours,
+            clock,
+            false,
+            |t| t / HOUR * HOUR + HOUR,
+            Some(&fine),
+            |t| t + MIN5,
+        ) else {
+            panic!()
+        };
+        let mut r = Replay::new(fine.clone(), 18, 1.0);
+        r.full_tf = Some(Timeframe::M5);
+        r.rebase(Timeframe::H1, hours.clone(), pos, Some(forming));
+        // the chart shows the 09:00 hour and the 10:00 hour as known at 10:35
+        let shown = r.shown_bars();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1].high.to_f64(), 118.5);
+        assert_eq!(r.current().unwrap().close.to_f64(), 118.25);
+        // a buy limit at 112 was hit before the clock (10:00 low 111.5), not after it: it must
+        // not fill on the rest of the bar
+        r.update(&Message::Side(true));
+        r.update(&Message::OrderKind("Limit"));
+        r.update(&Message::PriceInput("112".into()));
+        r.update(&Message::SlInput("2".into()));
+        r.update(&Message::TpInput("50".into()));
+        r.update(&Message::PlaceOrder);
+        assert_eq!(r.pending.len(), 1);
+        r.forming = None;
+        let whole = r.full[pos];
+        r.full[pos] = forming.rest.unwrap();
+        r.on_bar();
+        r.full[pos] = whole;
+        assert_eq!((r.pending.len(), r.positions.len()), (1, 0));
+    }
+
     fn closed(long: bool, pnl: f64, r: f64, at: u64) -> ClosedTrade {
         ClosedTrade {
             long,
@@ -3559,12 +4840,12 @@ mod tests {
         r.update(&Message::Leverage("1:1"));
         r.update(&Message::Buy);
         assert!(
-            r.positions.first().copied().is_none(),
+            r.positions.first().cloned().is_none(),
             "1:1 cannot carry 100 000 on 10 000"
         );
         r.update(&Message::Leverage("1:100"));
         r.update(&Message::Buy); // entry 100, stop 98, target 104, 1000 units
-        assert!(r.positions.first().copied().is_some());
+        assert!(r.positions.first().cloned().is_some());
         r.pos = 1;
         r.on_bar(); // went 1.0 its way and 1.5 against
         r.pos = 2;
@@ -3590,6 +4871,7 @@ mod tests {
             price: 103.0,
             stop_dist: 4.0,
             target_dist: 8.0,
+            exits: Exits::default(),
         });
         replay.next_id = 3;
         let snapshot = serde_json::to_vec(&replay.session_snapshot()).unwrap();
@@ -3641,6 +4923,166 @@ mod tests {
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[1].r + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_trailing_stop_follows_the_best_price_from_the_next_bar() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 105.0, 99.5, 104.0),
+            bar(2, 104.0, 104.5, 102.0, 103.0),
+            bar(3, 103.0, 103.5, 100.0, 101.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        r.stop_text = "2".to_owned();
+        r.tp_text = "20".to_owned();
+        r.update(&Message::Trail("1R"));
+        r.update(&Message::Buy); // entry 100, stop 98, 1R = 2
+        r.pos = 1;
+        r.on_bar(); // high 105: the stop trails to 103 for the next bar
+        assert!((r.positions[0].stop - 103.0).abs() < 1e-9);
+        r.pos = 2;
+        r.on_bar(); // low 102 takes the trailed stop
+        assert_eq!(r.closed.len(), 1);
+        assert_eq!(r.closed[0].reason, "trailing stop");
+        assert!((r.closed[0].r - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_partial_take_profit_is_one_trade_with_both_parts() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 102.5, 99.5, 102.0),
+            bar(2, 102.0, 104.5, 101.0, 104.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        r.stop_text = "2".to_owned();
+        r.update(&Message::RewardRisk("2R")); // target 104
+        r.update(&Message::Partial("50% at 1R")); // half at 102
+        r.update(&Message::TagInput("sweep".into()));
+        r.update(&Message::Buy);
+        r.pos = 1;
+        r.on_bar();
+        assert!(r.closed.is_empty());
+        assert!(r.positions[0].partial_done);
+        assert!((r.balance - 10_050.0).abs() < 1e-6, "{}", r.balance);
+        r.pos = 2;
+        r.on_bar();
+        assert_eq!(r.closed.len(), 1);
+        let t = &r.closed[0];
+        // half at +1R and half at +2R: +1.5R, exit averaged to 103
+        assert!((t.r - 1.5).abs() < 1e-9, "{}", t.r);
+        assert!((t.exit - 103.0).abs() < 1e-9);
+        assert!(t.partial);
+        assert_eq!(t.tag, "sweep");
+        assert!((r.balance - 10_150.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_stop_is_taken_first_when_one_bar_reaches_it_and_the_partial() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 102.5, 97.0, 98.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        r.stop_text = "2".to_owned();
+        r.update(&Message::Partial("50% at 1R"));
+        r.update(&Message::Buy);
+        r.pos = 1;
+        r.on_bar();
+        assert_eq!(r.closed.len(), 1);
+        assert!((r.closed[0].r + 1.0).abs() < 1e-9);
+        assert!(!r.closed[0].partial);
+    }
+
+    /// A random walk of 2000 bars (deterministic).
+    fn walk() -> Vec<Kline> {
+        let mut seed: u64 = 42;
+        let mut price = 1000.0;
+        (0..2000u64)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let step = (seed % 2001) as f64 / 1000.0 - 1.0;
+                let open = price;
+                price += step * 3.0;
+                let (high, low) = (open.max(price) + 1.0, open.min(price) - 1.0);
+                bar(i * 60_000, open, high, low, price)
+            })
+            .collect()
+    }
+
+    fn trade_with(r: f64, long: bool) -> ClosedTrade {
+        ClosedTrade {
+            long,
+            pnl: r * 100.0,
+            r,
+            entry: 1000.0,
+            stop: if long { 995.0 } else { 1005.0 },
+            target: if long { 1010.0 } else { 990.0 },
+            risk: 100.0,
+            opened_at: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_random_trade_takes_the_stop_first_when_a_bar_reaches_both() {
+        let bars = vec![
+            bar(0, 100.0, 100.0, 100.0, 100.0),
+            bar(1, 100.0, 103.0, 97.0, 100.0),
+        ];
+        assert_eq!(random_trade(&bars, 0, true, 2.0, 2.0), -1.0);
+        let up = vec![
+            bar(0, 100.0, 100.0, 100.0, 100.0),
+            bar(1, 100.0, 104.5, 99.5, 104.0),
+        ];
+        assert_eq!(random_trade(&up, 0, true, 2.0, 4.0), 2.0);
+    }
+
+    #[test]
+    fn the_baseline_tells_a_lucky_streak_from_random_entries() {
+        let bars = walk();
+        // ten trades that all reached their 2R target: random entries rarely do that
+        let great: Vec<ClosedTrade> = (0..10).map(|i| trade_with(2.0, i % 2 == 0)).collect();
+        let b = baseline(&bars, &great).unwrap();
+        assert!(b.as_good < 0.05, "{b:?}");
+        assert!(b.random_r.abs() < 0.3, "{b:?}");
+        // half stopped, half at target: what random entries do with a 1:2 bracket
+        let plain: Vec<ClosedTrade> = (0..10)
+            .map(|i| trade_with(if i % 3 == 0 { 2.0 } else { -1.0 }, i % 2 == 0))
+            .collect();
+        let b = baseline(&bars, &plain).unwrap();
+        assert!(b.as_good > 0.2, "{b:?}");
+        // stable: the same trades give the same answer
+        assert_eq!(baseline(&bars, &plain), Some(b));
+        // too few trades: no verdict
+        assert!(baseline(&bars, &plain[..3]).is_none());
+    }
+
+    #[test]
+    fn a_random_start_is_a_past_weekday_inside_the_range() {
+        let now = 1_797_409_800_000; // Wed 2026-12-16 08:30 UTC
+        for seed in 1..300u64 {
+            let (at, typed) = random_start(now, 91, seed * 7919);
+            assert!(
+                at < now - 3_600_000 && at > now - 95 * 86_400_000,
+                "{typed}"
+            );
+            assert!(!matches!(weekday_of(at), "Sat" | "Sun"), "{typed}");
+            let hour = (at / 3_600_000) % 24;
+            assert!((1..=20).contains(&hour));
+        }
+    }
+
+    #[test]
+    fn sessions_and_weekdays_are_utc() {
+        // 2026-12-16 (a Wednesday) 08:30 UTC
+        let ms = 1_797_409_800_000;
+        assert_eq!(weekday_of(ms), "Wed");
+        assert_eq!(session_of(ms), "London 07-13");
+        assert_eq!(session_of(ms - 3 * 3_600_000), "Asia 00-07");
     }
 
     #[test]
@@ -3823,10 +5265,10 @@ mod tests {
         r.update(&Message::OrderType("Limit"));
         r.update(&Message::LimitInput("98".to_owned()));
         r.update(&Message::Buy);
-        assert!(r.pending.first().copied().is_some());
+        assert!(r.pending.first().cloned().is_some());
         r.pos = 1;
         r.on_bar(); // reaches 98: filled, stop 97, target 100
-        assert!(r.pending.first().copied().is_none() && r.positions.first().copied().is_some());
+        assert!(r.pending.first().cloned().is_none() && r.positions.first().cloned().is_some());
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[0].r - 2.0).abs() < 1e-9);
@@ -3842,7 +5284,7 @@ mod tests {
         assert!(
             s.positions
                 .first()
-                .copied()
+                .cloned()
                 .is_some_and(|p| (p.entry - 101.0).abs() < 1e-9)
         );
     }
@@ -3864,7 +5306,7 @@ mod tests {
         assert!(
             r.positions
                 .first()
-                .copied()
+                .cloned()
                 .is_some_and(|p| (p.stop - 100.0).abs() < 1e-9)
         );
         r.pos = 2;
@@ -3882,7 +5324,7 @@ mod tests {
         // the entry at the close: a market order with the box's SL / TP
         let mut r = Replay::new(full.clone(), 0, 1.0);
         r.place_bracket(true, 100.0, 98.0, 104.0);
-        let p = r.positions.first().copied().expect("filled");
+        let p = r.positions.first().cloned().expect("filled");
         assert!((p.stop - 98.0).abs() < 1e-9 && (p.target - 104.0).abs() < 1e-9);
         // a long entry under the price: a buy limit, filled when the bar reaches it
         let mut r = Replay::new(full.clone(), 0, 1.0);
@@ -3890,7 +5332,7 @@ mod tests {
         assert!(
             r.pending
                 .first()
-                .copied()
+                .cloned()
                 .is_some_and(|o| o.kind == OrderKind::Limit)
         );
         r.pos = 1;
@@ -3898,7 +5340,7 @@ mod tests {
         assert!(
             r.positions
                 .first()
-                .copied()
+                .cloned()
                 .is_some_and(|p| (p.entry - 97.0).abs() < 1e-9 && (p.stop - 95.0).abs() < 1e-9)
         );
         // a short entry under the price: a sell stop
@@ -3907,7 +5349,7 @@ mod tests {
         assert!(
             r.pending
                 .first()
-                .copied()
+                .cloned()
                 .is_some_and(|o| o.kind == OrderKind::Stop && !o.long)
         );
     }

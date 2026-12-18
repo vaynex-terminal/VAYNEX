@@ -209,6 +209,14 @@ pub struct KlineChart {
     last_timeframe: Option<exchange::Timeframe>,
     /// Bar Replay: the chart cut at a past bar, moving forward bar by bar.
     replay: Option<replay::Replay>,
+    /// Candles the replay needs for a new time frame, sent with the next fetch round.
+    replay_pending_fetch: Option<FetchSpec>,
+    /// The last replay's choices (speed, step, exits, Random range...), for the next one.
+    replay_prefs: Option<replay::Choices>,
+    /// This chart's number among the open charts (which chart leads a synced replay).
+    replay_chart: u64,
+    /// The lead replay this chart left (it does not follow that one again).
+    replay_left: Option<u64>,
     /// The replay itself is feeding the chart (other data waits while it runs).
     replay_feeding: bool,
     cache_saved_at: Option<Instant>,
@@ -438,6 +446,13 @@ impl KlineChart {
                 _ => None,
             },
             replay: None,
+            replay_pending_fetch: None,
+            replay_chart: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            replay_left: None,
+            replay_prefs: None,
             replay_feeding: false,
             dom_book: None,
             cache_saved_at: None,
@@ -1181,12 +1196,11 @@ impl KlineChart {
                 self.render_invalidation.invalidate();
             }
             Message::ReplayDepthLoaded { session, history } => {
-                if let Basis::Time(tf) = self.basis
+                if self.basis.is_time()
                     && let Some(r) = self.replay.as_ref()
                     && r.archive_session == session
-                    && let Some(key) = r.current().map(|bar| bar.time)
+                    && let Some(end) = self.replay_clock()
                 {
-                    let end = self.replay_bar_end(tf, key);
                     if let Some(r) = self.replay.as_mut() {
                         r.depth_history = history;
                         r.update_book(end);
@@ -1210,12 +1224,16 @@ impl KlineChart {
                     step = std::mem::take(&mut replay.queued_archive_step);
                     replay.trades.clear();
                     replay.contiguous_trade_spans.clear();
-                    if !trades.is_empty()
-                        && replay
+                    let key = match replay.forming {
+                        Some(forming) => Some(forming.clock),
+                        None => replay
                             .full
                             .get(replay.pos + 1)
                             .or_else(|| replay.current())
-                            .is_some_and(|bar| (window.0..window.1).contains(&bar.time.as_u64()))
+                            .map(|bar| bar.time.as_u64()),
+                    };
+                    if !trades.is_empty()
+                        && key.is_some_and(|key| (window.0..window.1).contains(&key))
                     {
                         replay.trades = std::sync::Arc::unwrap_or_clone(trades);
                         replay.contiguous_trade_spans = contiguous_spans;
@@ -1224,7 +1242,7 @@ impl KlineChart {
                             replay.trades.len(),
                             window,
                         );
-                        let shown = replay.full[..=replay.pos].to_vec();
+                        let shown = replay.shown_bars();
                         self.replay_show(&shown);
                     }
                 }
@@ -1234,11 +1252,37 @@ impl KlineChart {
                 }
             }
             Message::Replay(message) => {
+                // the choices made in the bar carry over to the next replay (Random, Go,
+                // a new start)
+                if let Some(r) = self.replay.as_ref().filter(|r| !r.follower) {
+                    self.replay_prefs = Some(r.choices());
+                }
                 match message {
                     replay::Message::Step => self.replay_step(1),
                     replay::Message::StepTen => self.replay_step(10),
                     replay::Message::Back => self.replay_step(-1),
-                    replay::Message::Random => self.replay_start(None),
+                    replay::Message::Random => {
+                        let days = self
+                            .replay
+                            .as_ref()
+                            .and_then(|r| replay::random_range_days(r.random_range));
+                        match days {
+                            None => self.replay_start(None),
+                            Some(days) => {
+                                let seed = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(7, |d| d.as_nanos() as u64);
+                                let (at, typed) =
+                                    replay::random_start(UnixMs::now().as_u64(), days, seed);
+                                if let Some(replay) = self.replay.as_mut() {
+                                    replay.resume_session = None;
+                                }
+                                if let Some(request) = self.replay_go_to(UnixMs::new(at), typed) {
+                                    return Some(Action::RequestFetch(vec![request]));
+                                }
+                            }
+                        }
+                    }
                     replay::Message::GoTo | replay::Message::CalendarDay(_) => {
                         if let Some(replay) = self.replay.as_mut() {
                             replay.resume_session = None;
@@ -1439,6 +1483,38 @@ impl KlineChart {
                     }
                     KlineWidgetEvent::StudiesRemove => {
                         let _ = self.apply_command(ChartCommand::Study(StudyCommand::RemoveAll));
+                    }
+                    KlineWidgetEvent::ReplayHotkey(hotkey) => {
+                        use crate::widget::chart::kline::ReplayHotkey;
+                        match hotkey {
+                            ReplayHotkey::Step => self.replay_step(1),
+                            ReplayHotkey::Back => self.replay_step(-1),
+                            ReplayHotkey::PlayPause | ReplayHotkey::Buy | ReplayHotkey::Sell => {
+                                if let Some(replay) = self.replay.as_mut() {
+                                    match hotkey {
+                                        ReplayHotkey::PlayPause => {
+                                            replay.update(&replay::Message::PlayPause);
+                                        }
+                                        ReplayHotkey::Buy | ReplayHotkey::Sell => {
+                                            replay.update(&replay::Message::OrderKind("Market"));
+                                            replay.update(&if hotkey == ReplayHotkey::Buy {
+                                                replay::Message::Buy
+                                            } else {
+                                                replay::Message::Sell
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        self.sync_replay_marks();
+                    }
+                    KlineWidgetEvent::ReplayOrderDragged { id, price } => {
+                        if let Some(replay) = self.replay.as_mut() {
+                            replay.update(&replay::Message::MoveOrder { id, price });
+                        }
+                        self.sync_replay_marks();
                     }
                     KlineWidgetEvent::ReplayLevelDragged { id, stop, price } => {
                         if let Some(replay) = self.replay.as_mut() {
@@ -2199,6 +2275,12 @@ impl KlineChart {
         };
         // Bar Replay's controls over the chart
         let chart: iced::Element<'_, Message> = match &self.replay {
+            Some(replay) if replay.follower => {
+                iced::widget::column![chart, replay.follower_view().map(Message::Replay)]
+                    .width(iced::Length::Fill)
+                    .height(iced::Length::Fill)
+                    .into()
+            }
             Some(replay) => {
                 let middle: iced::Element<'_, Message> = match replay.side_view() {
                     Some(side) => iced::widget::row![chart, side.map(Message::Replay)]
@@ -2267,6 +2349,7 @@ impl KlineChart {
                 self.replay_step(1);
                 self.sync_replay_marks();
             }
+            self.replay_sync_charts(ts);
 
             if self.flush_settings_update() {
                 self.render_invalidation.invalidate();
@@ -3591,7 +3674,13 @@ impl KlineChart {
             replay.clear_execution_status();
         }
         if let Some(last) = bars.last() {
-            let end = self.replay_bar_end(timeframe, last.time);
+            let mut end = self.replay_bar_end(timeframe, last.time);
+            // a bar known only up to the replay clock: no trade after it
+            if let Some(forming) = self.replay.as_ref().and_then(|r| r.forming)
+                && forming.shown.time == last.time
+            {
+                end = end.min(forming.clock);
+            }
             if let Some(replay) = self.replay.as_mut() {
                 replay.update_book(end);
             }
@@ -3712,7 +3801,20 @@ impl KlineChart {
         replay.archive_managed = matches!(self.basis, Basis::Time(tf) if tf <= exchange::Timeframe::D1)
             && crate::trade_recorder::agg::covers(source.exchange);
         replay.trades = trades;
+        replay.full_tf = match self.basis {
+            Basis::Time(timeframe) => Some(timeframe),
+            _ => None,
+        };
         replay.warmup_bars = pos.min(replay::WARMUP_BARS);
+        if let Some(prefs) = self
+            .replay
+            .as_ref()
+            .filter(|r| !r.follower)
+            .map(replay::Replay::choices)
+            .or_else(|| self.replay_prefs.clone())
+        {
+            replay.apply_choices(prefs);
+        }
         if exchange::adapter::convert::is_convert(&self.data.base_ticker().ticker) {
             replay.calendar_first_year = 2003;
         }
@@ -3738,12 +3840,19 @@ impl KlineChart {
         let Basis::Time(timeframe) = self.basis else {
             return None;
         };
-        let at = replay
-            .full
-            .get(replay.pos + 1)
-            .or_else(|| replay.current())?
-            .time
-            .as_u64();
+        if replay.retime_clock.is_some() {
+            return None;
+        }
+        let at = match replay.forming {
+            // the rest of a bar known only up to the replay clock
+            Some(forming) => forming.clock,
+            None => replay
+                .full
+                .get(replay.pos + 1)
+                .or_else(|| replay.current())?
+                .time
+                .as_u64(),
+        };
         const HOUR: u64 = 3_600_000;
         const DAY: u64 = 24 * HOUR;
         let today = exchange::clock::now_ms() / DAY * DAY;
@@ -3889,6 +3998,7 @@ impl KlineChart {
             return None;
         }
         r.begin_history_request(replay::HistoryRequest {
+            interval: None,
             id,
             target,
             end,
@@ -3922,6 +4032,31 @@ impl KlineChart {
         else {
             return;
         };
+        if self.data.base_ticker() == *ticker_info
+            && let Some(r) = self.replay.as_mut()
+            && let Some(request) = r
+                .history_request
+                .as_mut()
+                .filter(|request| request.id == *id && request.interval == Some(*timeframe))
+        {
+            request.bars.extend_from_slice(klines);
+            if *is_batches_done && let Some(mut request) = r.history_request.take() {
+                request.bars.sort_by_key(|bar| bar.time);
+                request.bars.dedup_by_key(|bar| bar.time);
+                let loaded = request.bars.len();
+                r.add_fine_bars(*timeframe, request.bars);
+                r.set_note(&if loaded == 0 {
+                    format!("No {timeframe} candles returned: Next moves whole bars.")
+                } else {
+                    format!("{timeframe} candles loaded: Next moves {timeframe} at a time.")
+                });
+                if loaded == 0 {
+                    r.interval = None;
+                }
+                self.render_invalidation.invalidate();
+            }
+            return;
+        }
         if self.basis != Basis::Time(*timeframe) || self.data.base_ticker() != *ticker_info {
             return;
         }
@@ -3944,6 +4079,17 @@ impl KlineChart {
         };
         request.bars.sort_by_key(|bar| bar.time);
         request.bars.dedup_by_key(|bar| bar.time);
+        if let Some(clock) = r.retime_clock {
+            if !self.replay_rebase(*timeframe, request.bars, clock, true)
+                && let Some(r) = self.replay.as_mut()
+            {
+                r.set_note(
+                    "No candles of this time frame reach the replay time. Switch back to the earlier time frame to go on.",
+                );
+            }
+            self.render_invalidation.invalidate();
+            return;
+        }
         if let Some(pos) = replay::history_position(&request.bars, request.target, request.end) {
             let strict = r.verified_ticks_only;
             let typed = r.date_text.clone();
@@ -3971,13 +4117,15 @@ impl KlineChart {
         let Some(replay) = self.replay.as_mut() else {
             return;
         };
-        if replay.resume_session.is_some() {
+        if replay.resume_session.is_some() || replay.retime_clock.is_some() {
             return;
         }
+        replay.clear_timeframe_note();
         let Basis::Time(timeframe) = self.basis else {
             return;
         };
         if n < 0 {
+            replay.forming = None;
             let pos = replay
                 .pos
                 .saturating_sub(n.unsigned_abs() as usize)
@@ -3985,6 +4133,17 @@ impl KlineChart {
             replay.pos = pos;
             let shown = replay.full[..=pos].to_vec();
             self.replay_show(&shown);
+            return;
+        }
+        if let Some(interval) = replay
+            .interval
+            .filter(|i| i.to_milliseconds() < timeframe.to_milliseconds())
+        {
+            self.replay_step_fine(timeframe, interval, n);
+            return;
+        }
+        if replay.forming.is_some() {
+            self.replay_finish_forming(timeframe, n);
             return;
         }
         let start = replay.pos;
@@ -4099,16 +4258,500 @@ impl KlineChart {
             replay.full.len().saturating_sub(1),
         );
         let pos = replay.pos;
+        // a bar still forming: the first step only finishes it
+        let finish = i64::from(replay.forming.is_some());
+        // the timeline moves whole bars, whatever Next steps by
+        let interval = self.replay.as_mut().and_then(|r| r.interval.take());
         if target > pos {
-            self.replay_step((target - pos) as i64);
+            self.replay_step((target - pos) as i64 + finish);
         } else if target < pos {
             self.replay_step(-((pos - target) as i64));
+        }
+        if let Some(r) = self.replay.as_mut() {
+            r.interval = interval;
         }
         self.sync_replay_marks();
     }
 
+    /// The replay clock (ms, exclusive): the close of the bar the replay stands on, or how far
+    /// a bar still forming is known.
+    fn replay_clock(&self) -> Option<u64> {
+        let replay = self.replay.as_ref()?;
+        if let Some(clock) = replay.retime_clock {
+            return Some(clock);
+        }
+        if let Some(forming) = replay.forming {
+            return Some(forming.clock);
+        }
+        let timeframe = replay.full_tf.or(match self.basis {
+            Basis::Time(timeframe) => Some(timeframe),
+            _ => None,
+        })?;
+        let bar = replay.full.get(replay.pos)?;
+        Some(self.replay_bar_end(timeframe, bar.time))
+    }
+
+    /// Next on a bar known only up to the replay clock: the rest of the bar runs through the
+    /// orders (from the finer bars or the recorded trades), the bar is drawn whole, then any
+    /// further steps go on bar by bar.
+    fn replay_finish_forming(&mut self, timeframe: exchange::Timeframe, n: i64) {
+        let ticker_info = self.data.base_ticker();
+        let day = ticker_info.exchange().trading_day();
+        let tick = f64::from(ticker_info.min_ticksize.as_f32());
+        let Some(replay) = self.replay.as_mut() else {
+            return;
+        };
+        let Some(forming) = replay.forming else {
+            return;
+        };
+        let pos = replay.pos;
+        let whole = replay.full[pos];
+        let close = timeframe.bucket_open_in(timeframe.next_bucket_start(whole.time.as_u64()), day);
+        if replay.archive_managed {
+            let ready = replay.archive_window.is_some_and(|(from, until)| {
+                from <= forming.clock && close <= until.saturating_sub(60_000)
+            });
+            if !ready || replay.archive_pending {
+                replay.queued_archive_step = replay.queued_archive_step.max(n);
+                replay.set_note("Waiting for recorded trades before advancing.");
+                return;
+            }
+        }
+        let trades = std::mem::take(&mut replay.trades);
+        replay.forming = None;
+        let ok = match forming.rest {
+            Some(rest) => {
+                replay.full[pos] = rest;
+                let ok = replay.on_market_bar(close, tick, &trades);
+                replay.full[pos] = whole;
+                ok
+            }
+            None => true,
+        };
+        replay.trades = trades;
+        if !ok {
+            replay.forming = Some(forming);
+            return;
+        }
+        replay.set_note(if forming.rest_exact {
+            "Bar finished."
+        } else {
+            "Bar finished. Its rest ran on the whole bar's high and low: no finer candles were loaded for it."
+        });
+        replay.update_book(close);
+        self.replay_feeding = true;
+        self.apply_data(DataUpdate::LiveKline {
+            timeframe,
+            ticker_info: &ticker_info,
+            kline: &whole,
+        });
+        self.replay_feeding = false;
+        self.replay_feed_trades(close, true);
+        self.render_invalidation.invalidate();
+        if n > 1 {
+            self.replay_step(n - 1);
+        }
+    }
+
+    /// Synced replay (TradingView's "All charts"): the leading chart publishes its clock, every
+    /// other time chart follows it, showing only what was known at that time. A follower
+    /// leaves when the lead ends or goes quiet.
+    fn replay_sync_charts(&mut self, _now: Instant) {
+        match self.replay.as_ref() {
+            Some(replay) if !replay.follower => {
+                if replay.sync_charts
+                    && let Some(clock) = self.replay_clock()
+                {
+                    let generation = replay.generation;
+                    replay::publish_lead(Some(replay::Lead {
+                        chart: self.replay_chart,
+                        generation,
+                        clock,
+                        at: Instant::now(),
+                    }));
+                } else {
+                    replay::end_lead(self.replay_chart);
+                }
+            }
+            Some(_) => match replay::lead() {
+                Some(lead) if lead.chart != self.replay_chart => self.replay_follow(lead.clock),
+                _ => {
+                    self.replay_exit();
+                    self.replay_left = None;
+                }
+            },
+            None => {
+                let Some(lead) = replay::lead() else {
+                    self.replay_left = None;
+                    return;
+                };
+                if lead.chart == self.replay_chart
+                    || self.replay_left == Some(lead.generation)
+                    || !self.basis.is_time()
+                {
+                    return;
+                }
+                self.replay_follow_start(lead.clock);
+            }
+        }
+    }
+
+    fn replay_follow_start(&mut self, clock: u64) {
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        if self.live_drawings.is_none() {
+            self.live_drawings = Some(std::mem::take(&mut self.drawings));
+            self.drawings.tools.set_basis(self.basis);
+        }
+        let contract = replay::lot_units(&self.data.base_ticker().ticker.to_string());
+        let mut replay = replay::Replay::new(Vec::new(), 0, contract);
+        replay.follower = true;
+        replay.followed_clock = clock;
+        replay.label = format!("{} {}", self.data.base_ticker().ticker, self.basis);
+        self.replay = Some(replay);
+        self.fetch.reset_for_basis_change();
+        self.replay_retimeframe(timeframe, clock);
+    }
+
+    /// A follower moves to the lead's clock: a step or two as new candles, a jump as a fresh
+    /// cut of the chart. Its bar still open at the clock shows when finer candles of it are
+    /// loaded, else once it closes.
+    fn replay_follow(&mut self, clock: u64) {
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        let ticker_info = self.data.base_ticker();
+        let day = ticker_info.exchange().trading_day();
+        let Some(replay) = self.replay.as_mut() else {
+            return;
+        };
+        if replay.followed_clock == clock
+            || replay.retime_clock.is_some()
+            || replay.history_request.is_some()
+        {
+            return;
+        }
+        replay.followed_clock = clock;
+        let end_tf = |t: u64| timeframe.bucket_open_in(timeframe.next_bucket_start(t), day);
+        let fine_tf = replay.fine.as_ref().map(|(tf, _)| *tf);
+        let place = replay::place_at_clock(
+            &replay.full,
+            clock,
+            true,
+            end_tf,
+            replay.fine.as_ref().map(|(_, bars)| bars.as_slice()),
+            |t| fine_tf.map_or(t, |f| f.bucket_open_in(f.next_bucket_start(t), day)),
+        );
+        let (to, forming) = match place {
+            replay::ClockPlace::At(to, forming) => (to, forming),
+            replay::ClockPlace::MovedBack(to) => (to, None),
+            replay::ClockPlace::NotLoaded => {
+                // past the loaded window: load the candles around the clock again
+                self.replay_retimeframe(timeframe, clock);
+                return;
+            }
+        };
+        let from = replay.pos;
+        let had_forming = replay.forming.is_some();
+        if to < from || to > from + 3 || replay.full.is_empty() {
+            replay.pos = to;
+            replay.forming = forming;
+            let shown = replay.shown_bars();
+            self.replay_show(&shown);
+            return;
+        }
+        replay.pos = to;
+        replay.forming = forming;
+        let mut bars: Vec<exchange::Kline> = Vec::new();
+        if to > from && had_forming {
+            bars.push(replay.full[from]);
+        }
+        bars.extend(replay.full[(from + 1).min(to)..to].iter().copied());
+        bars.extend(replay.current().copied());
+        let end = forming.map_or_else(|| end_tf(replay.full[to].time.as_u64()), |f| f.clock);
+        replay.update_book(end);
+        self.replay_feeding = true;
+        for bar in &bars {
+            self.apply_data(DataUpdate::LiveKline {
+                timeframe,
+                ticker_info: &ticker_info,
+                kline: bar,
+            });
+        }
+        self.replay_feeding = false;
+        self.replay_feed_trades(end, true);
+        self.render_invalidation.invalidate();
+    }
+
+    /// Next with a step smaller than the bar (TradingView's replay interval): the orders run
+    /// through each finer candle in turn, and the chart's bar grows up to the replay clock.
+    fn replay_step_fine(
+        &mut self,
+        timeframe: exchange::Timeframe,
+        interval: exchange::Timeframe,
+        n: i64,
+    ) {
+        let ticker_info = self.data.base_ticker();
+        let day = ticker_info.exchange().trading_day();
+        let tick = f64::from(ticker_info.min_ticksize.as_f32());
+        let end_tf = |t: u64| timeframe.bucket_open_in(timeframe.next_bucket_start(t), day);
+        let end_fine = |t: u64| interval.bucket_open_in(interval.next_bucket_start(t), day);
+        let mut done = 0;
+        let mut loaded = false;
+        while done < n {
+            let Some(clock) = self.replay_clock() else {
+                return;
+            };
+            let Some(replay) = self.replay.as_mut() else {
+                return;
+            };
+            if replay.history_request.is_some() {
+                return;
+            }
+            let next = replay
+                .fine
+                .as_ref()
+                .filter(|(fine, _)| *fine == interval)
+                .and_then(|(_, bars)| {
+                    bars.get(bars.partition_point(|bar| bar.time.as_u64() < clock))
+                        .copied()
+                });
+            let Some(step) = next else {
+                // from the local cache the step goes on at once; from the exchange it waits
+                if !loaded && self.replay_load_interval(interval, clock) {
+                    loaded = true;
+                    continue;
+                }
+                return;
+            };
+            let step_end = end_fine(step.time.as_u64());
+            if replay.archive_managed {
+                let ready = replay.archive_window.is_some_and(|(from, until)| {
+                    from <= step.time.as_u64() && step_end <= until.saturating_sub(60_000)
+                });
+                if !ready || replay.archive_pending {
+                    replay.queued_archive_step = replay.queued_archive_step.max(n - done);
+                    replay.set_note("Waiting for recorded trades before advancing.");
+                    return;
+                }
+            }
+            let place = {
+                let fine = replay.fine.as_ref().map(|(_, bars)| bars.as_slice());
+                replay::place_at_clock(&replay.full, step_end, true, end_tf, fine, end_fine)
+            };
+            let replay::ClockPlace::At(to, forming) = place else {
+                replay.set_note("The loaded candles end here: Next moves whole bars again.");
+                replay.interval = None;
+                return;
+            };
+            let from = replay.pos;
+            let had_forming = replay.forming.is_some();
+            let trades = std::mem::take(&mut replay.trades);
+            // whole bars the finer candles skip (a gap in them) still run through the orders
+            let mut ok = true;
+            for index in from + 1..to {
+                let bar = replay.full[index];
+                ok &= replay.market_bar(bar, end_tf(bar.time.as_u64()), tick, &trades);
+            }
+            if ok && step.time.as_u64() >= clock {
+                ok = replay.market_bar(step, step_end, tick, &trades);
+            }
+            replay.trades = trades;
+            if !ok {
+                return;
+            }
+            replay.pos = to;
+            replay.forming = forming;
+            let mut bars: Vec<exchange::Kline> = Vec::new();
+            if to > from && had_forming {
+                bars.push(replay.full[from]);
+            }
+            bars.extend(replay.full[(from + 1).min(to)..to].iter().copied());
+            bars.extend(replay.current().copied());
+            replay.update_book(step_end);
+            self.replay_feeding = true;
+            for bar in &bars {
+                self.apply_data(DataUpdate::LiveKline {
+                    timeframe,
+                    ticker_info: &ticker_info,
+                    kline: bar,
+                });
+            }
+            self.replay_feeding = false;
+            self.replay_feed_trades(step_end, true);
+            done += 1;
+        }
+        self.render_invalidation.invalidate();
+    }
+
+    /// Loads the finer candles Next steps through, from the replay clock on (local cache
+    /// first, else the exchange).
+    fn replay_load_interval(&mut self, interval: exchange::Timeframe, clock: u64) -> bool {
+        let ticker_info = self.data.base_ticker();
+        let start = UnixMs::new(clock).floor_to(interval);
+        let from = start.offset_by_timeframe(interval, -2);
+        let to = start.offset_by_timeframe(interval, 1500).min(UnixMs::now());
+        let cached: Vec<_> = crate::kline_cache::load(&ticker_info, interval)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|bar| from <= bar.time && bar.time < to)
+            .collect();
+        let Some(replay) = self.replay.as_mut() else {
+            return false;
+        };
+        let covers = cached.first().is_some_and(|bar| bar.time.as_u64() <= clock)
+            && cached
+                .iter()
+                .filter(|bar| bar.time.as_u64() >= clock)
+                .count()
+                >= 30;
+        if covers {
+            replay.add_fine_bars(interval, cached);
+            return true;
+        }
+        let id = uuid::Uuid::new_v4();
+        replay.begin_history_request(replay::HistoryRequest {
+            interval: Some(interval),
+            id,
+            target: UnixMs::new(clock),
+            end: to,
+            bars: Vec::new(),
+            handle: None,
+        });
+        replay.set_note(&format!("Loading {interval} candles to step through…"));
+        self.replay_pending_fetch = Some(FetchSpec::from((
+            id,
+            data::chart::kline::FetchRange::ProfileKline {
+                from,
+                to,
+                timeframe: interval,
+            },
+            Some(exchange::adapter::StreamKind::Kline {
+                ticker_info,
+                timeframe: interval,
+            }),
+        )));
+        self.render_invalidation.invalidate();
+        false
+    }
+
+    /// The time frame changed during Bar Replay: the new time frame's candles are placed at the
+    /// same replay clock, from the local cache or, if it does not reach it, from the exchange.
+    fn replay_retimeframe(&mut self, timeframe: exchange::Timeframe, clock: u64) {
+        let ticker_info = self.data.base_ticker();
+        let bucket = UnixMs::new(clock.saturating_sub(1)).floor_to(timeframe);
+        let (before, after) = match timeframe {
+            exchange::Timeframe::MN1 | exchange::Timeframe::W1 => (60, 24),
+            _ => (400, 300),
+        };
+        let from = bucket.offset_by_timeframe(timeframe, -before);
+        let to = bucket.offset_by_timeframe(timeframe, after);
+        let cached: Vec<_> = crate::kline_cache::load(&ticker_info, timeframe)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|bar| from <= bar.time)
+            .collect();
+        let starts_early = cached
+            .first()
+            .is_some_and(|bar| bar.time <= bucket.offset_by_timeframe(timeframe, -60));
+        if starts_early && self.replay_rebase(timeframe, cached.clone(), clock, false) {
+            return;
+        }
+        let Some(replay) = self.replay.as_mut() else {
+            return;
+        };
+        let id = uuid::Uuid::new_v4();
+        replay.retime_clock = Some(clock);
+        replay.begin_history_request(replay::HistoryRequest {
+            interval: None,
+            id,
+            target: UnixMs::new(clock),
+            end: to,
+            bars: cached.into_iter().take_while(|bar| bar.time < to).collect(),
+            handle: None,
+        });
+        replay.set_note(&format!("Loading {timeframe} candles for the replay time…"));
+        self.replay_show(&[]);
+        self.replay_pending_fetch = Some(FetchSpec::from((
+            id,
+            data::chart::kline::FetchRange::ProfileKline {
+                from,
+                to,
+                timeframe,
+            },
+            Some(exchange::adapter::StreamKind::Kline {
+                ticker_info,
+                timeframe,
+            }),
+        )));
+        self.render_invalidation.invalidate();
+    }
+
+    /// Puts the replay on `bars` (time frame `timeframe`) at `clock`; false when they do not
+    /// reach it.
+    fn replay_rebase(
+        &mut self,
+        timeframe: exchange::Timeframe,
+        bars: Vec<exchange::Kline>,
+        clock: u64,
+        from_exchange: bool,
+    ) -> bool {
+        let ticker_info = self.data.base_ticker();
+        let day = ticker_info.exchange().trading_day();
+        let Some(replay) = self.replay.as_ref() else {
+            return false;
+        };
+        let fine = replay
+            .fine
+            .as_ref()
+            .filter(|(fine, _)| fine.to_milliseconds() < timeframe.to_milliseconds());
+        let fine_tf = fine.map(|(fine, _)| *fine);
+        let place = replay::place_at_clock(
+            &bars,
+            clock,
+            from_exchange,
+            |t| timeframe.bucket_open_in(timeframe.next_bucket_start(t), day),
+            fine.map(|(_, bars)| bars.as_slice()),
+            |t| fine_tf.map_or(t, |f| f.bucket_open_in(f.next_bucket_start(t), day)),
+        );
+        let (pos, forming, moved_back) = match place {
+            replay::ClockPlace::NotLoaded => return false,
+            replay::ClockPlace::At(pos, forming) => (pos, forming, false),
+            replay::ClockPlace::MovedBack(pos) => (pos, None, true),
+        };
+        let source = exchange::adapter::aggtrades::source_info(ticker_info).ticker;
+        let archive_managed = timeframe <= exchange::Timeframe::D1
+            && crate::trade_recorder::agg::covers(source.exchange);
+        let label = format!("{} {}", ticker_info.ticker, Basis::Time(timeframe));
+        let Some(replay) = self.replay.as_mut() else {
+            return false;
+        };
+        if !replay.archive_managed && archive_managed {
+            replay.trades.clear();
+        }
+        replay.archive_managed = archive_managed;
+        replay.rebase(timeframe, bars, pos, forming);
+        replay.label = label;
+        replay.set_note(if moved_back {
+            "Time frame changed. The finer candles do not line up with this bar, so the replay stands on the last whole bar before the replay time."
+        } else if forming.is_some() {
+            "Time frame changed at the same replay time. The last bar shows only what traded so far; Next finishes it. Positions and orders are kept."
+        } else {
+            "Time frame changed at the same replay time. Positions, orders and the journal are kept."
+        });
+        let shown = replay.shown_bars();
+        self.replay_show(&shown);
+        self.sync_replay_marks();
+        true
+    }
+
     /// The replay's trades for the chart to draw (none once the replay ends).
     fn sync_replay_marks(&mut self) {
+        if self.replay.as_ref().is_some_and(|r| r.follower) {
+            self.render_invalidation.invalidate();
+            return;
+        }
         let symbol = self.data.base_ticker().ticker.to_string();
         crate::widget::chart::kline::sync::set_replay_marks(
             self.replay.as_ref().map(|r| r.marks(&symbol)),
@@ -4134,9 +4777,14 @@ impl KlineChart {
 
     /// Back to the live chart.
     fn replay_exit(&mut self) {
-        crate::widget::chart::kline::sync::set_replay_marks(None);
-        crate::widget::chart::kline::sync::set_replay_account(None);
-        data::chart::kline::drawing::set_position_defaults(0, 0);
+        if self.replay.as_ref().is_some_and(|r| r.follower) {
+            self.replay_left = replay::lead().map(|lead| lead.generation);
+        } else {
+            replay::end_lead(self.replay_chart);
+            crate::widget::chart::kline::sync::set_replay_marks(None);
+            crate::widget::chart::kline::sync::set_replay_account(None);
+            data::chart::kline::drawing::set_position_defaults(0, 0);
+        }
         self.replay_live_quote = None;
         if let Some(drawings) = self.live_drawings.take() {
             self.drawings = drawings;
@@ -4165,6 +4813,9 @@ impl KlineChart {
     }
 
     fn request_fetch_action(&mut self, allow_trade: bool) -> Option<Vec<FetchSpec>> {
+        if let Some(spec) = self.replay_pending_fetch.take() {
+            return Some(vec![spec]);
+        }
         if self.replay.is_some() || self.cache_restore.is_some() {
             return None;
         }
@@ -4509,9 +5160,28 @@ impl KlineChart {
     }
 
     fn set_basis(&mut self, basis: Basis) {
-        if self.replay.is_some() && basis != self.basis {
+        // Bar Replay keeps running on another time frame at the same replay time (TradingView,
+        // NinjaTrader Playback, Forex Tester): the account, positions, orders and drawings stay.
+        let retime = match (self.basis, basis) {
+            (Basis::Time(from), Basis::Time(to)) if from != to => self.replay_clock(),
+            _ => None,
+        };
+        if retime.is_none() && self.replay.is_some() && basis != self.basis {
             self.replay_exit();
         }
+        if retime.is_some()
+            && let Some(replay) = self.replay.as_mut()
+        {
+            replay.keep_fine_bars();
+            replay.forming = None;
+        }
+        self.set_basis_inner(basis);
+        if let (Some(clock), Basis::Time(timeframe)) = (retime, basis) {
+            self.replay_retimeframe(timeframe, clock);
+        }
+    }
+
+    fn set_basis_inner(&mut self, basis: Basis) {
         self.drawings.finish_pending_edit();
         let previous_basis = self.basis;
         let basis_changed = previous_basis != basis;

@@ -15,7 +15,6 @@ use data::chart::kline::{
 };
 use data::config::theme::ACCENT_COUNT;
 use data::config::theme::{composite_color, contrast_ratio};
-use data::util::abbr_large_numbers;
 use exchange::UnixMs;
 use exchange::unit::{Price, PriceStep, Qty};
 use iced::theme::palette::Extended;
