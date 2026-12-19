@@ -489,6 +489,35 @@ impl Flowsurface {
                 )
             })
             .unwrap_or_else(Task::none);
+        // Test hook: VAYNEX_DEBUG_REPLAY_STEPS="30:replay:ten,40:replay:step" sends those replay
+        // buttons (or indicator ids) to the target chart at those seconds after start.
+        let debug_indicators = match std::env::var("VAYNEX_DEBUG_REPLAY_STEPS") {
+            Ok(list) => {
+                let mut tasks = vec![debug_indicators];
+                for item in list.split(',') {
+                    let Some((secs, id)) = item.trim().split_once(':') else {
+                        continue;
+                    };
+                    let Ok(secs) = secs.parse::<f64>() else {
+                        continue;
+                    };
+                    let id = id.to_owned();
+                    tasks.push(Task::perform(
+                        async move {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+                                let _ = tx.send(());
+                            });
+                            let _ = rx.await;
+                        },
+                        move |()| Message::DebugAddIndicators(vec![id.clone()]),
+                    ));
+                }
+                Task::batch(tasks)
+            }
+            Err(_) => debug_indicators,
+        };
         // Test hook: VAYNEX_DEBUG_TF="15m@10,1h@14" switches the target chart's time frame
         // at those seconds after start, so switch timings can be measured from the log.
         let debug_tf = std::env::var("VAYNEX_DEBUG_TF")
@@ -1788,6 +1817,7 @@ impl Flowsurface {
                     })
                     .collect::<Vec<_>>();
                 // "draw:N" = a set of sample drawings (drawing tool test runs)
+                // "replay:step" / "replay:ten" / "replay:back" = the replay bar's buttons
                 let messages = messages
                     .into_iter()
                     .map(dashboard::pane::content::kline::Message::IndicatorBrowser)
@@ -1795,6 +1825,44 @@ impl Flowsurface {
                         id.strip_prefix("draw:")
                             .and_then(|n| n.parse::<u8>().ok())
                             .map(dashboard::pane::content::kline::Message::DebugDrawDemo)
+                    }))
+                    .chain(ids.iter().filter_map(|id| {
+                        use dashboard::pane::content::kline::replay::Message as R;
+                        let step = match id.as_str() {
+                            "replay:step" => R::Step,
+                            "replay:ten" => R::StepTen,
+                            "replay:back" => R::Back,
+                            "replay:go" => R::GoTo,
+                            other if other.starts_with("replay:scrub=") => {
+                                R::Scrub(other["replay:scrub=".len()..].parse().unwrap_or(0.0))
+                            }
+                            "replay:buy" => R::QuickTrade(true),
+                            "replay:sell" => R::QuickTrade(false),
+                            "replay:lots" => R::SizeMode("Lots"),
+                            "replay:confirm" => R::QuickConfirm,
+                            "replay:compact" => R::ToggleCompact,
+                            "replay:trade" => R::Panel(Some(
+                                dashboard::pane::content::kline::replay::Panel::Trade,
+                            )),
+                            "replay:account" => R::Panel(Some(
+                                dashboard::pane::content::kline::replay::Panel::Account,
+                            )),
+                            "replay:stats" => R::Panel(Some(
+                                dashboard::pane::content::kline::replay::Panel::Stats,
+                            )),
+                            "replay:panel" => R::Panel(None),
+                            "replay:history" => R::Panel(Some(
+                                dashboard::pane::content::kline::replay::Panel::History,
+                            )),
+                            "replay:show0" => R::ShowTrade(0),
+                            "replay:show1" => R::ShowTrade(1),
+                            "replay:scrubdone" => R::ScrubDone,
+                            "replay:play" => R::PlayPause,
+                            "replay:sel0" => R::SelectTrade(Some(0)),
+                            "replay:del0" => R::DeleteTrade(0),
+                            other => R::DateInput(other.strip_prefix("replay:date=")?.to_owned()),
+                        };
+                        Some(dashboard::pane::content::kline::Message::Replay(step))
                     }))
                     .collect::<Vec<_>>();
                 let tasks = messages

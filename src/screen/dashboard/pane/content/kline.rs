@@ -10,7 +10,7 @@ mod point_figure;
 mod presentation;
 mod profile;
 mod rebuild;
-pub(super) mod replay;
+pub(crate) mod replay;
 mod settings;
 mod strategy_report;
 mod studies;
@@ -1338,6 +1338,14 @@ impl KlineChart {
                             r.set_note("Click the entry once: the box is placed for you. Drag its handles to adjust TP / SL / width, then press Place order beside it.");
                         }
                     }
+                    // dragging the timeline only moves its handle and the time shown: the
+                    // chart (and its indicators) is not redrawn until the handle is let go
+                    replay::Message::Scrub(v) => {
+                        if let Some(r) = self.replay.as_mut() {
+                            r.update(&replay::Message::Scrub(v));
+                        }
+                        return None;
+                    }
                     replay::Message::ScrubDone => {
                         if let Some(target) = self.replay.as_mut().and_then(|r| r.scrub.take()) {
                             self.replay_seek(target);
@@ -1357,6 +1365,35 @@ impl KlineChart {
                                 self.replay_go_to(UnixMs::new(at), data_status::utc(at))
                         {
                             return Some(Action::RequestFetch(vec![request]));
+                        }
+                    }
+                    replay::Message::ShowTrade(i) => {
+                        let (at, end_bar, busy) =
+                            self.replay.as_mut().map_or((None, None, false), |r| {
+                                r.update(&replay::Message::ShowTrade(i));
+                                (r.trade_time(i), r.trade_end_bar(i), r.has_open_orders())
+                            });
+                        // the replay goes back to the bar the trade ended in (its TP / SL is
+                        // the last bar shown), then the chart shows the trade
+                        let mut rewound = false;
+                        if let Some(bar) = end_bar
+                            && self.replay.as_ref().is_some_and(|r| bar != r.pos)
+                        {
+                            self.replay_seek(bar);
+                            rewound = true;
+                        }
+                        if let Some(r) = self.replay.as_mut() {
+                            r.update(&replay::Message::ShowTrade(i));
+                            if busy {
+                                r.note = "Shown on the chart. Close the open positions and waiting orders to rewind the replay to a trade's exit.".to_owned();
+                            }
+                        }
+                        if rewound || end_bar.is_some() {
+                            // the exit is the newest bar: it sits at 70% of the width, room on
+                            // the right as when the replay goes on
+                            self.latest_bar_at(0.7);
+                        } else if let Some(at) = at {
+                            self.center_on_time(at);
                         }
                     }
                     other => {
@@ -1781,6 +1818,31 @@ impl KlineChart {
                         );
                         self.apply_drawing_update(update);
                     }
+                    KlineWidgetEvent::DeletePressed
+                        if self
+                            .replay
+                            .as_ref()
+                            .is_some_and(|r| r.selected_trade.is_some()) =>
+                    {
+                        if let Some(r) = self.replay.as_mut()
+                            && let Some(i) = r.selected_trade
+                        {
+                            r.update(&replay::Message::DeleteTrade(i));
+                        }
+                        self.sync_replay_marks();
+                    }
+                    KlineWidgetEvent::ReplayDeleteTrade(i) => {
+                        if let Some(r) = self.replay.as_mut() {
+                            r.update(&replay::Message::DeleteTrade(i));
+                        }
+                        self.sync_replay_marks();
+                    }
+                    KlineWidgetEvent::ReplaySelectTrade(i) => {
+                        if let Some(r) = self.replay.as_mut() {
+                            r.update(&replay::Message::SelectTrade(i));
+                        }
+                        self.sync_replay_marks();
+                    }
                     KlineWidgetEvent::DeletePressed => {
                         let update = self.drawings.update(
                             drawing::Event::Tools(DrawingMessage::DeleteSelectedDrawing),
@@ -2161,6 +2223,22 @@ impl KlineChart {
             } else {
                 chart_stack
             };
+            // Bar Replay's One Click trade, left of the price axis
+            let chart_stack = match self.replay.as_ref().and_then(replay::Replay::quick_view) {
+                Some(quick) => chart_stack.push(
+                    iced::widget::row![
+                        iced::widget::space::horizontal(),
+                        quick.map(Message::Replay)
+                    ]
+                    .padding(iced::Padding {
+                        top: 6.0,
+                        right: 78.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+                ),
+                None => chart_stack,
+            };
 
             let chart_stack = match self.context_menu {
                 Some((at, target, anchor)) => {
@@ -2287,7 +2365,14 @@ impl KlineChart {
                         .width(iced::Length::Fill)
                         .height(iced::Length::Fill)
                         .into(),
-                    None => chart,
+                    // the panel folded away: a slim tab at the right edge brings it back
+                    None => match replay.side_rail() {
+                        Some(rail) => iced::widget::row![chart, rail.map(Message::Replay)]
+                            .width(iced::Length::Fill)
+                            .height(iced::Length::Fill)
+                            .into(),
+                        None => chart,
+                    },
                 };
                 let timeframe = match self.basis {
                     Basis::Time(timeframe) => timeframe,
@@ -3655,9 +3740,14 @@ impl KlineChart {
             return;
         };
         let ticker_info = self.data.base_ticker();
+        let open_interest = self
+            .data
+            .base_series()
+            .and_then(KlineSeries::open_interest)
+            .cloned();
         self.data.reset_for_basis(self.basis, false);
         self.indicators
-            .mark_rebuild_pending(IndicatorRebuildReason::BasisChanged);
+            .mark_rebuild_pending_keep_output(IndicatorRebuildReason::BasisChanged);
         self.replay_feeding = true;
         self.apply_data(DataUpdate::HistoricalKlines {
             req_id: None,
@@ -3668,6 +3758,14 @@ impl KlineChart {
             has_data: !bars.is_empty(),
         });
         self.replay_feeding = false;
+        // open interest is read as of each bar's time: what the chart held stays usable
+        if let Some(series) = open_interest {
+            self.data.insert_historical_open_interest(
+                ticker_info,
+                &series,
+                &self.indicators.instances,
+            );
+        }
         // the footprint of the bars shown, from the first trade again
         if let Some(replay) = self.replay.as_mut() {
             replay.trade_next = 0;
@@ -4262,11 +4360,32 @@ impl KlineChart {
         let finish = i64::from(replay.forming.is_some());
         // the timeline moves whole bars, whatever Next steps by
         let interval = self.replay.as_mut().and_then(|r| r.interval.take());
-        if target > pos {
+        let started = std::time::Instant::now();
+        // a long jump forward with nothing open or waiting: straight there, as a jump back
+        // does (stepping would load the recorded trades hour by hour, tens of seconds for a
+        // few days); nothing is left whose fills those bars could change
+        let jump = target > pos + 30
+            && self
+                .replay
+                .as_ref()
+                .is_some_and(|r| !r.has_open_orders() && r.scrub_jump_ok());
+        if jump {
+            if let Some(replay) = self.replay.as_mut() {
+                replay.forming = None;
+                replay.queued_archive_step = 0;
+                replay.pos = target;
+                let shown = replay.full[..=target].to_vec();
+                self.replay_show(&shown);
+            }
+        } else if target > pos {
             self.replay_step((target - pos) as i64 + finish);
         } else if target < pos {
             self.replay_step(-((pos - target) as i64));
         }
+        log::debug!(
+            "replay seek {pos} -> {target} took {} ms",
+            started.elapsed().as_millis()
+        );
         if let Some(r) = self.replay.as_mut() {
             r.interval = interval;
         }
@@ -4747,6 +4866,45 @@ impl KlineChart {
     }
 
     /// The replay's trades for the chart to draw (none once the replay ends).
+    /// Scrolls the chart so the newest bar sits at `fraction` of the view's width from the left
+    /// (the zoom stays), prices fitted.
+    fn latest_bar_at(&mut self, fraction: f32) {
+        let Some(axis) = XAxis::for_series(self.basis, self.data.series()) else {
+            return;
+        };
+        let (_, extension) =
+            axis.output_domain_expansion(self.indicators.instances.max_positive_output_offset());
+        let view_width = self.viewport.plot_width.unwrap_or(800.0);
+        let world = self.viewport.horizontal_world;
+        let offset = (view_width / world.spacing()) * (1.0 - fraction) - extension as f32;
+        self.viewport.horizontal_world = world.with_offset(offset);
+        self.viewport.reset_autoscale();
+        self.render_invalidation.invalidate();
+        self.prepare_visible_trade_profile();
+    }
+
+    /// Scrolls the chart so `time` sits in the middle of the view (the zoom stays).
+    fn center_on_time(&mut self, time: u64) {
+        let Some(axis) = XAxis::for_series(self.basis, self.data.series()) else {
+            return;
+        };
+        let Some(bounds) = axis.data_bounds(self.data.series()) else {
+            return;
+        };
+        let (_, extension) =
+            axis.output_domain_expansion(self.indicators.instances.max_positive_output_offset());
+        let view_width = self.viewport.plot_width.unwrap_or(800.0);
+        let world = self.viewport.horizontal_world;
+        let center = axis.unit_from_time(UnixMs::new(time)) as f32;
+        let offset = center - bounds.1.saturating_add(extension) as f32
+            + (view_width / world.spacing()) * 0.5;
+        self.viewport.horizontal_world = world.with_offset(offset);
+        // the prices there may be far from the ones in view: fit them (as Auto fit does)
+        self.viewport.reset_autoscale();
+        self.render_invalidation.invalidate();
+        self.prepare_visible_trade_profile();
+    }
+
     fn sync_replay_marks(&mut self) {
         if self.replay.as_ref().is_some_and(|r| r.follower) {
             self.render_invalidation.invalidate();
@@ -4816,7 +4974,10 @@ impl KlineChart {
         if let Some(spec) = self.replay_pending_fetch.take() {
             return Some(vec![spec]);
         }
-        if self.replay.is_some() || self.cache_restore.is_some() {
+        if self.replay.is_some() {
+            return self.replay_open_interest_fetch();
+        }
+        if self.cache_restore.is_some() {
             return None;
         }
         let horizontal_offset = self.viewport.horizontal_world.offset();
@@ -5139,6 +5300,44 @@ impl KlineChart {
             return None;
         }
         Some(requests)
+    }
+
+    /// Replay asks for nothing live, but open interest (Open Interest, Liquidation Heatmap)
+    /// comes only by REST: one request over the replay's bars. Indicators read it as of each
+    /// bar's time, so a sample after the replay clock is never seen.
+    fn replay_open_interest_fetch(&mut self) -> Option<Vec<FetchSpec>> {
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
+        if !self.data_requirements().open_interest {
+            return None;
+        }
+        let replay = self.replay.as_ref()?;
+        let from = replay.full.first()?.time;
+        let to = replay
+            .full
+            .last()?
+            .time
+            .saturating_add(timeframe.to_milliseconds());
+        let step =
+            data::chart::kline::fetch_plan::open_interest_period(timeframe).to_milliseconds();
+        if let Some((first, last)) = self
+            .data
+            .base_series()
+            .and_then(KlineSeries::open_interest_range)
+            && first.as_u64() <= from.as_u64().saturating_add(step)
+            && last.saturating_add(step) >= to.min(UnixMs::now())
+        {
+            return None;
+        }
+        let requests = self.fetch.collect_requests(
+            [(
+                data::chart::kline::FetchRange::open_interest(from, to.min(UnixMs::now())),
+                vec![self.data.base_ticker()],
+            )],
+            self.basis,
+        );
+        (!requests.is_empty()).then_some(requests)
     }
 
     fn visible_points(&self) -> u64 {
@@ -5526,7 +5725,9 @@ impl KlineChart {
     }
 
     pub fn apply_data(&mut self, update: DataUpdate<'_>) {
-        if self.replay.is_some() && !self.replay_feeding {
+        // open interest asked by the replay itself (read as of each bar: nothing ahead shows)
+        let replay_input = matches!(update, DataUpdate::HistoricalOpenInterest { .. });
+        if self.replay.is_some() && !self.replay_feeding && !replay_input {
             let base = self.data.base_ticker();
             match &update {
                 DataUpdate::LiveTrades {

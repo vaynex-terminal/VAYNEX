@@ -1431,6 +1431,12 @@ impl AdapterHandles {
         let mut source = self
             .fetch_klines_inner(primary_ticker, timeframe, range)
             .await?;
+        if converted && timeframe <= Timeframe::D1 {
+            // as in `fetch_primary_klines_page`: XAUUSDT's first weeks (from 11 Dec 2025, with
+            // listing-day wicks of 150-300 USD) stay out of the CFD chart, Dukascopy's bars
+            // cover everything before the handoff
+            source.retain(|k| k.time.as_u64() >= LISTED_BY_MS);
+        }
         let mut earlier = match range {
             Some((from, to)) => {
                 let until = earlier_history_end(&source, to.saturating_add(1));

@@ -227,6 +227,60 @@ pub mod button {
         widget::button::{Status, Style},
     };
 
+    /// A button tinted with `color` (Bar Replay's long / short, close, delete): the colour
+    /// in its text and a light wash of it behind, stronger on hover; `filled` = the chosen one
+    /// (solid colour, white text).
+    pub fn tint(theme: &Theme, status: Status, color: iced::Color, filled: bool) -> Style {
+        let palette = theme.extended_palette();
+        let wash = match (filled, status) {
+            (true, Status::Hovered) => 0.88,
+            (true, Status::Pressed) => 0.75,
+            (true, _) => 1.0,
+            (false, Status::Hovered) => 0.26,
+            (false, Status::Pressed) => 0.34,
+            (false, _) => 0.13,
+        };
+        Style {
+            text_color: match status {
+                Status::Disabled => palette.background.strongest.color,
+                _ if filled => iced::Color::WHITE,
+                _ => color,
+            },
+            background: Some(color.scale_alpha(wash).into()),
+            border: Border {
+                radius: 4.0.into(),
+                width: if filled { 0.0 } else { 1.0 },
+                color: color.scale_alpha(0.35),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// A quiet button on a panel: no box until hovered (Bar Replay's panel actions).
+    pub fn soft(theme: &Theme, status: Status) -> Style {
+        let palette = theme.extended_palette();
+        Style {
+            text_color: match status {
+                Status::Disabled => palette.background.strongest.color,
+                _ => palette.background.base.text,
+            },
+            background: Some(
+                match status {
+                    Status::Hovered => palette.background.strongest.color,
+                    Status::Pressed => palette.background.strong.color,
+                    _ => palette.background.strong.color.scale_alpha(0.7),
+                }
+                .into(),
+            ),
+            border: Border {
+                radius: 4.0.into(),
+                width: 1.0,
+                color: palette.background.stronger.color,
+            },
+            ..Default::default()
+        }
+    }
+
     pub fn confirm(theme: &Theme, status: Status, is_active: bool) -> Style {
         let palette = theme.extended_palette();
 
@@ -1234,4 +1288,20 @@ pub fn check_box(theme: &Theme, checked: bool) -> Style {
         },
         ..Default::default()
     }
+}
+
+/// A pick list inside a raised group: no box of its own until hovered or opened.
+pub fn pick_list_flat(
+    theme: &Theme,
+    status: iced::widget::pick_list::Status,
+) -> iced::widget::pick_list::Style {
+    let palette = theme.extended_palette();
+    let mut style = iced::widget::pick_list::default(theme, status);
+    style.border.width = 0.0;
+    style.border.radius = 3.0.into();
+    style.background = match status {
+        iced::widget::pick_list::Status::Active => iced::Color::TRANSPARENT.into(),
+        _ => palette.background.strongest.color.into(),
+    };
+    style
 }

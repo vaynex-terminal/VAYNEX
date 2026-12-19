@@ -125,6 +125,9 @@ pub(super) struct IndicatorState {
     dirty_epochs: FxHashMap<IndicatorInstanceId, u64>,
     preview_dirty: bool,
     rebuild: RebuildCoordinator,
+    /// Replay redraws the bars from scratch (a step back, a jump, recorded trades landing):
+    /// the indicators keep their last lines until the rebuild lands instead of blanking.
+    keep_output_while_rebuilding: bool,
 }
 
 pub enum IndicatorCommand {
@@ -207,6 +210,7 @@ impl IndicatorState {
             dirty_reasons: FxHashMap::default(),
             dirty_epochs: FxHashMap::default(),
             preview_dirty: false,
+            keep_output_while_rebuilding: false,
             rebuild: RebuildCoordinator::default(),
         }
     }
@@ -228,6 +232,18 @@ impl IndicatorState {
     }
 
     pub(super) fn mark_rebuild_pending(&mut self, reason: IndicatorRebuildReason) {
+        self.mark_all_rebuild(reason);
+    }
+
+    /// As `mark_rebuild_pending`, but what the indicators show stays on screen until the
+    /// rebuild lands, whatever else marks them meanwhile (Replay: the same market, the bars cut
+    /// at another point).
+    pub(super) fn mark_rebuild_pending_keep_output(&mut self, reason: IndicatorRebuildReason) {
+        self.mark_all_rebuild(reason);
+        self.keep_output_while_rebuilding = true;
+    }
+
+    fn mark_all_rebuild(&mut self, reason: IndicatorRebuildReason) {
         let selected_indicators = self.composition.selected_indicators();
         self.dirty_reasons
             .retain(|id, _| selected_indicators.contains(id));
@@ -818,8 +834,10 @@ impl IndicatorState {
     }
 
     pub(super) fn hides_rebuild_output(&self, id: IndicatorInstanceId) -> bool {
-        self.rebuild_reason(id)
-            .is_some_and(|reason| reason.hides_output())
+        !self.keep_output_while_rebuilding
+            && self
+                .rebuild_reason(id)
+                .is_some_and(|reason| reason.hides_output())
     }
 
     pub(super) fn incremental_ids(&self) -> Vec<IndicatorInstanceId> {
@@ -1119,6 +1137,9 @@ impl IndicatorState {
         self.input_coverage = data.indicator_input_coverage_for_frames(frames, trade_data_enabled);
         self.dirty_reasons.retain(|id, _| !dirty_ids.contains(id));
         self.preview_dirty = self.dirty_reasons.keys().any(|id| active_ids.contains(id));
+        if self.dirty_reasons.is_empty() {
+            self.keep_output_while_rebuilding = false;
+        }
     }
 
     pub(super) fn recalculate(

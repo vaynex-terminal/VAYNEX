@@ -1069,7 +1069,10 @@ impl KlineWidget<'_> {
             let Some(x0) = Self::x_of_time(scene, t.opened) else {
                 continue;
             };
-            let x1 = Self::x_of_time(scene, marks.now).unwrap_or(x0) + spacing * 0.5;
+            let mut x1 = Self::x_of_time(scene, marks.now).unwrap_or(x0) + spacing * 0.5;
+            if t.id == super::sync::REPLAY_DRAFT_ID {
+                x1 += spacing * DRAFT_BARS;
+            }
             let (x0, x1) = (x0 - spacing * 0.5, x1.max(x0 + spacing));
             if p.x < x0 - 4.0 || p.x > x1 + 4.0 {
                 continue;
@@ -1083,6 +1086,83 @@ impl KlineWidget<'_> {
             }
         }
         best.map(|(_, id, stop)| (id, stop))
+    }
+
+    /// The closed trade whose box (entry to exit, stop to target) holds `p`: its place in the
+    /// history. The newest wins where boxes overlap.
+    pub(super) fn replay_trade_box_at(&self, scene: &Scene, p: Point) -> Option<usize> {
+        self.replay_trade_boxes(scene)
+            .into_iter()
+            .rev()
+            .find(|(_, r)| {
+                p.x >= r.x
+                    && p.x <= r.x + r.width
+                    && p.y >= r.y - 2.0
+                    && p.y <= r.y + r.height + 2.0
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// The ✕ at a closed trade's box corner under `p`: that trade's place in the history.
+    pub(super) fn replay_trade_close_at(&self, scene: &Scene, p: Point) -> Option<usize> {
+        self.replay_trade_boxes(scene)
+            .into_iter()
+            .rev()
+            .find(|(_, r)| {
+                let c = Self::replay_close_corner(*r, *scene.primary_plot());
+                (p.x - c.x).abs() <= REPLAY_CLOSE_HIT && (p.y - c.y).abs() <= REPLAY_CLOSE_HIT
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// Where a box's ✕ sits: inside its top right corner (kept in the plot when the box runs
+    /// past its edge).
+    fn replay_close_corner(r: iced::Rectangle, plot: iced::Rectangle) -> Point {
+        Point::new(
+            (r.x + r.width).min(plot.x + plot.width) - 7.0,
+            r.y.max(plot.y) + 7.0,
+        )
+    }
+
+    /// Every closed trade's box on the plot (its place in the history, the box).
+    fn replay_trade_boxes(&self, scene: &Scene) -> Vec<(usize, iced::Rectangle)> {
+        let Some(marks) = super::sync::replay_marks() else {
+            return Vec::new();
+        };
+        let Some(series) = self.coordinates().series.first() else {
+            return Vec::new();
+        };
+        if series.ticker_info.ticker.to_string() != marks.symbol {
+            return Vec::new();
+        }
+        let plot = *scene.primary_plot();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let spacing = scene.logical_bar_spacing().max(2.0);
+        marks
+            .trades
+            .iter()
+            .filter_map(|t| {
+                let i = t.history?;
+                let (closed, _, _) = t.closed.as_ref()?;
+                let x0 = Self::x_of_time(scene, t.opened)? - spacing * 0.5;
+                let x1 = Self::x_of_time(scene, *closed).unwrap_or(x0) + spacing * 0.5;
+                let x1 = x1.max(x0 + spacing);
+                let ys = [t.entry, t.stop, t.target]
+                    .map(|v| scene.map_primary_plot_with_anchor_f32(v as f32, anchor));
+                if ys.iter().any(|y| !y.is_finite()) {
+                    return None;
+                }
+                let y0 = ys.iter().copied().fold(f32::MAX, f32::min);
+                let y1 = ys.iter().copied().fold(f32::MIN, f32::max);
+                let r = iced::Rectangle::new(Point::new(x0, y0), Size::new(x1 - x0, y1 - y0));
+                (r.x + r.width >= plot.x && r.x <= plot.x + plot.width).then_some((i, r))
+            })
+            .collect()
     }
 
     /// The waiting order whose line is at `p` (its number).
@@ -1199,7 +1279,10 @@ impl KlineWidget<'_> {
                     continue;
                 };
                 let end_time = t.closed.as_ref().map_or(marks.now, |c| c.0);
-                let x1 = Self::x_of_time(scene, end_time).unwrap_or(x0) + spacing * 0.5;
+                let draft = t.id == super::sync::REPLAY_DRAFT_ID;
+                let x1 = Self::x_of_time(scene, end_time).unwrap_or(x0)
+                    + spacing * 0.5
+                    + if draft { spacing * DRAFT_BARS } else { 0.0 };
                 let x0 = x0 - spacing * 0.5;
                 let (y_e, y_s, y_t) = (y_of(t.entry), y_of(t.stop), y_of(t.target));
                 if !(y_e.is_finite() && y_s.is_finite() && y_t.is_finite())
@@ -1210,7 +1293,20 @@ impl KlineWidget<'_> {
                 }
                 let w = (x1 - x0).max(spacing);
                 let open = t.closed.is_none();
+                let selected = t.history.is_some() && t.history == marks.selected;
                 let alpha = if open { 0.22 } else { 0.13 };
+                if selected {
+                    let (top, bottom) = (y_e.min(y_s).min(y_t), y_e.max(y_s).max(y_t));
+                    frame.stroke(
+                        &canvas::Path::rectangle(
+                            Point::new(x0 - 1.5, top - 1.5),
+                            Size::new(w + 3.0, bottom - top + 3.0),
+                        ),
+                        canvas::Stroke::default()
+                            .with_color(Color::from_rgb8(230, 230, 240))
+                            .with_width(1.5),
+                    );
+                }
                 frame.fill_rectangle(
                     Point::new(x0, y_e.min(y_t)),
                     Size::new(w, (y_t - y_e).abs()),
@@ -1227,6 +1323,32 @@ impl KlineWidget<'_> {
                         canvas::Stroke::default()
                             .with_color(c.scale_alpha(0.8))
                             .with_width(1.0),
+                    );
+                }
+                if draft {
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(x0, y_e), Point::new(x0 + w, y_e)),
+                        canvas::Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: &[5.0, 3.0],
+                                offset: 0,
+                            },
+                            ..Default::default()
+                        }
+                        .with_color(if t.long { long_c } else { short_c })
+                        .with_width(1.2),
+                    );
+                    label(
+                        frame,
+                        format!(
+                            "{} preview {:.2} \u{00B7} drag SL / TP",
+                            if t.long { "BUY" } else { "SELL" },
+                            t.entry
+                        ),
+                        x0 + w * 0.5,
+                        y_e,
+                        if t.long { long_c } else { short_c },
+                        true,
                     );
                 }
                 if !open {
@@ -1294,6 +1416,30 @@ impl KlineWidget<'_> {
                         }
                     }
                     None => {}
+                }
+            }
+            // a small ✕ in each closed trade's box: removes it (a test trade)
+            for (_, r) in self.replay_trade_boxes(scene) {
+                if r.width < 14.0 || r.height < 14.0 {
+                    continue;
+                }
+                let c = Self::replay_close_corner(r, plot);
+                let grey = Color::from_rgb8(200, 200, 210);
+                frame.fill_rectangle(
+                    Point::new(c.x - 5.0, c.y - 5.0),
+                    Size::new(10.0, 10.0),
+                    Color::BLACK.scale_alpha(0.35),
+                );
+                for (a, b) in [((-3.0, -3.0), (3.0, 3.0)), ((-3.0, 3.0), (3.0, -3.0))] {
+                    frame.stroke(
+                        &canvas::Path::line(
+                            Point::new(c.x + a.0, c.y + a.1),
+                            Point::new(c.x + b.0, c.y + b.1),
+                        ),
+                        canvas::Stroke::default()
+                            .with_color(grey.scale_alpha(0.9))
+                            .with_width(1.3),
+                    );
                 }
             }
             for (_, buy, price, text) in &marks.pending {
@@ -2176,3 +2322,9 @@ impl KlineWidget<'_> {
         });
     }
 }
+
+/// The One Click preview's width past the current bar, in bars.
+const DRAFT_BARS: f32 = 14.0;
+
+/// How near the ✕ of a closed Bar Replay trade a click counts (pixels each way).
+const REPLAY_CLOSE_HIT: f32 = 6.0;

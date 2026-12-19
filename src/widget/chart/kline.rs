@@ -296,6 +296,10 @@ pub enum KlineWidgetEvent {
     /// A Bar Replay position's stop (or target) dragged to a price.
     /// Bar Replay: a key (Shift + arrows, Shift + B / S).
     ReplayHotkey(ReplayHotkey),
+    /// Bar Replay: a closed trade's box clicked (None: clicked off every box).
+    ReplaySelectTrade(Option<usize>),
+    /// Bar Replay: the ✕ in a closed trade's box clicked (the trade is removed).
+    ReplayDeleteTrade(usize),
     /// Bar Replay: a waiting order's line dragged to this price.
     ReplayOrderDragged {
         id: u32,
@@ -2738,6 +2742,25 @@ where
                                 }
                                 if let Some(id) = self.replay_order_at(&scene, p) {
                                     state.replay_order_drag = Some(id);
+                                    shell.capture_event();
+                                    return;
+                                }
+                                // a closed trade's ✕: removed
+                                if let Some(i) = self.replay_trade_close_at(&scene, p) {
+                                    shell.publish(M::from(KlineWidgetEvent::ReplayDeleteTrade(i)));
+                                    state.scheduler.request(RenderRequest::All);
+                                    shell.capture_event();
+                                    return;
+                                }
+                                // a closed trade's box: selected (Delete removes it)
+                                let hit = self.replay_trade_box_at(&scene, p);
+                                let selected = sync::replay_marks().and_then(|m| m.selected);
+                                if hit.is_some() || selected.is_some() {
+                                    shell
+                                        .publish(M::from(KlineWidgetEvent::ReplaySelectTrade(hit)));
+                                    state.scheduler.request(RenderRequest::All);
+                                }
+                                if hit.is_some() {
                                     shell.capture_event();
                                     return;
                                 }

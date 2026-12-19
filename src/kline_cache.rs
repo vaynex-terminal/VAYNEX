@@ -544,6 +544,30 @@ pub fn partial_session_starts(
         .filter(move |&start| convert::cfd_partial_bar_first_open(start, timeframe).is_some())
 }
 
+/// Before 0.12.98 a full-range load could keep XAUUSDT's bars from its listing (11 Dec 2025)
+/// to the Dukascopy handoff (1 Jan 2026) in a CFD cache: wicks of 150-300 USD on H1 / H4 / D1.
+/// Dukascopy's bars there carry a few units of volume, Binance's hundreds of thousands. A cache
+/// holding such a bar keeps only its bars from the handoff on; scrolling back loads the older
+/// history again, from Dukascopy.
+fn drop_listing_bars(info: &TickerInfo, timeframe: Timeframe, klines: &mut Vec<Kline>) {
+    const LISTED_FROM_MS: u64 = 1_765_411_200_000; // 2025-12-11 00:00 UTC
+    if !convert::is_convert(&info.ticker) || timeframe > Timeframe::D1 {
+        return;
+    }
+    let handoff = convert::binance_bars_from();
+    let listing = |k: &Kline| {
+        let t = k.time.as_u64();
+        (LISTED_FROM_MS..handoff).contains(&t) && k.volume.total().to_f64() > 1_000.0
+    };
+    if klines.iter().any(listing) {
+        klines.retain(|k| k.time.as_u64() >= handoff);
+        log::info!(
+            "kline cache {} {timeframe}: dropped XAUUSDT listing bars before the Dukascopy handoff",
+            info.ticker
+        );
+    }
+}
+
 pub(crate) fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> {
     let path = path(info, timeframe);
     let bytes = memory()
@@ -555,6 +579,7 @@ pub(crate) fn load_saved(info: &TickerInfo, timeframe: Timeframe) -> Vec<Kline> 
         .as_deref()
         .and_then(|bytes| decode(info, timeframe, bytes))
         .unwrap_or_default();
+    drop_listing_bars(info, timeframe, &mut klines);
     let forming_open = forming_open(info, timeframe);
     if let Ok(map) = forming().lock()
         && let Some(bar) = map.get(&path)

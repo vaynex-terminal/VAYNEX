@@ -570,6 +570,13 @@ pub fn trim_number(v: f64) -> String {
     }
 }
 
+/// Which line of a position drawing a handle drag moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositionLine {
+    Target,
+    Stop,
+}
+
 /// Two-point level tools: fib retracement and TradingView-style long / short position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LevelsKind {
@@ -2003,6 +2010,64 @@ impl DrawingObject {
         &self,
         handle: DrawingHandleKind,
         origin: DrawingAnchor,
+        anchor: DrawingAnchor,
+    ) -> Option<Self> {
+        let moved = self.handle_moved(handle, origin, anchor)?;
+        let dragged = match handle {
+            DrawingHandleKind::PositionTarget | DrawingHandleKind::PositionCorner(0, _) => {
+                PositionLine::Target
+            }
+            DrawingHandleKind::PositionStop | DrawingHandleKind::PositionCorner(2, _) => {
+                PositionLine::Stop
+            }
+            _ => return Some(moved),
+        };
+        Some(moved.position_side_from(dragged))
+    }
+
+    /// A long / short position whose dragged take profit (or stop) crossed the entry turns
+    /// round, as on TradingView's position tool: the side follows the take profit, and the
+    /// other line jumps to the other side of the entry at the same distance.
+    fn position_side_from(self, dragged: PositionLine) -> Self {
+        let Self::Levels {
+            start,
+            mut end,
+            kind: kind @ (LevelsKind::Long | LevelsKind::Short),
+            target,
+        } = self
+        else {
+            return self;
+        };
+        let entry = start.y_unit.0;
+        let mut tp = kind.position_target(start.y_unit, end.y_unit, target).0;
+        let mut sl = end.y_unit.0;
+        let same_side = (tp - entry).signum() == (sl - entry).signum();
+        if same_side && tp != entry && sl != entry {
+            match dragged {
+                PositionLine::Target => sl = 2 * entry - sl,
+                PositionLine::Stop => tp = 2 * entry - tp,
+            }
+        }
+        end.y_unit = YUnit(sl);
+        let kind = if tp > entry {
+            LevelsKind::Long
+        } else if tp < entry {
+            LevelsKind::Short
+        } else {
+            kind
+        };
+        Self::Levels {
+            start,
+            end,
+            kind,
+            target: Some(YUnit(tp)),
+        }
+    }
+
+    fn handle_moved(
+        &self,
+        handle: DrawingHandleKind,
+        origin: DrawingAnchor,
         mut anchor: DrawingAnchor,
     ) -> Option<Self> {
         if !self.coordinates_match(anchor.x) || !origin.x.compatible(anchor.x) {
@@ -2458,6 +2523,59 @@ mod position_drag_tests {
         assert_eq!(
             (s.x, s.y_unit, e.x, e.y_unit),
             (at(6, 0).x, YUnit(100), at(50, 0).x, YUnit(88))
+        );
+    }
+
+    #[test]
+    fn a_take_profit_dragged_across_the_entry_turns_the_position_round() {
+        // long: entry 100, stop 90, target 120
+        let long = DrawingObject::Levels {
+            start: at(10, 100),
+            end: at(50, 90),
+            kind: LevelsKind::Long,
+            target: Some(YUnit(120)),
+        };
+        let grab = at(30, 0);
+        let side = |pos: &DrawingObject, handle, to| match pos.handle_dragged(handle, grab, to) {
+            Some(DrawingObject::Levels {
+                end, kind, target, ..
+            }) => (kind, end.y_unit, target),
+            other => panic!("{other:?}"),
+        };
+        // the target below the entry: a short, its stop mirrored above at the same 10
+        assert_eq!(
+            side(&long, DrawingHandleKind::PositionTarget, at(44, 80)),
+            (LevelsKind::Short, YUnit(110), Some(YUnit(80)))
+        );
+        // by a corner dot too
+        assert_eq!(
+            side(
+                &long,
+                DrawingHandleKind::PositionCorner(0, true),
+                at(60, 70)
+            ),
+            (LevelsKind::Short, YUnit(110), Some(YUnit(70)))
+        );
+        // the stop dragged above the entry: a short, the target mirrored below
+        assert_eq!(
+            side(&long, DrawingHandleKind::PositionStop, at(44, 105)),
+            (LevelsKind::Short, YUnit(105), Some(YUnit(80)))
+        );
+        // a short's target dragged above: a long again
+        let short = DrawingObject::Levels {
+            start: at(10, 100),
+            end: at(50, 110),
+            kind: LevelsKind::Short,
+            target: Some(YUnit(80)),
+        };
+        assert_eq!(
+            side(&short, DrawingHandleKind::PositionTarget, at(44, 125)),
+            (LevelsKind::Long, YUnit(90), Some(YUnit(125)))
+        );
+        // a drag that stays on its side changes nothing but the line
+        assert_eq!(
+            side(&long, DrawingHandleKind::PositionTarget, at(44, 140)),
+            (LevelsKind::Long, YUnit(90), Some(YUnit(140)))
         );
     }
 }

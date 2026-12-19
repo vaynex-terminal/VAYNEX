@@ -111,6 +111,25 @@ pub enum Message {
     // sessions
     SaveSession,
     LoadSession(String),
+    /// One Click trade (the box at the chart's top right): shows the trade on this side on the
+    /// chart first (its stop loss and take profit can be dragged), pressed again it is placed.
+    QuickTrade(bool),
+    /// The One Click preview placed (a market order now, sized by the box).
+    QuickConfirm,
+    /// The One Click preview dropped.
+    QuickCancel,
+    /// The risk % typed in the One Click box.
+    QuickRiskInput(String),
+    /// The replay bar folded (controls and timeline only) or unfolded.
+    ToggleCompact,
+    /// History: a closed trade clicked (selected, and the chart moves to it).
+    ShowTrade(usize),
+    /// A closed trade's box clicked on the chart (None: clicked elsewhere).
+    SelectTrade(Option<usize>),
+    /// History: the delete button pressed once (it asks to press again).
+    AskDeleteTrade(usize),
+    /// A closed trade removed from the account (a test trade): its result leaves the balance.
+    DeleteTrade(usize),
     // kept for the tests and the older call sites
     Buy,
     Sell,
@@ -428,6 +447,8 @@ pub(super) struct Choices {
     tag_text: String,
     verified_ticks_only: bool,
     trade_through_limits: bool,
+    compact: bool,
+    panel: Option<Panel>,
 }
 
 /// The replay other charts follow (TradingView's "All charts" replay): which chart leads,
@@ -517,7 +538,7 @@ pub struct Replay {
     pub closed: Vec<ClosedTrade>,
     peak: f64,
     max_drawdown: f64,
-    note: String,
+    pub(super) note: String,
     /// Units in one CFD lot of this market (gold 100 oz, silver 5000, forex 100 000, else 1).
     contract: f64,
     long_side: bool,
@@ -525,6 +546,18 @@ pub struct Replay {
     price_text: String,
     size_in_lots: bool,
     lots_text: String,
+    /// The risk % being typed in the One Click box (None: it shows the ticket's risk).
+    quick_risk_text: Option<String>,
+    /// The closed trade selected (History list / its box on the chart).
+    pub selected_trade: Option<usize>,
+    /// One Click: the side shown on the chart, waiting for Confirm (Some(true) = buy).
+    quick_draft: Option<bool>,
+    /// The replay bar folded to its controls and the timeline.
+    compact: bool,
+    /// The side panel's page last open (the panel button opens it again).
+    last_panel: Panel,
+    /// History: the trade whose delete button was pressed once (a second press deletes).
+    confirm_delete: Option<usize>,
     auto_be: bool,
     trail_choice: &'static str,
     partial_choice: &'static str,
@@ -681,8 +714,9 @@ const SPREADS: [&str; 7] = ["0", "0.01", "0.1", "0.2", "0.3", "0.5", "1"];
 const LEVERAGES: [&str; 9] = [
     "1:1", "1:10", "1:20", "1:30", "1:50", "1:100", "1:200", "1:500", "1:1000",
 ];
-const GREEN: iced::Color = iced::Color::from_rgb(0.16, 0.78, 0.47);
-const RED: iced::Color = iced::Color::from_rgb(0.94, 0.31, 0.31);
+// the chart's candle colours, so the panel's buy / sell match the bars
+const GREEN: iced::Color = iced::Color::from_rgb(0.149, 0.651, 0.604);
+const RED: iced::Color = iced::Color::from_rgb(0.937, 0.325, 0.314);
 const DIM: iced::Color = iced::Color::from_rgb(0.59, 0.59, 0.63);
 
 fn leverage_label(leverage: f64) -> Option<&'static str> {
@@ -720,6 +754,12 @@ fn position_extras(p: &Position) -> String {
         parts.push(format!("#{}", p.exits.tag));
     }
     parts.join("   ")
+}
+
+/// A price distance as typed in the ticket (no trailing zeros, at most 5 decimals).
+fn price_text(v: f64) -> String {
+    let t = format!("{v:.5}");
+    t.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 fn money(v: f64) -> String {
@@ -1143,6 +1183,12 @@ impl Replay {
             price_text: String::new(),
             size_in_lots: false,
             lots_text: "0.10".to_owned(),
+            quick_risk_text: None,
+            selected_trade: None,
+            confirm_delete: None,
+            quick_draft: None,
+            compact: false,
+            last_panel: Panel::Trade,
             auto_be: false,
             trail_choice: "Off",
             partial_choice: "Off",
@@ -1485,6 +1531,8 @@ impl Replay {
             tag_text: self.tag_text.clone(),
             verified_ticks_only: self.verified_ticks_only,
             trade_through_limits: self.trade_through_limits,
+            compact: self.compact,
+            panel: self.panel,
         }
     }
 
@@ -1498,6 +1546,8 @@ impl Replay {
         self.tag_text = c.tag_text;
         self.verified_ticks_only = c.verified_ticks_only;
         self.trade_through_limits = c.trade_through_limits;
+        self.compact = c.compact;
+        self.panel = c.panel;
     }
 
     /// Finer candles to step through (or to build a bar so far from): merged with those of the
@@ -1716,6 +1766,10 @@ impl Replay {
     /// Drag an open position's stop / target. It stays on its side of the current price
     /// (a stop dragged past it would close the trade at once; use Close for that).
     fn move_level(&mut self, id: u32, stop: bool, price: f64) {
+        if id == crate::widget::chart::kline::sync::REPLAY_DRAFT_ID {
+            self.move_draft_level(stop, price);
+            return;
+        }
         let Some(close) = self.current().map(|k| k.close.to_f64()) else {
             return;
         };
@@ -1865,6 +1919,75 @@ impl Replay {
             "#{} {} closed at {price:.2} ({why}): {pnl:+.2} ({r:+.2}R)",
             p.id,
             if p.long { "Long" } else { "Short" }
+        );
+    }
+
+    /// The One Click preview's entry: the ask for a buy, the bid for a sell.
+    fn draft_entry(&self, long: bool) -> Option<f64> {
+        let close = self.current()?.close.to_f64();
+        Some(if long {
+            close + self.spread / 2.0
+        } else {
+            close - self.spread / 2.0
+        })
+    }
+
+    /// A line of the One Click preview dragged to `price`: the distance goes to the ticket's
+    /// SL / TP. Dragged past the entry the trade turns round (a take profit below the entry is
+    /// a sell), the other line keeps its distance on its new side.
+    fn move_draft_level(&mut self, stop: bool, price: f64) {
+        let Some(long) = self.quick_draft else {
+            return;
+        };
+        let Some(entry) = self.draft_entry(long) else {
+            return;
+        };
+        let dist = (price - entry).abs();
+        if !price.is_finite() || dist <= 0.0 {
+            return;
+        }
+        // a target above the entry (or a stop below it) is a buy
+        let new_long = if stop { price < entry } else { price > entry };
+        if new_long != long {
+            self.quick_draft = Some(new_long);
+            self.long_side = new_long;
+        }
+        let text = price_text(dist);
+        if stop {
+            self.stop_text = text;
+        } else {
+            self.tp_text = text;
+        }
+    }
+
+    /// Removes closed trade `i` (a test): the balance gives back its result and the spread half
+    /// paid at the entry, the peak and the drawdown are worked out again from what is left.
+    /// The journal file keeps its line.
+    fn delete_trade(&mut self, i: usize) {
+        if i >= self.closed.len() {
+            return;
+        }
+        let t = self.closed.remove(i);
+        self.balance += t.cost / 2.0 - t.pnl;
+        if i < self.first_trade {
+            self.first_trade -= 1;
+        }
+        let stats = Stats::of(&self.closed, self.start_balance);
+        self.max_drawdown = stats.max_drawdown_pct;
+        self.peak = stats
+            .equity
+            .iter()
+            .copied()
+            .fold(self.start_balance, f64::max)
+            .max(self.balance);
+        self.selected_trade = None;
+        self.confirm_delete = None;
+        self.save_accounts();
+        self.note = format!(
+            "Deleted a {} trade ({}): balance now {}",
+            if t.long { "long" } else { "short" },
+            signed_money(t.pnl),
+            money(self.balance)
         );
     }
 
@@ -2196,8 +2319,10 @@ impl Replay {
         let mut trades: Vec<ReplayTradeMark> = self
             .closed
             .iter()
-            .filter(|t| t.opened_at > 0)
-            .map(|t| ReplayTradeMark {
+            .enumerate()
+            .filter(|(_, t)| t.opened_at > 0)
+            .map(|(i, t)| ReplayTradeMark {
+                history: Some(i),
                 id: 0,
                 long: t.long,
                 opened: t.opened_at,
@@ -2221,6 +2346,25 @@ impl Replay {
                 closed: None,
                 pnl,
                 r: if p.risk > 0.0 { pnl / p.risk } else { 0.0 },
+                history: None,
+            });
+        }
+        if let Some(long) = self.quick_draft
+            && let (Some(entry), Ok((stop, target)), Some(k)) =
+                (self.draft_entry(long), self.distances(), self.current())
+        {
+            let sign = if long { 1.0 } else { -1.0 };
+            trades.push(ReplayTradeMark {
+                id: crate::widget::chart::kline::sync::REPLAY_DRAFT_ID,
+                long,
+                opened: k.time.as_u64(),
+                entry,
+                stop: entry - sign * stop,
+                target: entry + sign * target,
+                closed: None,
+                pnl: 0.0,
+                r: 0.0,
+                history: None,
             });
         }
         ReplayMarks {
@@ -2249,7 +2393,40 @@ impl Replay {
                 })
                 .collect(),
             now: self.current().map_or(0, |k| k.time.as_u64()),
+            selected: self.selected_trade,
         }
+    }
+
+    /// The bar a closed trade ended in (History: the replay goes back there), when it is one
+    /// of this replay's bars and nothing is open or waiting (those would see the bars again).
+    pub fn trade_end_bar(&self, i: usize) -> Option<usize> {
+        if !self.positions.is_empty() || !self.pending.is_empty() {
+            return None;
+        }
+        let t = self.closed.get(i)?;
+        let first = self.full.first()?.time.as_u64();
+        if t.closed_at < first || t.opened_at < first {
+            return None;
+        }
+        let at = self
+            .full
+            .partition_point(|k| k.time.as_u64() <= t.closed_at);
+        (at > 0 && at <= self.full.len()).then(|| at - 1)
+    }
+
+    /// A timeline jump forward may skip the bars between (nothing would trade on them).
+    pub fn scrub_jump_ok(&self) -> bool {
+        !self.follower
+    }
+
+    /// Something open or waiting (History then only moves the chart, not the replay).
+    pub fn has_open_orders(&self) -> bool {
+        !self.positions.is_empty() || !self.pending.is_empty()
+    }
+
+    /// A closed trade's open time (History: the chart moves there).
+    pub fn trade_time(&self, i: usize) -> Option<u64> {
+        self.closed.get(i).map(|t| t.opened_at).filter(|&t| t > 0)
     }
 
     fn session_snapshot(&self) -> Session {
@@ -2406,7 +2583,13 @@ impl Replay {
             Message::Scrub(v) => {
                 self.scrub = Some((*v as usize).min(self.full.len().saturating_sub(1)))
             }
-            Message::Panel(p) => self.panel = if self.panel == *p { None } else { *p },
+            Message::Panel(p) => {
+                if let Some(open) = self.panel {
+                    self.last_panel = open;
+                }
+                self.panel = if self.panel == *p { None } else { *p };
+            }
+            Message::ToggleCompact => self.compact = !self.compact,
             Message::Side(long) => self.long_side = *long,
             Message::OrderKind(k) | Message::OrderType(k) => {
                 self.kind = match *k {
@@ -2431,7 +2614,47 @@ impl Replay {
                 }
             }
             Message::SizeMode(s) => self.size_in_lots = *s == "Lots",
-            Message::Risk(s) => self.risk_pct = pct(s),
+            Message::Risk(s) => {
+                self.risk_pct = pct(s);
+                self.quick_risk_text = None;
+            }
+            Message::QuickRiskInput(s) => {
+                if let Ok(v) = s.trim().trim_end_matches('%').parse::<f64>()
+                    && v > 0.0
+                    && v <= 100.0
+                {
+                    self.risk_pct = v;
+                }
+                self.quick_risk_text = Some(s.clone());
+            }
+            Message::ShowTrade(i) | Message::SelectTrade(Some(i)) => {
+                self.selected_trade = (*i < self.closed.len()).then_some(*i);
+                self.confirm_delete = None;
+            }
+            Message::SelectTrade(None) => {
+                self.selected_trade = None;
+                self.confirm_delete = None;
+            }
+            Message::AskDeleteTrade(i) => self.confirm_delete = Some(*i),
+            Message::DeleteTrade(i) => self.delete_trade(*i),
+            Message::QuickTrade(long) if self.quick_draft != Some(*long) => {
+                self.quick_draft = Some(*long);
+                self.note = format!(
+                    "{} preview on the chart: drag its SL / TP lines (or type them), then Confirm.",
+                    if *long { "BUY" } else { "SELL" }
+                );
+            }
+            Message::QuickCancel => self.quick_draft = None,
+            Message::QuickTrade(_) | Message::QuickConfirm => {
+                let Some(long) = self.quick_draft.take() else {
+                    return;
+                };
+                let kind = self.kind;
+                self.kind = OrderKind::Market;
+                self.long_side = long;
+                self.place();
+                self.kind = kind;
+            }
             Message::LotsInput(s) => self.lots_text.clone_from(s),
             Message::PlaceOrder => self.place(),
             Message::Buy => {
@@ -2842,12 +3065,12 @@ impl Replay {
         .into()
     }
 
-    pub fn bottom_view(
-        &self,
+    pub fn bottom_view<'a>(
+        &'a self,
         timeframe: Timeframe,
         trading_day: exchange::TradingDay,
         coverage: Option<&super::data_status::Coverage>,
-    ) -> Element<'_, Message> {
+    ) -> Element<'a, Message> {
         let shown = self.scrub.unwrap_or(self.pos);
         let when = match self.forming {
             // a bar known up to the replay clock: the clock, not the bar's open
@@ -2857,13 +3080,6 @@ impl Replay {
             _ => self.full.get(shown).map_or_else(String::new, |k| {
                 format!("{} UTC", time_text(k.time.as_u64()))
             }),
-        };
-        let small = |s: String| text(s).size(12);
-        let icon = |label: &'static str, msg: Message| {
-            button(text(label).size(13))
-                .padding([3, 9])
-                .style(iced::widget::button::secondary)
-                .on_press(msg)
         };
         let speed_label = SPEEDS
             .iter()
@@ -2875,166 +3091,262 @@ impl Replay {
             .on_press(Message::PlayPause);
         let open = self.open_pnl();
         let equity = self.balance + open;
-        let tab = |label: &'static str, panel: Panel| {
-            let active = self.panel == Some(panel);
-            button(text(label).size(12))
-                .padding([3, 10])
-                .style(if active {
-                    iced::widget::button::primary
-                } else {
-                    iced::widget::button::secondary
-                })
-                .on_press(Message::Panel(Some(panel)))
+        // a group of related controls on one raised strip (transport, step, account)
+        let group = |content: iced::widget::Row<'a, Message>| {
+            container(content.spacing(1).align_y(Alignment::Center))
+                .padding([1, 3])
+                .style(crate::style::inspector_control)
         };
-        let controls = row![
-            container(text("TRAINING").size(10).font(crate::style::UI_BOLD))
-                .padding([2, 6])
-                .style(container::rounded_box),
-            small(when),
-            icon("\u{23EE}", Message::ToStart),
-            icon("\u{25C0}", Message::Back),
+        let flat = |label: &'static str, msg: Message| {
+            button(text(label).size(13))
+                .padding([3, 8])
+                .style(|theme, status| crate::style::button::transparent(theme, status, false))
+                .on_press(msg)
+        };
+        let badge = container(
+            row![
+                text("\u{25CF}").size(9).color(RED),
+                text("REPLAY").size(10).font(crate::style::UI_BOLD),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 7])
+        .style(crate::style::inspector_section);
+        let transport = group(row![
+            flat("\u{23EE}", Message::ToStart),
+            flat("\u{25C0}", Message::Back),
             play,
-            icon("\u{25B6}|", Message::Step),
-            icon("\u{00BB}10", Message::StepTen),
-            pick_list(SPEEDS, speed_label, Message::Speed)
+            flat("\u{25B6}|", Message::Step),
+            flat("\u{00BB}10", Message::StepTen),
+        ]);
+        let pace = group(
+            row![
+                pick_list(SPEEDS, speed_label, Message::Speed)
+                    .text_size(12)
+                    .padding([2, 6])
+                    .style(crate::style::pick_list_flat),
+                text("step").size(10).color(DIM),
+                pick_list(
+                    INTERVALS
+                        .iter()
+                        .copied()
+                        .filter(|label| interval_of(label)
+                            .is_none_or(|i| i.to_milliseconds() < timeframe.to_milliseconds()))
+                        .collect::<Vec<_>>(),
+                    Some(interval_label(self.interval.filter(
+                        |i| i.to_milliseconds() < timeframe.to_milliseconds()
+                    ))),
+                    Message::StepInterval
+                )
                 .text_size(12)
-                .padding([2, 6]),
-            text("Step").size(11).color(DIM),
-            pick_list(
-                INTERVALS
-                    .iter()
-                    .copied()
-                    .filter(|label| interval_of(label)
-                        .is_none_or(|i| i.to_milliseconds() < timeframe.to_milliseconds()))
-                    .collect::<Vec<_>>(),
-                Some(interval_label(self.interval.filter(
-                    |i| i.to_milliseconds() < timeframe.to_milliseconds()
-                ))),
-                Message::StepInterval
-            )
-            .text_size(12)
-            .padding([2, 6]),
-            iced::widget::checkbox(self.sync_charts)
-                .label("Sync other charts")
-                .size(14)
-                .text_size(11)
-                .on_toggle(Message::SyncCharts),
-            iced::widget::checkbox(self.verified_ticks_only)
-                .label("Verified ticks only")
-                .size(14)
-                .text_size(11)
-                .on_toggle_maybe(
-                    self.can_change_execution_mode()
-                        .then_some(Message::VerifiedTicksOnly as fn(bool) -> Message)
-                ),
-            iced::widget::checkbox(self.trade_through_limits)
-                .label("Limit: trade through")
-                .size(14)
-                .text_size(11)
-                .on_toggle_maybe(
-                    self.can_change_execution_mode()
-                        .then_some(Message::TradeThroughLimits as fn(bool) -> Message)
-                ),
-            button(text("\u{2197} Long").size(12))
-                .padding([3, 10])
-                .style(iced::widget::button::success)
-                .on_press(Message::PositionTool(true)),
-            button(text("\u{2198} Short").size(12))
-                .padding([3, 10])
-                .style(iced::widget::button::danger)
-                .on_press(Message::PositionTool(false)),
-            iced::widget::space::horizontal().width(Length::Fixed(12.0)),
-            // the account at a glance
-            container(
-                row![
-                    text(self.account_name.clone())
-                        .size(12)
-                        .font(crate::style::UI_BOLD),
-                    text(format!("1:{:.0}", self.leverage()))
-                        .size(11)
-                        .color(DIM),
-                    text("Balance").size(11).color(DIM),
-                    small(money(self.balance)),
-                    text("Equity").size(11).color(DIM),
-                    text(money(equity))
-                        .size(12)
-                        .color(pnl_color(equity - self.start_balance)),
-                    text(signed_money(open)).size(12).color(pnl_color(open)),
-                    text(format!(
+                .padding([2, 6])
+                .style(crate::style::pick_list_flat),
+            ]
+            .spacing(4),
+        );
+        let open_count = self.positions.len() + self.pending.len();
+        let account = container(
+            row![
+                text(self.account_name.clone())
+                    .size(12)
+                    .font(crate::style::UI_BOLD),
+                text(format!("1:{:.0}", self.leverage()))
+                    .size(10)
+                    .color(DIM),
+                text(money(equity))
+                    .size(13)
+                    .font(crate::style::UI_BOLD)
+                    .color(pnl_color(equity - self.start_balance)),
+                text(signed_money(open)).size(11).color(pnl_color(open)),
+                text(if open_count == 0 {
+                    format!("balance {}", money(self.balance))
+                } else {
+                    format!(
                         "{} open \u{00B7} {} waiting",
                         self.positions.len(),
                         self.pending.len()
-                    ))
-                    .size(11)
-                    .color(DIM),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-            )
+                    )
+                })
+                .size(10)
+                .color(DIM),
+            ]
+            .spacing(7)
+            .height(18)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 9])
+        .style(crate::style::inspector_section);
+        let panel_on = self.panel.is_some();
+        let panel_toggle = button(
+            text(if panel_on {
+                "Panel \u{00BB}"
+            } else {
+                "\u{00AB} Panel"
+            })
+            .size(11),
+        )
+        .padding([3, 8])
+        .style(move |theme, status| crate::style::button::top_bar(theme, status, panel_on))
+        .on_press(Message::Panel(if panel_on {
+            None
+        } else {
+            Some(self.last_panel)
+        }));
+        let fold = button(text(if self.compact { "\u{25B4}" } else { "\u{25BE}" }).size(13))
             .padding([2, 8])
-            .style(container::rounded_box),
+            .style(|theme, status| crate::style::button::transparent(theme, status, false))
+            .on_press(Message::ToggleCompact);
+        // the replay on the left, the account and the folds on the right (a narrow chart wraps
+        // the left part instead of squeezing the account)
+        let controls = row![
+            container(
+                row![
+                    badge,
+                    text(when).size(12).font(crate::style::MONO),
+                    transport,
+                    pace
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(4)
+            )
+            .width(Length::Fill),
+            account,
+            panel_toggle,
+            fold,
         ]
         .spacing(6)
+        .align_y(Alignment::Center);
+        let first = self.first_playable_index();
+        let last = self.full.len().saturating_sub(1).max(first + 1) as f32;
+        let count = text(format!("{} / {}", shown + 1, self.full.len()))
+            .size(11)
+            .font(crate::style::MONO)
+            .color(DIM);
+        let scrub = slider(first as f32..=last, shown as f32, Message::Scrub)
+            .on_release(Message::ScrubDone)
+            .step(1.0)
+            .width(Length::Fill);
+        if self.compact {
+            return container(
+                column![
+                    controls,
+                    row![scrub, count].spacing(8).align_y(Alignment::Center)
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            )
+            .padding([5, 10])
+            .style(crate::style::chart_modal)
+            .width(Length::Fill)
+            .into();
+        }
+        let first_label = self.full.get(first).map_or_else(String::new, |bar| {
+            format!("from {} UTC", time_text(bar.time.as_u64()))
+        });
+        let timeline = column![
+            row![scrub, count].spacing(8).align_y(Alignment::Center),
+            row![
+                text(first_label).size(10).color(DIM).width(150),
+                self.coverage_strip(first, timeframe, trading_day),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(3);
+        let check = |label: &'static str, on: bool, msg: Option<fn(bool) -> Message>| {
+            iced::widget::checkbox(on)
+                .label(label)
+                .size(13)
+                .text_size(11)
+                .spacing(5)
+                .on_toggle_maybe(msg)
+        };
+        let jump = group(
+            row![
+                flat(
+                    if self.calendar_month.is_some() {
+                        "Close calendar"
+                    } else {
+                        "Calendar"
+                    },
+                    Message::ToggleCalendar
+                ),
+                text_input("jump to YYYY-MM-DD hh:mm", &self.date_text)
+                    .on_input(Message::DateInput)
+                    .on_submit(Message::GoTo)
+                    .size(12)
+                    .width(150),
+                flat("Go", Message::GoTo),
+                text("\u{00B7}").size(12).color(DIM),
+                flat("Random", Message::Random),
+                pick_list(RANDOM_RANGES, Some(self.random_range), Message::RandomRange)
+                    .text_size(12)
+                    .padding([2, 6])
+                    .style(crate::style::pick_list_flat),
+            ]
+            .spacing(3),
+        );
+        let tools_left = row![
+            jump,
+            group(
+                row![
+                    button(text("\u{2197} Long").size(12))
+                        .padding([3, 10])
+                        .style(|theme, status| crate::style::button::tint(
+                            theme, status, GREEN, false
+                        ))
+                        .on_press(Message::PositionTool(true)),
+                    button(text("\u{2198} Short").size(12))
+                        .padding([3, 10])
+                        .style(|theme, status| crate::style::button::tint(
+                            theme, status, RED, false
+                        ))
+                        .on_press(Message::PositionTool(false)),
+                ]
+                .spacing(4)
+            ),
+            check(
+                "Sync charts",
+                self.sync_charts,
+                Some(Message::SyncCharts as fn(bool) -> Message)
+            ),
+            check(
+                "Verified ticks only",
+                self.verified_ticks_only,
+                self.can_change_execution_mode()
+                    .then_some(Message::VerifiedTicksOnly as fn(bool) -> Message)
+            ),
+            check(
+                "Limit: trade through",
+                self.trade_through_limits,
+                self.can_change_execution_mode()
+                    .then_some(Message::TradeThroughLimits as fn(bool) -> Message)
+            ),
+        ]
+        .spacing(8)
         .align_y(Alignment::Center)
-        // a narrow chart: the account moves to a second line instead of being squeezed
         .wrap()
         .vertical_spacing(4);
         let tools = row![
-            icon(
-                if self.calendar_month.is_some() {
-                    "Close calendar"
+            container(tools_left).width(Length::Fill),
+            flat(
+                if self.show_companion {
+                    "Hide synced candles"
                 } else {
-                    "Calendar"
+                    "Synced candles"
                 },
-                Message::ToggleCalendar
+                Message::ToggleCompanion
             ),
-            text_input("jump to YYYY-MM-DD hh:mm", &self.date_text)
-                .on_input(Message::DateInput)
-                .on_submit(Message::GoTo)
-                .size(12)
-                .width(170),
-            icon("Go", Message::GoTo),
-            icon("Random", Message::Random),
-            pick_list(RANDOM_RANGES, Some(self.random_range), Message::RandomRange)
-                .text_size(12)
-                .padding([2, 6]),
-            iced::widget::space::horizontal().width(12),
-            tab("Trade", Panel::Trade),
-            tab("Account", Panel::Account),
-            tab("History", Panel::History),
-            tab("Stats", Panel::Stats),
-            icon("Save", Message::SaveSession),
-            button(text("Exit").size(12))
+            flat("Save", Message::SaveSession),
+            button(text("Exit replay").size(12))
                 .padding([3, 10])
                 .style(iced::widget::button::danger)
                 .on_press(Message::Exit),
         ]
         .spacing(6)
-        .align_y(Alignment::Center)
-        .wrap()
-        .vertical_spacing(4);
-        let first = self.first_playable_index();
-        let last = self.full.len().saturating_sub(1).max(first + 1) as f32;
-        let first_label = self.full.get(first).map_or_else(String::new, |bar| {
-            format!("From {} UTC", time_text(bar.time.as_u64()))
-        });
-        let timeline = row![
-            text(first_label).size(11).color(DIM),
-            column![
-                row![
-                    iced::widget::space().width(70),
-                    slider(first as f32..=last, shown as f32, Message::Scrub)
-                        .on_release(Message::ScrubDone)
-                        .step(1.0)
-                        .width(Length::Fill),
-                ],
-                self.coverage_strip(first, timeframe, trading_day),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            small(format!("{} / {}", shown + 1, self.full.len())),
-        ]
-        .spacing(8)
         .align_y(Alignment::Center);
         let mut replay_bar = column![];
         if let Some(calendar) = self
@@ -3072,29 +3384,26 @@ impl Replay {
             }
             replay_bar = replay_bar.push(companions);
         }
+        let mut status = column![].spacing(1);
+        if !self.note.is_empty() {
+            status = status.push(text(self.note.clone()).size(12));
+        }
+        status = status
+            .push(text(self.market_status()).size(10).color(DIM))
+            .push(text(self.book_status()).size(10).color(DIM))
+            .push(
+                text("Shift+\u{2192} next bar \u{00B7} Shift+\u{2190} back \u{00B7} Shift+\u{2193} play / pause \u{00B7} Shift+B buy \u{00B7} Shift+S sell \u{00B7} drag SL, TP and waiting orders on the chart")
+                    .size(10)
+                    .color(DIM),
+            );
         container(
             replay_bar
                 .push(controls)
                 .push(timeline)
+                .push(iced::widget::rule::horizontal(1))
                 .push(tools)
-                .push(
-                    button(if self.show_companion {
-                        "Hide synced candles"
-                    } else {
-                        "Synced candles"
-                    })
-                    .on_press(Message::ToggleCompanion)
-                    .padding([2, 6]),
-                )
-                .push(text(self.market_status()).size(11).color(DIM))
-                .push(text(self.book_status()).size(11).color(DIM))
-                .push(text(self.note.clone()).size(12).color(DIM))
-                .push(
-                    text("Keys (mouse over the chart): Shift+\u{2192} next bar \u{00B7} Shift+\u{2190} back \u{00B7} Shift+\u{2193} play / pause \u{00B7} Shift+B buy \u{00B7} Shift+S sell \u{00B7} drag SL, TP and waiting orders on the chart")
-                        .size(10)
-                        .color(DIM),
-                )
-                .spacing(4)
+                .push(status)
+                .spacing(6)
                 .width(Length::Fill),
         )
         .padding([6, 10])
@@ -3136,6 +3445,208 @@ impl Replay {
     }
 
     /// The panel beside the chart: its tabs, then the page.
+    /// One Click trade: SELL at the bid, the size (lots or risk %, switched by the button under
+    /// it), BUY at the ask. Shown at the chart's top right while the replay runs.
+    pub fn quick_view(&self) -> Option<Element<'_, Message>> {
+        if self.follower {
+            return None;
+        }
+        let close = self.current()?.close.to_f64();
+        let draft = self.quick_draft;
+        let side = |long: bool, price: f64| {
+            // the side being previewed stands out, the other dims
+            let filled = draft.is_none_or(|d| d == long);
+            button(
+                column![
+                    text(if long { "BUY" } else { "SELL" })
+                        .size(9)
+                        .font(crate::style::UI_BOLD),
+                    text(format!("{price:.2}"))
+                        .size(14)
+                        .font(crate::style::MONO),
+                ]
+                .spacing(0)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            )
+            .width(86)
+            .padding([3, 6])
+            .style(move |theme, status| {
+                crate::style::button::tint(theme, status, if long { GREEN } else { RED }, filled)
+            })
+            .on_press(Message::QuickTrade(long))
+        };
+        let lots = self.size_in_lots;
+        let risk_text = self.quick_risk_text.clone().unwrap_or_else(|| {
+            let v = format!("{:.2}", self.risk_pct);
+            v.trim_end_matches('0').trim_end_matches('.').to_owned()
+        });
+        let size: Element<'_, Message> = if lots {
+            text_input("lots", &self.lots_text)
+                .on_input(Message::LotsInput)
+                .size(12)
+                .width(64)
+                .align_x(Alignment::Center)
+                .into()
+        } else {
+            text_input("risk %", &risk_text)
+                .on_input(Message::QuickRiskInput)
+                .size(12)
+                .width(64)
+                .align_x(Alignment::Center)
+                .into()
+        };
+        // Lot | Risk %: which one the box above holds
+        let seg = |label: &'static str, on: bool, mode: &'static str| {
+            button(
+                text(label)
+                    .size(9)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([1, 0])
+            .style(move |theme, status| crate::style::button::top_bar(theme, status, on))
+            .on_press(Message::SizeMode(mode))
+        };
+        let mode =
+            container(row![seg("Lot", lots, "Lots"), seg("Risk %", !lots, "Risk %")].spacing(1))
+                .padding(1)
+                .width(64)
+                .style(crate::style::inspector_control);
+        // what one click would trade: the lots (risk mode) or the money at risk (lot mode)
+        let detail = match self.distances() {
+            Ok((stop, target)) => {
+                let units = self.units_for(stop);
+                let size = if lots {
+                    format!("risk {}", money(units * stop))
+                } else {
+                    format!("{:.2} lot", units / self.contract)
+                };
+                format!("{size} \u{b7} SL {stop:.2} TP {target:.2}")
+            }
+            Err(e) => e.to_owned(),
+        };
+        // the stop loss / take profit distances, set before the click (or dragged on the
+        // chart while the preview shows)
+        let levels = row![
+            text("SL").size(10).color(RED),
+            text_input("dist", &self.stop_text)
+                .on_input(Message::SlInput)
+                .size(11)
+                .width(52),
+            text("TP").size(10).color(GREEN),
+            text_input(&format!("{}R", self.reward_risk), &self.tp_text)
+                .on_input(Message::TpInput)
+                .size(11)
+                .width(52),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center);
+        let mut body = column![
+            row![
+                side(false, close - self.spread / 2.0),
+                column![size, mode].spacing(2).align_x(Alignment::Center),
+                side(true, close + self.spread / 2.0),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+            levels,
+            text(detail).size(9).color(DIM),
+        ]
+        .spacing(3)
+        .align_x(Alignment::Center);
+        if let Some(long) = self.quick_draft {
+            body = body.push(
+                row![
+                    button(text("Cancel").size(11))
+                        .padding([2, 10])
+                        .style(crate::style::button::soft)
+                        .on_press(Message::QuickCancel),
+                    button(
+                        text(if long { "Confirm BUY" } else { "Confirm SELL" })
+                            .size(11)
+                            .font(crate::style::UI_BOLD)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center)
+                    )
+                    .width(Length::Fill)
+                    .padding([2, 10])
+                    .style(move |theme, status| {
+                        crate::style::button::tint(
+                            theme,
+                            status,
+                            if long { GREEN } else { RED },
+                            true,
+                        )
+                    })
+                    .on_press(Message::QuickConfirm),
+                ]
+                .spacing(4),
+            );
+            body = body.push(
+                text("drag SL / TP on the chart (past the entry turns it round)")
+                    .size(9)
+                    .color(DIM),
+            );
+        }
+        Some(
+            iced::widget::opaque(
+                container(body)
+                    .padding([6, 7])
+                    .width(Length::Shrink)
+                    .style(crate::style::chart_modal),
+            )
+            .into(),
+        )
+    }
+
+    /// The side panel folded away: a slim strip at the chart's right edge, « opens it again
+    /// (at the page last open), the letters open a page.
+    pub fn side_rail(&self) -> Option<Element<'_, Message>> {
+        if self.follower || self.panel.is_some() {
+            return None;
+        }
+        let page = |label: &'static str, p: Panel| {
+            button(
+                text(label)
+                    .size(10)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 0])
+            .style(|theme, status| crate::style::button::transparent(theme, status, false))
+            .on_press(Message::Panel(Some(p)))
+        };
+        Some(
+            container(
+                column![
+                    button(
+                        text("\u{00AB}")
+                            .size(15)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center)
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 0])
+                    .style(crate::style::button::soft)
+                    .on_press(Message::Panel(Some(self.last_panel))),
+                    page("T", Panel::Trade),
+                    page("A", Panel::Account),
+                    page("H", Panel::History),
+                    page("S", Panel::Stats),
+                ]
+                .spacing(2)
+                .padding(3),
+            )
+            .width(30)
+            .height(Length::Fill)
+            .style(crate::style::chart_modal)
+            .into(),
+        )
+    }
+
     pub fn side_view(&self) -> Option<Element<'_, Message>> {
         if self.follower {
             return None;
@@ -3150,18 +3661,27 @@ impl Replay {
                     .align_x(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([5, 2])
+            .padding([4, 2])
             .style(move |theme, status| crate::style::button::top_bar(theme, status, on))
             .on_press(Message::Panel(Some(p)))
         };
         let tabs = row![
-            tab("Trade", Panel::Trade),
-            tab("Account", Panel::Account),
-            tab("History", Panel::History),
-            tab("Stats", Panel::Stats),
-            button(text("\u{2715}").size(12))
-                .padding([4, 6])
-                .style(iced::widget::button::text)
+            container(
+                row![
+                    tab("Trade", Panel::Trade),
+                    tab("Account", Panel::Account),
+                    tab("History", Panel::History),
+                    tab("Stats", Panel::Stats),
+                ]
+                .spacing(1)
+            )
+            .padding(2)
+            .width(Length::Fill)
+            .style(crate::style::inspector_control),
+            // folds the panel away (the replay bar's Panel button brings it back)
+            button(text("\u{00BB}").size(14))
+                .padding([2, 7])
+                .style(|theme, status| crate::style::button::transparent(theme, status, false))
                 .on_press(Message::Panel(None)),
         ]
         .spacing(2)
@@ -3175,10 +3695,16 @@ impl Replay {
         Some(
             container(
                 column![
-                    container(tabs).padding([6, 8]),
-                    scrollable(container(content).padding([4, 10])).height(Length::Fill)
+                    container(tabs).padding([8, 8]),
+                    scrollable(container(content).padding([2, 10]).padding(iced::Padding {
+                        top: 2.0,
+                        right: 12.0,
+                        bottom: 10.0,
+                        left: 8.0,
+                    }))
+                    .height(Length::Fill)
                 ]
-                .spacing(2),
+                .spacing(0),
             )
             .width(340)
             .height(Length::Fill)
@@ -3191,14 +3717,58 @@ impl Replay {
     fn section<'a>(title: &'static str, body: Element<'a, Message>) -> Element<'a, Message> {
         container(
             column![
-                text(title).size(12).font(crate::style::UI_BOLD).color(DIM),
+                text(title).size(10).font(crate::style::UI_BOLD).color(DIM),
                 body
             ]
-            .spacing(6),
+            .spacing(7),
         )
-        .padding(8)
+        .padding([8, 10])
         .width(Length::Fill)
-        .style(container::rounded_box)
+        .style(crate::style::inspector_section)
+        .into()
+    }
+
+    /// A figure with its name above (the History / Stats headline numbers).
+    fn tile<'a>(
+        name: &'static str,
+        value: String,
+        color: Option<iced::Color>,
+    ) -> Element<'a, Message> {
+        let v = text(value).size(15).font(crate::style::UI_BOLD);
+        container(
+            column![
+                text(name).size(10).color(DIM),
+                match color {
+                    Some(c) => v.color(c),
+                    None => v,
+                }
+            ]
+            .spacing(1),
+        )
+        .padding([6, 8])
+        .width(Length::Fill)
+        .style(crate::style::inspector_control)
+        .into()
+    }
+
+    /// A small coloured label (LONG, SHORT, TP, SL).
+    fn chip<'a>(label: String, color: iced::Color) -> Element<'a, Message> {
+        container(
+            text(label)
+                .size(10)
+                .font(crate::style::UI_BOLD)
+                .color(color),
+        )
+        .padding([1, 6])
+        .style(move |_| container::Style {
+            background: Some(color.scale_alpha(0.15).into()),
+            border: iced::Border {
+                radius: 3.0.into(),
+                width: 1.0,
+                color: color.scale_alpha(0.3),
+            },
+            ..Default::default()
+        })
         .into()
     }
 
@@ -3250,15 +3820,7 @@ impl Replay {
             .width(Length::Fill)
             .padding([6, 8])
             .style(move |theme, status| {
-                if active {
-                    if long {
-                        iced::widget::button::success(theme, status)
-                    } else {
-                        iced::widget::button::danger(theme, status)
-                    }
-                } else {
-                    iced::widget::button::secondary(theme, status)
-                }
+                crate::style::button::tint(theme, status, if long { GREEN } else { RED }, active)
             })
             .on_press(Message::Side(long))
         };
@@ -3448,9 +4010,11 @@ impl Replay {
                                 Some(if margin > self.balance { RED } else { DIM })
                             ),
                         ]
-                        .spacing(2),
+                        .spacing(3),
                     )
-                    .padding([4, 2]),
+                    .padding([6, 8])
+                    .width(Length::Fill)
+                    .style(crate::style::inspector_control),
                 );
             }
             Err(e) => ticket = ticket.push(text(e).size(11).color(RED)),
@@ -3469,10 +4033,16 @@ impl Replay {
                 )
                 .width(Length::Fill)
                 .padding([8, 8])
-                .style(if self.long_side {
-                    iced::widget::button::success
-                } else {
-                    iced::widget::button::danger
+                .style({
+                    let long = self.long_side;
+                    move |theme, status| {
+                        crate::style::button::tint(
+                            theme,
+                            status,
+                            if long { GREEN } else { RED },
+                            true,
+                        )
+                    }
                 })
                 .on_press(Message::PlaceOrder),
             )
@@ -3496,11 +4066,11 @@ impl Replay {
                     iced::widget::space::horizontal(),
                     button(text("All SL to entry").size(11))
                         .padding([3, 8])
-                        .style(iced::widget::button::secondary)
+                        .style(crate::style::button::soft)
                         .on_press(Message::BreakEven),
                     button(text("Close all").size(11))
                         .padding([3, 8])
-                        .style(iced::widget::button::danger)
+                        .style(|t, st| crate::style::button::tint(t, st, RED, false))
                         .on_press(Message::ClosePosition),
                 ]
                 .spacing(4)
@@ -3515,10 +4085,10 @@ impl Replay {
                         column![
                             row![
                                 text(format!("#{}", p.id)).size(12).color(DIM),
-                                text(if p.long { "LONG" } else { "SHORT" })
-                                    .size(12)
-                                    .font(crate::style::UI_BOLD)
-                                    .color(if p.long { GREEN } else { RED }),
+                                Self::chip(
+                                    if p.long { "LONG" } else { "SHORT" }.to_owned(),
+                                    if p.long { GREEN } else { RED }
+                                ),
                                 text(self.size_text(p.units)).size(12),
                                 iced::widget::space::horizontal(),
                                 text(format!("{}  {r_now:+.2}R", signed_money(open)))
@@ -3539,24 +4109,24 @@ impl Replay {
                                 iced::widget::space::horizontal(),
                                 button(text("Close 50%").size(11))
                                     .padding([2, 8])
-                                    .style(iced::widget::button::secondary)
+                                    .style(crate::style::button::soft)
                                     .on_press(Message::CloseHalf(p.id)),
                                 button(text("SL to entry").size(11))
                                     .padding([2, 8])
-                                    .style(iced::widget::button::secondary)
+                                    .style(crate::style::button::soft)
                                     .on_press(Message::BreakEvenOne(p.id)),
                                 button(text("Close").size(11))
                                     .padding([2, 8])
-                                    .style(iced::widget::button::danger)
+                                    .style(|t, st| crate::style::button::tint(t, st, RED, false))
                                     .on_press(Message::CloseOne(p.id)),
                             ]
                             .spacing(4),
                         ]
                         .spacing(3),
                     )
-                    .padding([5, 7])
+                    .padding([6, 8])
                     .width(Length::Fill)
-                    .style(container::bordered_box),
+                    .style(crate::style::inspector_control),
                 );
             }
             col = col.push(Self::section(
@@ -3575,7 +4145,7 @@ impl Replay {
                     iced::widget::space::horizontal(),
                     button(text("Cancel all").size(11))
                         .padding([3, 8])
-                        .style(iced::widget::button::secondary)
+                        .style(crate::style::button::soft)
                         .on_press(Message::CancelOrder),
                 ]
                 .align_y(Alignment::Center)
@@ -3627,7 +4197,7 @@ impl Replay {
                         .width(Length::Fill),
                         button(text("Cancel").size(11))
                             .padding([2, 8])
-                            .style(iced::widget::button::secondary)
+                            .style(crate::style::button::soft)
                             .on_press(Message::CancelOne(o.id)),
                     ]
                     .spacing(6)
@@ -3747,11 +4317,11 @@ impl Replay {
                 row![
                     button(text("Reset account").size(12))
                         .padding([4, 10])
-                        .style(iced::widget::button::secondary)
+                        .style(crate::style::button::soft)
                         .on_press(Message::ResetAccount),
                     button(text("Delete account").size(12))
                         .padding([4, 10])
-                        .style(iced::widget::button::danger)
+                        .style(|t, st| crate::style::button::tint(t, st, RED, false))
                         .on_press(Message::DeleteAccount),
                 ]
                 .spacing(6),
@@ -3788,7 +4358,7 @@ impl Replay {
                     text(format!("{ret:+.2}%")).size(12).color(pnl_color(ret)),
                     button(text("Use").size(12))
                         .padding([3, 10])
-                        .style(iced::widget::button::secondary)
+                        .style(crate::style::button::soft)
                         .on_press(Message::AccountPick(a.name.clone())),
                 ]
                 .spacing(8)
@@ -3840,7 +4410,7 @@ impl Replay {
                 )
                 .width(Length::Fill)
                 .padding([6, 8])
-                .style(iced::widget::button::primary)
+                .style(|t, st| crate::style::button::tint(t, st, GREEN, true))
                 .on_press(Message::AddAccount),
             ]
             .spacing(6)
@@ -3871,19 +4441,6 @@ impl Replay {
     }
 
     fn history_view(&self) -> Element<'_, Message> {
-        let mut col = column![
-            text("Cost scenario per side").size(12),
-            row![
-                text_input("Fee (bps)", &self.fee_bps)
-                    .on_input(Message::FeeBps)
-                    .size(11),
-                text_input("Slippage (price)", &self.slippage_price)
-                    .on_input(Message::SlippagePrice)
-                    .size(11),
-            ]
-            .spacing(5),
-        ]
-        .spacing(6);
         // the exits at a glance
         let count = |why: &str| {
             self.closed
@@ -3897,58 +4454,61 @@ impl Replay {
                 .count()
         };
         let net: f64 = self.closed.iter().map(|t| t.pnl).sum();
-        col = col.push(Self::section(
-            "SUMMARY",
-            column![
-                Self::kv(
-                    "Trades",
-                    format!(
-                        "{}  ({} won / {} lost)",
-                        self.closed.len(),
-                        self.closed.iter().filter(|t| t.pnl > 0.0).count(),
-                        self.closed.iter().filter(|t| t.pnl <= 0.0).count()
-                    ),
+        let won = self.closed.iter().filter(|t| t.pnl > 0.0).count();
+        let trades = self.closed.len();
+        let mut col = column![
+            row![
+                Self::tile("Trades", trades.to_string(), None),
+                Self::tile(
+                    "Won",
+                    if trades > 0 {
+                        format!("{:.0}%", won as f64 / trades as f64 * 100.0)
+                    } else {
+                        "-".to_owned()
+                    },
                     None
                 ),
-                Self::kv("Net", signed_money(net), Some(pnl_color(net))),
-                Self::kv(
-                    "Exit data",
-                    format!(
-                        "{} tick · {} ambiguous OHLC",
-                        self.closed
-                            .iter()
-                            .filter(|trade| trade.recorded_exit)
-                            .count(),
-                        self.closed
-                            .iter()
-                            .filter(|trade| trade.reason.contains("TP/SL order unknown"))
-                            .count(),
-                    ),
-                    None,
-                ),
-                Self::kv(
-                    "Exits",
-                    format!(
-                        "TP {}  \u{00B7}  SL {}  \u{00B7}  BE {}  \u{00B7}  by hand {}",
-                        count("take profit"),
-                        count("stop loss"),
-                        count("break-even"),
-                        count("closed by hand")
-                    ),
-                    None
-                ),
+                Self::tile("Net", signed_money(net), Some(pnl_color(net))),
             ]
-            .spacing(3)
-            .into(),
-        ));
+            .spacing(6),
+            text(format!(
+                "Exits  TP {} \u{00B7} SL {} \u{00B7} BE {} \u{00B7} hand {}    tick {} \u{00B7} unclear {}",
+                count("take profit"),
+                count("stop loss"),
+                count("break-even"),
+                count("closed by hand"),
+                self.closed.iter().filter(|t| t.recorded_exit).count(),
+                self.closed
+                    .iter()
+                    .filter(|t| t.reason.contains("TP/SL order unknown"))
+                    .count(),
+            ))
+            .size(10)
+            .color(DIM),
+        ]
+        .spacing(6);
         if self.closed.is_empty() {
             col = col.push(
-                text("No closed trades yet: every trade closed in this account shows here.")
-                    .size(12)
-                    .color(DIM),
+                container(
+                    text("No closed trades yet: every trade closed in this account shows here.")
+                        .size(12)
+                        .color(DIM),
+                )
+                .padding([14, 10])
+                .width(Length::Fill)
+                .style(crate::style::inspector_section),
             );
         }
         let tags = trade_tags(&self.closed);
+        let mut head = row![
+            text("TRADES")
+                .size(10)
+                .font(crate::style::UI_BOLD)
+                .color(DIM),
+            iced::widget::space::horizontal(),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
         if !tags.is_empty() {
             let mut options = vec![ALL_TAGS.to_owned()];
             options.extend(tags);
@@ -3957,15 +4517,17 @@ impl Replay {
             } else {
                 self.tag_filter.clone()
             };
-            col = col.push(
-                row![
-                    text("Show").size(12).color(DIM),
-                    pick_list(options, Some(chosen), Message::TagFilter)
-                        .text_size(12)
-                        .padding([2, 6]),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            head = head.push(
+                pick_list(options, Some(chosen), Message::TagFilter)
+                    .text_size(11)
+                    .padding([1, 6]),
+            );
+        }
+        if !self.closed.is_empty() {
+            col = col.push(head).push(
+                text("Click a trade: the chart goes there and it opens up. \u{2715} removes a test trade (its result leaves the balance); on the chart: click its box, then Delete.")
+                    .size(10)
+                    .color(DIM),
             );
         }
         for (i, t) in self
@@ -3975,119 +4537,194 @@ impl Replay {
             .rev()
             .filter(|(_, t)| self.tag_filter.is_empty() || t.tag == self.tag_filter)
         {
-            let lots = if t.units > 0.0 {
-                self.size_text(t.units)
-            } else {
-                String::new()
+            let selected = self.selected_trade == Some(i);
+            let side_c = if t.long { GREEN } else { RED };
+            let reason = t
+                .reason
+                .split_once(" (OHLC:")
+                .map_or(t.reason.as_str(), |(reason, _)| reason);
+            let (why, why_c) = match reason {
+                "take profit" => ("TP".to_owned(), GREEN),
+                "stop loss" => ("SL".to_owned(), RED),
+                "break-even" => ("BE".to_owned(), DIM),
+                "trailing stop" => ("TRAIL".to_owned(), DIM),
+                "closed by hand" => ("HAND".to_owned(), DIM),
+                other => (other.to_uppercase(), DIM),
             };
-            let reason_color = match t.reason.as_str() {
-                "take profit" => GREEN,
-                "stop loss" => RED,
-                _ => DIM,
+            let delete: Element<'_, Message> = if self.confirm_delete == Some(i) {
+                row![
+                    button(text("Delete").size(11))
+                        .padding([1, 7])
+                        .style(|t, st| crate::style::button::tint(t, st, RED, true))
+                        .on_press(Message::DeleteTrade(i)),
+                    button(text("Keep").size(11))
+                        .padding([1, 7])
+                        .style(crate::style::button::soft)
+                        .on_press(Message::SelectTrade(Some(i))),
+                ]
+                .spacing(3)
+                .into()
+            } else {
+                button(text("\u{2715}").size(10).color(DIM))
+                    .padding([1, 5])
+                    .style(|theme, status| crate::style::button::transparent(theme, status, false))
+                    .on_press(Message::AskDeleteTrade(i))
+                    .into()
+            };
+            let closed_text = if t.recorded_exit {
+                chrono::DateTime::from_timestamp_millis(t.closed_at as i64)
+                    .map_or_else(String::new, |dt| dt.format("%H:%M:%S").to_string())
+            } else {
+                time_text(t.closed_at)
+                    .rsplit(' ')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
             };
             let mut card = column![
                 row![
-                    text(format!("#{}", i + 1)).size(12).color(DIM),
-                    text(if t.long { "LONG" } else { "SHORT" })
-                        .size(12)
-                        .font(crate::style::UI_BOLD)
-                        .color(if t.long { GREEN } else { RED }),
-                    text(lots).size(12),
+                    text(format!("#{}", i + 1)).size(11).color(DIM),
+                    Self::chip(if t.long { "LONG" } else { "SHORT" }.to_owned(), side_c),
+                    text(if t.units > 0.0 {
+                        self.size_text(t.units)
+                    } else {
+                        String::new()
+                    })
+                    .size(11),
+                    Self::chip(why, why_c),
                     iced::widget::space::horizontal(),
-                    text(format!("{}  {:+.2}R", signed_money(t.pnl), t.r))
-                        .size(13)
-                        .font(crate::style::UI_BOLD)
-                        .color(pnl_color(t.pnl)),
+                    column![
+                        text(signed_money(t.pnl))
+                            .size(13)
+                            .font(crate::style::UI_BOLD)
+                            .color(pnl_color(t.pnl)),
+                        text(format!("{:+.2}R", t.r))
+                            .size(10)
+                            .color(pnl_color(t.pnl)),
+                    ]
+                    .align_x(Alignment::End),
+                    delete,
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                text(format!(
-                    "{} \u{2192} {}{}",
-                    time_text(t.opened_at),
-                    if t.recorded_exit {
-                        chrono::DateTime::from_timestamp_millis(t.closed_at as i64)
-                            .map_or_else(String::new, |dt| {
-                                dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
-                            })
-                    } else {
-                        time_text(t.closed_at)
-                    },
-                    if t.bars > 0 {
-                        format!("  ({} bars)", t.bars)
-                    } else {
-                        String::new()
-                    }
-                ))
-                .size(11)
-                .color(DIM),
-                text(format!(
-                    "Entry {:.2} \u{2192} Exit {:.2}   SL {:.2}   TP {:.2}",
-                    t.entry, t.exit, t.stop, t.target
-                ))
-                .size(11),
-                text(format!("Entry data · {}", t.entry_source.label()))
-                    .size(11)
-                    .color(DIM),
-                text(format!(
-                    "After extra costs {}",
-                    signed_money(t.pnl - self.extra_cost(t.units, t.entry, t.exit))
-                ))
-                .size(11)
-                .color(DIM),
                 row![
-                    text(if t.recorded_exit {
-                        format!("{} · recorded ticks", t.reason)
-                    } else if t.reason == "closed by hand" || t.reason.contains("OHLC:") {
-                        t.reason.clone()
-                    } else {
-                        format!("{} · OHLC", t.reason)
-                    })
-                    .size(11)
-                    .color(reason_color),
+                    text(format!(
+                        "{} \u{2192} {}{}",
+                        time_text(t.opened_at),
+                        closed_text,
+                        if t.bars > 0 {
+                            format!("  \u{00B7}  {} bars", t.bars)
+                        } else {
+                            String::new()
+                        }
+                    ))
+                    .size(10)
+                    .color(DIM),
                     iced::widget::space::horizontal(),
-                    text(if t.risk > 0.0 {
-                        format!(
-                            "risk {}  \u{00B7}  best {:+.2}R  worst {:+.2}R",
-                            money(t.risk),
-                            t.best_r + 0.0,
-                            if t.worst_r.abs() < 0.005 {
-                                0.0
-                            } else {
-                                t.worst_r
-                            }
-                        )
-                    } else {
+                    text(if t.tag.is_empty() {
                         String::new()
+                    } else {
+                        format!("#{}", t.tag)
                     })
-                    .size(11)
+                    .size(10)
                     .color(DIM),
                 ],
+                text(format!(
+                    "{:.2} \u{2192} {:.2}    SL {:.2}    TP {:.2}",
+                    t.entry, t.exit, t.stop, t.target
+                ))
+                .size(11)
+                .font(crate::style::MONO),
             ]
-            .spacing(2);
-            if t.partial || !t.tag.is_empty() {
-                let mut extra = Vec::new();
+            .spacing(3);
+            if selected {
+                let mut details = column![
+                    Self::kv_owned(
+                        "Exit".to_owned(),
+                        if t.recorded_exit {
+                            format!("{} \u{00B7} recorded ticks", t.reason)
+                        } else if t.reason == "closed by hand" || t.reason.contains("OHLC:") {
+                            t.reason.clone()
+                        } else {
+                            format!("{} \u{00B7} OHLC", t.reason)
+                        },
+                        Some(why_c)
+                    ),
+                    Self::kv_owned(
+                        "Entry data".to_owned(),
+                        t.entry_source.label().to_owned(),
+                        None
+                    ),
+                    Self::kv_owned(
+                        "After extra costs".to_owned(),
+                        signed_money(t.pnl - self.extra_cost(t.units, t.entry, t.exit)),
+                        None
+                    ),
+                ]
+                .spacing(2);
+                if t.risk > 0.0 {
+                    details = details
+                        .push(Self::kv_owned("Risk".to_owned(), money(t.risk), None))
+                        .push(Self::kv_owned(
+                            "Best / worst".to_owned(),
+                            format!(
+                                "{:+.2}R / {:+.2}R",
+                                t.best_r + 0.0,
+                                if t.worst_r.abs() < 0.005 {
+                                    0.0
+                                } else {
+                                    t.worst_r
+                                }
+                            ),
+                            None,
+                        ));
+                }
+                if t.cost > 0.0 {
+                    details = details.push(Self::kv_owned(
+                        "Spread paid".to_owned(),
+                        money(t.cost),
+                        None,
+                    ));
+                }
                 if t.partial {
-                    extra.push("closed in parts (exit = average)".to_owned());
+                    details =
+                        details.push(text("closed in parts (exit = average)").size(10).color(DIM));
                 }
-                if !t.tag.is_empty() {
-                    extra.push(format!("#{}", t.tag));
-                }
-                card = card.push(text(extra.join("  \u{00B7}  ")).size(11).color(DIM));
-            }
-            if t.cost > 0.0 {
-                card = card.push(
-                    text(format!("spread paid {}", money(t.cost)))
-                        .size(11)
-                        .color(DIM),
-                );
+                card = card.push(iced::widget::rule::horizontal(1)).push(details);
             }
             col = col.push(
-                container(card)
-                    .padding([6, 8])
-                    .width(Length::Fill)
-                    .style(container::rounded_box),
+                iced::widget::mouse_area(
+                    container(card)
+                        .padding([7, 9])
+                        .width(Length::Fill)
+                        .style(move |theme| {
+                            let mut style = crate::style::inspector_section(theme);
+                            if selected {
+                                style.border = style
+                                    .border
+                                    .color(theme.extended_palette().primary.strong.color)
+                                    .width(1.5);
+                            }
+                            style
+                        }),
+                )
+                .on_press(Message::ShowTrade(i))
+                .interaction(iced::mouse::Interaction::Pointer),
             );
         }
+        col = col.push(Self::section(
+            "COST SCENARIO PER SIDE",
+            row![
+                text_input("Fee (bps)", &self.fee_bps)
+                    .on_input(Message::FeeBps)
+                    .size(11),
+                text_input("Slippage (price)", &self.slippage_price)
+                    .on_input(Message::SlippagePrice)
+                    .size(11),
+            ]
+            .spacing(5)
+            .into(),
+        ));
         // the saved sessions
         let mut sessions = column![].spacing(2);
         let saved = saved_sessions();
@@ -4255,6 +4892,25 @@ impl Replay {
             0.0
         };
         column![
+            row![
+                Self::tile("Net", signed_money(s.net), Some(pnl_color(s.net))),
+                Self::tile(
+                    "Win rate",
+                    if s.trades > 0 {
+                        format!("{:.0}%", s.win_rate())
+                    } else {
+                        "-".to_owned()
+                    },
+                    None
+                ),
+                Self::tile(
+                    "Profit factor",
+                    s.profit_factor()
+                        .map_or_else(|| "-".to_owned(), |pf| format!("{pf:.2}")),
+                    None
+                ),
+            ]
+            .spacing(6),
             Self::section(
                 "EQUITY",
                 column![
@@ -4923,6 +5579,70 @@ mod tests {
         r.pos = 2;
         r.on_bar();
         assert!((r.closed[1].r + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn one_click_shows_the_trade_first_and_a_dragged_target_turns_it_round() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 101.0, 99.0, 100.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        r.stop_text = "2".to_owned();
+        r.tp_text = "4".to_owned();
+        r.update(&Message::QuickTrade(true));
+        assert!(r.positions.is_empty(), "the first click only shows it");
+        let id = crate::widget::chart::kline::sync::REPLAY_DRAFT_ID;
+        let draft = r
+            .marks("X")
+            .trades
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert!(
+            draft.long && (draft.stop - 98.0).abs() < 1e-9 && (draft.target - 104.0).abs() < 1e-9
+        );
+        // the take profit dragged below the entry: a sell, the stop keeps its distance above
+        r.update(&Message::MoveLevel {
+            id,
+            stop: false,
+            price: 95.0,
+        });
+        let draft = r
+            .marks("X")
+            .trades
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert!(
+            !draft.long && (draft.target - 95.0).abs() < 1e-9 && (draft.stop - 102.0).abs() < 1e-9
+        );
+        r.update(&Message::QuickConfirm);
+        assert_eq!(r.positions.len(), 1);
+        assert!(!r.positions[0].long);
+        assert!((r.positions[0].target - 95.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_deleted_test_trade_gives_its_result_back() {
+        let full = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1, 100.0, 105.0, 99.5, 104.0),
+        ];
+        let mut r = Replay::new(full, 0, 100.0);
+        let before = r.balance;
+        r.stop_text = "2".to_owned();
+        r.update(&Message::RewardRisk("2R"));
+        r.update(&Message::Buy);
+        r.pos = 1;
+        r.on_bar();
+        assert_eq!(r.closed.len(), 1);
+        assert!(r.balance > before);
+        r.update(&Message::AskDeleteTrade(0));
+        assert_eq!(r.closed.len(), 1, "the first press only asks");
+        r.update(&Message::DeleteTrade(0));
+        assert!(r.closed.is_empty());
+        assert!((r.balance - before).abs() < 1e-6);
     }
 
     #[test]

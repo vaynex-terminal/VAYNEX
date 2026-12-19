@@ -205,6 +205,10 @@ pub fn toggle_data_window() {
     }
 }
 
+/// The id of the One Click preview (a trade not placed yet: its stop and target are dragged,
+/// then it is confirmed).
+pub const REPLAY_DRAFT_ID: u32 = u32::MAX;
+
 /// A Bar Replay trade drawn on the chart: its entry, stop / target zones and exit.
 #[derive(Debug, Clone)]
 pub struct ReplayTradeMark {
@@ -219,6 +223,8 @@ pub struct ReplayTradeMark {
     pub closed: Option<(u64, f64, String)>,
     pub pnl: f64,
     pub r: f64,
+    /// A closed trade's place in the account's history (it can be selected and deleted).
+    pub history: Option<usize>,
 }
 
 /// What the running Bar Replay shows on its chart.
@@ -230,6 +236,8 @@ pub struct ReplayMarks {
     pub pending: Vec<(u32, bool, f64, String)>,
     /// The replay's current bar (open time, ms).
     pub now: u64,
+    /// The closed trade selected on the chart or in the History list.
+    pub selected: Option<usize>,
 }
 
 static REPLAY_MARKS: Mutex<Option<ReplayMarks>> = Mutex::new(None);
