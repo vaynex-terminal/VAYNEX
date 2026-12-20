@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VAYNEX คู่มือการใช้งาน</title>
+<meta name="claude:search" content="Detailed Thai user manual for the VAYNEX charting and order-flow terminal for Windows, using the XAUUSD CFD gold chart and BTCUSDT as examples. Covers install, a numbered tour of the main screen, symbols, chart navigation and right-click menu, every drawing tool group with modifier keys, indicators and Pine, gold indicators, Footprint, Bookmap with order book sizes, the Order Flow template, Bar Replay with One Click, History and Stats, alerts, calendar, templates and layouts, settings, a shortcut table and FAQ.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0f1013;--panel:#17181c;--line:#26282e;--ink:#e9eaee;--mute:#9a9ca6;--red:#e0313f;--green:#1fa88a;--amber:#e0a43a}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.75 "IBM Plex Sans Thai",Inter,system-ui,sans-serif;overflow-x:clip}
+a{color:inherit}
+header{background:linear-gradient(180deg,#1a0b0e 0%,var(--bg) 100%);border-bottom:1px solid var(--line)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+.top{display:flex;align-items:center;gap:12px;padding:22px 0 8px;font:700 20px Inter,sans-serif;letter-spacing:.5px}
+.top b{color:var(--red);font-size:26px}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.15;margin:18px 0 12px;font-weight:700}
+.lead{color:#c9cbd2;max-width:820px;margin:0 0 18px}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 26px}
+.pills span{font-size:14px;padding:4px 12px;border-radius:99px;background:#22151a;border:1px solid #4a1e26;color:#f1c9cf}
+nav{position:sticky;top:0;z-index:5;background:rgba(15,16,19,.95);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;gap:6px;overflow-x:auto;padding-block:10px}
+nav a{flex:none;text-decoration:none;font-size:14px;padding:6px 12px;border-radius:6px;background:var(--panel);border:1px solid var(--line)}
+nav a:hover{border-color:var(--red)}
+.part{margin:56px 0 0;padding:0 0 10px;border-bottom:2px solid var(--red);font:700 13px Inter,sans-serif;letter-spacing:2px;color:var(--red);text-transform:uppercase}
+section{padding:40px 0;border-bottom:1px solid var(--line)}
+h2{font-size:28px;margin:0 0 8px;line-height:1.3}
+h2 span{color:var(--red);font:600 15px Inter,sans-serif;display:block;margin-bottom:4px}
+h3{font-size:18px;margin:26px 0 8px}
+.what{color:#c9cbd2;margin:0 0 18px;max-width:860px}
+p{max-width:900px}
+figure{margin:0 0 18px}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:8px;cursor:zoom-in;background:#000}
+figure.narrow{max-width:620px}
+figcaption{color:var(--mute);font-size:14px;margin-top:6px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;align-items:start}
+@media (max-width:860px){.two{grid-template-columns:1fr}}
+.steps{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:8px;padding:14px 18px;margin:0 0 16px}
+.steps h4{margin:0 0 6px;font-size:16px}
+.steps ol,.steps ul{margin:0;padding-left:22px}
+.steps li{margin:4px 0}
+.tip{background:#11201c;border:1px solid #1d4036;border-left:3px solid var(--green);border-radius:8px;padding:12px 16px;margin:0 0 16px;font-size:15.5px}
+.warn{background:#231b0f;border:1px solid #4a3a1a;border-left:3px solid var(--amber);border-radius:8px;padding:12px 16px;margin:0 0 16px;font-size:15.5px}
+.tip b:first-child,.warn b:first-child{display:block;margin-bottom:2px}
+kbd{font:600 13px Inter,sans-serif;background:#24262c;border:1px solid #34363d;border-radius:4px;padding:1px 6px;white-space:nowrap}
+.tbl{overflow-x:auto;margin:0 0 16px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{color:var(--mute);font-weight:600;font-size:14px;background:#141519}
+td:first-child{white-space:nowrap}
+.n{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--red);color:#fff;font:700 13px Inter,sans-serif}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px;margin:0 0 16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+.card h4{margin:0 0 6px;font-size:17px}
+.card p,.card ul{margin:0;color:#c9cbd2;font-size:15px}
+.card ul{padding-left:20px}
+.note{color:var(--mute);font-size:14px}
+.toc{columns:2 300px;column-gap:28px;margin:0;padding-left:20px}
+.toc li{break-inside:avoid;margin:2px 0}
+.toc a{text-decoration:none}.toc a:hover{color:var(--red)}
+footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
+#box{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;z-index:10;cursor:zoom-out;padding:12px}
+#box img{max-width:100%;max-height:100%;border-radius:6px}
+#box.on{display:flex}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap">
+  <div class="top"><b>V</b> VAYNEX</div>
+  <h1>คู่มือการใช้งาน VAYNEX</h1>
+  <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>ภาพจากเวอร์ชัน 0.12.99</span></div>
+ </div>
+</header>
+<nav><div class="wrap">
+ <a href="#toc">สารบัญ</a><a href="#install">ติดตั้ง</a><a href="#screen">หน้าจอ</a><a href="#symbols">CFD / BTC</a><a href="#chart">ใช้กราฟ</a><a href="#draw">วาดเส้น</a><a href="#ind">อินดิเคเตอร์</a><a href="#gold">ตัวช่วยทอง</a><a href="#fp">Footprint</a><a href="#bm">Bookmap</a><a href="#of">Order Flow</a><a href="#replay">Bar Replay</a><a href="#hist">History / Stats</a><a href="#alert">แจ้งเตือน</a><a href="#cal">ปฏิทินข่าว</a><a href="#layout">Templates / Layout</a><a href="#settings">ตั้งค่า</a><a href="#keys">ปุ่มลัด</a><a href="#faq">ปัญหาที่พบบ่อย</a>
+</div></nav>
+
+<main class="wrap">
+
+<section id="toc">
+ <h2><span>สารบัญ</span>อ่านตามลำดับ หรือข้ามไปหัวข้อที่ต้องการ</h2>
+ <ol class="toc">
+  <li><a href="#install">ติดตั้ง สเปคเครื่อง และอัปเดต</a></li>
+  <li><a href="#screen">รู้จักหน้าจอ (17 จุด)</a></li>
+  <li><a href="#symbols">เลือกสัญลักษณ์: XAUUSD CFD และ BTCUSDT</a></li>
+  <li><a href="#chart">เลื่อน ซูม และเมนูคลิกขวาบนกราฟ</a></li>
+  <li><a href="#draw">เครื่องมือวาด (ไม่จำกัดจำนวน)</a></li>
+  <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
+  <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
+  <li><a href="#fp">Footprint</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a></li>
+  <li><a href="#of">หน้าจอ Order Flow</a></li>
+  <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
+  <li><a href="#hist">History และ Stats</a></li>
+  <li><a href="#alert">แจ้งเตือน</a></li>
+  <li><a href="#cal">ปฏิทินข่าวเศรษฐกิจ</a></li>
+  <li><a href="#layout">Templates และหลายกราฟในจอเดียว</a></li>
+  <li><a href="#settings">ตั้งค่าโปรแกรม</a></li>
+  <li><a href="#keys">ตารางปุ่มลัด</a></li>
+  <li><a href="#faq">ปัญหาที่พบบ่อย</a></li>
+ </ol>
+</section>
+
+<div class="part">ส่วนที่ 1 · เริ่มต้น</div>
+
+<section id="install">
+ <h2><span>1</span>ติดตั้ง สเปคเครื่อง และอัปเดต</h2>
+ <div class="grid">
+  <div class="card"><h4>ติดตั้ง</h4><ul>
+   <li>ดาวน์โหลดไฟล์ <b>VAYNEX-Setup-…exe</b> จากหน้า Releases</li>
+   <li>ดับเบิลคลิก แล้วกด Next จนจบ</li>
+   <li>ถ้า Windows ขึ้นกล่องสีฟ้า (SmartScreen) ให้กด <b>More info</b> แล้วกด <b>Run anyway</b></li>
+   <li>เปิดครั้งแรกโปรแกรมจะโหลดข้อมูลย้อนหลังครั้งเดียว อาจใช้เวลาสักครู่ ครั้งต่อไปจะเปิดเร็วขึ้นมาก</li></ul></div>
+  <div class="card"><h4>สเปคเครื่อง</h4><ul>
+   <li>Windows 10 หรือ 11 แบบ 64-bit</li>
+   <li>RAM 8 GB ขึ้นไป (แนะนำ 16 GB ถ้าเปิดหลายกราฟหรือ Bookmap)</li>
+   <li>การ์ดจอที่รองรับ DirectX 12 หรือ Vulkan และอัปเดตไดรเวอร์ล่าสุด</li>
+   <li>พื้นที่ว่าง 10 GB ขึ้นไป และอินเทอร์เน็ตตลอดเวลาที่ใช้งาน</li></ul></div>
+  <div class="card"><h4>อัปเดต</h4><ul>
+   <li>เข้า <b>⚙ Settings › Updates</b> แล้วกดตรวจหาเวอร์ชันใหม่</li>
+   <li>เมื่อมีเวอร์ชันใหม่ ปุ่ม <b>⬆ Update</b> จะขึ้นที่แถบบนด้วย</li>
+   <li>กด Update โปรแกรมจะโหลด ตรวจไฟล์ แล้วติดตั้งทับให้เอง</li>
+   <li>กราฟ เส้นที่วาด บัญชีฝึก และการตั้งค่าเดิมยังอยู่ครบ</li></ul></div>
+ </div>
+</section>
+
+<section id="screen">
+ <h2><span>2</span>รู้จักหน้าจอ</h2>
+ <p class="what">ภาพนี้คือหน้าจอหลักบนกราฟ XAUUSD CFD ไทม์เฟรม 1 ชั่วโมง ตัวเลขสีแดงในภาพตรงกับตารางด้านล่าง</p>
+ <figure><img src="img/m01.jpg" alt="หน้าจอหลัก VAYNEX พร้อมหมายเลข 1 ถึง 17 กำกับแต่ละส่วน" loading="lazy"></figure>
+ <div class="tbl"><table>
+  <tr><th>#</th><th>ส่วน</th><th>ใช้ทำอะไร</th></tr>
+  <tr><td><span class="n">1</span></td><td>สัญลักษณ์</td><td>คลิกเพื่อค้นหาและเปลี่ยนสินทรัพย์ เช่น XAUUSD CFD, BTCUSDT</td></tr>
+  <tr><td><span class="n">2</span></td><td>ไทม์เฟรม</td><td>1m 5m 15m 30m 1h 4h D W M ปุ่มที่เป็นสีแดงคือไทม์เฟรมที่เลือกอยู่</td></tr>
+  <tr><td><span class="n">3</span></td><td>ชนิดกราฟ</td><td>เมนู <b>Candles</b> (Candles, Heikin Ashi, Line, Area ฯลฯ), ปุ่ม <b>Footprint</b>, ปุ่ม <b>Bookmap</b> และเมนู <b>Trade bars</b> (Volume per Bar, Range, Renko, Point &amp; Figure)</td></tr>
+  <tr><td><span class="n">4</span></td><td>Indicators</td><td>เพิ่มอินดิเคเตอร์และเปิด Pine Editor</td></tr>
+  <tr><td><span class="n">5</span></td><td>Templates</td><td>หน้าจอและชุดอินดิเคเตอร์สำเร็จรูป</td></tr>
+  <tr><td><span class="n">6</span></td><td>Replay</td><td>ย้อนเวลาเล่นกราฟทีละแท่งเพื่อฝึกเทรด</td></tr>
+  <tr><td><span class="n">7</span></td><td>Alert</td><td>รายการแจ้งเตือนและช่องทางส่ง (เครื่อง, Telegram, อีเมล, มือถือ)</td></tr>
+  <tr><td><span class="n">8</span></td><td>Layout</td><td>บันทึกและสลับหน้าจอ แบ่งหลายกราฟ</td></tr>
+  <tr><td><span class="n">9</span></td><td>⚙ Settings</td><td>ตั้งค่าโปรแกรมและอัปเดต</td></tr>
+  <tr><td><span class="n">10</span></td><td>แถบเครื่องมือวาด</td><td>เส้นเทรนด์ Fib กล่อง Position และอื่นๆ ดู<a href="#draw">หัวข้อ 5</a></td></tr>
+  <tr><td><span class="n">11</span></td><td>Watchlist</td><td>รายการสินทรัพย์ คลิกแถวเพื่อเปลี่ยนกราฟ กด <b>+ Add symbol</b> เพื่อเพิ่ม</td></tr>
+  <tr><td><span class="n">12</span></td><td>รายละเอียดสินทรัพย์</td><td>ราคาล่าสุด เปลี่ยนแปลง 24 ชม. สถานะตลาด (เปิด/ปิด) วอลุ่ม และ Funding</td></tr>
+  <tr><td><span class="n">13</span></td><td>แกนราคา</td><td>ลากขึ้นลงเพื่อยืด/หดกราฟแนวตั้ง ดับเบิลคลิกเพื่อกลับเป็นอัตโนมัติ</td></tr>
+  <tr><td><span class="n">14</span></td><td>แกนเวลา</td><td>ลากซ้ายขวาเพื่อยืด/หดแท่งเทียน</td></tr>
+  <tr><td><span class="n">15</span></td><td>ช่องอินดิเคเตอร์</td><td>อินดิเคเตอร์ที่อยู่ใต้กราฟ เช่น Volume ลากเส้นแบ่งเพื่อปรับความสูง</td></tr>
+  <tr><td><span class="n">16</span></td><td>ปุ่มของช่องกราฟ</td><td>ตั้งค่ากราฟ (เฟือง) และแยกกราฟออกเป็นหน้าต่างใหม่</td></tr>
+  <tr><td><span class="n">17</span></td><td>แท็บหน้าจอ</td><td>เปิดหลายหน้าจอเป็นแท็บ กด <b>+</b> เพื่อเพิ่มแท็บใหม่</td></tr>
+ </table></div>
+</section>
+
+<section id="symbols">
+ <h2><span>3</span>เลือกสัญลักษณ์: XAUUSD CFD และ BTCUSDT</h2>
+ <p class="what">คลิกชื่อสัญลักษณ์ (จุดที่ 1) หรือกดแว่นขยายที่แถบไอคอนขวาสุด แล้วพิมพ์ชื่อ เช่น <b>XAU</b> หรือ <b>BTC</b> แล้วคลิกผลลัพธ์ที่ต้องการ</p>
+ <figure><img src="img/m02.jpg" alt="หน้าค้นหาสัญลักษณ์ พิมพ์ XAU แล้วแสดงรายการทองคำ" loading="lazy"></figure>
+ <div class="grid">
+  <div class="card"><h4>XAUUSD CFD (แนะนำสำหรับเทรดทอง)</h4><ul>
+   <li>ราคาปรับให้ตรงกับกราฟทองของโบรกเกอร์ MT5</li>
+   <li>วอลุ่ม Footprint และ Order Flow มาจากการเทรดจริงของ XAUUSDT บน Binance แล้วเลื่อนราคาให้ตรงกับ CFD</li>
+   <li>เปิดตามเวลาตลาดทองจริง วันเสาร์-อาทิตย์จะขึ้น <b>Market closed</b></li>
+   <li>ตั้งเวลาเปิดวันของโบรกเกอร์ได้ที่ Settings › Data &amp; network › <b>Gold CFD days</b> (ดู<a href="#settings">หัวข้อ 16</a>)</li></ul></div>
+  <div class="card"><h4>BTCUSDT</h4><ul>
+   <li>Bitcoin สัญญา Perpetual บน Binance</li>
+   <li>เปิด 24 ชั่วโมงทุกวัน เหมาะกับการฝึกอ่าน Bookmap และ Footprint ในวันหยุด</li>
+   <li>Order Book ลึก เห็น Heatmap ชัด</li></ul></div>
+  <div class="card"><h4>ตัวอื่นที่มีใน Watchlist</h4><ul>
+   <li><b>XAUUSDT.P</b> ทองบน Binance (ราคาจริงของ Binance ไม่ปรับเป็น CFD)</li>
+   <li>ดัชนี US100, US500, US30, JP225</li>
+   <li>หุ้น NVDA, TSLA, AAPL ฯลฯ และน้ำมัน USOIL, UKOIL</li></ul></div>
+ </div>
+ <div class="tip"><b>เคล็ดลับ</b>ถ้าเทรดทองกับโบรกเกอร์ MT5 ให้ใช้ XAUUSD CFD เป็นหลัก เพราะราคาและเส้นรายวัน (High/Low เมื่อวาน) จะตรงกับ MT5 มากที่สุด</div>
+</section>
+
+<section id="chart">
+ <h2><span>4</span>เลื่อน ซูม และเมนูคลิกขวาบนกราฟ</h2>
+ <div class="tbl"><table>
+  <tr><th>ทำอะไร</th><th>วิธี</th></tr>
+  <tr><td>เลื่อนกราฟ</td><td>คลิกค้างแล้วลากบนกราฟ</td></tr>
+  <tr><td>ซูมเข้า/ออก</td><td>หมุนลูกกลิ้งเมาส์บนกราฟ</td></tr>
+  <tr><td>ยืดราคาแนวตั้ง</td><td>ลากขึ้นลงที่แกนราคาด้านขวา ดับเบิลคลิกแกนเพื่อกลับเป็น Auto</td></tr>
+  <tr><td>ยืดแท่งแนวนอน</td><td>ลากซ้ายขวาที่แกนเวลาด้านล่าง</td></tr>
+  <tr><td>กลับคืนแกนราคา</td><td>คลิกขวา › <b>Auto-fit price scale</b></td></tr>
+  <tr><td>กลับด้านกราฟ</td><td><kbd>Alt</kbd>+<kbd>I</kbd> หรือคลิกขวา › <b>Invert scale</b></td></tr>
+ </table></div>
+ <h3>เมนูคลิกขวาบนกราฟ</h3>
+ <div class="grid">
+  <div class="card"><h4>ที่ราคาที่คลิก</h4><ul>
+   <li><b>Add alert at …</b> ตั้งแจ้งเตือนที่ราคานั้น</li>
+   <li><b>Horizontal line at …</b> ตีเส้นแนวนอน</li>
+   <li><b>Copy price</b> คัดลอกราคา</li>
+   <li><b>Bar Replay from here</b> เริ่ม Replay ตรงแท่งที่คลิก</li>
+   <li><b>Zoom to area</b> ลากกรอบเพื่อซูมเฉพาะส่วน</li></ul></div>
+  <div class="card"><h4>หน้าตากราฟ</h4><ul>
+   <li><b>Auto-fit price scale</b>, <b>Log scale</b>, <b>Invert scale</b></li>
+   <li><b>Hide grid / Show grid</b></li>
+   <li><b>Candle colours &amp; style…</b> เปลี่ยนสีแท่งเทียน</li>
+   <li><b>Save chart image</b> บันทึกภาพกราฟ</li></ul></div>
+  <div class="card"><h4>จัดการทั้งหมด</h4><ul>
+   <li><b>Hide / show all indicators</b></li>
+   <li><b>Hide footprint / Show footprint</b></li>
+   <li><b>Remove all drawings</b>, <b>Remove all studies</b></li>
+   <li><b>⚙ Chart settings…</b> ตั้งค่าของกราฟนี้</li></ul></div>
+ </div>
+</section>
+
+<div class="part">ส่วนที่ 2 · วาดและวิเคราะห์</div>
+
+<section id="draw">
+ <h2><span>5</span>เครื่องมือวาด</h2>
+ <p class="what">มีเครื่องมือวาดมากกว่า 60 แบบ แบ่งเป็น 13 กลุ่มในแถบซ้าย วาดได้ไม่จำกัดจำนวน ไม่มีแพ็กเกจ เส้นทุกเส้นบันทึกในเครื่องอัตโนมัติ เปิดโปรแกรมใหม่ก็ยังอยู่</p>
+ <div class="two">
+  <figure><img src="img/m03.jpg" alt="แถบเครื่องมือวาดด้านซ้ายพร้อมชื่อแต่ละไอคอน" loading="lazy"><figcaption>ไอคอนที่มีสามเหลี่ยมเล็กมุมล่างขวา: คลิกขวา (หรือคลิกค้าง) เพื่อเลือกเครื่องมืออื่นในกลุ่ม</figcaption></figure>
+  <div>
+   <div class="steps"><h4>วาดเส้นเทรนด์ (ตัวอย่าง)</h4><ol>
+    <li>กด <kbd>Alt</kbd>+<kbd>T</kbd> หรือคลิกไอคอน Lines</li>
+    <li>คลิกจุดแรกบนกราฟ แล้วคลิกจุดที่สอง</li>
+    <li>คลิกที่เส้นเพื่อเลือก จะมีแถบเล็กลอยขึ้นมาให้เปลี่ยนสี ความหนา ชนิดเส้น ล็อก หรือลบ</li>
+    <li>ลากจุดปลายเพื่อปรับ ลากกลางเส้นเพื่อย้ายทั้งเส้น</li>
+   </ol></div>
+   <div class="steps"><h4>วาด Fib Retracement</h4><ol>
+    <li>กด <kbd>Alt</kbd>+<kbd>F</kbd></li>
+    <li>คลิกที่ Low (หรือ High) ของคลื่น แล้วคลิกที่ปลายอีกด้าน</li>
+    <li>ดับเบิลคลิกที่ Fib เพื่อแก้ระดับ (0.382, 0.5, 0.618 …) และสี</li>
+   </ol></div>
+   <div class="steps"><h4>วาด Long / Short Position</h4><ol>
+    <li>เลือก Positions › Long position (หรือ Short)</li>
+    <li>คลิกที่ราคาเข้า กล่องเขียว (TP) และแดง (SL) จะขึ้นมา</li>
+    <li>ลากขอบบน/ล่างเพื่อปรับ TP และ SL กล่องจะบอก R:R และระยะเป็นจุด</li>
+   </ol></div>
+  </div>
+ </div>
+ <figure><img src="img/m04.jpg" alt="ตัวอย่างการวาดบนกราฟ XAUUSD CFD: Fib, ช่องขนาน, Position, Volume Profile และโลโก้ V จากเส้นแนวนอน 261 เส้น" loading="lazy"><figcaption>ตัวอย่างบน XAUUSD CFD: Fib, Parallel channel, Long position, Fixed range volume profile ส่วนโลโก้ V วาดจากเส้นแนวนอน 261 เส้น</figcaption></figure>
+ <h3>ปุ่มช่วยระหว่างวาด</h3>
+ <div class="tbl"><table>
+  <tr><th>ปุ่ม</th><th>ผล</th></tr>
+  <tr><td><kbd>Shift</kbd> ขณะวาด</td><td>ล็อกมุม 0° / 45° / 90° กล่องเป็นสี่เหลี่ยมจัตุรัส</td></tr>
+  <tr><td><kbd>Shift</kbd> ขณะลากปลายเส้นเทรนด์หรือ Fib</td><td>เลื่อนปลายไปตามแนวเส้นเดิม ความชันไม่เปลี่ยน</td></tr>
+  <tr><td><kbd>Ctrl</kbd> ขณะวาด</td><td>สลับ Magnet ชั่วคราว (ดูดเข้า Open/High/Low/Close)</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+คลิก</td><td>เลือกหลายเส้นพร้อมกัน</td></tr>
+  <tr><td>ลูกศร <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></td><td>ขยับเส้นที่เลือกทีละนิด</td></tr>
+  <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>ลบเส้นที่เลือก</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>ย้อนกลับ / ทำซ้ำ</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Clone เส้นที่เลือก</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>คัดลอกและวางเส้น วางลงกราฟอื่นได้</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>ยกเลิกการวาด / จบ Path</td></tr>
+ </table></div>
+ <div class="tip"><b>เคล็ดลับ</b>เปิด <b>Stay in drawing mode</b> (ไอคอนพู่กันด้านล่าง) เพื่อวาดเส้นเดิมต่อเนื่องหลายเส้นโดยไม่ต้องเลือกเครื่องมือใหม่ทุกครั้ง และใช้ <b>Object tree</b> เพื่อดูรายการเส้นทั้งหมด ซ่อน ล็อก หรือลบทีละเส้น</div>
+</section>
+
+<section id="ind">
+ <h2><span>6</span>อินดิเคเตอร์และ Pine Script</h2>
+ <p class="what">มีทั้งอินดิเคเตอร์พื้นฐาน (MA, RSI, MACD, Stochastic, Bollinger, Volume ฯลฯ) อินดิเคเตอร์ Order Flow และของ VAYNEX เอง และนำสคริปต์ Pine Script v5/v6 จาก TradingView มารันในเครื่องได้ ไม่จำกัดจำนวนต่อกราฟ</p>
+ <figure><img src="img/m05.jpg" alt="เมนู Indicators เปิดอยู่ด้านขวาของกราฟ XAUUSD CFD" loading="lazy"></figure>
+ <div class="two">
+  <div class="steps"><h4>เพิ่มอินดิเคเตอร์</h4><ol>
+   <li>กด <b>ƒx Indicators</b> บนแถบบน แผงจะเปิดด้านขวา</li>
+   <li>พิมพ์ชื่อในช่องค้นหา หรือเปิดหมวด (Volatility, Oscillators, Volume &amp; Order flow, Levels ฯลฯ)</li>
+   <li>คลิกชื่อเพื่อเพิ่มลงกราฟ คลิกซ้ำได้ถ้าต้องการหลายชุด (เช่น EMA 50 และ EMA 200)</li>
+  </ol></div>
+  <div class="steps"><h4>ตั้งค่า ซ่อน ลบ</h4><ol>
+   <li>เลื่อนเมาส์ไปที่ชื่ออินดิเคเตอร์มุมซ้ายบนของกราฟหรือช่องอินดิเคเตอร์</li>
+   <li>จะมีปุ่ม ซ่อน (ตา) / ตั้งค่า (เฟือง) / ลบ (✕)</li>
+   <li>ในหน้าตั้งค่าปรับค่า สี และความหนาเส้นได้ อินดิเคเตอร์ที่มีโซนหรือระดับราคาจะมีช่อง <b>level alerts</b></li>
+  </ol></div>
+ </div>
+ <div class="steps"><h4>นำ Pine Script จาก TradingView มาใช้</h4><ol>
+  <li>เปิดสคริปต์ใน TradingView แล้วคัดลอกโค้ดทั้งหมด (ต้องเป็นสคริปต์ที่เปิดดูโค้ดได้)</li>
+  <li>ใน VAYNEX กด <b>Indicators</b> › แท็บ <b>Pine Editor</b></li>
+  <li>วางโค้ด แล้วกด <b>Add to chart</b> ถ้าโค้ดมีฟังก์ชันที่ยังไม่รองรับ จะมีข้อความบอกบรรทัดที่ผิด</li>
+  <li>สคริปต์ที่มี <code>alertcondition()</code> หรือ <code>alert()</code> ตั้งแจ้งเตือนต่อได้ สคริปต์ <code>strategy()</code> จะมีแท็บ Strategy Report</li>
+ </ol></div>
+ <div class="tip"><b>เคล็ดลับ</b>สคริปต์รันในเครื่องของเราเอง จึงไม่มีการตัดเพราะเกินเวลาคำนวณ แต่สคริปต์หนักๆ หลายตัวจะทำให้เปิดกราฟช้าลง ถ้ากราฟช้า ลองซ่อนอินดิเคเตอร์ที่ไม่ได้ใช้</div>
+</section>
+
+<section id="gold">
+ <h2><span>7</span>อินดิเคเตอร์ช่วยเทรดทอง (บน XAUUSD CFD)</h2>
+ <p class="what">ชุดอินดิเคเตอร์ของ VAYNEX ที่ทำมาสำหรับทองโดยเฉพาะ ค้นหาชื่อในเมนู Indicators แล้วคลิกเพิ่ม ใช้ดูประกอบการตัดสินใจเท่านั้น สถิติย้อนหลังไม่รับประกันผลในอนาคต</p>
+ <h3>Daily Zones, Swing S/R, Sessions</h3>
+ <figure><img src="img/m06.jpg" alt="Daily Zones, Swing S/R และ Sessions บนกราฟ XAUUSD CFD 1 ชั่วโมง" loading="lazy"></figure>
+ <div class="steps"><ul>
+  <li><b>Daily Zones</b>: High/Low ของวันก่อน (PD-HIGH, PD-LOW) และสัปดาห์ก่อน (PW-HIGH, PW-LOW) นับตามวันของโบรกเกอร์ที่ตั้งไว้</li>
+  <li><b>Swing S/R</b>: แนวรับแนวต้านจากจุดกลับตัว (Swing high/low)</li>
+  <li><b>Sessions</b>: กรอบช่วงตลาด Asia / London / New York</li>
+  <li>เปิด <b>level alerts</b> ในตั้งค่าอินดิเคเตอร์ เพื่อให้แจ้งเตือนเมื่อราคาแตะหรือเข้าโซน</li>
+ </ul></div>
+ <h3>Gold Signals</h3>
+ <figure><img src="img/m07.jpg" alt="Gold Signals บน XAUUSD CFD พร้อมตาราง Log ด้านล่าง" loading="lazy"><figcaption>ถ่ายใน Bar Replay ย้อนไปวันทำการ เพราะวันถ่ายเป็นวันหยุดตลาดปิด</figcaption></figure>
+ <div class="steps"><ul>
+  <li>ใช้กับ XAUUSD CFD ไทม์เฟรม 1m หรือ 5m</li>
+  <li>▲ BUY / ▼ SELL คือสัญญาณ พร้อมเส้น SL / TP จุด ●●● บอกความแรง</li>
+  <li>ตาราง Log ด้านล่างบอกผลของแต่ละสัญญาณ (โดน TP หรือ SL) คลิกแถวเพื่อเลื่อนกราฟไปที่สัญญาณนั้น</li>
+ </ul></div>
+ <h3>Monte Carlo Forecast</h3>
+ <figure><img src="img/m08.jpg" alt="Monte Carlo Forecast กรวยด้านขวาของกราฟ XAUUSD CFD" loading="lazy"></figure>
+ <div class="steps"><ul>
+  <li>จำลองเส้นทางราคา 1,000 แบบจากความผันผวนจริง แล้ววาดกรวยด้านขวา (แถบเข้ม = 50% ของเส้นทาง, แถบอ่อน = 80% และ 95%)</li>
+  <li>ตารางบอกโอกาสที่ราคาจะแตะเป้า เช่น “touch 60%” = 600 จาก 1,000 เส้นทางแตะ</li>
+  <li>ใช้กะระยะ TP / SL ว่าสมเหตุสมผลไหม <b>ไม่ได้บอกทิศทาง</b></li>
+ </ul></div>
+</section>
+
+<div class="part">ส่วนที่ 3 · Order Flow</div>
+
+<section id="fp">
+ <h2><span>8</span>Footprint</h2>
+ <p class="what">Footprint แตกแท่งเทียนแต่ละแท่งออกเป็นราคาย่อย บอกว่าแต่ละราคามีคนขายเข้า (Bid) และซื้อเข้า (Ask) เท่าไร ใช้วอลุ่มจากการเทรดจริง ไม่ใช่ tick volume</p>
+ <figure><img src="img/m09.jpg" alt="Footprint บน XAUUSD CFD ไทม์เฟรม 15 นาที" loading="lazy"><figcaption>XAUUSD CFD 15 นาที โหมด Custom (ค่าเริ่มต้น)</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>เปิด Footprint</h4><ol>
+   <li>เปิดกราฟ XAUUSD CFD หรือ BTCUSDT ไทม์เฟรม 1m–15m</li>
+   <li>กดปุ่ม <b>Footprint</b> บนแถบบน</li>
+   <li>เลือกโหมดจากเมนูข้างปุ่ม: <b>Clean</b> (ดูง่าย), <b>Pro</b>, <b>Institutional</b> (ครบทุกอย่าง) หรือ <b>Custom</b> (เลือกเอง)</li>
+   <li>หมุนลูกกลิ้งซูมเข้าจนแท่งกว้างพอเห็นตัวเลข</li>
+  </ol></div>
+  <div class="steps"><h4>อ่าน Footprint</h4><ul>
+   <li>ตัวเลขซ้าย = ขาย (Bid) ตัวเลขขวา = ซื้อ (Ask) ในแต่ละราคา</li>
+   <li><b>Imbalance</b>: ช่องที่ฝั่งหนึ่งมากกว่าอีกฝั่งหลายเท่า (เขียว = ซื้อชนะ แดง = ขายชนะ)</li>
+   <li><b>POC</b>: ราคาที่มีวอลุ่มมากที่สุดในแท่ง (กรอบเด่น)</li>
+   <li><b>Delta</b> ใต้แท่ง = ซื้อ ลบ ขาย ถ้าบวกแรงซื้อมากกว่า</li>
+   <li>ตารางใต้กราฟสรุป Delta, Volume และค่าอื่นของแต่ละแท่ง</li>
+  </ul></div>
+ </div>
+ <div class="tbl"><table>
+  <tr><th>โหมด</th><th>แสดงอะไร</th></tr>
+  <tr><td>Clean</td><td>Bid × Ask, POC, Imbalance, Delta และ Volume อ่านเร็ว เหมาะกับ Scalping</td></tr>
+  <tr><td>Pro</td><td>เพิ่ม Delta รายแถว, Stacked imbalance, Value area, Absorption, Exhaustion, Unfinished auction, Delta divergence</td></tr>
+  <tr><td>Institutional</td><td>ทุกอย่าง: Session POC / Value area, Naked POC, Stop run, Big cluster, POC migration, Delta flip และตารางสถิติเต็ม</td></tr>
+  <tr><td>Custom</td><td>เปิด/ปิดแต่ละอย่างเองใน Chart settings</td></tr>
+ </table></div>
+ <div class="tip"><b>หน่วยของตัวเลข</b>ค่าเริ่มต้นแสดงเป็นจำนวนเหรียญ/ออนซ์ (BTC, oz) เปลี่ยนเป็น Lot หรือ USD ได้ที่ Settings › Data &amp; network › <b>Show sizes as</b></div>
+</section>
+
+<section id="bm">
+ <h2><span>9</span>Bookmap (Heatmap + DOM + Time &amp; Sales)</h2>
+ <p class="what">ภาพความร้อนของคำสั่งที่รออยู่ใน Order Book ตามเวลา: เส้นสว่างคือราคาที่มีคำสั่งรอจำนวนมาก วงกลมคือการเทรดที่เกิดจริง ด้านขวาเป็น DOM (ตารางความลึกตลาด) และ Time &amp; Sales (รายการเทรดล่าสุด)</p>
+ <figure><img src="img/m10.jpg" alt="Bookmap บน BTCUSDT: Heatmap ด้านซ้าย DOM ตรงกลาง และ Time and Sales ด้านขวา" loading="lazy"><figcaption>BTCUSDT: Heatmap (ซ้าย), DOM (ขวาบน), Time &amp; Sales (ขวาล่าง) แสดงขนาดเป็น USD</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>เปิด Bookmap</h4><ol>
+   <li>เปิดกราฟ BTCUSDT (หรือ XAUUSD CFD ในเวลาตลาดเปิด)</li>
+   <li>กดปุ่ม <b>Bookmap</b> บนแถบบน หน้าจอจะแบ่งเป็น Heatmap, DOM และ Time &amp; Sales ให้เอง</li>
+   <li>Heatmap จะเติมเต็มจอหลังเปิดไว้สักพัก (ประมาณ 5–7 นาที) เพราะเก็บข้อมูล Order Book ตั้งแต่เปิด</li>
+  </ol></div>
+  <div class="steps"><h4>อ่าน Bookmap</h4><ul>
+   <li>เส้นแนวนอนยิ่งสว่าง (เหลือง/ส้ม) = คำสั่งรอยิ่งเยอะ ราคามักชะลอหรือเด้งตรงนั้น</li>
+   <li>เส้นที่หายไปก่อนราคาจะไปถึง = คำสั่งถูกถอน</li>
+   <li>วงกลมเขียว = ซื้อเข้า แดง = ขายเข้า ขนาดวงกลมบอกปริมาณ</li>
+   <li>DOM: Bid (ซ้าย) / Ask (ขวา) แต่ละราคา แท่งยาว = คำสั่งรอมาก</li>
+   <li>Time &amp; Sales: Trade flow ด้านบน และรายการเทรดทีละรายการ</li>
+  </ul></div>
+ </div>
+ <div class="tip"><b>หน่วยของ Order Book</b>DOM, Order depth และ Time &amp; Sales มีการตั้งค่าของตัวเองแยกจากกราฟ ค่าเริ่มต้นเป็น <b>USD</b> เปลี่ยนได้ที่ ⚙ Settings › Data &amp; network › <b>Order book and tape sizes</b></div>
+</section>
+
+<section id="of">
+ <h2><span>10</span>หน้าจอ Order Flow</h2>
+ <p class="what">จัดหน้าจอ Order Flow ครบชุดในคลิกเดียว: กราฟหลักพร้อม Footprint, Heatmap, DOM และ Time &amp; Sales ทุกช่องใช้สัญลักษณ์เดียวกัน</p>
+ <figure><img src="img/m11.jpg" alt="หน้าจอ Order Flow บน BTCUSDT หลายช่อง" loading="lazy"></figure>
+ <div class="steps"><ol>
+  <li>กด <b>Templates</b> บนแถบบน › แท็บ <b>Explore</b></li>
+  <li>เลือกหมวด <b>Order flow</b> หรือ <b>Scalping</b> แล้วคลิกชื่อเทมเพลต</li>
+  <li>เปลี่ยนสัญลักษณ์ที่ช่องใดช่องหนึ่ง ช่องอื่นจะเปลี่ยนตาม</li>
+  <li>ลากเส้นแบ่งระหว่างช่องเพื่อปรับขนาด</li>
+ </ol></div>
+</section>
+
+<div class="part">ส่วนที่ 4 · ฝึกเทรด</div>
+
+<section id="replay">
+ <h2><span>11</span>Bar Replay และ One Click Trade</h2>
+ <p class="what">ย้อนเวลากลับไปในอดีต แล้วเล่นกราฟทีละแท่งเหมือนตลาดจริง ฝึกเทรดด้วยบัญชีฝึกโดยไม่เสียเงินจริง อินดิเคเตอร์ทุกตัวทำงานไปพร้อมกัน ใช้ได้ทุกไทม์เฟรมรวม 1 นาที</p>
+ <figure><img src="img/m12.jpg" alt="Bar Replay บน XAUUSD CFD 15 นาที พร้อมกล่อง One Click และ Position ตัวอย่าง" loading="lazy"><figcaption>XAUUSD CFD 15 นาที ย้อนไปวันที่ 10 ธ.ค. 2026 กด BUY แล้วกล่อง Position ขึ้นบนกราฟรอยืนยัน</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>เริ่ม Replay</h4><ol>
+   <li>กด <b>Replay</b> บนแถบบน แถบ Replay จะขึ้นด้านล่างกราฟ</li>
+   <li>ใส่วันเวลาในช่อง <b>Calendar</b> แล้วกด <b>Go</b> หรือกด <b>Random</b> เพื่อสุ่มวัน (หรือคลิกขวาบนแท่ง › <b>Bar Replay from here</b>)</li>
+   <li>กด ▶ เล่น, ▶| ไปทีละแท่ง, ◀ ถอยหลัง หรือลากแถบเวลา ปรับความเร็วได้ 1x ถึง 20x</li>
+   <li>กด <b>Exit replay</b> เพื่อกลับกราฟปัจจุบัน</li>
+  </ol></div>
+  <div class="steps"><h4>เปิดออเดอร์ (One Click)</h4><ol>
+   <li>ที่กล่องมุมขวาบนของกราฟ ใส่ขนาดเป็น <b>Lot</b> หรือสลับเป็น <b>Risk %</b> ของบัญชี</li>
+   <li>กด <b>BUY</b> หรือ <b>SELL</b> กล่อง Position จะขึ้นบนกราฟก่อน (ยังไม่เปิดจริง)</li>
+   <li>ลากเส้น SL / TP ให้ได้ที่ ถ้าลาก TP ข้ามราคาเข้า จะสลับ Long/Short ให้เอง</li>
+   <li>กด <b>Confirm</b> เพื่อเปิดออเดอร์ หรือ Cancel</li>
+   <li>ระหว่างถือ ลากเส้น SL / TP บนกราฟได้ มีปุ่ม <b>SL to entry</b>, <b>Close 50%</b>, <b>Close</b></li>
+  </ol></div>
+ </div>
+ <div class="steps"><h4>แผงขวาของ Replay</h4><ul>
+  <li><b>Trade</b>: สั่งแบบละเอียด Market / Limit / Stop ตั้ง SL, TP, Trailing stop</li>
+  <li><b>Account</b>: บัญชีฝึก สร้างหลายบัญชี ตั้งเงินต้น หรือ <b>Reset account</b></li>
+  <li><b>History</b> และ <b>Stats</b>: ดู<a href="#hist">หัวข้อ 12</a></li>
+  <li>ย่อแผงด้วยปุ่ม » และเปิดคืนจากแถบไอคอนเล็กด้านขวา</li>
+ </ul></div>
+ <div class="tbl"><table>
+  <tr><th>ปุ่มลัด (เมาส์อยู่บนกราฟ)</th><th>ผล</th></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>→</kbd></td><td>แท่งถัดไป</td></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>←</kbd></td><td>ย้อนหนึ่งแท่ง</td></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>↓</kbd></td><td>เล่น / หยุด</td></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>B</kbd> / <kbd>Shift</kbd>+<kbd>S</kbd></td><td>Buy / Sell</td></tr>
+ </table></div>
+ <div class="tip"><b>เคล็ดลับ</b>กด <b>Save</b> ที่แถบ Replay เพื่อเก็บเซสชันไว้เล่นต่อทีหลัง และเปิด Replay บน XAUUSD CFD ได้แม้วันหยุด เพราะใช้ข้อมูลย้อนหลัง</div>
+</section>
+
+<section id="hist">
+ <h2><span>12</span>History และ Stats</h2>
+ <div class="two">
+  <figure><img src="img/m13.jpg" alt="แท็บ History ของ Bar Replay บน XAUUSD CFD" loading="lazy"><figcaption>History: รายการออเดอร์ที่ปิดแล้ว</figcaption></figure>
+  <figure><img src="img/m14.jpg" alt="แท็บ Stats ของ Bar Replay บน XAUUSD CFD" loading="lazy"><figcaption>Stats: สรุปผลการฝึก (ตัวเลขในภาพมาจากออเดอร์ทดสอบไม่กี่ไม้ ไม่ใช่ผลจริง)</figcaption></figure>
+ </div>
+ <div class="two">
+  <div class="steps"><h4>History</h4><ul>
+   <li>ทุกออเดอร์ที่ปิดแล้ว พร้อมกำไร/ขาดทุนเป็นเงินและเป็น R</li>
+   <li>คลิกการ์ดออเดอร์ กราฟจะกระโดดไปจุดที่โดน TP หรือ SL และไฮไลต์กล่องบนกราฟ</li>
+   <li>ลบออเดอร์ทดสอบ: กด ✕ ที่การ์ด หรือ ✕ เล็กมุมขวาบนของกล่องบนกราฟ ยอดเงินจะคืนให้</li>
+  </ul></div>
+  <div class="steps"><h4>Stats</h4><ul>
+   <li>เส้น Equity, Win rate, Profit factor, Max drawdown, ค่าเฉลี่ยเป็น R</li>
+   <li>แยกผลตามช่วงตลาด (By session), วัน (By weekday) และแท็กของ Setup</li>
+   <li><b>VS RANDOM ENTRIES</b>: เทียบกับการเข้าแบบสุ่มด้วย SL/TP เดียวกัน ถ้าเราไม่ชนะการสุ่ม แปลว่ายังไม่มีความได้เปรียบ</li>
+  </ul></div>
+ </div>
+</section>
+
+<div class="part">ส่วนที่ 5 · เครื่องมืออื่น</div>
+
+<section id="alert">
+ <h2><span>13</span>แจ้งเตือน</h2>
+ <figure><img src="img/m15.jpg" alt="หน้าตั้งค่าแจ้งเตือน บน XAUUSD CFD" loading="lazy"></figure>
+ <div class="two">
+  <div class="steps"><h4>ตั้งแจ้งเตือนราคา</h4><ol>
+   <li>คลิกขวาบนกราฟที่ราคาที่ต้องการ › <b>Add alert at …</b></li>
+   <li>เส้นแจ้งเตือนพร้อมรูประฆังจะขึ้น ลากเพื่อย้ายราคา</li>
+   <li>คลิกขวาที่เส้นเพื่อปิดชั่วคราวหรือลบ</li>
+   <li>แจ้งเตือนจากอินดิเคเตอร์: เปิด <b>level alerts</b> ในตั้งค่าอินดิเคเตอร์ หรือใช้ alertcondition ใน Pine</li>
+  </ol></div>
+  <div class="steps"><h4>เลือกช่องทาง (ปุ่ม Alert บนแถบบน)</h4><ul>
+   <li><b>Desktop notification</b>: แจ้งบน Windows พร้อมเสียง เลือกเสียงและความดังได้</li>
+   <li><b>Telegram</b>: สร้างบอทของตัวเองตามขั้นตอนในหน้านั้น ใส่ข้อมูลบอท แล้วกด Test</li>
+   <li><b>E-mail</b>: ส่งเข้าอีเมลของตัวเอง</li>
+   <li><b>ntfy</b>: แอปบนมือถือ ไม่ต้องสมัคร ตั้งชื่อ Topic แล้วติดตามในแอป</li>
+  </ul></div>
+ </div>
+ <div class="warn"><b>สำคัญ</b>แจ้งเตือนทำงานเมื่อโปรแกรม VAYNEX เปิดอยู่เท่านั้น (ย่อหน้าต่างไว้ได้)</div>
+</section>
+
+<section id="cal">
+ <h2><span>14</span>ปฏิทินข่าวเศรษฐกิจ</h2>
+ <figure><img src="img/m16.jpg" alt="ปฏิทินข่าวเศรษฐกิจเปิดอยู่ด้านขวาของกราฟ XAUUSD CFD" loading="lazy"></figure>
+ <div class="steps"><ol>
+  <li>กดไอคอนปฏิทินที่แถบไอคอนด้านขวาสุด</li>
+  <li>เลือกความสำคัญ (High / Medium) และสกุลเงิน (USD สำคัญที่สุดสำหรับทอง)</li>
+  <li>ดูเวลา ค่าจริง (Actual) ค่าคาดการณ์ (Forecast) และค่าก่อนหน้า (Previous)</li>
+  <li>บนกราฟมีเส้นประพร้อมชื่อข่าว ณ เวลาที่ข่าวออก (ปิดได้ใน Chart settings)</li>
+ </ol></div>
+</section>
+
+<section id="layout">
+ <h2><span>15</span>Templates และหลายกราฟในจอเดียว</h2>
+ <div class="two">
+  <figure><img src="img/m17.jpg" alt="เมนู Templates แท็บ Explore บน BTCUSDT" loading="lazy"><figcaption>Templates › Explore</figcaption></figure>
+  <figure><img src="img/m18.jpg" alt="4 กราฟในจอเดียว" loading="lazy"><figcaption>4 กราฟในจอเดียว</figcaption></figure>
+ </div>
+ <div class="two">
+  <div class="steps"><h4>Templates</h4><ul>
+   <li><b>Explore</b>: เลือกตามสไตล์เทรด Order flow, Scalping, Day trading, Swing</li>
+   <li><b>My templates</b>: ชุดที่เราบันทึกเอง จัดกราฟและอินดิเคเตอร์เสร็จแล้วกด Save</li>
+  </ul></div>
+  <div class="steps"><h4>หลายกราฟ</h4><ul>
+   <li>กด <b>Layout</b> มุมขวาบน เลือกแบบ 2 หรือ 4 ช่อง หรือแยกช่องเอง</li>
+   <li>คลิกช่องที่ต้องการแล้วเปลี่ยนสัญลักษณ์หรือไทม์เฟรมได้อิสระ เช่น CFD 1h + CFD 5m + BTC</li>
+   <li>ลากเส้นแบ่งเพื่อปรับขนาด แยกช่องออกเป็นหน้าต่างไปจอที่สองได้</li>
+  </ul></div>
+ </div>
+</section>
+
+<section id="settings">
+ <h2><span>16</span>ตั้งค่าโปรแกรม</h2>
+ <figure><img src="img/m19.jpg" alt="หน้า Settings" loading="lazy"></figure>
+ <div class="tbl"><table>
+  <tr><th>แท็บ</th><th>ตั้งค่า</th><th>คำอธิบาย</th></tr>
+  <tr><td>General</td><td>Time zone</td><td>เขตเวลาของแกนเวลา: Local (เวลาเครื่อง เหมือน TradingView และ MT5, ค่าเริ่มต้น) หรือ UTC</td></tr>
+  <tr><td></td><td>Interface scale</td><td>ขนาดตัวอักษรและปุ่มทั้งโปรแกรม</td></tr>
+  <tr><td></td><td>Sidebar position</td><td>ให้แถบไอคอนอยู่ซ้ายหรือขวา</td></tr>
+  <tr><td>Appearance</td><td>Theme</td><td>ธีมสีและแก้สีเอง (ปุ่ม Light บนแถบบนสลับธีมสว่าง)</td></tr>
+  <tr><td>Data &amp; network</td><td>Show sizes as</td><td>หน่วยวอลุ่มบนกราฟ: Coins / ounces (BTC, oz), Lots หรือ USD value</td></tr>
+  <tr><td></td><td>Order book and tape sizes</td><td>หน่วยของ DOM, Order depth และ Time &amp; Sales ในหน้า Bookmap แยกจากด้านบน ค่าเริ่มต้น USD</td></tr>
+  <tr><td></td><td>Gold CFD days</td><td>เลือกโบรกเกอร์ MT5 ของคุณ ให้ High/Low รายวันและรายสัปดาห์ของ XAUUSD CFD ตรงกับ MT5 (ส่วนใหญ่เป็น 17:00 New York)</td></tr>
+  <tr><td></td><td>Footprint: opening candle</td><td>จำนวนเทรดที่โหลดให้แท่งที่ยังไม่ปิด (เช่น Footprint รายเดือน)</td></tr>
+  <tr><td></td><td>Backup</td><td>สำรองและกู้คืนเส้นที่วาด เลย์เอาต์ และบัญชีฝึก</td></tr>
+  <tr><td>Updates</td><td>Updates</td><td>ตรวจและติดตั้งเวอร์ชันใหม่</td></tr>
+  <tr><td>Chart</td><td>Open chart settings</td><td>ตั้งค่าเฉพาะกราฟ: Grid, เส้นข่าว, สีแท่ง, โหมดและสี Footprint (หรือเฟืองบนหัวกราฟ / คลิกขวา › Chart settings…)</td></tr>
+ </table></div>
+</section>
+
+<section id="keys">
+ <h2><span>17</span>ตารางปุ่มลัด</h2>
+ <div class="tbl"><table>
+  <tr><th>ปุ่ม</th><th>ผล</th></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>T</kbd></td><td>Trend line</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>H</kbd> / <kbd>Alt</kbd>+<kbd>J</kbd></td><td>Horizontal line / Horizontal ray</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>V</kbd> / <kbd>Alt</kbd>+<kbd>C</kbd></td><td>Vertical line / Cross line</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>F</kbd></td><td>Fib retracement</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>R</kbd></td><td>Rectangle</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>Path (คลิกขวาหรือ Esc เพื่อจบ)</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>M</kbd></td><td>Measure วัดราคาและเวลา</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>I</kbd></td><td>กลับด้านแกนราคา</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>ย้อนกลับ / ทำซ้ำ (หรือ <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>)</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>V</kbd> / <kbd>D</kbd></td><td>คัดลอก / วาง / Clone เส้นที่เลือก</td></tr>
+  <tr><td><kbd>Delete</kbd></td><td>ลบเส้นที่เลือก</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>ยกเลิกการวาด ปิดเมนู</td></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>→</kbd> / <kbd>←</kbd> / <kbd>↓</kbd></td><td>Replay: แท่งถัดไป / ย้อน / เล่น-หยุด</td></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>B</kbd> / <kbd>Shift</kbd>+<kbd>S</kbd></td><td>Replay: Buy / Sell</td></tr>
+ </table></div>
+ <p class="note">ถ้า <kbd>Alt</kbd>+ตัวอักษร ไม่ทำงาน อาจมีโปรแกรมอื่นในเครื่องใช้ปุ่มนั้นอยู่ ให้คลิกไอคอนในแถบซ้ายแทน</p>
+</section>
+
+<section id="faq">
+ <h2><span>18</span>ปัญหาที่พบบ่อย</h2>
+ <div class="grid">
+  <div class="card"><h4>XAUUSD CFD ขึ้น Market closed / กราฟไม่ขยับ</h4><p>ตลาดทองปิดวันเสาร์-อาทิตย์และช่วงพักรายวัน เป็นเรื่องปกติ ระหว่างนี้ใช้ Bar Replay ฝึกได้ หรือดู BTCUSDT ที่เปิด 24 ชม.</p></div>
+  <div class="card"><h4>ขึ้น “Fetching Klines…” นาน</h4><p>กำลังโหลดข้อมูลย้อนหลัง ครั้งแรกอาจใช้เวลา ถ้าค้างนานให้เช็กอินเทอร์เน็ต แล้วเปลี่ยนไทม์เฟรมไปมาหนึ่งครั้ง</p></div>
+  <div class="card"><h4>DOM ขึ้น “paused, CFD reference not fresh”</h4><p>DOM ของ CFD รอราคาอ้างอิงล่าสุด (มักเกิดตอนตลาดปิด) จะกลับมาเองเมื่อตลาดเปิด</p></div>
+  <div class="card"><h4>Heatmap ใน Bookmap แหว่ง</h4><p>Heatmap เก็บ Order Book ตั้งแต่เปิดหน้าจอ เปิดทิ้งไว้ 5–7 นาทีจะเต็มจอ</p></div>
+  <div class="card"><h4>High/Low เมื่อวานไม่ตรงกับ MT5</h4><p>ตั้ง Settings › Data &amp; network › Gold CFD days ให้ตรงกับโบรกเกอร์ ถ้าไม่มีในรายการ ดูเวลาเซิร์ฟเวอร์ใน Market Watch ของ MT5 (GMT+2/+3 = 17:00 New York)</p></div>
+  <div class="card"><h4>เปิดโปรแกรมไม่ขึ้น / จอดำ</h4><p>อัปเดตไดรเวอร์การ์ดจอ การ์ดจอต้องรองรับ DirectX 12 หรือ Vulkan เครื่องเก่ามากหรือ Remote Desktop บางแบบอาจเปิดไม่ได้</p></div>
+  <div class="card"><h4>ตัวเลข Footprint ย่อเป็น 12.4k</h4><p>ปิด/เปิด “Short numbers” ได้ที่ Settings › Data &amp; network › Show sizes as</p></div>
+  <div class="card"><h4>ย้ายเครื่องใหม่</h4><p>ใช้ Settings › Data &amp; network › Backup สำรองไว้ แล้วกู้คืนบนเครื่องใหม่หลังติดตั้ง</p></div>
+ </div>
+</section>
+
+</main>
+<footer><div class="wrap">
+ อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99
+</div></footer>
+<div id="box"><img alt=""></div>
+<script>
+const box=document.getElementById('box'),bi=box.querySelector('img');
+document.querySelectorAll('figure img').forEach(i=>i.addEventListener('click',()=>{bi.src=i.src;bi.alt=i.alt;box.classList.add('on')}));
+box.addEventListener('click',()=>box.classList.remove('on'));
+document.addEventListener('keydown',e=>{if(e.key==='Escape')box.classList.remove('on')});
+</script>
+</body>
+</html>
