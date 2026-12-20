@@ -47,6 +47,7 @@ figcaption{color:var(--mute);font-size:14px;margin-top:6px}
 .tip b:first-child,.warn b:first-child{display:block;margin-bottom:2px}
 kbd{font:600 13px Inter,sans-serif;background:#24262c;border:1px solid #34363d;border-radius:4px;padding:1px 6px;white-space:nowrap}
 .tbl{overflow-x:auto;margin:0 0 16px}
+code{background:#22242b;border:1px solid #33353d;border-radius:5px;padding:1px 6px;font-size:.92em;color:#f1f1f4}
 table{border-collapse:collapse;width:100%;font-size:15px}
 th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
 th{color:var(--mute);font-weight:600;font-size:14px;background:#141519}
@@ -93,11 +94,11 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
-  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#oidom">OI Zones + DOM</a></li>
   <li><a href="#of">หน้าจอ Order Flow</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
-  <li><a href="#alert">แจ้งเตือน</a></li>
+  <li><a href="#alert">แจ้งเตือน</a>: <a href="#alert-set">ตั้งแจ้งเตือน</a>, <a href="#telegram">Telegram</a> และช่องทางอื่น</li>
   <li><a href="#cal">ปฏิทินข่าวเศรษฐกิจ</a></li>
   <li><a href="#layout">Templates และหลายกราฟในจอเดียว</a></li>
   <li><a href="#settings">ตั้งค่าโปรแกรม</a></li>
@@ -289,13 +290,6 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><b>Sessions</b>: กรอบช่วงตลาด Asia / London / New York</li>
   <li>เปิด <b>level alerts</b> ในตั้งค่าอินดิเคเตอร์ เพื่อให้แจ้งเตือนเมื่อราคาแตะหรือเข้าโซน</li>
  </ul></div>
- <h3>Gold Signals</h3>
- <figure><img src="img/m07.jpg" alt="Gold Signals บน XAUUSD CFD พร้อมตาราง Log ด้านล่าง" loading="lazy"><figcaption>ถ่ายใน Bar Replay ย้อนไปวันทำการ เพราะวันถ่ายเป็นวันหยุดตลาดปิด</figcaption></figure>
- <div class="steps"><ul>
-  <li>ใช้กับ XAUUSD CFD ไทม์เฟรม 1m หรือ 5m</li>
-  <li>▲ BUY / ▼ SELL คือสัญญาณ พร้อมเส้น SL / TP จุด ●●● บอกความแรง</li>
-  <li>ตาราง Log ด้านล่างบอกผลของแต่ละสัญญาณ (โดน TP หรือ SL) คลิกแถวเพื่อเลื่อนกราฟไปที่สัญญาณนั้น</li>
- </ul></div>
  <h3>Monte Carlo Forecast</h3>
  <figure><img src="img/m08.jpg" alt="Monte Carlo Forecast กรวยด้านขวาของกราฟ XAUUSD CFD" loading="lazy"></figure>
  <div class="steps"><ul>
@@ -355,6 +349,71 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   </ul></div>
  </div>
  <div class="tip"><b>หน่วยของ Order Book</b>DOM, Order depth และ Time &amp; Sales มีการตั้งค่าของตัวเองแยกจากกราฟ ค่าเริ่มต้นเป็น <b>USD</b> เปลี่ยนได้ที่ ⚙ Settings › Data &amp; network › <b>Order book and tape sizes</b></div>
+ <h3 id="dom">DOM บนกราฟแท่งเทียน + Volume Profile: ตีโซนเอง</h3>
+ <p class="what">ไม่ต้องเปิด Bookmap ก็ดู Order Book ได้: อินดิเคเตอร์ <b>VAYNEX DOM (order book)</b> วาด Order Book สดเป็นแท่งข้างแกนราคาของกราฟแท่งเทียน ใช้คู่กับ <b>Fixed range volume profile</b> (ปริมาณซื้อขายที่ผ่านมาในแต่ละราคา) แล้วตีโซนเองด้วยกล่อง</p>
+ <figure><img src="img/m20.jpg" alt="BTCUSDT 1 ชั่วโมง: DOM ข้างแกนราคา, Fixed range volume profile และกล่องโซนที่วาดเอง" loading="lazy"><figcaption>BTCUSDT 1 ชั่วโมง: (1) DOM Order Book สด (ตัวเลขเป็นจำนวน BTC ตามค่าเริ่มต้น) (2) Volume Profile พร้อม POC / VAH / VAL (3) โซนขาย และ (4) โซนซื้อ ที่วาดเองด้วยกล่อง ไม่ใช่โซนจากอินดิเคเตอร์</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>ตั้งค่าหน้าจอแบบในภาพ</h4><ol>
+   <li>เปิดกราฟ BTCUSDT หรือ XAUUSD CFD (ในภาพใช้ 1h)</li>
+   <li><b>ƒx Indicators</b> › พิมพ์ <b>DOM</b> › เลือก <b>VAYNEX DOM (order book)</b> แท่ง Order Book จะขึ้นข้างแกนราคาด้านขวา</li>
+   <li>แถบเครื่องมือวาด กลุ่ม <b>Volume profile &amp; TPO</b> › <b>Fixed range volume profile</b> คลิกที่แท่งเริ่ม แล้วคลิกที่แท่งสุดท้ายของช่วงที่ต้องการ</li>
+   <li>แถบเครื่องมือวาด กลุ่ม <b>Shapes &amp; Text</b> › <b>Rectangle</b> (Alt+R) วาดกล่องครอบโซนราคาที่สนใจ แล้วคลิกเลือกกล่อง แถบเครื่องมือลอยจะขึ้นให้เปลี่ยนสี และติ๊ก <b>Extend right</b> ให้กล่องยาวไปถึงแกนราคา</li>
+   <li>ถ้าอยากเขียนกำกับ ใช้ <b>Text</b> ในกลุ่ม Shapes &amp; Text</li>
+  </ol></div>
+  <div class="steps"><h4>อ่านภาพ</h4><ul>
+   <li><b>DOM</b>: แดงเหนือราคา = คำสั่งขายที่รออยู่ (Ask) เขียวใต้ราคา = คำสั่งซื้อที่รออยู่ (Bid) แท่งยาวและตัวเลขหนา = กำแพงคำสั่งใหญ่</li>
+   <li><b>POC</b> (เส้นแดง) = ราคาที่ซื้อขายกันมากที่สุดในช่วงนั้น <b>VAH / VAL</b> = ขอบบน / ล่างของช่วงที่มีปริมาณ 70%</li>
+   <li>โซนที่น่าสนใจคือที่ Volume Profile หนาหรือขอบ Value Area <b>ตรงกับ</b> กำแพงใน DOM เช่น โซนขายใกล้ VAH ที่มี Ask หนารออยู่ และโซนซื้อที่มี Bid หนารับอยู่ใต้ราคา</li>
+   <li>DOM เปลี่ยนตลอด: กำแพงอาจถูกถอนก่อนราคาจะไปถึง ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</li>
+  </ul></div>
+ </div>
+ <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit, ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
+
+ <h3 id="oidom">OI Zones + DOM Order Book: ตัวอย่างการวางแผน</h3>
+ <p class="what"><b>OI Zones</b> คือเส้นราคาจาก Open Interest ของออปชัน (ราคาที่มีสัญญาค้างอยู่มาก) VAYNEX ดึงและอัปเดตให้เอง ใช้คู่กับ DOM เพื่อดูว่าตอนราคาไปถึง มีคนรอจริงหรือไม่</p>
+ <figure><img src="img/m21.jpg" alt="แผนบน XAUUSD CFD 30 นาที: OI Zones, Volume Profile, Fib และ DOM Order Book" loading="lazy"><figcaption>แผนบน XAUUSD CFD 30 นาที: OI Zones (Binance XAU Options) + Fixed range volume profile + Fib + DOM · วางแผนไว้ก่อน แล้วราคาลงมาใกล้โซนตามแผน</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>อ่านเส้นกับแท่ง</h4><ul>
+   <li><b>เส้น OI</b> = ป้ายบอกทาง ว่าราคาตรงไหนที่ "คนในตลาดสนใจ"</li>
+   <li><b>แท่ง DOM</b> = คนที่ยืนรอจริง ณ ราคานั้น แดง = รอขาย เขียว = รอซื้อ ยิ่งยาวยิ่งคนเยอะ</li>
+   <li>จุดที่น่าสนใจคือที่หลายอย่างมาตรงกัน: เส้น OI + VAH/VAL/POC ของ Volume Profile + ระดับ Fib + แท่ง DOM ที่กระจุกหนา</li>
+  </ul></div>
+  <div class="steps"><h4>เปิด OI Zones</h4><ol>
+   <li>กดปุ่ม <b>OI Zones</b> บนแถบบน (ปุ่มเป็นสีแดง = เปิดอยู่)</li>
+   <li>กด ⚙ ข้างปุ่มเพื่อเลือก Expiry (ออปชันรอบไหน), Zones (All / Heavy), ซ่อนโซนที่ถูกทะลุแล้ว, Max pain และ Call wall / Put wall</li>
+   <li>ใช้คู่กับ <b>VAYNEX DOM (order book)</b> และ Volume Profile ตาม<a href="#dom">หัวข้อด้านบน</a></li>
+  </ol></div>
+ </div>
+ <h4>ตอนราคาเข้าใกล้เส้น ให้ดูแท่ง DOM</h4>
+ <div class="tbl"><table>
+  <tr><th>สิ่งที่เห็น</th><th>หมายความว่า</th></tr>
+  <tr><td>แท่งยังอยู่ ราคาเด้งออก</td><td>จุดนี้แข็ง ใช้ได้</td></tr>
+  <tr><td>แท่งหายไปก่อนราคามาถึง</td><td>คนถอนหนี อย่าเชื่อ</td></tr>
+  <tr><td>แท่งโดนกินจนหมดแล้วราคาทะลุ</td><td>ราคามักวิ่งต่อไปเส้นถัดไป</td></tr>
+ </table></div>
+ <h4>ตัวอย่างจากภาพ: โซน 3726–3730</h4>
+ <ul>
+  <li>เป็นโซน OI ที่สำคัญ (CALL OI 3725.54, Strike 3730) เพราะตรงกับ <b>VAH</b> ของ Volume Profile (3730.92) และ <b>Fib 0.5</b> (3725.94) และใน DOM มี Order กระจุกอยู่ตรงนั้นเยอะ</li>
+  <li>ถ้ากราฟมาถึง ให้ดูการรีเจค หรือดู <a href="#fp">Footprint</a> คอนเฟิร์มว่ามีการสู้กันของราคาที่จุดนั้นหนักๆ ไหม</li>
+  <li>อย่าไบแอสว่าต้องรับได้ ต้องรับอยู่ บางทีเป็นการผลักราคาไปต่อก็เป็นไปได้ เพราะจุดที่มีออเดอร์อยู่เยอะ ราคาจะวิ่งไปจับคู่ออเดอร์ (กลไกการจับคู่ หรือที่หลายคนเรียกว่าการเคลียร์)</li>
+  <li>ถ้าเจอข่าว บางทีอาจสวีปไปถึง 3752 (Fib 0.618) หรือขึ้นไปเลยก็ได้</li>
+ </ul>
+ <h4>ผลหลังวางแผน</h4>
+ <figure><img src="img/m22.jpg" alt="XAUUSD CFD 30 นาทีหลังวางแผน: ราคาขึ้นไปใกล้โซน 3726-3730 แต่ไม่ถึง แล้วลงมา" loading="lazy"><figcaption>XAUUSD CFD 30 นาที ถึงราคาปิดวันศุกร์ 18 ธ.ค. 2026 (เวลาไทยคือเช้าวันเสาร์): กล่องเหลืองคือโซน 3726–3730 ตามแผน</figcaption></figure>
+ <ul>
+  <li>ช่วงตีหนึ่งวันศุกร์ 18 ธ.ค. (เวลาไทย) ราคาขึ้นไปใกล้โซน สูงสุดราว <b>3719</b> ขาดอีกประมาณ 7 ดอลลาร์ก็ถึง 3726 แล้วไม่ไปต่อ (XAUUSDT ของ Binance ขึ้นถึง 3725 แต่บนกราฟ CFD ที่ใช้วางแผนยังไม่ถึงโซน)</li>
+  <li>หลังจากนั้นราคาลงมาตามทิศที่วางไว้ ต่ำสุดราว 3629 ช่วงสี่ทุ่มคืนวันที่ 18 ธ.ค. และปิดสัปดาห์ราว 3657</li>
+  <li>ทิศทางเป็นไปตามแผน แต่ราคา <b>ไม่ได้เข้าโซน</b> ถ้ารอเข้าเทรดที่โซนตามแผน ไม้นี้จะไม่ได้เข้า ซึ่งเป็นเรื่องปกติ ไม่ต้องไล่ราคา</li>
+  <li>ราคาอาจเริ่มกลับตัวก่อนถึงโซนได้ ถ้าอยากจับจังหวะแบบนี้ ให้ดู DOM และ Footprint ตอนราคาเข้าใกล้ว่ามีแรงขายเข้ามาก่อนถึงเส้นหรือไม่ แทนการรอแค่ตัวเลขในโซน</li>
+ </ul>
+ <div class="tbl"><table>
+  <tr><th>ป้ายบนกราฟ</th><th>ความหมาย</th></tr>
+  <tr><td>CALL OI / PUT OI 3725.54 (K 3730.00) OI 23.94 oz</td><td>เส้นของ Strike 3730 แสดงที่ราคา 3725.54 ซึ่งเลื่อนเป็นราคากราฟ CFD แล้ว และมี OI ค้างอยู่ 23.94 ออนซ์</td></tr>
+  <tr><td>Call wall / Put wall</td><td>Strike ที่มี Call / Put OI มากที่สุด</td></tr>
+  <tr><td>Max pain</td><td>ราคาที่ผู้ถือออปชันได้น้อยที่สุดตอนหมดอายุ</td></tr>
+  <tr><td>broken 22:30 · retest held</td><td>ราคาทะลุเส้นไปแล้วตอน 22:30 แล้วกลับมาทดสอบและยืนได้ (โซนที่ถูกทะลุจะจางและเป็นเส้นประ)</td></tr>
+ </table></div>
+ <div class="tip"><b>ไม่มีอะไรแน่นอน</b>แค่มองว่าจุดนี้อาจจะมีรีเจคหรือมีอาการได้ ใช้เป็นแผนและจุดที่ต้องจับตา ไม่ใช่สัญญาณเข้าเทรด · ทองใช้ OI ของออปชันทอง ส่วน BTC ใช้ OI จาก Deribit, Bybit, OKX และ Binance</div>
 </section>
 
 <section id="of">
@@ -430,22 +489,95 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 
 <section id="alert">
  <h2><span>13</span>แจ้งเตือน</h2>
- <figure><img src="img/m15.jpg" alt="หน้าตั้งค่าแจ้งเตือน บน XAUUSD CFD" loading="lazy"></figure>
+ <p class="what">ตั้งแจ้งเตือนได้ 4 แบบ: เส้นราคา, เส้นหรือกล่องที่วาด, อินดิเคเตอร์ และเตือนก่อนข่าวสำคัญ แล้วเลือกได้ว่าจะให้เด้งที่ไหน: บนเครื่อง, Telegram, แอป ntfy บนมือถือ, E-mail หรือ Discord ไม่จำกัดจำนวน ข้อความส่งจากเครื่องเราตรงไปที่บริการนั้นๆ ไม่ผ่านเซิร์ฟเวอร์ของ VAYNEX และไม่ต้องสมัครบัญชีกับเรา</p>
+ <figure><img src="img/m15.jpg" alt="หน้าตั้งค่าแจ้งเตือน Alert settings บน XAUUSD CFD" loading="lazy"><figcaption>ปุ่ม <b>Alert</b> บนแถบบน › Alert settings: รายการแจ้งเตือนที่ตั้งไว้ (Active alerts) และช่องทาง (Where alerts go)</figcaption></figure>
+
+ <h3 id="alert-set">ตั้งแจ้งเตือน</h3>
  <div class="two">
-  <div class="steps"><h4>ตั้งแจ้งเตือนราคา</h4><ol>
-   <li>คลิกขวาบนกราฟที่ราคาที่ต้องการ › <b>Add alert at …</b></li>
-   <li>เส้นแจ้งเตือนพร้อมรูประฆังจะขึ้น ลากเพื่อย้ายราคา</li>
-   <li>คลิกขวาที่เส้นเพื่อปิดชั่วคราวหรือลบ</li>
-   <li>แจ้งเตือนจากอินดิเคเตอร์: เปิด <b>level alerts</b> ในตั้งค่าอินดิเคเตอร์ หรือใช้ alertcondition ใน Pine</li>
+  <div class="steps"><h4>1. เส้นราคา</h4><ol>
+   <li>คลิกขวาบนกราฟตรงราคาที่ต้องการ › <b>🔔 Add alert at …</b></li>
+   <li>เส้นแจ้งเตือนจะขึ้นที่ราคานั้น ลากขึ้นลงเพื่อย้ายราคา</li>
+   <li>คลิกขวาที่เส้น › <b>Disable</b> (ปิดชั่วคราว) / <b>Enable</b> หรือ <b>Remove alert</b> (ปุ่ม Del)</li>
   </ol></div>
-  <div class="steps"><h4>เลือกช่องทาง (ปุ่ม Alert บนแถบบน)</h4><ul>
-   <li><b>Desktop notification</b>: แจ้งบน Windows พร้อมเสียง เลือกเสียงและความดังได้</li>
-   <li><b>Telegram</b>: สร้างบอทของตัวเองตามขั้นตอนในหน้านั้น ใส่ข้อมูลบอท แล้วกด Test</li>
-   <li><b>E-mail</b>: ส่งเข้าอีเมลของตัวเอง</li>
-   <li><b>ntfy</b>: แอปบนมือถือ ไม่ต้องสมัคร ตั้งชื่อ Topic แล้วติดตามในแอป</li>
-  </ul></div>
+  <div class="steps"><h4>2. เส้นหรือกล่องที่วาด</h4><ol>
+   <li>วาดเส้นแนวนอน เส้นเทรนด์ กล่อง หรือช่องขนาน</li>
+   <li>คลิกเลือกเส้นนั้น แล้วกดไอคอน <b>กระดิ่ง</b> บนแถบเครื่องมือลอย (กระดิ่งสว่าง = เปิดอยู่)</li>
+   <li>จะเตือนเมื่อราคาตัดเส้น เข้ากล่อง หรือหลุดช่อง เหมาะกับโซนที่ตีไว้เอง</li>
+  </ol></div>
+  <div class="steps"><h4>3. อินดิเคเตอร์</h4><ol>
+   <li>ชี้เมาส์ที่ชื่ออินดิเคเตอร์มุมซ้ายบนของกราฟ แล้วกด ⚙</li>
+   <li>ติ๊ก <b>Alerts: price crosses its live levels or enters its zones, and Pine alertcondition() / alert()</b></li>
+   <li>จะเตือนเมื่อราคาตัดเส้นหรือเข้าโซนของอินดิเคเตอร์นั้น (เช่น PD-HIGH ของ Daily Zones) และเมื่อ alertcondition() / alert() ในสคริปต์ Pine ทำงาน</li>
+  </ol></div>
+  <div class="steps"><h4>4. เตือนก่อนข่าวสำคัญ</h4><ol>
+   <li>ปุ่ม <b>Alert</b> › ติ๊ก <b>Also send a reminder … min before high-impact news</b></li>
+   <li>จะเตือนก่อนข่าวแรงๆ ในปฏิทินข่าว (ดู<a href="#cal">หัวข้อ 14</a>)</li>
+   <li>Telegram มีสวิตช์ของตัวเอง: <b>News reminders</b> ในส่วน Telegram</li>
+  </ol></div>
  </div>
- <div class="warn"><b>สำคัญ</b>แจ้งเตือนทำงานเมื่อโปรแกรม VAYNEX เปิดอยู่เท่านั้น (ย่อหน้าต่างไว้ได้)</div>
+ <p>ดูหรือลบแจ้งเตือนทั้งหมดได้ที่ปุ่ม <b>Alert</b> › <b>Active alerts</b></p>
+
+ <h3 id="alert-where">เลือกช่องทาง: ปุ่ม Alert › Where alerts go</h3>
+ <p>แต่ละช่องทางมีปุ่ม <b>▸ How to set it up</b> อธิบายในโปรแกรม และปุ่ม <b>Send test</b> ส่งข้อความทดสอบ เปิดได้หลายช่องทางพร้อมกัน</p>
+ <div class="tbl"><table>
+  <tr><th>ช่องทาง</th><th>เหมาะกับ</th><th>ต้องเตรียม</th></tr>
+  <tr><td>Desktop notification</td><td>นั่งหน้าคอม</td><td>ไม่ต้อง (เปิดไว้ตั้งแต่ติดตั้ง)</td></tr>
+  <tr><td>Telegram</td><td>เตือนเข้ามือถือ แนะนำ</td><td>บอท Telegram ของตัวเอง (ทำครั้งเดียว ประมาณ 2 นาที)</td></tr>
+  <tr><td>ntfy</td><td>เตือนเข้ามือถือ ง่ายสุด</td><td>แอป ntfy (ฟรี ไม่ต้องสมัคร)</td></tr>
+  <tr><td>E-mail</td><td>เก็บประวัติในอีเมล</td><td>App password ของอีเมล (Gmail, Yahoo, iCloud, Zoho)</td></tr>
+  <tr><td>Discord</td><td>ส่งเข้าห้องใน Discord</td><td>Webhook ของห้องนั้น</td></tr>
+ </table></div>
+
+ <h4>Desktop notification (บนเครื่อง)</h4>
+ <ul>
+  <li>เปิดไว้แล้วตั้งแต่ติดตั้ง กด <b>Send test</b> เพื่อลอง</li>
+  <li><b>Alert sound</b> = เสียงแจ้งเตือนราคา <b>News sound</b> = เสียงเตือนข่าว กด ▶ Test เพื่อฟัง ปรับ <b>Volume</b> ได้ และเพิ่มเสียงเองได้ที่ <b>Import sound…</b> (mp3, wav, ogg, flac)</li>
+  <li>ไม่เด้ง? Windows Settings › System › Notifications: เปิด Notifications และปิด Do not disturb / Focus assist</li>
+ </ul>
+
+ <h4 id="telegram">Telegram (แนะนำสำหรับมือถือ)</h4>
+ <p>ใช้บอทของเราเอง ข้อความส่งถึงเราคนเดียว ทำครั้งเดียว:</p>
+ <figure><img src="img/m23.jpg" alt="ส่วน Telegram ในหน้า Alert settings พร้อมขั้นตอน 1-9 และปุ่ม Open @BotFather, ช่องวาง token, Save และ Send test" loading="lazy"><figcaption>ปุ่ม Alert › ส่วน Telegram › กด <b>▸ Step-by-step guide</b> เพื่อกางขั้นตอนในโปรแกรม · (A) Open @BotFather (B) ช่องวาง token (C) Save (D) Send test</figcaption></figure>
+ <div class="steps"><ol>
+  <li>ติดตั้ง Telegram บนมือถือหรือคอม แล้วล็อกอิน</li>
+  <li>ใน VAYNEX กดปุ่ม <b>Alert</b> › ส่วน <b>Telegram</b> › กด <b>Open @BotFather</b> (A) (หรือค้นหา BotFather ใน Telegram เลือกบัญชี <b>@BotFather</b> ที่มีเครื่องหมายถูกสีฟ้า)</li>
+  <li>กด <b>Start</b> แล้วพิมพ์ส่ง <code>/newbot</code></li>
+  <li>ตั้งชื่อบอทอะไรก็ได้ เช่น <code>My VAYNEX Alerts</code></li>
+  <li>ตั้ง username ที่ลงท้ายด้วย <code>bot</code> เช่น <code>somchai_vaynex_bot</code> (ถ้าซ้ำให้ลองชื่ออื่น)</li>
+  <li>BotFather จะตอบกลับพร้อม <b>token</b> หน้าตาแบบ <code>123456789:AAHk3x…</code> แตะเพื่อคัดลอกทั้งบรรทัด</li>
+  <li>กลับมาที่ VAYNEX วาง token ในช่อง (B) แล้วกด <b>Save</b> (C) โปรแกรมจะตรวจและแสดงชื่อบอท</li>
+  <li>กด <b>Open my bot</b> กด <b>Start</b> ในแชทบอท แล้วกลับมากด <b>Connect</b> ใน VAYNEX (รอได้ถึง 3 นาที)</li>
+  <li>กด <b>Send test</b> (D) ถ้าข้อความเข้าแชทบอท แปลว่าเสร็จ ต่อจากนี้แจ้งเตือนและเตือนข่าวจะเข้าแชทนี้</li>
+ </ol></div>
+ <div class="warn"><b>เก็บ token เป็นความลับ</b>token เหมือนรหัสผ่านของบอท เก็บไว้ในเครื่องเราเท่านั้น (ไฟล์ telegram.json ในโฟลเดอร์ข้อมูล) ถ้าหลุดหรือหาย ให้ส่ง <code>/revoke</code> ไปที่ @BotFather แล้วกด <b>Use another bot</b> ใน VAYNEX เพื่อวาง token ใหม่ · เลิกใช้กด <b>Disconnect</b></div>
+
+ <h4>ntfy (แอปมือถือ ไม่ต้องสมัคร)</h4>
+ <div class="steps"><ol>
+  <li>ติดตั้งแอป <b>ntfy</b> (App Store / Google Play) ฟรี</li>
+  <li>ใน VAYNEX เปิด ntfy โปรแกรมจะตั้งชื่อ <b>Topic</b> แบบสุ่มให้ (เช่น <code>vaynex-…</code>)</li>
+  <li>ในแอป ntfy กด <b>+</b> พิมพ์ Topic ให้ตรงกับใน VAYNEX ทุกตัวอักษร แล้วกด <b>Subscribe</b></li>
+  <li>กด <b>Send test</b> ใน VAYNEX มือถือจะเด้งข้อความ</li>
+ </ol></div>
+ <div class="tip"><b>Topic คือรหัสผ่าน</b>ใครรู้ชื่อ Topic ก็อ่านแจ้งเตือนของเราได้ ใช้ชื่อสุ่มที่โปรแกรมตั้งให้ และไม่ต้องแชร์ให้ใคร</div>
+
+ <h4>E-mail</h4>
+ <div class="steps"><ol>
+  <li>เลือก <b>Mail service</b> (Gmail, Yahoo, iCloud, Zoho หรือ Custom) โปรแกรมจะกรอกเซิร์ฟเวอร์ให้เอง</li>
+  <li>Gmail: บัญชี Google › Security › เปิด <b>2-Step Verification</b> ก่อน แล้วกด <b>Open Gmail App passwords</b> ตั้งชื่อว่า VAYNEX › Create › คัดลอกรหัส 16 ตัว</li>
+  <li>ใส่อีเมลเต็ม (Your e-mail) วาง <b>App password</b> ช่อง Send to เว้นว่างได้ (ส่งเข้าอีเมลตัวเอง)</li>
+  <li>เปิด E-mail แล้วกด <b>Send test</b></li>
+ </ol></div>
+ <div class="warn"><b>ใช้ App password เท่านั้น</b>ห้ามใส่รหัสผ่านปกติของอีเมล App password ลบทิ้งได้ทุกเมื่อในหน้า Security ของบัญชี · Outlook / Hotmail ใช้ไม่ได้ (Microsoft ปิดการล็อกอินแบบนี้ตั้งแต่ ก.ย. 2024) ให้ใช้ Telegram หรือ ntfy แทน</div>
+
+ <h4>Discord</h4>
+ <div class="steps"><ol>
+  <li>ใน Discord เปิดเซิร์ฟเวอร์ของเรา › Server Settings › Integrations › Webhooks › <b>New Webhook</b></li>
+  <li>เลือกห้อง (เช่น #alerts) แล้วกด <b>Copy Webhook URL</b></li>
+  <li>วางในช่อง <b>Webhook URL</b> ของ VAYNEX เปิด Discord แล้วกด <b>Send test</b></li>
+ </ol></div>
+
+ <div class="tip"><b>LINE ล่ะ?</b>LINE ปิดบริการ LINE Notify ไปแล้วเมื่อมีนาคม 2025 จึงไม่มีช่องทาง LINE ใช้ Telegram หรือ ntfy เพื่อรับแจ้งเตือนบนมือถือแทน</div>
+ <div class="warn"><b>สำคัญ</b>แจ้งเตือนทำงานเมื่อโปรแกรม VAYNEX เปิดอยู่เท่านั้น (ย่อหน้าต่างไว้ได้) ถ้าปิดโปรแกรมหรือปิดคอม จะไม่มีแจ้งเตือน</div>
 </section>
 
 <section id="cal">
