@@ -21,6 +21,7 @@ pub enum Message {
     SetBrokerDay(crate::htf_feed::BrokerPreset),
     SetOpeningLimit(crate::connector::fetcher::OpeningLimit),
     SetSizeDisplay(data::util::SizeDisplay),
+    SetBookSizeDisplay(data::util::SizeDisplay),
     SetSizeShort(bool),
     RefreshMetadata,
     SetVolumeSizeUnit(exchange::SizeUnit),
@@ -137,6 +138,10 @@ impl Settings {
             Message::SetOpeningLimit(limit) => crate::connector::fetcher::set_opening_limit(limit),
             Message::SetSizeDisplay(mode) => {
                 data::util::set_size_display(mode);
+                return Some(Action::RedrawCharts);
+            }
+            Message::SetBookSizeDisplay(mode) => {
+                data::util::set_book_size_display(mode);
                 return Some(Action::RedrawCharts);
             }
             Message::SetSizeShort(short) => {
@@ -512,7 +517,23 @@ impl Settings {
                         checkbox(data::util::size_short_numbers())
                             .label("Short numbers (12.4k, 1.25m from 10,000 up)")
                             .on_toggle(Message::SetSizeShort),
-                        text("Footprint, DOM, heatmap, order flow, tape, legend and volume tools. Coins / ounces is what the exchange counts, as ATAS, Bookmap and Sierra Chart show it: 12.04m USD of gold at 3,700 = 3254 oz = 32.5 lots; of BTC at 100,000 = 120 BTC. USD value is the way VAYNEX showed sizes before. Untick Short numbers to see every size in full (12,040,000). Only how numbers are written changes: signals and calculations stay the same. Applies at once.")
+                        text("Footprint, DOM, heatmap, order flow, tape, legend and volume tools. Coins / ounces is what the exchange counts, as ATAS, Bookmap and Sierra Chart show it: 12.04m USD of gold at 3,700 = 3254 oz = 32.5 lots; of BTC at 100,000 = 120 BTC. USD value is the way VAYNEX showed sizes before. Untick Short numbers to see every size in full (12,040,000). Only how numbers are written changes: signals and calculations stay the same. Applies at once. The order book and tape of the Bookmap page (DOM ladder, order depth, Time & Sales) are not changed here: they have their own setting, Order book and tape sizes, just below.")
+                            .size(11.5)
+                            .style(style::secondary_text),
+                    ]
+                    .spacing(6)
+                    .into(),
+                ),
+                section(
+                    "Order book and tape sizes",
+                    column![
+                        pick_list(
+                            &data::util::SIZE_DISPLAYS[..],
+                            Some(data::util::book_size_display()),
+                            Message::SetBookSizeDisplay,
+                        )
+                        .width(iced::Length::Fill),
+                        text("The DOM ladder, Bookmap's order depth and the Time & Sales tape (trade flow and trade list), set apart from the sizes above. USD value by default: orders and trades read as money at a glance (BTC 1.2m = 1.2 million USD).")
                             .size(11.5)
                             .style(style::secondary_text),
                     ]

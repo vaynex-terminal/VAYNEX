@@ -278,9 +278,9 @@ pub const SIZE_DISPLAYS: [SizeDisplay; 3] =
 impl std::fmt::Display for SizeDisplay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Units => "Coins / ounces (BTC, oz) · default",
+            Self::Units => "Coins / ounces (BTC, oz)",
             Self::Lots => "Lots (gold: 1 lot = 100 oz, like MT5)",
-            Self::Usd => "USD value (as before)",
+            Self::Usd => "USD value",
         })
     }
 }
@@ -318,6 +318,55 @@ pub fn set_size_display(mode: SizeDisplay) {
     };
     SIZE_DISPLAY.store(value, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::write(crate::data_path(Some(SIZE_DISPLAY_FILE)), name);
+}
+
+const BOOK_SIZE_DISPLAY_FILE: &str = "book-size-display.txt";
+/// 0 = not read yet, else the mode + 1.
+static BOOK_SIZE_DISPLAY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// How order book sizes are written (DOM ladder, Bookmap's order depth): set apart from
+/// [`size_display`], USD value unless the user picks another (Settings > Data).
+pub fn book_size_display() -> SizeDisplay {
+    use std::sync::atomic::Ordering;
+    let mut value = BOOK_SIZE_DISPLAY.load(Ordering::Relaxed);
+    if value == 0 {
+        value = match std::fs::read_to_string(crate::data_path(Some(BOOK_SIZE_DISPLAY_FILE)))
+            .unwrap_or_default()
+            .trim()
+        {
+            "units" => 1,
+            "lots" => 2,
+            _ => 3,
+        };
+        BOOK_SIZE_DISPLAY.store(value, Ordering::Relaxed);
+    }
+    match value {
+        1 => SizeDisplay::Units,
+        2 => SizeDisplay::Lots,
+        _ => SizeDisplay::Usd,
+    }
+}
+
+pub fn set_book_size_display(mode: SizeDisplay) {
+    let (value, name) = match mode {
+        SizeDisplay::Units => (1, "units"),
+        SizeDisplay::Lots => (2, "lots"),
+        SizeDisplay::Usd => (3, "usd"),
+    };
+    BOOK_SIZE_DISPLAY.store(value, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::write(crate::data_path(Some(BOOK_SIZE_DISPLAY_FILE)), name);
+}
+
+/// [`size_divisor`] for order book sizes ([`book_size_display`]).
+pub fn book_size_divisor(price: f64, lot: f64) -> f64 {
+    let stored_in_usd =
+        exchange::unit::qty::volume_size_unit() == exchange::unit::qty::SizeUnit::Quote;
+    size_divisor_for(book_size_display(), stored_in_usd, price, lot)
+}
+
+/// [`size_text`] for an order book size.
+pub fn book_size_text(value: f64, price: f64, lot: f64) -> String {
+    fmt_size_value(value / book_size_divisor(price, lot))
 }
 
 /// Units in one lot of `symbol`: 100 troy ounces for gold, 1 otherwise.

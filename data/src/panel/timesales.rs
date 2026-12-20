@@ -291,7 +291,8 @@ impl TapeTrade {
     }
 
     /// The prefix and divisor that write this market's sizes in the user's size mode
-    /// (Settings > Data > Show sizes as). Several markets in one tape stay in USD.
+    /// for the order book and tape (Settings > Data > Order book and tape sizes). Several markets in one
+    /// tape stay in USD.
     pub fn size_view(&self, multiple_tickers: bool) -> (&'static str, f64) {
         if multiple_tickers
             || self.ticker_info.market_type() == exchange::adapter::MarketKind::InversePerps
@@ -301,7 +302,7 @@ impl TapeTrade {
                 1.0,
             );
         }
-        let mode = crate::util::size_display();
+        let mode = crate::util::book_size_display();
         let lot = crate::util::size_lot(&self.ticker_info.ticker);
         let divisor = crate::util::size_divisor_for(
             mode,

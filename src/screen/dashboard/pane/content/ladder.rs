@@ -296,9 +296,9 @@ impl Ladder {
 
     fn format_quantity(&self, qty: Qty, price: Price) -> String {
         // three significant digits at most (103k, 1.65k, 26.5k): five columns share the pane,
-        // in the user's size mode (Settings > Data > Show sizes as)
+        // in the order book's size mode (Settings > Data > Order book and tape sizes)
         let q = qty.to_f64()
-            / data::util::size_divisor(
+            / data::util::book_size_divisor(
                 price.to_f64(),
                 data::util::size_lot(&self.ticker_info.ticker),
             );

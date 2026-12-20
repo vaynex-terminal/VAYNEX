@@ -187,6 +187,12 @@ impl OverlayCanvas<'_> {
         let price = self.base_price.map_or(f64::NAN, |p| p.to_f64());
         data::util::size_text(qty, price, self.size_lot)
     }
+
+    /// A resting order book size (Settings > Data > Order book and tape sizes), at the current price.
+    fn book_size_text(&self, qty: f64) -> String {
+        let price = self.base_price.map_or(f64::NAN, |p| p.to_f64());
+        data::util::book_size_text(qty, price, self.size_lot)
+    }
 }
 
 impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
@@ -312,7 +318,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                                 strip_top_y,
                                 "Order depth",
                                 "Depth",
-                                self.size_text(f64::from(qty)),
+                                self.book_size_text(f64::from(qty)),
                             );
                         }
                     }
@@ -584,7 +590,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                     };
 
                     frame.fill_text(canvas::Text {
-                        content: self.size_text(qty as f64),
+                        content: self.book_size_text(qty as f64),
                         position: layout.cell_center(row_idx, col_idx),
                         size: iced::Pixels(crate::style::text_size::TINY),
                         color: color.scale_alpha(0.95),
