@@ -1,7 +1,7 @@
 //! OI Zones settings: a small panel at the top right of the window, opened with the OI Zones
 //! button (or its ⚙), that picks which strikes, zones and lines the gold walls show.
 
-use crate::oi_zones::{ExpiryPick, OiView, ZoneFilter};
+use crate::oi_zones::{ExpiryPick, GoldSource, OiView, ZoneFilter};
 use crate::style;
 use iced::widget::{button, checkbox, column, container, opaque, row, slider, space, text};
 use iced::{Alignment, Element, Length, padding};
@@ -11,6 +11,10 @@ pub enum Message {
     Set(OiView),
     Reset,
     Close,
+    /// Open CME's bulletin in the browser and wait for the saved PDF.
+    CmeOpen,
+    /// Pick a saved CME bulletin from disk.
+    CmeChoose,
 }
 
 pub fn view<'a>() -> Element<'a, Message> {
@@ -64,13 +68,87 @@ pub fn view<'a>() -> Element<'a, Message> {
             })
     };
 
-    let strike_level = if v.strike_min_pct <= 0.0 {
-        "all strikes".to_string()
-    } else {
-        format!(
-            "≥ {:.0}% of the heaviest strike on screen",
-            v.strike_min_pct
-        )
+    let source_button = |label: &'static str, source: GoldSource| {
+        let active = v.gold_source == source;
+        button(text(label).size(12))
+            .padding([4, 8])
+            .style(move |theme, status| {
+                if active {
+                    style::button::accent_toggle(theme, status, true)
+                } else {
+                    style::button::bordered_toggle(theme, status, false)
+                }
+            })
+            .on_press({
+                let mut next = v;
+                next.gold_source = source;
+                Message::Set(next)
+            })
+    };
+    let small_button = |label: &'static str, message: Message| {
+        button(text(label).size(12))
+            .padding([4, 10])
+            .style(|theme, status| style::button::bordered_toggle(theme, status, false))
+            .on_press(message)
+    };
+    let gold_details: Element<'a, Message> = match v.gold_source {
+        GoldSource::Cme => {
+            let cme = crate::oi_zones::cme::status();
+            let state = if cme.checking {"Checking CME DataMine…".to_string()} else if cme.waiting_since.is_some() {
+                "Waiting for Section 64… check the browser if a prompt appears.".to_string()
+            } else if let Some(err) = &cme.error {
+                format!("Problem: {err}")
+            } else if let Some(day) = &cme.loaded {
+                format!("CME {day} · {}{}",if cme.final_issue {"Final"} else {"Preliminary"},cme.checked.map(|t|format!(" · checked {t}")).unwrap_or_default())
+            } else {
+                "No CME file yet".to_string()
+            };
+            column![
+                text(state).size(12),
+                row![
+                    small_button("Download CME PDF", Message::CmeOpen),
+                    small_button("Choose file…", Message::CmeChoose),
+                ]
+                .spacing(6),
+                toggle("NY browser refresh (I have CME permission)", v.cme_browser_ny, |v,b| v.cme_browser_ny=b),
+                muted(if crate::oi_zones::cme::configured() {
+                    "DataMine enabled · Gold checks on OI activation and again at 09:30–09:40 New York. Last valid data stays on screen during refresh."
+                } else {
+                    "Browser mode · With permission for automated access, refresh once on weekdays at 09:30–09:40 New York while gold CME OI is on. Chrome or Edge opens and the PDF is imported automatically."
+                }),
+                muted("Daily OI · Section 64 PDF or DailyBulletin PDF ZIP. Files in Downloads and cme/inbox are imported automatically while gold CME is enabled. Originals are kept."),
+            ]
+            .spacing(6)
+            .into()
+        }
+        GoldSource::Etf => muted("GLD and IAU ETF options with strikes scaled to gold. An estimate only: their heavy strikes do not match CME's.").into(),
+        GoldSource::Binance => muted("Binance XAU options at their own strikes (K) on XAUUSDT and the XAUUSD CFD. A very small market, far from CME's.").into(),
+    };
+
+    let level_text = |pct: f64| {
+        if pct <= 0.0 {
+            "all strikes".to_string()
+        } else {
+            format!("≥ {pct:.0}% of the heaviest strike on screen")
+        }
+    };
+    let level_slider = |label: &'static str, pct: f64, set: fn(&mut OiView, f64)| {
+        column![
+            row![
+                text(label).size(12).width(70),
+                slider(0.0..=60.0, pct, move |p| {
+                    let mut next = crate::oi_zones::view();
+                    set(&mut next, p);
+                    Message::Set(next)
+                })
+                .step(5.0)
+                .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(level_text(pct)).size(11.5),
+        ]
+        .spacing(2)
     };
 
     let body = column![
@@ -84,8 +162,13 @@ pub fn view<'a>() -> Element<'a, Message> {
         ]
         .align_y(Alignment::Center),
         text("Gold options source").size(12.5).style(style::text_color::title),
-        toggle("Binance XAU options", v.binance_gold, |v, b| v.binance_gold = b),
-        muted("XAUUSDT and XAUUSD CFD show the chart price with the original Binance strike (K). Turn off to see the GLD / IAU ETF estimate."),
+        row![
+            source_button("CME (COMEX)", GoldSource::Cme),
+            source_button("GLD / IAU", GoldSource::Etf),
+            source_button("Binance", GoldSource::Binance),
+        ]
+        .spacing(4),
+        gold_details,
         toggle("BTC options from chart exchange", v.btc_same_venue, |v, b| v.btc_same_venue = b),
         muted("Binance, Bybit and OKX use their own option strikes. Turn off to see the combined market."),
         text("Expiry (which options count)").size(12.5).style(style::text_color::title),
@@ -110,20 +193,9 @@ pub fn view<'a>() -> Element<'a, Message> {
         text("Strikes (every option strike)").size(12.5).style(style::text_color::title),
         toggle("Show strike lines", v.strikes, |v, b| v.strikes = b),
         toggle("Strike prices + OI", v.strike_labels, |v, b| v.strike_labels = b),
-        row![
-            text("Show").size(12),
-            slider(0.0..=60.0, v.strike_min_pct, |pct| {
-                let mut next = crate::oi_zones::view();
-                next.strike_min_pct = pct;
-                Message::Set(next)
-            })
-            .step(5.0)
-            .width(Length::Fill),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        muted("Small strikes hidden below the level; heavier = thicker and brighter."),
-        text(strike_level).size(11.5),
+        level_slider("BTC", v.strike_min_pct, |v, p| v.strike_min_pct = p),
+        level_slider("Gold CME", v.cme_strike_min_pct, |v, p| v.cme_strike_min_pct = p),
+        muted("Small strikes hidden below the level; heavier = thicker and brighter. Gold on GLD / Binance uses the BTC level."),
         text("Look").size(12.5).style(style::text_color::title),
         row![
             text(format!("Opacity {}%", v.opacity.min(100))).size(12).width(90),
@@ -185,5 +257,20 @@ pub fn update(message: Message) -> bool {
             true
         }
         Message::Close => false,
+        Message::CmeOpen => {
+            std::thread::spawn(crate::oi_zones::cme::open_in_browser);
+            true
+        }
+        Message::CmeChoose => {
+            std::thread::spawn(|| {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CME bulletin (PDF or ZIP)", &["pdf", "zip"])
+                    .pick_file()
+                {
+                    crate::oi_zones::cme::import_file(&path);
+                }
+            });
+            true
+        }
     }
 }

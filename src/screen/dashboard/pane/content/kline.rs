@@ -229,6 +229,8 @@ pub struct KlineChart {
     calendar_footprint: calendar_footprint::State,
     render_invalidation: RenderInvalidation,
     last_maintenance_at: Instant,
+    /// The OI Zones walls version last drawn: new walls (a CME file, a refresh) redraw it.
+    oi_version: u64,
     /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
     /// price-chart point under the click (for "Add alert at …").
     context_menu: Option<(
@@ -270,6 +272,7 @@ const PREFETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20)
 pub enum ContextAction {
     ResetView,
     ToggleOiZones,
+    UpdateGoldOi,
     ToggleFootprint,
     ToggleStudies,
     RemoveStudies,
@@ -430,6 +433,7 @@ impl KlineChart {
             indicator_browser: indicator_browser::State::default(),
             drawing_sidebar_visible: true,
             last_maintenance_at: Instant::now(),
+            oi_version: 0,
             basis_switch_started: None,
             prefetch: KlinePrefetch::default(),
             render_invalidation: RenderInvalidation::new(),
@@ -954,8 +958,14 @@ impl KlineChart {
                         self.viewport.reset_autoscale();
                         self.render_invalidation.invalidate();
                     }
+                    ContextAction::UpdateGoldOi => {
+                        if self.replay.is_none() {
+                            crate::oi_zones::cme::update_from_chart(&self.base_ticker());
+                        }
+                    }
                     ContextAction::ToggleOiZones => {
                         crate::oi_zones::toggle();
+                        crate::oi_zones::turned_on(&self.base_ticker());
                         self.render_invalidation.invalidate();
                     }
                     ContextAction::ToggleFootprint => {
@@ -2218,7 +2228,26 @@ impl KlineChart {
                 )
             };
 
-            let chart_stack = if let Some(fetch_activity) = fetch_activity {
+            // Keep the manual CME refresh outside the canvas and clear of fetch notices.
+            let update = if self.replay.is_none() && crate::oi_zones::enabled() {
+                crate::oi_zones::cme::chart_prompt(&base_ticker.ticker)
+            } else {
+                None
+            };
+            let chart_stack = if let Some((label, ready)) = update {
+                let action = iced::widget::button(iced::widget::text(label).size(12))
+                    .padding([5, 10])
+                    .style(|theme, status| style::button::accent_toggle(theme, status, true))
+                    .on_press_maybe(
+                        ready.then_some(Message::ContextMenu(ContextAction::UpdateGoldOi)),
+                    );
+                let control = iced::widget::row![
+                    iced::widget::space::horizontal(),
+                    iced::widget::opaque(action),
+                ]
+                .padding(8);
+                chart_stack.push(iced::widget::column![control].extend(fetch_activity))
+            } else if let Some(fetch_activity) = fetch_activity {
                 chart_stack.push(fetch_activity)
             } else {
                 chart_stack
@@ -2438,6 +2467,15 @@ impl KlineChart {
 
             if self.flush_settings_update() {
                 self.render_invalidation.invalidate();
+            }
+
+            // new OI walls reach the chart even while no trades arrive (market closed)
+            let oi_version = crate::oi_zones::version();
+            if oi_version != self.oi_version {
+                self.oi_version = oi_version;
+                if crate::oi_zones::enabled() {
+                    self.render_invalidation.invalidate();
+                }
             }
 
             if self.studies.rebuild(self.basis, &self.data, UnixMs::now()) {
@@ -3186,6 +3224,9 @@ impl KlineChart {
         };
         // the OI Zones settings travel with the walls, so a change redraws the chart
         moved.view = crate::oi_zones::view();
+        if moved.is_cme() {
+            moved.view.strike_min_pct = moved.view.cme_strike_min_pct;
+        }
         moved.zones_on = crate::oi_zones::enabled();
         if moved.binance_gold() {
             return Some(std::sync::Arc::new(moved.project_binance_gold(

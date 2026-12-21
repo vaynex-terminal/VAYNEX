@@ -29,6 +29,7 @@
 
 mod binance;
 mod bybit;
+pub mod cme;
 mod deribit;
 mod okx;
 mod yahoo;
@@ -342,12 +343,17 @@ pub enum ZoneFilter {
 #[serde(default)]
 pub struct OiView {
     pub zones: ZoneFilter,
-    pub binance_gold: bool,
+    /// Where gold charts take their option OI from (CME by default; earlier settings files
+    /// with Binance or GLD are not carried over, CME is the market gold traders watch).
+    pub gold_source: GoldSource,
+    pub cme_browser_ny: bool,
     pub btc_same_venue: bool,
     pub strikes: bool,
     pub strike_labels: bool,
     /// Strikes under this share (%) of the heaviest one are hidden; 0 = every strike.
     pub strike_min_pct: f64,
+    /// The same for gold on CME: its $5 strikes are many, so 20 % by default.
+    pub cme_strike_min_pct: f64,
     pub expected_move: bool,
     pub gamma_flip: bool,
     /// The expected-move cone projected into the future: day and week +-1 sd curves. Off by
@@ -376,11 +382,13 @@ impl Default for OiView {
     fn default() -> Self {
         Self {
             zones: ZoneFilter::All,
-            binance_gold: true,
+            gold_source: GoldSource::Cme,
+            cme_browser_ny: false,
             btc_same_venue: true,
             strikes: true,
             strike_labels: true,
             strike_min_pct: 0.0,
+            cme_strike_min_pct: 20.0,
             expected_move: true,
             gamma_flip: true,
             em_cone: false,
@@ -397,16 +405,22 @@ impl Default for OiView {
     }
 }
 
+/// The gold option OI behind the zones of a gold chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum GoldSource {
+    /// COMEX gold options (OG) from CME's daily bulletin, saved by the trader's browser.
+    #[default]
+    Cme,
+    /// GLD and IAU ETF options, strikes scaled to gold (an estimate, not CME's positions).
+    Etf,
+    /// Binance XAU options, at their own strikes (a very small market).
+    Binance,
+}
+
 const VIEW_FILE: &str = "oi-settings.json";
 
 fn saved_view(bytes: &[u8]) -> Option<OiView> {
-    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let used_legacy_export = json.get("goldflow_prices").and_then(|v| v.as_bool()) == Some(true);
-    let mut settings: OiView = serde_json::from_value(json).ok()?;
-    if used_legacy_export {
-        settings.binance_gold = true;
-    }
-    Some(settings)
+    serde_json::from_slice(bytes).ok()
 }
 
 fn view_store() -> &'static std::sync::RwLock<OiView> {
@@ -438,6 +452,8 @@ enum OiVenue {
     Binance,
     Bybit,
     Okx,
+    /// CME's gold options: one source, zones clustered like the merged sources.
+    Cme,
 }
 
 impl OiVenue {
@@ -446,6 +462,7 @@ impl OiVenue {
             "Binance" | binance::GOLD_SOURCE => Some(Self::Binance),
             "Bybit" => Some(Self::Bybit),
             "OKX" => Some(Self::Okx),
+            cme::SOURCE => Some(Self::Cme),
             _ => None,
         }
     }
@@ -500,8 +517,13 @@ pub struct Walls {
 }
 
 impl Walls {
+    /// Zones are the venue's own strikes (one exchange's options), not clustered.
     pub fn has_native_strikes(&self) -> bool {
-        self.venue.is_some()
+        self.venue.is_some_and(|v| v != OiVenue::Cme)
+    }
+
+    pub fn is_cme(&self) -> bool {
+        self.venue == Some(OiVenue::Cme)
     }
 
     pub fn binance_gold(&self) -> bool {
@@ -791,6 +813,9 @@ impl Feed {
 fn source_max_age(asset: Asset, name: &str) -> f64 {
     if name == binance::GOLD_SOURCE {
         2.0
+    } else if name == cme::SOURCE {
+        // Friday's bulletin until Tuesday's is out
+        100.0
     } else {
         asset.max_source_age_h()
     }
@@ -934,7 +959,13 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     };
     out.zones = select(zones, out.reference, out.em_day);
     if out.zones.is_empty() {
-        out.note = Some(if out.has_native_strikes() {
+        out.note = Some(if out.venue == Some(OiVenue::Cme) {
+            if feeds[0].last.is_some() {
+                "CME: no option OI for this expiry selection (or the file is too old)".into()
+            } else {
+                cme::note()
+            }
+        } else if out.has_native_strikes() {
             format!("{}: no option OI for this expiry selection", feeds[0].name)
         } else {
             waiting_note(asset)
@@ -1306,7 +1337,8 @@ pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     let asset = Asset::for_symbol(&ticker.to_string())?;
     let view = view();
     let native = match asset {
-        Asset::Gold if view.binance_gold => {
+        Asset::Gold if view.gold_source == GoldSource::Cme => Some(OiVenue::Cme),
+        Asset::Gold if view.gold_source == GoldSource::Binance => {
             (convert::is_convert(ticker) || convert::is_source(ticker)).then_some(OiVenue::Binance)
         }
         Asset::Bitcoin if view.btc_same_venue => OiVenue::for_btc_chart(ticker),
@@ -1328,14 +1360,13 @@ pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     Some(cached.unwrap_or_else(|| {
         let mut walls = Walls::empty(asset);
         walls.venue = native;
-        walls.note = Some(
-            if native.is_some() {
-                "Loading option OI from this market"
-            } else {
-                "No direct option OI feed for this chart"
-            }
-            .into(),
-        );
+        walls.note = Some(if native == Some(OiVenue::Cme) {
+            cme::note()
+        } else if native.is_some() {
+            "Loading option OI from this market".to_string()
+        } else {
+            "No direct option OI feed for this chart".to_string()
+        });
         Arc::new(walls)
     }))
 }
@@ -1349,7 +1380,9 @@ pub fn enabled() -> bool {
 }
 
 pub fn toggle() {
-    ENABLED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+    if ENABLED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+        cme::disarm();
+    }
 }
 
 /// Placeholder shown when OI Zones is on but nothing has loaded yet, so the chart says why.
@@ -1366,9 +1399,45 @@ pub fn unavailable(symbol: &str) -> Arc<Walls> {
     Arc::new(walls)
 }
 
+/// The CME zones of every expiry choice, from the latest loaded bulletin.
+fn publish_cme() {
+    let feed = Feed {
+        name: cme::SOURCE,
+        proxy: false,
+        last: cme::snapshot(),
+        error: cme::status().error,
+    };
+    let now_s = now_ms() / 1000.0;
+    for pick in ExpiryPick::ALL {
+        publish(merge(Asset::Gold, &[&feed], now_s, pick));
+    }
+}
+
+/// OI Zones was just turned on with this chart: a gold chart on CME asks for today's file.
+pub fn turned_on(ticker: &exchange::Ticker) {
+    if enabled()
+        && Asset::for_symbol(&ticker.to_string()) == Some(Asset::Gold)
+        && view().gold_source == GoldSource::Cme
+    {
+        cme::request_if_needed();
+    }
+}
+
+static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Goes up whenever walls change, so charts redraw without new trades.
+pub fn version() -> u64 {
+    VERSION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn publish(walls: Walls) {
     if let Ok(mut map) = store().write() {
-        map.insert((walls.asset, walls.expiry, walls.venue), Arc::new(walls));
+        let key = (walls.asset, walls.expiry, walls.venue);
+        if map.get(&key).is_some_and(|old| **old == walls) {
+            return;
+        }
+        map.insert(key, Arc::new(walls));
+        VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1413,6 +1482,7 @@ impl Refresher {
                 publish(merge(Asset::Bitcoin, &[feed], now_s, pick));
             }
         }
+        publish_cme();
         for pick in ExpiryPick::ALL {
             publish(merge(Asset::Gold, &[&self.gld, &self.iau], now_s, pick));
             publish(merge(
@@ -1432,6 +1502,7 @@ pub fn start() {
         let _ = std::thread::Builder::new()
             .name("vaynex-oi-zones".into())
             .spawn(|| {
+                cme::load_cached();
                 let mut r = Refresher::new();
                 if let Ok(text) = std::fs::read_to_string(gld_cache_path()) {
                     let cached = parse_file(Asset::Gold, &text, 1.0);
@@ -1628,15 +1699,16 @@ mod tests {
         let v: OiView = serde_json::from_str(r#"{"zones":"Heavy","strikes":false}"#).unwrap();
         assert_eq!(v.expiry, ExpiryPick::All);
         assert_eq!(v.zones, ZoneFilter::Heavy);
-        assert!(v.binance_gold);
+        assert_eq!(v.gold_source, GoldSource::Cme);
         assert!(v.btc_same_venue);
+        // earlier files chose Binance or GLD for gold: CME now
         let legacy =
-            saved_view(br#"{"expiry":"Nearest","goldflow_prices":true,"binance_gold":false}"#)
+            saved_view(br#"{"expiry":"Nearest","goldflow_prices":true,"binance_gold":true}"#)
                 .unwrap();
         assert_eq!(legacy.expiry, ExpiryPick::Nearest);
-        assert!(legacy.binance_gold);
-        let proxy = saved_view(br#"{"binance_gold":false}"#).unwrap();
-        assert!(!proxy.binance_gold);
+        assert_eq!(legacy.gold_source, GoldSource::Cme);
+        let etf = saved_view(br#"{"gold_source":"Etf"}"#).unwrap();
+        assert_eq!(etf.gold_source, GoldSource::Etf);
     }
 
     #[test]
