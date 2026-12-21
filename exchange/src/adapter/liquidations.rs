@@ -62,8 +62,8 @@ pub async fn stream(mut on_event: impl FnMut(Liquidation)) -> String {
     }
 }
 
-/// Other exchanges with a public liquidation feed (USDT perpetuals). Like Binance they send
-/// at most one liquidation per market and second, so their totals are floors too.
+/// Other exchanges with a public liquidation feed (USDT perpetuals). Their feeds may not carry
+/// every liquidation either, so their totals are floors too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtherVenue {
     /// `allLiquidation.{symbol}` on the v5 linear websocket, one topic per market.
