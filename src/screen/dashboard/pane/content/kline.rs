@@ -3233,7 +3233,7 @@ impl KlineChart {
                 convert::option_strike_projection(&ticker_info),
             )));
         }
-        let premium = if convert::is_source(&ticker) {
+        let premium = if convert::is_gold_source(&ticker) {
             -convert::price_offset(&ticker_info)
         } else {
             crate::oi_zones::premium(&ticker.to_string())
@@ -3954,7 +3954,7 @@ impl KlineChart {
         {
             replay.apply_choices(prefs);
         }
-        if exchange::adapter::convert::is_convert(&self.data.base_ticker().ticker) {
+        if exchange::adapter::convert::is_gold(&self.data.base_ticker().ticker) {
             replay.calendar_first_year = 2003;
         }
         self.replay = Some(replay);
@@ -5052,6 +5052,14 @@ impl KlineChart {
             series: self.data.series(),
             open_interest_required: data_requirements.open_interest,
             trade_data_required: data_requirements.trades,
+            full_history_trades: self.basis == Basis::Time(exchange::Timeframe::M1)
+                && base_ticker.ticker.to_string().contains("XAUUSD_CFD")
+                && self
+                    .indicators
+                    .instances
+                    .instances()
+                    .iter()
+                    .any(|instance| instance.kind.as_str() == "core.gold-plans-flow"),
             trade_fetch_enabled: crate::connector::fetcher::is_trade_fetch_enabled(),
             visible_points,
             history_requirement,
@@ -7470,8 +7478,8 @@ impl KlineChart {
     /// The base asset ("XAU") whose OKX / Bybit books the DOM adds, while it is on and asks
     /// for any of them.
     pub fn venue_book_base(&self) -> Option<String> {
-        let [okx, bybit, ..] = self.dom_sources()?;
-        if !okx && !bybit {
+        let [okx, bybit, .., hyperliquid] = self.dom_sources()?;
+        if !okx && !bybit && !hyperliquid {
             return None;
         }
         exchange::adapter::venue_books::base_of(self.data.base_ticker())
@@ -7480,7 +7488,7 @@ impl KlineChart {
     /// The spot books (Coinbase, Binance spot, Bitstamp, Bitfinex) the DOM adds, with their base asset.
     pub fn spot_book_wants(&self) -> Vec<(String, exchange::adapter::venue_books::Venue)> {
         use exchange::adapter::venue_books::Venue;
-        let Some([_, _, coinbase, binance_spot, bitstamp, bitfinex]) = self.dom_sources() else {
+        let Some([_, _, coinbase, binance_spot, bitstamp, bitfinex, _]) = self.dom_sources() else {
             return Vec::new();
         };
         let Some(base) = exchange::adapter::venue_books::base_of(self.data.base_ticker()) else {
@@ -7500,7 +7508,7 @@ impl KlineChart {
 
     /// The DOM's other-exchange switches (OKX, Bybit, Coinbase, Binance spot), while the DOM
     /// is on.
-    fn dom_sources(&self) -> Option<[bool; 6]> {
+    fn dom_sources(&self) -> Option<[bool; 7]> {
         let dom = self
             .indicators
             .instances
@@ -7523,6 +7531,7 @@ impl KlineChart {
             on("src_binance_spot"),
             on("src_bitstamp"),
             on("src_bitfinex"),
+            on("src_hyperliquid"),
         ])
     }
 
@@ -7534,7 +7543,7 @@ impl KlineChart {
                 .spot_book_wants()
                 .into_iter()
                 .any(|(base, venue)| venue == book.venue && base == book.base),
-            Venue::Okx | Venue::Bybit => {
+            Venue::Okx | Venue::Bybit | Venue::Hyperliquid => {
                 self.venue_book_base().as_deref() == Some(book.base.as_str())
             }
         };

@@ -569,9 +569,13 @@ impl TickersTable {
                         row.is_favorited && row.ticker.exchange == Exchange::BinanceLinear
                     })
                     .filter_map(|row| {
-                        let is_convert = exchange::adapter::convert::is_convert(&row.ticker);
+                        let is_us100 = exchange::adapter::convert_us100::is_convert(&row.ticker);
+                        let is_convert =
+                            exchange::adapter::convert::is_gold(&row.ticker);
                         let symbol = if is_convert {
                             "XAUUSDT".to_string()
+                        } else if is_us100 {
+                            "QQQUSDT".to_string()
                         } else {
                             row.ticker.to_string()
                         };
@@ -580,6 +584,12 @@ impl TickersTable {
                             .filter(|_| is_convert)
                         {
                             Some(close) => close,
+                            None if is_us100 => {
+                                if exchange::adapter::convert::cfd_closed(exchange::clock::now_ms()) {
+                                    return None;
+                                }
+                                prices.get(&symbol)? * exchange::adapter::convert_us100::ratio()
+                            }
                             None => prices.get(&symbol)? + if is_convert { offset } else { 0.0 },
                         };
                         let old = row.stats.mark_price.to_f64();
@@ -887,7 +897,7 @@ impl TickersTable {
             let Some(&(at, price)) = self.live_last.get(&ticker) else {
                 continue;
             };
-            if exchange::adapter::convert::is_convert(&ticker)
+            if exchange::adapter::convert::is_gold(&ticker)
                 && exchange::adapter::convert::closed_price().is_some()
             {
                 continue;
@@ -920,7 +930,7 @@ impl TickersTable {
         });
 
         for (ticker, mut new_stats) in iter {
-            if exchange::adapter::convert::is_convert(&ticker)
+            if exchange::adapter::convert::is_gold(&ticker)
                 && let Some(close) = exchange::adapter::convert::closed_price()
             {
                 new_stats.mark_price = exchange::unit::price::Price::from_f64(close);
@@ -1305,7 +1315,9 @@ impl TickersTable {
             })
             .unwrap_or_else(|| ("-".to_owned(), 0.0, "-".to_owned()));
         // a perpetual's funding (the CFD shows its Binance XAUUSDT's: who pays to hold it)
-        let funding_symbol = if exchange::adapter::convert::is_convert(&ticker) {
+        let funding_symbol = if exchange::adapter::convert_us100::is_convert(&ticker) {
+            Some("QQQUSDT".to_string())
+        } else if exchange::adapter::convert::is_convert(&ticker) {
             Some("XAUUSDT".to_string())
         } else {
             (ticker.exchange == Exchange::BinanceLinear).then(|| ticker.to_string())

@@ -37,6 +37,14 @@ pub fn traditional_defaults() -> Vec<Ticker> {
     ]
 }
 
+/// Added to an existing watchlist once (0.12.104): the US100 CFD and its Binance QQQ source.
+pub fn nasdaq_defaults() -> Vec<Ticker> {
+    vec![
+        exchange::adapter::convert_us100::ticker(),
+        Ticker::new("QQQUSDT", Exchange::BinanceLinear),
+    ]
+}
+
 /// The default watchlist, TradingView style: the popular market of each kind, in the order
 /// shown inside each group. Venues with trade history first (Binance), so the footprint has
 /// history; indices come from Hyperliquid / MEXC (Binance lists none).
@@ -58,6 +66,8 @@ pub fn watchlist_defaults() -> Vec<Ticker> {
         binance("XAUTUSDT"),
         binance("XAGUSDT"),
         // indices
+        exchange::adapter::convert_us100::ticker(),
+        binance("QQQUSDT"),
         hl("xyz:XYZ100"),
         hl("xyz:SP500"),
         Ticker::new("US30_USDT", Exchange::MexcLinear),

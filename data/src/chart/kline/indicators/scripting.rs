@@ -1477,6 +1477,7 @@ enum ScriptRuntimeState {
 }
 
 mod gold_native;
+pub use gold_native::State as GoldHistoryState;
 pub(crate) struct ScriptIndicatorRuntime {
     gold: Option<Box<gold_native::State>>,
     compiled: Arc<CompiledIndicator>,

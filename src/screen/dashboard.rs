@@ -552,6 +552,8 @@ impl Dashboard {
                             exchange::adapter::Exchange::HyperliquidLinear,
                             Some(&format!("{hl}USDC")),
                         )
+                    } else if symbol == exchange::adapter::convert_us100::SYMBOL {
+                        exchange::adapter::convert_us100::ticker()
                     } else if symbol == exchange::adapter::convert::SYMBOL {
                         exchange::adapter::convert::ticker()
                     } else if symbol.eq_ignore_ascii_case("XAUUSD_SPOT") {

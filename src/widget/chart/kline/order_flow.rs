@@ -1505,6 +1505,10 @@ impl KlineWidget<'_> {
         {
             return notes;
         }
+        // big-order levels are shifted, not scaled: none on the US100 CFD
+        if exchange::adapter::convert_us100::is_convert(&ticker) {
+            return notes;
+        }
         let is_convert = exchange::adapter::convert::is_convert(&ticker);
         let symbol = if is_convert {
             "XAUUSDT".to_string()

@@ -216,6 +216,13 @@ impl MarketMetadata {
             self.tickers
                 .insert(ticker, Some(TickerInfo { ticker, ..info }));
         }
+        // "US100 CFD" from Binance's QQQUSDT
+        let source = Ticker::new("QQQUSDT", exchange::adapter::Exchange::BinanceLinear);
+        if let Some(Some(info)) = self.tickers.get(&source).copied() {
+            let ticker = exchange::adapter::convert_us100::ticker();
+            self.tickers
+                .insert(ticker, Some(TickerInfo { ticker, ..info }));
+        }
     }
 
     /// Merge this snapshot into the on-disk cache and persist it, newest

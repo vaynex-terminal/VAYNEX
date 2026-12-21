@@ -578,7 +578,9 @@ impl KlineWidget<'_> {
                 let pct = |v: f64| v / start_price * 100.0;
                 let iv = em / start_price
                     * match walls.asset {
-                        crate::oi_zones::Asset::Gold => (365.0_f64 * 5.0 / 7.0).sqrt(),
+                        crate::oi_zones::Asset::Gold | crate::oi_zones::Asset::Nasdaq => {
+                            (365.0_f64 * 5.0 / 7.0).sqrt()
+                        }
                         crate::oi_zones::Asset::Bitcoin => 365.0_f64.sqrt(),
                     }
                     * 100.0;

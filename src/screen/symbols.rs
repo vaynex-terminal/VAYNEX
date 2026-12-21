@@ -585,7 +585,23 @@ fn spot_gold_info() -> SymbolInfo {
     }
 }
 
+/// "US100 CFD": Binance's QQQ perpetual scaled onto the Nasdaq 100 cash level.
+fn us100_info() -> SymbolInfo {
+    SymbolInfo {
+        symbol: "US100 CFD".to_owned(),
+        description: "Nasdaq 100 index".to_owned(),
+        category: Category::Indices,
+        contract: "CFD",
+        venue: "VAYNEX Convert",
+        data_note: "Binance QQQUSDT trades + book (real), scaled to the Nasdaq 100 cash level (live ratio to Hyperliquid's XYZ100 index oracle)",
+        keywords: "NASDAQ US100 NAS100 NDX USTEC USTECH TECH100 CFD",
+    }
+}
+
 pub fn describe(ticker: &Ticker) -> SymbolInfo {
+    if exchange::adapter::convert_us100::is_convert(ticker) {
+        return us100_info();
+    }
     if exchange::adapter::convert::is_convert(ticker) {
         return convert_info();
     }

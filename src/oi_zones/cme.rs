@@ -323,7 +323,20 @@ fn worker(rx: std::sync::mpsc::Receiver<bool>) {
                     continue;
                 }
                 seen.insert(file.clone(), (stamp, meta.len()));
-                match load_local(&file, Some(stamp)) {
+                let result = load_local(&file, Some(stamp));
+                // the bulletin is now kept in the data folder (or an equal / newer one is): the
+                // browser's download goes, so the next one is not saved as "… (1).pdf"
+                if result.is_ok() || result.as_ref().is_err_and(|e| superseded(e)) {
+                    match std::fs::remove_file(&file) {
+                        Ok(()) => {
+                            log::info!("CME bulletin: removed the download {}", file.display())
+                        }
+                        Err(e) => {
+                            log::warn!("CME bulletin: could not remove {}: {e}", file.display())
+                        }
+                    }
+                }
+                match result {
                     Ok(()) => set_status(|s| {
                         s.waiting_since = None;
                         s.error = None;
@@ -708,6 +721,16 @@ fn candidates(since: SystemTime) -> Vec<PathBuf> {
     }
     out.sort_by(|a, b| b.0.cmp(&a.0));
     out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// A copy turned away because the loaded bulletin is the same day or newer (not a bad file).
+fn superseded(error: &str) -> bool {
+    matches!(
+        error,
+        "Older bulletin ignored"
+            | "Earlier preliminary ignored. Final already loaded."
+            | "Earlier local copy ignored"
+    )
 }
 
 /// Reads a bulletin; if it is good, copies it into the data folder and makes it the source.

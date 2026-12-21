@@ -273,7 +273,7 @@ impl KlineTrades {
         }
     }
 
-    pub(super) fn gold_levels(&self) -> std::sync::Arc<[(f64, f64)]> {
+    pub fn gold_levels(&self) -> std::sync::Arc<[(f64, f64)]> {
         self.exact_trades
             .iter()
             .map(|(price, group)| {

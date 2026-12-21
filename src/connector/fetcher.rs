@@ -1209,7 +1209,7 @@ fn fetch_klines_paged(
         for (mut cursor, end) in [(split, to_time), (from_time, split)] {
             while cursor < end {
                 if !background_warmup
-                    && exchange::adapter::convert::is_convert(&ticker_info.ticker)
+                    && exchange::adapter::convert::is_gold(&ticker_info.ticker)
                     && end.as_u64() <= exchange::adapter::convert::binance_bars_from()
                 {
                     // Before the handoff this chart uses spot bid candles. Reading the
@@ -1238,7 +1238,8 @@ fn fetch_klines_paged(
                 if exchange::adapter::convert::is_convert(&ticker_info.ticker)
                     && exchange::adapter::convert::cfd_uses_session_hours(timeframe)
                 {
-                    let listing = UnixMs::new(exchange::adapter::convert::binance_bars_from());
+                    let listing =
+                        UnixMs::new(exchange::adapter::convert::bars_from(&ticker_info.ticker));
                     let recovered = recover_cfd_partial_bars(
                         &handles,
                         ticker_info,
@@ -1608,7 +1609,7 @@ pub(crate) async fn replay_footprint_trades(
         let required_end = window.1.saturating_sub(60_000).min(end.saturating_sub(1));
         let locally_complete =
             replay_trade_range_complete(local.clone(), required_start, required_end);
-        if (!convert::is_convert(&info.ticker) || end > convert::binance_bars_from())
+        if (!convert::is_convert(&info.ticker) || end > convert::bars_from(&info.ticker))
             && !locally_complete
             && let Some(archive) = archive_day(info, day).await
         {
@@ -1648,7 +1649,7 @@ pub(crate) async fn replay_footprint_trades(
     }
     let mut recent_start = window.0.max(today);
     if convert::is_convert(&info.ticker) {
-        recent_start = recent_start.max(convert::binance_bars_from());
+        recent_start = recent_start.max(convert::bars_from(&info.ticker));
     }
     let now = exchange::clock::now_ms();
     let recent_end = window.1.min(now);

@@ -63,6 +63,8 @@ const DAY_MS: f64 = 86_400_000.0;
 pub enum Asset {
     Gold,
     Bitcoin,
+    /// Nasdaq 100 (US100 CFD, XYZ100): QQQ options.
+    Nasdaq,
 }
 
 impl Asset {
@@ -73,6 +75,8 @@ impl Asset {
             Some(Self::Gold)
         } else if s.contains("BTC") || s.contains("XBT") {
             Some(Self::Bitcoin)
+        } else if s.contains("US100") || s.contains("NAS100") || s.contains("XYZ100") || s.contains("NDX") {
+            Some(Self::Nasdaq)
         } else {
             None
         }
@@ -83,6 +87,7 @@ impl Asset {
         match self {
             Self::Gold => "oz",
             Self::Bitcoin => "BTC",
+            Self::Nasdaq => "NDX",
         }
     }
 
@@ -93,6 +98,8 @@ impl Asset {
         match self {
             Self::Gold => 0.002,
             Self::Bitcoin => 0.008,
+            // one QQQ strike ($1 = ~41 index points) is about 0.15 %
+            Self::Nasdaq => 0.0012,
         }
     }
 
@@ -100,7 +107,7 @@ impl Asset {
     /// expiring dailies would swamp them); the nearest view keeps them.
     fn min_days(self) -> f64 {
         match self {
-            Self::Gold => 0.0,
+            Self::Gold | Self::Nasdaq => 0.0,
             Self::Bitcoin => MIN_DAYS,
         }
     }
@@ -108,7 +115,7 @@ impl Asset {
     /// A source older than this is left out of the merge (gold OI only settles once a day).
     fn max_source_age_h(self) -> f64 {
         match self {
-            Self::Gold => 72.0,
+            Self::Gold | Self::Nasdaq => 72.0,
             Self::Bitcoin => 2.0,
         }
     }
@@ -978,6 +985,7 @@ fn waiting_note(asset: Asset) -> String {
     match asset {
         Asset::Bitcoin => "waiting for Deribit / Bybit / OKX / Binance (first load ~5 s)".into(),
         Asset::Gold => "waiting for GLD options from CBOE / Yahoo (first load ~10 s)".into(),
+        Asset::Nasdaq => "waiting for QQQ options from CBOE (first load ~10 s)".into(),
     }
 }
 
@@ -992,6 +1000,7 @@ fn parse_walls_file(asset: Asset, text: &str, oz_per_gld_share: Option<f64>) -> 
         name: match asset {
             Asset::Gold => "GoldFlow file",
             Asset::Bitcoin => "BTCFlow file",
+            Asset::Nasdaq => "QQQ options",
         },
         proxy: false,
         updated_epoch_s: None,
@@ -1245,7 +1254,7 @@ pub fn zero_gamma(strikes: &[&StrikeOi], reference: f64, now_s: f64) -> Option<f
 /// calendar days count 5 of every 7.
 pub fn expected_move(asset: Asset, em_day: f64, days: f64) -> f64 {
     let trading_days = match asset {
-        Asset::Gold => days * 5.0 / 7.0,
+        Asset::Gold | Asset::Nasdaq => days * 5.0 / 7.0,
         Asset::Bitcoin => days,
     };
     em_day * trading_days.max(0.0).sqrt()
@@ -1331,15 +1340,20 @@ fn store() -> &'static Store {
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+static NASDAQ_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The latest zones in their source price coordinates. The chart projects gold when needed.
 pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     use exchange::adapter::convert;
     let asset = Asset::for_symbol(&ticker.to_string())?;
+    if asset == Asset::Nasdaq {
+        NASDAQ_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let view = view();
     let native = match asset {
         Asset::Gold if view.gold_source == GoldSource::Cme => Some(OiVenue::Cme),
         Asset::Gold if view.gold_source == GoldSource::Binance => {
-            (convert::is_convert(ticker) || convert::is_source(ticker)).then_some(OiVenue::Binance)
+            (convert::is_gold(ticker) || convert::is_gold_source(ticker)).then_some(OiVenue::Binance)
         }
         Asset::Bitcoin if view.btc_same_venue => OiVenue::for_btc_chart(ticker),
         _ => {
@@ -1391,7 +1405,7 @@ pub fn unavailable(symbol: &str) -> Arc<Walls> {
         Some(asset) => (asset, waiting_note(asset)),
         None => (
             Asset::Bitcoin,
-            "not available for this symbol (BTC and gold only)".to_string(),
+            "not available for this symbol (BTC, gold and Nasdaq 100 only)".to_string(),
         ),
     };
     let mut walls = Walls::empty(asset);
@@ -1453,6 +1467,7 @@ struct Refresher {
     binance: Feed,
     gld: Feed,
     iau: Feed,
+    qqq: Feed,
     binance_gold: Feed,
     yahoo: yahoo::Yahoo,
 }
@@ -1466,6 +1481,7 @@ impl Refresher {
             binance: Feed::new("Binance", false),
             gld: Feed::new("GLD", true),
             iau: Feed::new("IAU", true),
+            qqq: Feed::new("QQQ", true),
             binance_gold: Feed::new(binance::GOLD_SOURCE, false),
             yahoo: yahoo::Yahoo::default(),
         }
@@ -1485,6 +1501,7 @@ impl Refresher {
         publish_cme();
         for pick in ExpiryPick::ALL {
             publish(merge(Asset::Gold, &[&self.gld, &self.iau], now_s, pick));
+            publish(merge(Asset::Nasdaq, &[&self.qqq], now_s, pick));
             publish(merge(
                 Asset::Gold,
                 &[&self.binance_gold],
@@ -1571,6 +1588,18 @@ pub fn start() {
                             .or_else(|| exchange::adapter::convert::reference_before(now as u64));
                         r.iau
                             .update(runtime.block_on(r.yahoo.fetch_iau(&client, now, spot)));
+                    }
+                    // QQQ, the Nasdaq 100 chain: every 5 min (2 while failing), only once a
+                    // Nasdaq chart has asked for zones
+                    let qqq_every = if r.qqq.error.is_some() || r.qqq.last.is_none() {
+                        2
+                    } else {
+                        5
+                    };
+                    if NASDAQ_WANTED.load(std::sync::atomic::Ordering::Relaxed)
+                        && tick % qqq_every == 0
+                    {
+                        r.qqq.update(runtime.block_on(r.yahoo.fetch_qqq(&client, now)));
                     }
                     r.publish();
                     tick += 1;

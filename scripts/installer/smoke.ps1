@@ -57,7 +57,7 @@ try {
     if (!(Test-Path -LiteralPath $result)) { throw "Relaunch did not verify the cache. Inspect $install" }
     $receipt = Get-Content -LiteralPath $result
     $updated = [IO.File]::ReadAllBytes($fixture)
-    $retained = [Convert]::ToHexString($updated[16..64]) -eq [Convert]::ToHexString($original[16..64])
+    $retained = [BitConverter]::ToString($updated[16..64]) -eq [BitConverter]::ToString($original[16..64])
     if ($receipt[0] -ne $Channel -or $receipt[1] -ne $Version -or $receipt[2] -ine $exe -or
         (Get-FileHash -LiteralPath $exe).Hash -eq $oldHash -or
         $updated.Length -ne 114 -or [BitConverter]::ToUInt32($updated, 12) -ne 2 -or !$retained) {

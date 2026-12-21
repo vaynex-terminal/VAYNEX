@@ -87,7 +87,8 @@ fn peaks(map: &BTreeMap<i64, f64>) -> Vec<f64> {
 struct Bucket {
     cur: Bar,
     hist: VecDeque<Bar>,
-    bins: BTreeMap<i64, f64>,
+    // per-bar adds go to a hash map (the same additions in the same order); sorted only at rollover
+    bins: rustc_hash::FxHashMap<i64, f64>,
     nodes: Vec<f64>,
     until: i64,
     blocked: bool,
@@ -101,7 +102,8 @@ impl Bucket {
         }
         let end = (b.t / k + 1) * k;
         if b.n * 100 >= 95 * k {
-            let nodes = peaks(&self.bins);
+            let sorted: BTreeMap<i64, f64> = self.bins.iter().map(|(&k, &v)| (k, v)).collect();
+            let nodes = peaks(&sorted);
             if !nodes.is_empty() {
                 self.nodes = nodes;
                 self.until = end + if k == 1440 { 4 * k } else { k };
@@ -153,7 +155,7 @@ impl Bucket {
     }
 }
 #[derive(Default)]
-pub(super) struct State {
+pub struct State {
     m: VecDeque<Bar>,
     tf: [Bucket; 5],
     last_id: u64,
@@ -164,7 +166,7 @@ fn cents(x: f64) -> f64 {
     (x * 100. - 1e-7).ceil() / 100.
 }
 impl State {
-    pub(super) fn step(&mut self, f: &IndicatorFrame) -> [f64; 6] {
+    pub fn step(&mut self, f: &IndicatorFrame) -> [f64; 6] {
         let c = &f.chart;
         let Some((tr, levels)) = c.trade.zip(f.gold_levels.as_deref()) else {
             *self = Self::default();

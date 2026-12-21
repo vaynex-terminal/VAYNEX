@@ -6892,6 +6892,9 @@ impl KlineWidget<'_> {
         if ticker.exchange != exchange::adapter::Exchange::BinanceLinear {
             return;
         }
+        if exchange::adapter::convert_us100::is_convert(&ticker) {
+            return;
+        }
         let is_convert = exchange::adapter::convert::is_convert(&ticker);
         let symbol = if is_convert {
             "XAUUSDT".to_string()
@@ -7277,10 +7280,22 @@ impl KlineWidget<'_> {
                     per_strike[at].2 += oi;
                 }
             }
-            // weighed against the heaviest strike on screen: what stands out is what is near
+            // weighed against the heaviest strike near the price (within 2%), not the heaviest
+            // on screen: a big strike scrolling into view must not hide the others, so a line
+            // stays put while the chart is moved or zoomed
+            let near = walls.reference.or_else(|| {
+                self.coordinates()
+                    .series
+                    .first()
+                    .and_then(|s| s.latest_point())
+                    .map(|p| p.kline.close.to_f64())
+            });
             let strongest = per_strike
                 .iter()
-                .filter(|s| in_view(y_of(s.0)))
+                .filter(|s| match near {
+                    Some(price) if price > 0.0 => (s.0 - price).abs() <= price * 0.02,
+                    _ => in_view(y_of(s.0)),
+                })
                 .map(|s| s.1 + s.2)
                 .fold(0.0_f64, f64::max);
             let min_oi = strongest * view.strike_min_pct / 100.0;
@@ -7296,7 +7311,7 @@ impl KlineWidget<'_> {
                     if oi < min_oi {
                         continue;
                     }
-                    let weight = (oi / strongest).sqrt() as f32;
+                    let weight = (oi / strongest).sqrt().min(1.0) as f32;
                     let color = if puts >= calls { support } else { resist };
                     frame.stroke(
                         &canvas::Path::line(Point::new(strike_x0, y), Point::new(x1, y)),

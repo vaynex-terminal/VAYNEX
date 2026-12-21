@@ -2420,7 +2420,9 @@ fn footprint_label(kind: ClusterKind, source: Option<&str>) -> String {
 /// or estimates from quotes (no traded volume behind them).
 pub fn footprint_source(ticker_info: &exchange::TickerInfo) -> &'static str {
     use exchange::adapter::Exchange;
-    if exchange::adapter::convert::is_convert(&ticker_info.ticker) {
+    if exchange::adapter::convert_us100::is_convert(&ticker_info.ticker) {
+        "Binance QQQUSDT trades, scaled to US100"
+    } else if exchange::adapter::convert::is_convert(&ticker_info.ticker) {
         "Binance XAUUSDT trades, CFD-priced"
     } else {
         match ticker_info.exchange() {

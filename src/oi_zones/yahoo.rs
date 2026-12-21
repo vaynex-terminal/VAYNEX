@@ -27,6 +27,8 @@ const CHART: &str = "https://query1.finance.yahoo.com/v8/finance/chart/";
 const CBOE: &str = "https://cdn.cboe.com/api/global/delayed_quotes/options/GLD.json";
 /// iShares Gold Trust: the second gold ETF with a busy option chain, a second reference.
 const CBOE_IAU: &str = "https://cdn.cboe.com/api/global/delayed_quotes/options/IAU.json";
+/// Invesco QQQ: the Nasdaq 100 ETF, one of the busiest option chains in the world.
+const CBOE_QQQ: &str = "https://cdn.cboe.com/api/global/delayed_quotes/options/QQQ.json";
 const BAND: f64 = 0.35;
 const MIN_LIVE_OI: f64 = 500.0;
 const MIN_STRIKE_OI: f64 = 100.0;
@@ -381,6 +383,45 @@ impl Yahoo {
             spot.unwrap_or(gc.price),
             &gc,
             gvz,
+        )
+    }
+
+    /// QQQ option OI as Nasdaq 100 zones (CBOE delayed quotes): strikes onto the US100 CFD's
+    /// level with its live QQQ ratio, OI in index units (a contract is 100 shares).
+    pub async fn fetch_qqq(&self, client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
+        let ndx = Self::chart(client, "%5ENDX").await?;
+        let vxn = Self::chart(client, "%5EVXN")
+            .await
+            .map(|c| c.price)
+            .unwrap_or(0.0);
+        let factor = exchange::adapter::convert_us100::ratio();
+        let resp = client
+            .get(CBOE_QQQ)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let (underlying, all) = parse_cboe_of("QQQ", &v).ok_or("unexpected reply")?;
+        let qqq = underlying.ok_or("no QQQ price")?;
+        let expirations: Vec<i64> = all.iter().map(|(e, _)| *e).collect();
+        let picked = pick_expiries(&expirations, now_ms);
+        let pages: Vec<(i64, ChainPage)> = all
+            .into_iter()
+            .filter(|(e, _)| picked.contains(e))
+            .collect();
+        build(
+            "QQQ·CBOE",
+            qqq,
+            pages,
+            now_ms,
+            factor,
+            Some(factor),
+            qqq * factor,
+            &ndx,
+            vxn,
         )
     }
 

@@ -141,6 +141,7 @@ mod tests {
             "src_binance_spot",
             "src_bitstamp",
             "src_bitfinex",
+            "src_hyperliquid",
             "show_sizes",
             "big_mult",
             "show_events",

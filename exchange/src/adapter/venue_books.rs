@@ -35,16 +35,19 @@ pub enum Venue {
     Bitstamp,
     /// Order by order (L3), the 250 nearest per side.
     Bitfinex,
+    /// Hyperliquid's xyz:XYZ100 (Nasdaq 100) book, for the US100 CFD.
+    Hyperliquid,
 }
 
 impl Venue {
-    pub const ALL: [Venue; 6] = [
+    pub const ALL: [Venue; 7] = [
         Venue::Okx,
         Venue::Bybit,
         Venue::Coinbase,
         Venue::BinanceSpot,
         Venue::Bitstamp,
         Venue::Bitfinex,
+        Venue::Hyperliquid,
     ];
 
     pub fn name(self) -> &'static str {
@@ -55,6 +58,7 @@ impl Venue {
             Venue::BinanceSpot => "Binance spot",
             Venue::Bitstamp => "Bitstamp",
             Venue::Bitfinex => "Bitfinex",
+            Venue::Hyperliquid => "Hyperliquid",
         }
     }
 }
@@ -128,8 +132,11 @@ pub(super) fn quote_sizes() -> bool {
 }
 
 /// The other exchanges' books for `base` ("XAU", "BTC", ...) against USDT, as they come.
-pub fn stream(base: String) -> impl Stream<Item = VenueBook> {
+pub fn stream(base: String) -> futures::stream::BoxStream<'static, VenueBook> {
     let base = base.to_uppercase();
+    if base == US100_BASE {
+        return hyperliquid_stream().boxed();
+    }
     let tag = base.clone();
     let mut logged = [false; 4];
     futures::stream::select(okx_stream(base.clone()).boxed(), bybit_stream(base).boxed()).map(
@@ -148,6 +155,87 @@ pub fn stream(base: String) -> impl Stream<Item = VenueBook> {
             book
         },
     )
+    .boxed()
+}
+
+/// The US100 CFD's other book: Hyperliquid's xyz:XYZ100, on the same index level.
+pub const US100_BASE: &str = "US100";
+const HL_COIN: &str = "xyz:XYZ100";
+const HL_EVERY: Duration = Duration::from_millis(1000);
+
+fn hyperliquid_depth(reply: &serde_json::Value) -> Option<Depth> {
+    let levels = reply.get("levels")?.as_array()?;
+    let side = |i: usize| -> Vec<DeOrder> {
+        levels
+            .get(i)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|l| {
+                Some(DeOrder {
+                    price: l.get("px")?.as_str()?.parse().ok()?,
+                    qty: l.get("sz")?.as_str()?.parse().ok()?,
+                })
+            })
+            .collect()
+    };
+    let info = TickerInfo::new(
+        Ticker::new(HL_COIN, Exchange::HyperliquidLinear),
+        PRICE_TICK,
+        0.0001,
+        None,
+    );
+    let norm = QtyNormalization::with_raw_qty_unit(quote_sizes(), info, RawQtyUnit::Base);
+    let payload = DepthPayload {
+        last_update_id: 0,
+        time: UnixMs(reply.get("time").and_then(|t| t.as_u64()).unwrap_or(0)),
+        bids: side(0),
+        asks: side(1),
+    };
+    let mut cache = LocalDepthCache::default();
+    cache.update_with_qty_norm(DepthUpdate::Snapshot(payload), info.min_ticksize, Some(norm));
+    Some(Arc::unwrap_or_clone(cache.depth))
+}
+
+fn hyperliquid_stream() -> impl Stream<Item = VenueBook> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap_or_default();
+    futures::stream::unfold((client, false), |(client, mut logged)| async move {
+        loop {
+            tokio::time::sleep(HL_EVERY).await;
+            let reply = client
+                .post("https://api.hyperliquid.xyz/info")
+                .json(&serde_json::json!({"type": "l2Book", "coin": HL_COIN}))
+                .send()
+                .await;
+            let Ok(reply) = reply else { continue };
+            let Ok(json) = reply.json::<serde_json::Value>().await else {
+                continue;
+            };
+            let Some(depth) = hyperliquid_depth(&json) else {
+                continue;
+            };
+            if !logged {
+                logged = true;
+                log::info!(
+                    "DOM: Hyperliquid {HL_COIN} book live, {} bids / {} asks",
+                    depth.bids.len(),
+                    depth.asks.len()
+                );
+            }
+            let book = VenueBook {
+                base: US100_BASE.to_owned(),
+                venue: Venue::Hyperliquid,
+                depth: Arc::new(depth),
+                at: crate::clock::now_ms(),
+                orders: None,
+                exits: Vec::new(),
+            };
+            return Some((book, (client, logged)));
+        }
+    })
 }
 
 fn bybit_stream(base: String) -> impl Stream<Item = VenueBook> {
@@ -689,6 +777,10 @@ fn okx_depth(book: &OkxBook, contract: f64, inst_id: &str) -> Depth {
 /// The base asset whose other-exchange books go with a chart's book: a Binance USDT perpetual
 /// (the gold CFD: its Binance XAUUSDT source).
 pub fn base_of(info: TickerInfo) -> Option<String> {
+    // the US100 CFD: Hyperliquid's XYZ100 (same index level, lined up by the mid gap)
+    if super::convert_us100::is_convert(&info.ticker) {
+        return Some(US100_BASE.to_owned());
+    }
     let info = if super::convert::is_convert(&info.ticker) {
         super::convert::source_of(info)
     } else {

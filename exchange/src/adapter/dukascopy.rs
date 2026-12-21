@@ -185,6 +185,14 @@ const EARLIER: &[Earlier] = &[
         Some("MSFT"),
     ),
     // indices
+    // US100 CFD (Binance QQQUSDT scaled): Dukascopy's Nasdaq 100 cash bars before the listing
+    listed(
+        Exchange::BinanceLinear,
+        "US100_CFD",
+        index("USATECHIDXUSD"),
+        (2026, 4, 6),
+        Some("^NDX"),
+    ),
     listed(
         Exchange::HyperliquidLinear,
         "xyz:XYZ100",

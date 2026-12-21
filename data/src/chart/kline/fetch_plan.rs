@@ -45,6 +45,9 @@ pub struct FetchPlanInput<'a> {
     pub series: &'a [KlineSeries],
     pub open_interest_required: bool,
     pub trade_data_required: bool,
+    /// An indicator reads every bar's trades (Gold Plans): once the screen and the next scroll
+    /// are filled, the trades of all the loaded bars follow, newest first.
+    pub full_history_trades: bool,
     pub trade_fetch_enabled: bool,
     pub visible_points: u64,
     pub history_requirement: IndicatorHistoryRequirement,
@@ -303,8 +306,20 @@ impl FetchPlanInput<'_> {
                 target_series.suggest_trade_fetch_range(
                     prefetch_left,
                     left.saturating_sub(1),
-                    checked,
+                    &checked,
                 )
+            })
+            .or_else(|| {
+                let first = target_series.first_point()?.kline.time;
+                (self.full_history_trades && first < prefetch_left)
+                    .then(|| {
+                        target_series.suggest_trade_fetch_range(
+                            first,
+                            prefetch_left.saturating_sub(1),
+                            &checked,
+                        )
+                    })
+                    .flatten()
             })
             .map(|(from, to)| FetchRange::Trades(from, to))
     }
@@ -420,6 +435,7 @@ mod tests {
                 series: &[series],
                 open_interest_required: false,
                 trade_data_required: false,
+                full_history_trades: false,
                 trade_fetch_enabled: false,
                 visible_points: 3,
                 history_requirement: IndicatorHistoryRequirement::new(None, 500, 500),

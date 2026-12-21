@@ -299,7 +299,7 @@ pub(super) fn view(
         .size(12),
     ]
     .spacing(7);
-    if exchange::adapter::convert::is_convert(&ticker.ticker) && !replay {
+    if exchange::adapter::convert::is_gold(&ticker.ticker) && !replay {
         use exchange::adapter::convert;
         let now = UnixMs::now();
         let closed = convert::cfd_closed(now.as_u64());

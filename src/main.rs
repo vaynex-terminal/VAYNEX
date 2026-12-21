@@ -66,7 +66,17 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod gold_archive;
+mod gold_history;
+
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--gold-history-build")) {
+        if let Err(e) = gold_history::build() {
+            logger::report_stderr(&e);
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--installer-cache-smoke"))
     {
@@ -585,6 +595,8 @@ impl Flowsurface {
                                 exchange::adapter::Exchange::HyperliquidLinear,
                                 Some(&format!("{hl}USDC")),
                             )
+                        } else if symbol == exchange::adapter::convert_us100::SYMBOL {
+                            exchange::adapter::convert_us100::ticker()
                         } else if symbol == exchange::adapter::convert::SYMBOL {
                             exchange::adapter::convert::ticker()
                         } else {

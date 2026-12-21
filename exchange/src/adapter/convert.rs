@@ -7,6 +7,7 @@
 //! Swissquote's public gold quotes (see `start`), with a measured default until the first
 //! sample. Bars, trades, the order book and stats are Binance's, every price plus the offset.
 
+use super::convert_us100 as US;
 use super::{
     AdapterError, Event, Exchange, KlinePage, MarketKind, StreamConfig, StreamKind, Venue,
     client::AdapterHandles,
@@ -312,7 +313,7 @@ async fn closed_offset(client: &reqwest::Client, now_ms: u64) -> Option<(f64, u6
 /// Whether the offset comes from the live reference (else the built-in mean).
 /// Whether a display symbol is the VAYNEX Convert CFD ("XAUUSD CFD" / its ticker).
 pub fn is_convert_symbol(symbol: &str) -> bool {
-    symbol == SYMBOL || symbol.eq_ignore_ascii_case("XAUUSD CFD")
+    symbol == SYMBOL || symbol.eq_ignore_ascii_case("XAUUSD CFD") || US::is_convert_symbol(symbol)
 }
 
 /// From this time on every bar of the CFD is Binance's (shifted by the offset); earlier ones
@@ -626,26 +627,75 @@ fn source_ticker() -> Ticker {
     Ticker::new(SOURCE, Exchange::BinanceLinear)
 }
 
+/// Any VAYNEX Convert CFD (XAUUSD CFD or US100 CFD).
 pub fn is_convert(ticker: &Ticker) -> bool {
+    *ticker == self::ticker() || US::is_convert(ticker)
+}
+
+/// The gold CFD only (gold-specific parts: offset, Swissquote reference, options, OI).
+pub fn is_gold(ticker: &Ticker) -> bool {
     *ticker == self::ticker()
 }
 
-/// The Binance perpetual whose trades feed the converted chart.
-pub fn is_source(ticker: &Ticker) -> bool {
+/// Binance XAUUSDT, the gold CFD's source.
+pub fn is_gold_source(ticker: &Ticker) -> bool {
     *ticker == source_ticker()
+}
+
+/// Whether a CFD's level comes from a live reference sample now (gold: Swissquote,
+/// US100: Hyperliquid's index oracle).
+pub fn reference_live_for(ticker: &Ticker, time: UnixMs) -> bool {
+    if US::is_convert(ticker) {
+        US::live_at(time.as_u64())
+    } else {
+        bookmap_reference_live_at(time)
+    }
+}
+
+/// A Binance perpetual whose trades feed a converted chart.
+pub fn is_source(ticker: &Ticker) -> bool {
+    *ticker == source_ticker() || US::is_source(ticker)
 }
 
 fn to_source(info: TickerInfo) -> TickerInfo {
     TickerInfo {
-        ticker: source_ticker(),
+        ticker: if US::is_convert(&info.ticker) {
+            // the ratio calibration runs only once a US100 chart asks for its source
+            US::start();
+            US::source_ticker()
+        } else {
+            source_ticker()
+        },
         ..info
     }
 }
 
 fn to_convert(info: TickerInfo) -> TickerInfo {
     TickerInfo {
-        ticker: ticker(),
+        ticker: if US::is_source(&info.ticker) {
+            US::ticker()
+        } else {
+            ticker()
+        },
         ..info
+    }
+}
+
+/// The first time bars of this CFD are the Binance source's (earlier ones: Dukascopy's).
+pub fn bars_from(ticker: &Ticker) -> u64 {
+    if US::is_convert(ticker) {
+        US::LISTED_MS
+    } else {
+        LISTED_BY_MS
+    }
+}
+
+/// A source kline on the CFD's level of its own time.
+fn level_kline(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
+    if US::is_convert(&info.ticker) {
+        US::scale_kline(k, bar_level_time(k.time.as_u64(), timeframe), info)
+    } else {
+        shift_kline_at(info, k, timeframe)
     }
 }
 
@@ -689,7 +739,7 @@ impl OptionIndexPair {
 /// Project a Binance option strike onto the native Perp or the converted CFD chart.
 /// Returns the tick-rounded price shift and the index quote used to compute it.
 pub fn option_strike_projection(info: &TickerInfo) -> Option<(f64, f64)> {
-    let cfd_offset = if is_convert(&info.ticker) && is_live() {
+    let cfd_offset = if is_gold(&info.ticker) && is_live() {
         price_offset(info)
     } else if is_source(&info.ticker) {
         0.0
@@ -948,6 +998,9 @@ pub fn source_of(info: TickerInfo) -> TickerInfo {
 /// Source trades -> the converted symbol's (each shifted by the offset of its time, none while
 /// closed).
 pub fn shift_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> Vec<Trade> {
+    if US::is_convert(&info.ticker) {
+        return US::scale_trades(info, trades);
+    }
     let log = offset_log().read().ok();
     let now = offset();
     let mut last: Option<(u64, i64)> = None;
@@ -1052,20 +1105,20 @@ fn map_events(
                     let info = kind.ticker_info();
                     if let StreamKind::Kline { timeframe, .. } = kind {
                         let start = k.time.as_u64();
-                        let by = offset_units_at(&info, bar_level_time(start, timeframe));
+                        let cfd = to_convert(info);
                         if !cfd_bar_closed(start, timeframe)
                             && cfd_partial_bar_first_open(start, timeframe).is_none()
                         {
                             out.push(Event::KlineReceived(
-                                with_info(kind, to_convert(info)),
-                                shift_kline(k, by, timeframe),
+                                with_info(kind, cfd),
+                                level_kline(&cfd, k, timeframe),
                             ));
                         }
                         if timeframe == Timeframe::H1
                             && !cfd_closed(start)
                             && !session_timeframes.is_empty()
                         {
-                            let hour = shift_kline(k, by, Timeframe::H1);
+                            let hour = level_kline(&cfd, k, Timeframe::H1);
                             session_hours.retain(|bar| {
                                 start.saturating_sub(bar.time.as_u64())
                                     <= Timeframe::H12.to_milliseconds()
@@ -1106,12 +1159,17 @@ fn map_events(
                     if is_source(&kind.ticker_info().ticker) =>
                 {
                     let info = kind.ticker_info();
-                    let by = offset_units(&info);
-                    let shifted = trades
-                        .iter()
-                        .filter(|t| !cfd_closed(t.time.as_u64()))
-                        .map(|t| shift_trade(*t, by))
-                        .collect();
+                    let cfd = to_convert(info);
+                    let shifted = if US::is_convert(&cfd.ticker) {
+                        US::scale_trades(&cfd, trades.iter().copied()).into()
+                    } else {
+                        let by = offset_units(&info);
+                        trades
+                            .iter()
+                            .filter(|t| !cfd_closed(t.time.as_u64()))
+                            .map(|t| shift_trade(*t, by))
+                            .collect()
+                    };
                     out.push(Event::TradesReceived(
                         with_info(kind, to_convert(info)),
                         time,
@@ -1124,9 +1182,14 @@ fn map_events(
                 Event::DepthReceived(kind, time, depth)
                     if is_source(&kind.ticker_info().ticker) =>
                 {
-                    if bookmap_reference_live_at(time) {
-                        let info = kind.ticker_info();
-                        let shifted = Arc::new(shift_depth(&depth, offset_units(&info)));
+                    let info = kind.ticker_info();
+                    let us = US::is_source(&info.ticker);
+                    if (us && US::live_at(time.as_u64())) || (!us && bookmap_reference_live_at(time)) {
+                        let shifted = Arc::new(if us {
+                            US::scale_depth(&depth, &to_convert(info))
+                        } else {
+                            shift_depth(&depth, offset_units(&info))
+                        });
                         out.push(Event::DepthReceived(
                             with_info(kind, to_convert(info)),
                             time,
@@ -1388,6 +1451,9 @@ impl AdapterHandles {
         if let Some(Some(info)) = out.get(&source_ticker()).copied() {
             out.insert(ticker(), Some(to_convert(info)));
         }
+        if let Some(Some(info)) = out.get(&US::source_ticker()).copied() {
+            out.insert(US::ticker(), Some(to_convert(info)));
+        }
         Ok(out)
     }
 
@@ -1410,6 +1476,16 @@ impl AdapterHandles {
                 },
             );
         }
+        if let Some(stats) = out.get(&US::source_ticker()).copied() {
+            let r = US::ratio();
+            out.insert(
+                US::ticker(),
+                TickerStats {
+                    mark_price: crate::Price::from_f64(stats.mark_price.to_f64() * r),
+                    ..stats
+                },
+            );
+        }
         Ok(out)
     }
 
@@ -1420,7 +1496,7 @@ impl AdapterHandles {
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<Kline>, AdapterError> {
         let converted = is_convert(&ticker_info.ticker);
-        if converted {
+        if is_gold(&ticker_info.ticker) {
             calibrate_if_closed().await;
         }
         let primary_ticker = if converted {
@@ -1435,7 +1511,8 @@ impl AdapterHandles {
             // as in `fetch_primary_klines_page`: XAUUSDT's first weeks (from 11 Dec 2025, with
             // listing-day wicks of 150-300 USD) stay out of the CFD chart, Dukascopy's bars
             // cover everything before the handoff
-            source.retain(|k| k.time.as_u64() >= LISTED_BY_MS);
+            let listed = bars_from(&ticker_info.ticker);
+            source.retain(|k| k.time.as_u64() >= listed);
         }
         let mut earlier = match range {
             Some((from, to)) => {
@@ -1448,7 +1525,7 @@ impl AdapterHandles {
         if converted {
             source.retain(|k| !cfd_bar_closed(k.time.as_u64(), timeframe));
             for k in &mut source {
-                *k = shift_kline_at(&ticker_info, *k, timeframe);
+                *k = level_kline(&ticker_info, *k, timeframe);
             }
         }
         if earlier.is_empty() {
@@ -1485,7 +1562,7 @@ impl AdapterHandles {
         to: UnixMs,
     ) -> Result<(KlinePage, UnixMs), AdapterError> {
         let converted = is_convert(&ticker_info.ticker);
-        if converted {
+        if is_gold(&ticker_info.ticker) {
             calibrate_if_closed().await;
         }
         let primary_ticker = if converted {
@@ -1499,7 +1576,8 @@ impl AdapterHandles {
         if converted && timeframe <= Timeframe::D1 {
             // XAUUSDT already traded in December, before the CFD chart's spot-archive handoff.
             // Keep that exchange data out of archive ranges even when a page crosses the date.
-            page.data.retain(|k| k.time.as_u64() >= LISTED_BY_MS);
+            let listed = bars_from(&ticker_info.ticker);
+            page.data.retain(|k| k.time.as_u64() >= listed);
         }
         let earlier_until = earlier_history_end(&page.data, page.next_from);
         if converted {
@@ -1509,7 +1587,7 @@ impl AdapterHandles {
                     && cfd_partial_bar_first_open(start, timeframe).is_none()
             });
             for k in &mut page.data {
-                *k = shift_kline_at(&ticker_info, *k, timeframe);
+                *k = level_kline(&ticker_info, *k, timeframe);
             }
         }
         Ok((page, earlier_until))
@@ -1528,7 +1606,7 @@ impl AdapterHandles {
         }
         let from = from.as_u64();
         let until = until.as_u64();
-        if is_convert(&ticker_info.ticker) {
+        if is_gold(&ticker_info.ticker) {
             gold_archive_klines(timeframe, from, until)
                 .await
                 .unwrap_or_else(|err| {

@@ -996,6 +996,42 @@ fn draw_table(
     if table.cells.is_empty() {
         return None;
     }
+    let mut archive = crate::gold_history::decorate(table);
+    // Leave the chart legend alone. Fit the extra cached section by reducing the
+    // visible log window, never the retained rows or the user's saved preference.
+    let mut plot = plot;
+    if let Some(t) = archive.as_mut() {
+        if t.position % 3 == 0 && plot.height > 180.0 {
+            plot.y += 76.0;
+            plot.height -= 76.0;
+        }
+        if !collapsed {
+            let mut heights = vec![0f32; t.rows];
+            for cell in &t.cells {
+                let size = if cell.size > 0.0 { cell.size } else { 12.0 };
+                heights[cell.row] = heights[cell.row].max(text_height(&cell.text, size) + 7.0);
+            }
+            let budget = (plot.height - 20.0).max(0.0);
+            let last = heights.iter().rposition(|h| *h > 0.0).unwrap_or(0);
+            let (first, end, visible) = t.scroll.unwrap_or((1, last, last));
+            let fixed: f32 = heights
+                .iter()
+                .enumerate()
+                .filter(|(r, _)| *r < first || *r > end)
+                .map(|(_, h)| *h)
+                .sum();
+            let line = heights.iter().copied().fold(1f32, f32::max);
+            let room = ((budget - fixed) / line).floor() as usize;
+            if last > 0 && room < 3 {
+                // Short split panes: scroll the summaries and trades together.
+                let fit = ((budget - heights[0]) / line).floor() as usize;
+                t.scroll = Some((1, last, fit.max(1)));
+            } else if room < visible {
+                t.scroll = Some((first, end, room));
+            }
+        }
+    }
+    let table = archive.as_ref().unwrap_or(table);
     // scrollable body rows: only `visible` of them, from the scroll offset
     let body = table.scroll.map(|(first, last, visible)| {
         let last = last.min(table.rows.saturating_sub(1));

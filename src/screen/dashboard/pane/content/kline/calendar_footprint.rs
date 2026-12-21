@@ -35,7 +35,9 @@ impl Market {
     }
 
     pub fn supported(ticker: TickerInfo) -> bool {
-        agg::covers(aggtrades::source_info(ticker).exchange())
+        // the US100 CFD's prices are scaled, not shifted: not in the calendar footprint yet
+        !exchange::adapter::convert_us100::is_convert(&ticker.ticker)
+            && agg::covers(aggtrades::source_info(ticker).exchange())
     }
 }
 

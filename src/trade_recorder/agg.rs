@@ -415,6 +415,15 @@ fn decimals(values: impl Iterator<Item = f64> + Clone) -> Option<u8> {
     })
 }
 
+/// A whole day of trades (sorted by id) in the recorder's file format.
+pub(crate) fn encode_day(trades: &[AggTrade]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in trades.chunks(50_000) {
+        encode_frame(chunk, &mut out);
+    }
+    out
+}
+
 fn encode_frame(trades: &[AggTrade], out: &mut Vec<u8>) {
     let mut payload = vec![VERSION];
     let (pd, qd) = match (
@@ -471,7 +480,7 @@ fn decode_frames(bytes: &[u8], out: &mut Vec<AggTrade>) {
     }
 }
 
-fn decode_day_range(
+pub(crate) fn decode_day_range(
     mut reader: impl Read,
     mut remaining: u64,
     from: u64,

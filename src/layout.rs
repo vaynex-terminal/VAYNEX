@@ -382,6 +382,23 @@ pub fn load_saved_state() -> SavedState {
                 }
                 let _ = std::fs::write(&watchlist_v3, b"1");
             }
+            // once: the US100 CFD and Binance QQQUSDT join the indices, before XYZ100
+            let watchlist_v4 = data::data_path(Some("vaynex-migrated-watchlist-v4"));
+            if !watchlist_v4.exists() {
+                if let Some(table) = state.sidebar.tickers_table.as_mut() {
+                    let at = table
+                        .favorited_tickers
+                        .iter()
+                        .position(|t| t.to_string().contains("XYZ100"))
+                        .unwrap_or(table.favorited_tickers.len());
+                    for (i, ticker) in data::tickers_table::nasdaq_defaults().into_iter().enumerate() {
+                        if !table.favorited_tickers.contains(&ticker) {
+                            table.favorited_tickers.insert((at + i).min(table.favorited_tickers.len()), ticker);
+                        }
+                    }
+                }
+                let _ = std::fs::write(&watchlist_v4, b"1");
+            }
             let mut de_layouts = vec![];
 
             for layout in &state.layout_manager.layouts {

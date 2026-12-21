@@ -71,7 +71,9 @@ fn shared_read<T: Send + 'static>(
 }
 
 fn saved_book_symbol(ticker: &TickerInfo) -> String {
-    if exchange::adapter::convert::is_convert(&ticker.ticker) {
+    if exchange::adapter::convert_us100::is_convert(&ticker.ticker) {
+        "US100_CFD_ref".to_owned()
+    } else if exchange::adapter::convert::is_convert(&ticker.ticker) {
         "XAUUSD_CFD_ref".to_owned()
     } else {
         ticker.ticker.to_string()

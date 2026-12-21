@@ -1,6 +1,7 @@
 pub mod aggtrades;
 mod client;
 pub mod convert;
+pub mod convert_us100;
 pub mod dukascopy;
 pub mod extra_venues;
 pub mod history_prefetch;

@@ -292,6 +292,9 @@ fn covered(alive: &[u64], from: u64, to: u64, now: u64) -> bool {
 /// The Binance USD-M symbol whose liquidations belong to this chart, if any.
 pub fn symbol_for(ticker: &exchange::Ticker) -> Option<String> {
     use exchange::adapter::Exchange;
+    if exchange::adapter::convert_us100::is_convert(ticker) {
+        return Some("QQQUSDT".to_owned());
+    }
     if exchange::adapter::convert::is_convert(ticker) {
         return Some("XAUUSDT".to_owned());
     }

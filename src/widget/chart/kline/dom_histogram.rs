@@ -476,13 +476,14 @@ struct Row {
 }
 
 /// The chart's own book plus the other exchanges' (see `venue_slot`).
-const SOURCES: usize = 7;
+const SOURCES: usize = 8;
 const SOURCE_NAMES: [&str; SOURCES] = [
     "Binance futures",
     "OKX",
     "Bybit",
     "Coinbase spot",
     "Binance spot",
+    "Hyperliquid",
     "Bitstamp",
     "Bitfinex",
 ];
@@ -498,8 +499,9 @@ fn venue_slot(venue: Venue) -> usize {
         Venue::Bybit => 2,
         Venue::Coinbase => 3,
         Venue::BinanceSpot => 4,
-        Venue::Bitstamp => 5,
-        Venue::Bitfinex => 6,
+        Venue::Hyperliquid => 5,
+        Venue::Bitstamp => 6,
+        Venue::Bitfinex => 7,
     }
 }
 
@@ -565,7 +567,10 @@ impl KlineWidget<'_> {
         // the CFD book passes only while its Swissquote reference pair is fresh (convert.rs)
         let cfd_paused = self.base_ticker_info().is_some_and(|info| {
             exchange::adapter::convert::is_convert(&info.ticker)
-                && !exchange::adapter::convert::bookmap_reference_live_at(exchange::UnixMs::now())
+                && !exchange::adapter::convert::reference_live_for(
+                    &info.ticker,
+                    exchange::UnixMs::now(),
+                )
         });
         const CFD_PAUSED: &str = "DOM: paused, CFD reference not fresh";
         let Some(book) = self.dom_book.filter(|b| b.updated() > 0) else {
@@ -727,6 +732,7 @@ impl KlineWidget<'_> {
                 Venue::BinanceSpot => self.input_bool(ID, "src_binance_spot", true),
                 Venue::Bitstamp => self.input_bool(ID, "src_bitstamp", true),
                 Venue::Bitfinex => self.input_bool(ID, "src_bitfinex", true),
+                Venue::Hyperliquid => self.input_bool(ID, "src_hyperliquid", true),
             })
             .filter_map(|v| {
                 let depth = v.depth.as_ref();

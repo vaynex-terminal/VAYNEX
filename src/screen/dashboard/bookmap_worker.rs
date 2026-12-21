@@ -500,7 +500,8 @@ async fn watch(
     let mut depth_open = true;
     let mut trades_open = true;
     let is_cfd = exchange::adapter::convert::is_convert(&ticker.ticker);
-    let can_record = |time| !is_cfd || exchange::adapter::convert::bookmap_reference_live_at(time);
+    let can_record =
+        |time| !is_cfd || exchange::adapter::convert::reference_live_for(&ticker.ticker, time);
     while depth_open || trades_open {
         tokio::select! {
             biased;

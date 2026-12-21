@@ -41,10 +41,21 @@ fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
 /// The CFD offset a cached bar carries (0 for every other symbol and for the bars before the
 /// Binance listing).
 fn bar_offset(info: &TickerInfo, timeframe: Timeframe, time: u64) -> f64 {
-    if convert::is_convert(&info.ticker) && time >= convert::binance_bars_from() {
+    if convert::is_gold(&info.ticker) && time >= convert::binance_bars_from() {
         convert::offset_at(convert::bar_level_time(time, timeframe))
     } else {
         0.0
+    }
+}
+
+/// US100 CFD bars are kept on the QQQUSDT level and scaled by the ratio of their own time when
+/// read (1 for every other bar).
+fn us100_ratio(info: &TickerInfo, timeframe: Timeframe, time: u64) -> f64 {
+    use exchange::adapter::convert_us100 as us;
+    if us::is_convert(&info.ticker) && time >= us::LISTED_MS {
+        us::ratio_at(convert::bar_level_time(time, timeframe))
+    } else {
+        1.0
     }
 }
 
@@ -56,8 +67,9 @@ fn encode(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) -> Vec<u8> 
     for k in klines {
         out.extend_from_slice(&k.time.as_u64().to_le_bytes());
         let level = bar_offset(info, timeframe, k.time.as_u64());
+        let ratio = us100_ratio(info, timeframe, k.time.as_u64());
         for p in [k.open, k.high, k.low, k.close] {
-            out.extend_from_slice(&(p.to_f64() - level).to_le_bytes());
+            out.extend_from_slice(&((p.to_f64() - level) / ratio).to_le_bytes());
         }
         match k.volume {
             Volume::TotalOnly(q) => {
@@ -91,7 +103,7 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
     at += 4;
     // a converted symbol's Binance bars move with the offset; its Dukascopy bars (before the
     // listing) do not
-    let shift_from = convert::binance_bars_from();
+    let shift_from = convert::bars_from(&info.ticker);
     let converted = convert::is_convert(&info.ticker);
     let tick = info.min_ticksize;
     let mut out = Vec::with_capacity(count.min(CACHED_KLINE_BARS));
@@ -109,7 +121,9 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
         } else {
             0.0
         };
-        let mut price = || f64_at(&mut at).map(|p| Price::from_f64(p + by).round_to_min_tick(tick));
+        let ratio = us100_ratio(info, timeframe, time);
+        let mut price =
+            || f64_at(&mut at).map(|p| Price::from_f64(p * ratio + by).round_to_min_tick(tick));
         let (open, high, low, close) = (price()?, price()?, price()?, price()?);
         let tag = *bytes.get(at)?;
         at += 1;
@@ -403,7 +417,7 @@ pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
             let start = timeframe.bucket_start(first_hour.time.as_u64());
             let end = timeframe.bucket_start(last_hour.time.as_u64());
             let now = exchange::clock::now_ms();
-            let handoff = convert::binance_bars_from();
+            let handoff = convert::bars_from(&info.ticker);
             let missing_or_partial = (start..=end).step_by(width as usize).filter(|&bucket| {
                 bucket >= handoff
                     && (bars
@@ -551,7 +565,7 @@ pub fn partial_session_starts(
 /// history again, from Dukascopy.
 fn drop_listing_bars(info: &TickerInfo, timeframe: Timeframe, klines: &mut Vec<Kline>) {
     const LISTED_FROM_MS: u64 = 1_765_411_200_000; // 2025-12-11 00:00 UTC
-    if !convert::is_convert(&info.ticker) || timeframe > Timeframe::D1 {
+    if !convert::is_gold(&info.ticker) || timeframe > Timeframe::D1 {
         return;
     }
     let handoff = convert::binance_bars_from();
