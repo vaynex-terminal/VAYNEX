@@ -51,6 +51,8 @@ pub const IDS: [&str; 2] = [EXPECTED_MOVE, GEX_PROFILE];
 
 const DAY_MS: u64 = 86_400_000;
 
+mod market_delta;
+
 fn dashed(segments: &'static [f32]) -> canvas::Stroke<'static> {
     canvas::Stroke {
         line_dash: canvas::LineDash {
@@ -172,8 +174,15 @@ impl KlineWidget<'_> {
             .map(|unit| scene.map_x_plot_f32(unit))
     }
 
-    /// Bottom bands taken by Flow Marks and Spot & Perp CVD (px), so the boxes above them move up.
+    /// Bottom bands taken by Flow Marks and by Spot & Perp CVD plus Market Delta (px), so the
+    /// boxes above them move up.
     fn bottom_bands(&self, plot: iced::Rectangle) -> (f32, f32) {
+        let (flow, cvd) = self.bottom_bands_own(plot);
+        (flow, cvd + self.market_delta_height(plot))
+    }
+
+    /// Bottom bands of Flow Marks and Spot & Perp CVD alone (px).
+    fn bottom_bands_own(&self, plot: iced::Rectangle) -> (f32, f32) {
         let flow = if self.has_indicator(FLOW_MARKS) {
             plot.height
                 * (self
@@ -918,7 +927,7 @@ impl KlineWidget<'_> {
             return;
         };
         let plot = *scene.primary_plot();
-        let (flow_h, band_h) = self.bottom_bands(plot);
+        let (flow_h, band_h) = self.bottom_bands_own(plot);
         let spot_c = self.input_color(ID, "spot_color", Color::from_rgb8(247, 147, 26));
         let perp_c = self.input_color(ID, "perp_color", Color::from_rgb8(70, 140, 255));
         let show_spot = self.input_bool(ID, "show_spot", true);

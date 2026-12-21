@@ -395,11 +395,30 @@ impl Content {
         }
     }
 
+    /// The markets this chart's Market Delta listens to: (asset, `market_flow::VENUES` index).
+    pub fn market_flow_wants(&self) -> Vec<(String, usize)> {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.market_flow_wants(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn venue_book_base(&self) -> Option<String> {
         match self {
             Self::Kline {
                 chart: Some(chart), ..
             } => chart.venue_book_base(),
+            _ => None,
+        }
+    }
+
+    pub fn coinbase_book_base(&self) -> Option<String> {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.coinbase_book_base(),
             _ => None,
         }
     }

@@ -17,6 +17,7 @@ mod kline_cache;
 mod layout;
 mod liquidations;
 mod logger;
+mod market_flow;
 mod modal;
 mod notify;
 mod oi_zones;
@@ -245,6 +246,8 @@ enum Message {
     RecorderTrades(exchange::adapter::StreamKind, Box<[exchange::Trade]>),
     /// Another exchange's order book for a chart's VAYNEX DOM.
     VenueBook(Box<exchange::adapter::venue_books::VenueBook>),
+    /// Market Delta's streams got trades (the charts redraw).
+    MarketFlow,
     /// Test hook: the symbol search opened with this query (VAYNEX_DEBUG_OPEN=search:US100).
     DebugSearch(String),
     DebugCaptureBookmap(bool),
@@ -1357,6 +1360,7 @@ impl Flowsurface {
                     None => {}
                 }
             }
+            Message::MarketFlow => {}
             Message::VenueBook(book) => {
                 let main = self.main_window.id;
                 self.active_dashboard_mut().ingest_venue_book(&book, main);
@@ -2677,8 +2681,35 @@ impl Flowsurface {
                 }),
         );
 
+        let coinbase_books = Subscription::batch(
+            self.active_dashboard()
+                .coinbase_book_bases(self.main_window.id)
+                .into_iter()
+                .map(|base| {
+                    Subscription::run_with(base, |base| {
+                        exchange::adapter::venue_books::coinbase_stream(base.clone())
+                    })
+                    .map(|book| Message::VenueBook(Box::new(book)))
+                }),
+        );
+
+        let market_flows = Subscription::batch(
+            self.active_dashboard()
+                .market_flow_wants(self.main_window.id)
+                .into_iter()
+                .map(|(asset, venue)| {
+                    Subscription::run_with(
+                        (self.data_sources.exchange.clone(), asset, venue),
+                        |data| market_flow::stream(data.0.clone(), data.1.clone(), data.2),
+                    )
+                    .map(|()| Message::MarketFlow)
+                }),
+        );
+
         Subscription::batch(vec![
+            market_flows,
             venue_books,
+            coinbase_books,
             exchange_streams,
             recorder,
             sidebar,

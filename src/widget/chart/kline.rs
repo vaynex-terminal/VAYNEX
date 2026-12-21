@@ -905,6 +905,7 @@ impl<'a> KlineWidget<'a> {
                         self.paint_gex_profile(&mut inputs, scene, palette);
                         self.paint_flow_marks(&mut inputs, scene, palette);
                         self.paint_spot_perp_cvd(&mut inputs, scene, palette);
+                        self.paint_market_delta(&mut inputs, scene, palette);
                         self.paint_period_profiles(&mut inputs, scene, palette);
                         self.paint_low_volume_nodes(&mut inputs, scene);
                         self.paint_mtf_divergence(&mut inputs, scene);

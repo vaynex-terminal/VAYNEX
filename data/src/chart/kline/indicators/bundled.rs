@@ -39,6 +39,61 @@ pub(super) fn load_bundled_sources() -> language::IndicatorLoadReport {
 
 #[cfg(test)]
 mod tests {
+    /// VAYNEX Market Delta: compiles, registers, and declares every input the chart reads
+    /// (src/market_flow.rs VENUES, src/widget/chart/kline/options_em/market_delta.rs).
+    #[test]
+    fn vaynex_market_delta_source_loads() {
+        let report = super::load_bundled_sources();
+        let problems: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.contains("vaynex-market-delta"))
+            .collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(
+            report
+                .registrations
+                .iter()
+                .any(|r| r.id.id() == "core.vaynex-market-delta")
+        );
+        let source = super::BUNDLED_SOURCES
+            .iter()
+            .find(|s| s.file_name == "vaynex-market-delta.ind")
+            .expect("bundled")
+            .source;
+        for input in [
+            "show",
+            "style_mode",
+            "anchor",
+            "height_pct",
+            "spot_binance",
+            "spot_bybit",
+            "spot_okx",
+            "spot_coinbase",
+            "spot_kraken",
+            "spot_mexc",
+            "perp_binance",
+            "perp_bybit",
+            "perp_okx",
+            "perp_hyperliquid",
+            "perp_mexc",
+            "inv_binance",
+            "inv_bybit",
+            "inv_okx",
+            "show_absorption",
+            "abs_len",
+            "abs_mult",
+            "abs_move",
+            "show_share",
+            "spot_color",
+            "perp_color",
+            "buy_color",
+            "sell_color",
+        ] {
+            assert!(source.contains(&format!("{input} = input.")), "{input}");
+        }
+    }
+
     /// VAYNEX DOM (order book): its source compiles and registers, and declares every input the
     /// chart reads (src/widget/chart/kline/dom_histogram.rs).
     #[test]
@@ -69,6 +124,7 @@ mod tests {
             "far_book",
             "src_okx",
             "src_bybit",
+            "src_coinbase",
             "show_sizes",
             "big_mult",
             "show_events",

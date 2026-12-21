@@ -2316,7 +2316,7 @@ fn footprint_stats_section(config: FootprintStatsConfig) -> Element<'static, Mes
             ),
             toggle(
                 "LIQ (liquidations)",
-                "Forced liquidations in each bar, in quote currency, from Binance USD-M futures (public stream, gold = XAUUSDT). Red = mostly longs liquidated, green = mostly shorts. Binance sends at most one liquidation per symbol per second, so the totals are a floor. Recorded while VAYNEX runs (kept 7 days); bars from before show -.",
+                "Forced liquidations in each bar, in quote currency, from Binance, Bybit and OKX USDT perpetuals added together (public streams, gold = XAUUSDT; Bybit and OKX count for the bars they were connected). Red = mostly longs liquidated, green = mostly shorts. Each exchange sends at most one liquidation per symbol per second, so the totals are a floor. Recorded while VAYNEX runs (kept 7 days); bars from before show -.",
                 config.liquidations,
                 |config, liquidations| FootprintStatsConfig { liquidations, ..config },
             ),

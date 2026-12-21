@@ -409,8 +409,8 @@ struct Row {
 }
 
 /// The chart's own book plus the other exchanges' (see `venue_slot`).
-const SOURCES: usize = 3;
-const SOURCE_NAMES: [&str; SOURCES] = ["Binance", "OKX", "Bybit"];
+const SOURCES: usize = 4;
+const SOURCE_NAMES: [&str; SOURCES] = ["Binance", "OKX", "Bybit", "Coinbase spot"];
 /// Another exchange's book older than this is left out.
 const VENUE_STALE_MS: u64 = 20_000;
 
@@ -418,6 +418,7 @@ fn venue_slot(venue: Venue) -> usize {
     match venue {
         Venue::Okx => 1,
         Venue::Bybit => 2,
+        Venue::Coinbase => 3,
     }
 }
 
@@ -641,6 +642,7 @@ impl KlineWidget<'_> {
             .filter(|v| match v.venue {
                 Venue::Okx => self.input_bool(ID, "src_okx", true),
                 Venue::Bybit => self.input_bool(ID, "src_bybit", true),
+                Venue::Coinbase => self.input_bool(ID, "src_coinbase", true),
             })
             .filter_map(|v| {
                 let depth = v.depth.as_ref();

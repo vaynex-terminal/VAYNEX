@@ -1,5 +1,8 @@
 //! Forced liquidations per bar for the footprint's LIQ row: Binance USD-M futures'
-//! `!forceOrder@arr` stream (public, no login; see `exchange::adapter::liquidations`).
+//! `!forceOrder@arr` stream (public, no login; see `exchange::adapter::liquidations`), plus
+//! Bybit's and OKX's USDT perpetuals, added in for the bars each of them was listened to.
+//! Other exchanges' events are kept as `bybit:BTCUSDT` / `okx:BTCUSDT`, their heartbeats as
+//! `#bybit` / `#okx`.
 //!
 //! The stream starts on the first ask. Every event is appended to a daily file under
 //! `liquidations/` (kept 7 days) so bars from earlier runs keep their totals; a heartbeat line
@@ -9,6 +12,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+use exchange::adapter::liquidations::OtherVenue;
 
 const DAY_MS: u64 = 86_400_000;
 const KEEP_DAYS: u64 = 7;
@@ -22,6 +27,12 @@ struct Store {
     seconds: HashMap<String, BTreeMap<u64, [f64; 2]>>,
     /// times (Unix ms) the stream was known up, sorted
     alive: Vec<u64>,
+    /// the same for the other exchanges (OtherVenue::ALL order)
+    alive_other: [Vec<u64>; 2],
+}
+
+fn other_index(key: &str) -> Option<usize> {
+    OtherVenue::ALL.iter().position(|v| v.key() == key)
 }
 
 fn store() -> &'static Mutex<Store> {
@@ -74,6 +85,9 @@ fn load(store: &mut Store, now: u64) {
         }
     }
     store.alive.sort_unstable();
+    for alive in &mut store.alive_other {
+        alive.sort_unstable();
+    }
 }
 
 fn apply_line(store: &mut Store, line: &str) {
@@ -87,6 +101,11 @@ fn apply_line(store: &mut Store, line: &str) {
         parts.next().and_then(|v| v.parse::<f64>().ok()),
     ) {
         (Some("#"), _, _) => store.alive.push(time),
+        (Some(beat), _, _) if beat.starts_with('#') => {
+            if let Some(i) = other_index(&beat[1..]) {
+                store.alive_other[i].push(time);
+            }
+        }
         (Some(symbol), Some(side), Some(value)) => {
             let slot = store
                 .seconds
@@ -120,6 +139,9 @@ fn record(line: &str, time: u64) {
 }
 
 fn start() {
+    for venue in OtherVenue::ALL {
+        start_other(venue);
+    }
     let _ = std::thread::Builder::new()
         .name("vaynex-liquidations".into())
         .spawn(|| {
@@ -163,20 +185,82 @@ fn start() {
         });
 }
 
+/// Bybit / OKX: their own stream on their own thread, recorded like Binance's.
+fn start_other(venue: OtherVenue) {
+    let _ = std::thread::Builder::new()
+        .name(format!("vaynex-liquidations-{}", venue.key()))
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let key = venue.key();
+            let mut failures = 0u32;
+            loop {
+                let up = std::cell::Cell::new(false);
+                let reason = runtime.block_on(async {
+                    let mut last_beat = 0u64;
+                    let beat = |last_beat: &mut u64| {
+                        let now = exchange::clock::now_ms();
+                        if now >= *last_beat + HEARTBEAT_MS {
+                            *last_beat = now;
+                            record(&format!("{now},#{key}"), now);
+                        }
+                    };
+                    let mut timer = tokio::time::interval(Duration::from_secs(20));
+                    let stream = exchange::adapter::liquidations::stream_other(
+                        venue,
+                        || up.set(true),
+                        |event| {
+                            let value = event.price * event.qty;
+                            let side = if event.long { "L" } else { "S" };
+                            record(
+                                &format!("{},{key}:{},{side},{value:.2}", event.time, event.symbol),
+                                event.time,
+                            );
+                        },
+                    );
+                    let mut stream = std::pin::pin!(stream);
+                    loop {
+                        tokio::select! {
+                            reason = &mut stream => return reason,
+                            _ = timer.tick() => if up.get() { beat(&mut last_beat) },
+                        }
+                    }
+                });
+                failures = if up.get() { 1 } else { failures + 1 };
+                let wait = 10 * u64::from(failures.min(30));
+                log::warn!("{key} liquidation stream: {reason}; reconnecting in {wait} s");
+                std::thread::sleep(Duration::from_secs(wait));
+            }
+        });
+}
+
 /// Liquidated value (quote currency) of `symbol` in [from, to) Unix ms as (longs, shorts), or
-/// None when the stream was not running over that whole span.
+/// None when the Binance stream was not running over that whole span. Bybit and OKX are added
+/// for the bars their streams covered.
 pub fn totals(symbol: &str, from: u64, to: u64) -> Option<(f64, f64)> {
     let store = store().lock().ok()?;
-    if !covered(&store.alive, from, to, exchange::clock::now_ms()) {
+    let now = exchange::clock::now_ms();
+    if !covered(&store.alive, from, to, now) {
         return None;
     }
-    let Some(seconds) = store.seconds.get(symbol) else {
-        return Some((0.0, 0.0));
-    };
     let (mut long, mut short) = (0.0, 0.0);
-    for (_, [l, s]) in seconds.range(from / 1000..to.div_ceil(1000)) {
-        long += l;
-        short += s;
+    let mut add = |key: &str| {
+        if let Some(seconds) = store.seconds.get(key) {
+            for (_, [l, s]) in seconds.range(from / 1000..to.div_ceil(1000)) {
+                long += l;
+                short += s;
+            }
+        }
+    };
+    add(symbol);
+    for (i, venue) in OtherVenue::ALL.iter().enumerate() {
+        if covered(&store.alive_other[i], from, to, now) {
+            add(&format!("{}:{symbol}", venue.key()));
+        }
     }
     Some((long, short))
 }
@@ -244,5 +328,16 @@ mod tests {
         let seconds = &store.seconds["BTCUSDT"];
         assert_eq!(seconds[&1], [100.5, 50.0]);
         assert_eq!(store.alive, vec![2000]);
+    }
+
+    #[test]
+    fn other_exchanges_keep_their_own_heartbeats() {
+        let mut store = Store::default();
+        apply_line(&mut store, "1000,bybit:BTCUSDT,S,10");
+        apply_line(&mut store, "2000,#okx");
+        apply_line(&mut store, "3000,#bybit");
+        assert_eq!(store.seconds["bybit:BTCUSDT"][&1], [0.0, 10.0]);
+        assert_eq!(store.alive_other, [vec![3000], vec![2000]]);
+        assert!(store.alive.is_empty());
     }
 }

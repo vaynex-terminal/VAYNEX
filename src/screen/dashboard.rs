@@ -1622,10 +1622,31 @@ impl Dashboard {
     }
 
     /// Base assets whose OKX / Bybit books a chart's DOM wants.
+    /// Every (asset, market) a chart's Market Delta listens to.
+    pub fn market_flow_wants(&self, main_window: window::Id) -> Vec<(String, usize)> {
+        let mut wants: Vec<(String, usize)> = self
+            .iter_all_panes(main_window)
+            .flat_map(|(_, _, pane_state)| pane_state.content.market_flow_wants())
+            .collect();
+        wants.sort();
+        wants.dedup();
+        wants
+    }
+
     pub fn venue_book_bases(&self, main_window: window::Id) -> Vec<String> {
         let mut bases: Vec<String> = self
             .iter_all_panes(main_window)
             .filter_map(|(_, _, pane_state)| pane_state.content.venue_book_base())
+            .collect();
+        bases.sort();
+        bases.dedup();
+        bases
+    }
+
+    pub fn coinbase_book_bases(&self, main_window: window::Id) -> Vec<String> {
+        let mut bases: Vec<String> = self
+            .iter_all_panes(main_window)
+            .filter_map(|(_, _, pane_state)| pane_state.content.coinbase_book_base())
             .collect();
         bases.sort();
         bases.dedup();

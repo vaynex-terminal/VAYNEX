@@ -6,6 +6,8 @@
 //!   through `okx_origin` (www.okx.com, or my.okx.com where www does not resolve), then the
 //!   other host.
 //! - Bybit: the linear perpetual's `orderbook.1000` websocket (snapshot + deltas).
+//! - Coinbase: the SPOT book against the dollar (`level2` of the public Advanced Trade
+//!   websocket: every level, snapshot + updates); levels within `COINBASE_RANGE` of the price.
 //!
 //! Sizes are in the base asset (oz for gold), or in USDT when sizes are shown in the quote
 //! currency, as for the chart's own book.
@@ -25,15 +27,17 @@ use crate::{PushFrequency, Ticker, TickerInfo, Timeframe, UnixMs};
 pub enum Venue {
     Okx,
     Bybit,
+    Coinbase,
 }
 
 impl Venue {
-    pub const ALL: [Venue; 2] = [Venue::Okx, Venue::Bybit];
+    pub const ALL: [Venue; 3] = [Venue::Okx, Venue::Bybit, Venue::Coinbase];
 
     pub fn name(self) -> &'static str {
         match self {
             Venue::Okx => "OKX",
             Venue::Bybit => "Bybit",
+            Venue::Coinbase => "Coinbase spot",
         }
     }
 }
@@ -70,7 +74,7 @@ fn quote_sizes() -> bool {
 pub fn stream(base: String) -> impl Stream<Item = VenueBook> {
     let base = base.to_uppercase();
     let tag = base.clone();
-    let mut logged = [false; 2];
+    let mut logged = [false; 3];
     futures::stream::select(okx_stream(base.clone()).boxed(), bybit_stream(base).boxed()).map(
         move |mut book| {
             book.base.clone_from(&tag);
@@ -114,6 +118,196 @@ fn bybit_stream(base: String) -> impl Stream<Item = VenueBook> {
             _ => None,
         }
     })
+}
+
+/// Coinbase levels kept: within this share of the mid price (its book reaches 0.01 and
+/// millions of dollars).
+const COINBASE_RANGE: f64 = 0.10;
+/// Coinbase updates come ~25 times a second: the DOM gets the book at most this often.
+const COINBASE_EMIT_MS: u64 = 300;
+
+/// Coinbase's spot book of `base` against the dollar (gold: PAXG-USD).
+pub fn coinbase_stream(base: String) -> impl Stream<Item = VenueBook> {
+    let base = base.to_uppercase();
+    let product = format!("{}-USD", if base == "XAU" { "PAXG" } else { base.as_str() });
+    let (mut out, rx) = futures::channel::mpsc::channel::<VenueBook>(4);
+    tokio::spawn(async move {
+        use futures::SinkExt;
+        let mut failures = 0u32;
+        let mut logged = false;
+        loop {
+            match coinbase_session(&product, &base, &mut out, &mut logged).await {
+                Ok(()) => return, // the DOM went away
+                Err(e) => {
+                    if failures == 0 {
+                        log::warn!("Coinbase {product} book: {e}");
+                    }
+                    failures += 1;
+                }
+            }
+            if out.is_closed() {
+                return;
+            }
+            let wait = Duration::from_secs(5 * u64::from(failures.min(12)));
+            tokio::time::sleep(wait).await;
+            let _ = out.flush().await;
+        }
+    });
+    rx
+}
+
+#[derive(Deserialize)]
+struct CbMessage {
+    channel: String,
+    #[serde(default)]
+    sequence_num: Option<u64>,
+    #[serde(default)]
+    events: Vec<CbEvent>,
+}
+
+#[derive(Deserialize)]
+struct CbEvent {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    updates: Vec<CbLevel>,
+}
+
+#[derive(Deserialize)]
+struct CbLevel {
+    side: String,
+    price_level: String,
+    new_quantity: String,
+}
+
+/// One connection; Ok when the receiver is gone, Err to reconnect.
+async fn coinbase_session(
+    product: &str,
+    base: &str,
+    out: &mut futures::channel::mpsc::Sender<VenueBook>,
+    logged: &mut bool,
+) -> Result<(), String> {
+    use futures::SinkExt;
+    use std::collections::BTreeMap;
+    const HOST: &str = "advanced-trade-ws.coinbase.com";
+    let mut ws = super::ws::WsTransport::establish(HOST, &format!("wss://{HOST}"), None)
+        .await
+        .map_err(|e| e.to_string())?;
+    for channel in ["level2", "heartbeats"] {
+        let sub = serde_json::json!({
+            "type": "subscribe",
+            "product_ids": [product],
+            "channel": channel,
+        })
+        .to_string();
+        ws.write_frame(fastwebsockets::Frame::text(
+            fastwebsockets::Payload::Borrowed(sub.as_bytes()),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    // price -> size in the coin, as Coinbase sends them
+    let mut bids: BTreeMap<crate::Price, f64> = BTreeMap::new();
+    let mut asks: BTreeMap<crate::Price, f64> = BTreeMap::new();
+    let mut have_snapshot = false;
+    let mut last_seq: Option<u64> = None;
+    let mut last_emit = 0u64;
+    loop {
+        let payload = tokio::time::timeout(Duration::from_secs(30), ws.next_text())
+            .await
+            .map_err(|_| "no data for 30 s".to_owned())?
+            .map_err(|e| e.to_string())?
+            .ok_or("closed by Coinbase")?;
+        let Ok(msg) = serde_json::from_slice::<CbMessage>(&payload) else {
+            continue;
+        };
+        if let Some(seq) = msg.sequence_num {
+            if last_seq.is_some_and(|last| seq != last + 1) {
+                return Err(format!("message gap ({} -> {seq})", last_seq.unwrap_or(0)));
+            }
+            last_seq = Some(seq);
+        }
+        if msg.channel != "l2_data" {
+            continue;
+        }
+        for event in msg.events {
+            if event.kind == "snapshot" {
+                bids.clear();
+                asks.clear();
+                have_snapshot = true;
+            }
+            for level in event.updates {
+                let (Ok(price), Ok(qty)) = (
+                    level.price_level.parse::<f64>(),
+                    level.new_quantity.parse::<f64>(),
+                ) else {
+                    continue;
+                };
+                let side = if level.side == "bid" {
+                    &mut bids
+                } else {
+                    &mut asks
+                };
+                let key = crate::Price::from_f64(price);
+                if qty > 0.0 {
+                    side.insert(key, qty);
+                } else {
+                    side.remove(&key);
+                }
+            }
+        }
+        let now = crate::clock::now_ms();
+        if !have_snapshot || now.saturating_sub(last_emit) < COINBASE_EMIT_MS {
+            continue;
+        }
+        let (Some((bid, _)), Some((ask, _))) = (bids.last_key_value(), asks.first_key_value())
+        else {
+            continue;
+        };
+        last_emit = now;
+        let mid = (bid.to_f64() + ask.to_f64()) / 2.0;
+        let depth = coinbase_depth(&bids, &asks, mid);
+        if !*logged {
+            *logged = true;
+            log::info!(
+                "DOM: Coinbase {product} book live, {} bids / {} asks within {}%",
+                depth.bids.len(),
+                depth.asks.len(),
+                COINBASE_RANGE * 100.0
+            );
+        }
+        let book = VenueBook {
+            base: base.to_owned(),
+            venue: Venue::Coinbase,
+            depth: Arc::new(depth),
+            at: now,
+        };
+        if out.send(book).await.is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// The levels within COINBASE_RANGE of `mid`, sized as the chart shows sizes.
+fn coinbase_depth(
+    bids: &std::collections::BTreeMap<crate::Price, f64>,
+    asks: &std::collections::BTreeMap<crate::Price, f64>,
+    mid: f64,
+) -> Depth {
+    let quote = quote_sizes();
+    let low = crate::Price::from_f64(mid * (1.0 - COINBASE_RANGE));
+    let high = crate::Price::from_f64(mid * (1.0 + COINBASE_RANGE));
+    let size = |p: &crate::Price, q: f64| {
+        let q = if quote { q * p.to_f64() } else { q };
+        crate::unit::qty::Qty::from_f64(q)
+    };
+    let mut depth = Depth::default();
+    depth.bids = bids.range(low..).map(|(p, q)| (*p, size(p, *q))).collect();
+    depth.asks = asks
+        .range(..=high)
+        .map(|(p, q)| (*p, size(p, *q)))
+        .collect();
+    depth
 }
 
 #[derive(Deserialize)]
@@ -308,5 +502,16 @@ mod tests {
             assert!((q.to_f64() - 2.0).abs() < 1e-9);
         }
         assert_eq!(depth.asks.len(), 1);
+    }
+
+    #[test]
+    fn coinbase_book_is_trimmed_around_the_price() {
+        use std::collections::BTreeMap;
+        let p = crate::Price::from_f64;
+        let bids: BTreeMap<_, _> = [(p(0.01), 5.0), (p(95.0), 1.0), (p(99.5), 2.0)].into();
+        let asks: BTreeMap<_, _> = [(p(100.5), 3.0), (p(105.0), 1.0), (p(1e6), 9.0)].into();
+        let depth = coinbase_depth(&bids, &asks, 100.0);
+        assert_eq!(depth.bids.len(), 2);
+        assert_eq!(depth.asks.len(), 2);
     }
 }

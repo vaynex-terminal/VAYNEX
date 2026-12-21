@@ -2,6 +2,7 @@ pub mod aggtrades;
 mod client;
 pub mod convert;
 pub mod dukascopy;
+pub mod extra_spot;
 pub mod history_prefetch;
 mod http;
 mod hub;
