@@ -94,7 +94,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
-  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a></li>
   <li><a href="#of">หน้าจอ Order Flow</a> และ <a href="#mdelta">Market Delta: Spot vs Futures ทุกกระดาน</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
@@ -368,8 +368,33 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>DOM เปลี่ยนตลอด: กำแพงอาจถูกถอนก่อนราคาจะไปถึง ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</li>
   </ul></div>
  </div>
- <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), บุ๊กแบบ<b>รายออเดอร์ (Level 3)</b> ของ <b>Bitstamp</b> และ <b>Bitfinex</b> (Add Bitstamp book / Add Bitfinex book: รู้ว่าแต่ละราคามีกี่ออเดอร์และออเดอร์เดี่ยวที่ใหญ่สุดเท่าไร), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด และบรรทัด <b>Orders</b> = จำนวนออเดอร์ / ออเดอร์ใหญ่สุดของ Bitstamp และ Bitfinex) · เปิด <b>Faint marks</b> แล้วจะเห็น <b>กรอบเส้นประสีม่วง</b> = ออเดอร์ใหญ่ออเดอร์เดียวถูกยกเลิกตอนราคาเข้ามาใกล้ (ค้างไว้อย่างน้อย 10 วินาที และไม่ได้วางกลับใกล้ ๆ: Market Maker ขยับราคาเสนอไม่นับ) และ <b>กรอบเส้นทึบ</b> = ออเดอร์ใหญ่ถูกเทรดจริง · Bitstamp บอกเองว่าแต่ละออเดอร์ถูกยกเลิกหรือถูกเทรด ส่วน Bitfinex ดูจากการเทรดที่ราคานั้นภายใน 1.5 วินาที · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
+ <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), บุ๊กแบบ<b>รายออเดอร์ (Level 3)</b> ของ <b>Bitstamp</b> และ <b>Bitfinex</b> (ดู<a href="#doml3">หัวข้อถัดไป</a>), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
 
+
+ <h3 id="doml3">DOM Level 3: ดูรายออเดอร์ (Bitstamp, Bitfinex)</h3>
+ <p class="what">บุ๊กปกติ (Level 2) บอกแค่ว่าแต่ละราคามีของรอ<b>รวม</b>เท่าไร บุ๊ก <b>Level 3</b> ส่งมาเป็น<b>รายออเดอร์</b> VAYNEX จึงรู้ว่าแท่งนั้นมาจากออเดอร์ใหญ่ก้อนเดียว หรือออเดอร์เล็กหลายสิบก้อน และเมื่อออเดอร์ใหญ่หายไป รู้ว่า<b>ถูกยกเลิก</b> (มักเป็นกำแพงหลอก) หรือ<b>ถูกเทรดจริง</b> · ข้อมูลฟรีจาก Bitstamp และ Bitfinex (ฝั่ง Spot) ไม่ต้องสมัครหรือใส่คีย์</p>
+ <figure><img src="img/m27.jpg" alt="BTCUSDT 15 นาที: ชี้เมาส์ที่แท่ง DOM ฝั่ง Bid กล่องอธิบายบอกขนาดแยกตามกระดาน และบรรทัด Orders: Bitstamp 14 orders biggest 4.29, Bitfinex 31 orders biggest 34.3" loading="lazy"><figcaption>BTCUSDT 15 นาที: ชี้เมาส์ที่แถว Bid 45100–45150 · <b>By exchange</b> = ขนาดแยกตามกระดาน · <b>Orders</b> = Bitstamp 14 ออเดอร์ ใหญ่สุด 4.29 BTC, Bitfinex 31 ออเดอร์ ใหญ่สุด 34.3 BTC</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>เปิดใช้</h4><ol>
+   <li>เปิด <b>VAYNEX DOM (order book)</b> ตาม<a href="#dom">หัวข้อด้านบน</a></li>
+   <li>ชี้เมาส์ที่ชื่อ VAYNEX DOM › กด ⚙ › กลุ่ม <b>Exchanges</b>: <b>Add Bitstamp book (order by order)</b> และ <b>Add Bitfinex book (order by order)</b> (เปิดไว้เป็นค่าเริ่มต้น)</li>
+   <li>ติ๊ก <b>Explain the row under the mouse</b> เพื่อดูจำนวนออเดอร์เมื่อชี้เมาส์</li>
+   <li>ติ๊ก <b>Faint marks</b> เพื่อดูเครื่องหมายออเดอร์ใหญ่ที่ถูกยกเลิก / ถูกเทรด</li>
+   <li>(ไม่บังคับ) <b>Row size</b> › <b>Biggest order</b> = แท่งยาวตามออเดอร์เดี่ยวที่ใหญ่สุด ไม่ใช่ยอดรวม</li>
+  </ol></div>
+  <div class="steps"><h4>อ่านภาพ</h4><ul>
+   <li><b>Orders: Bitstamp 14 orders, biggest 4.29</b> = ในแถวนั้นมี 14 ออเดอร์ ก้อนใหญ่สุด 4.29 BTC · แท่งยาวแต่ออเดอร์เยอะและเล็ก = คนรอหลายราย · แท่งยาวจากก้อนเดียว = ผู้เล่นรายใหญ่รายเดียว (ถอนได้ทันที)</li>
+   <li><b>กรอบเส้นประสีม่วง</b> = ออเดอร์ใหญ่ก้อนเดียว<b>ถูกยกเลิก</b>ตอนราคาเข้ามาใกล้ ทั้งที่ค้างมาแล้วอย่างน้อย 10 วินาที และไม่ได้วางกลับใกล้ ๆ = กำแพงหลอก (Spoof) ไม่ได้ตั้งใจให้โดนจับ</li>
+   <li><b>กรอบเส้นทึบ</b> = ออเดอร์ใหญ่ก้อนเดียว<b>ถูกเทรดจริง</b> = มีคนซื้อ/ขายใส่จริง</li>
+   <li>ชี้เมาส์ที่กรอบเพื่อดูขนาด ค้างไว้นานเท่าไร และถูกเทรดไปเท่าไรก่อนหายไป</li>
+  </ul></div>
+ </div>
+ <div class="tbl"><table>
+  <tr><th>กระดาน</th><th>ได้อะไร</th><th>รู้ว่ายกเลิกหรือถูกเทรด</th></tr>
+  <tr><td>Bitstamp</td><td>ทุกออเดอร์ในบุ๊ก (BTC ราว 8,000 ออเดอร์) ภายใน ±10% ของราคา · ทองใช้ PAXG</td><td><b>แน่นอน</b>: Bitstamp บอกเองทุกออเดอร์</td></tr>
+  <tr><td>Bitfinex</td><td>250 ออเดอร์ที่ใกล้ราคาที่สุดในแต่ละฝั่ง · ทองใช้ XAUT</td><td>ประมาณ: ถ้ามีการเทรดที่ราคานั้นภายใน 1.5 วินาที นับเป็นถูกเทรด</td></tr>
+ </table></div>
+ <div class="tip"><b>ทำไมเครื่องหมายขึ้นไม่บ่อย</b>ออเดอร์ใหญ่ส่วนมากเป็น Market Maker ขยับราคาเสนอทุกเสี้ยววินาที (เช่น Bitstamp วางก้อน $250k ใหม่ทุก 0.2 วินาที) VAYNEX คัดพวกนี้ทิ้ง จึงเหลือแค่การถอนที่น่าสนใจจริง · Binance, Bybit และ OKX ไม่มีบุ๊ก Level 3 แบบสาธารณะ ส่วน Coinbase และ Kraken มีแต่ต้องใช้คีย์ของบัญชี · ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</div>
  <h3 id="oidom">OI Zones + DOM Order Book: ตัวอย่างการวางแผน</h3>
  <p class="what"><b>OI Zones</b> คือเส้นราคาจาก Open Interest ของออปชัน (ราคาที่มีสัญญาค้างอยู่มาก) BTC ดึงและอัปเดตให้เอง ส่วนทองใช้ไฟล์ OI รายวันของ CME (<a href="#oicme">ดูวิธีด้านล่าง</a>) ใช้คู่กับ DOM เพื่อดูว่าตอนราคาไปถึง มีคนรอจริงหรือไม่</p>
  <figure><img src="img/m21.jpg" alt="แผนบน XAUUSD CFD 30 นาที: OI Zones, Volume Profile, Fib และ DOM Order Book" loading="lazy"><figcaption>แผนบน XAUUSD CFD 30 นาที (ภาพนี้ถ่ายตอนทองยังใช้ Binance XAU Options ตอนนี้ค่าเริ่มต้นคือ CME): OI Zones + Fixed range volume profile + Fib + DOM · วางแผนไว้ก่อน แล้วราคาลงมาใกล้โซนตามแผน</figcaption></figure>
