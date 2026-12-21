@@ -336,6 +336,53 @@ mod footprint_summary_tests {
     use super::*;
 
     #[test]
+    fn hover_box_reads_volume_imbalance_and_poc() {
+        let tick = exchange::unit::MinTicksize::new(-1);
+        let row = |buy: f64, sell: f64, above_buy, below_sell, poc| FootprintInspectRow {
+            busiest: false,
+            low: Price::from_f64(100.0),
+            high: Price::from_f64(100.0),
+            buy,
+            sell,
+            y: 0.0,
+            height: 1.0,
+            x: 0.0,
+            above_buy,
+            below_sell,
+            poc,
+        };
+        // Ask 9 against a Bid of 2 one row down: 4.5x, past the default 300%
+        let lines = inspect_row_lines(
+            &row(9.0, 1.0, Some(5.0), Some(2.0), true),
+            tick,
+            20.0,
+            200,
+            true,
+        );
+        let text: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
+        assert!(text[0].contains("POC"), "{text:?}");
+        assert!(text[1].contains("Vol 10"), "{text:?}");
+        assert!(
+            text.iter()
+                .any(|t| t.starts_with("Buy imbalance: Ask 4.5x")),
+            "{text:?}"
+        );
+        assert!(
+            !text.iter().any(|t| t.starts_with("Sell imbalance")),
+            "{text:?}"
+        );
+        // balanced row: nothing more than the three lines
+        let lines = inspect_row_lines(
+            &row(3.0, 3.0, Some(3.0), Some(3.0), false),
+            tick,
+            20.0,
+            200,
+            true,
+        );
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
     fn narrow_cells_abbreviate_without_changing_the_stored_quantity() {
         let layout = FootprintColumnLayout::new(0.0, 40.0, false);
         let value = 50_260.0;
@@ -1830,6 +1877,15 @@ struct FootprintInspectRow {
     y: f32,
     height: f32,
     x: f32,
+    /// Bought (Ask) one row up and sold (Bid) one row down: the diagonals an imbalance is
+    /// read against (None past the bar's top / bottom).
+    above_buy: Option<f64>,
+    below_sell: Option<f64>,
+    /// Holds the bar's POC: its single busiest price (the yellow line).
+    poc: bool,
+    /// The busiest row at this row size, when that is not the POC's row (rows group several
+    /// prices, so the two can differ).
+    busiest: bool,
 }
 
 pub(super) struct FootprintRenderer<'a> {
@@ -4358,6 +4414,28 @@ impl FootprintRenderer<'_> {
                 return;
             }
             let rows = grouped_footprint_rows(point.footprint, tick, group);
+            // neighbours by price (a row with no trades counts as 0 inside the bar)
+            let by_low: std::collections::BTreeMap<Price, (f64, f64)> = rows
+                .iter()
+                .map(|(low, buy, sell)| (*low, (buy.to_f64(), sell.to_f64())))
+                .collect();
+            let (first, last) = (
+                by_low.keys().next().copied(),
+                by_low.keys().next_back().copied(),
+            );
+            let poc_low = by_low
+                .iter()
+                .max_by(|a, b| (a.1.0 + a.1.1).total_cmp(&(b.1.0 + b.1.1)))
+                .map(|(low, _)| *low);
+            let neighbour = |low: Price, steps: i64| -> Option<(f64, f64)> {
+                let price = low.checked_add_steps(steps * group, tick)?;
+                if first.is_none_or(|f| price < f) || last.is_none_or(|l| price > l) {
+                    return None;
+                }
+                Some(by_low.get(&price).copied().unwrap_or((0.0, 0.0)))
+            };
+            let rows_len = rows.len();
+            let poc_price = point.footprint.poc_price();
             let mut hit = None::<FootprintInspectRow>;
             let mut total = 0.0;
             for (low, buy, sell) in rows {
@@ -4380,6 +4458,12 @@ impl FootprintRenderer<'_> {
                         y,
                         height,
                         x: scene.map_x_plot(x_unit),
+                        above_buy: neighbour(low, 1).map(|n| n.0),
+                        below_sell: neighbour(low, -1).map(|n| n.1),
+                        poc: poc_price.is_some_and(|p| p >= low && p <= high) && rows_len > 1,
+                        busiest: poc_low == Some(low)
+                            && rows_len > 1
+                            && !poc_price.is_some_and(|p| p >= low && p <= high),
                     });
                 }
             }
@@ -4413,7 +4497,13 @@ impl FootprintRenderer<'_> {
             ];
             if let Some(row) = &row {
                 lines.push(("PRICE LEVEL".to_owned(), FP_INSPECT_MUTED));
-                lines.extend(inspect_row_lines(row, tick, total));
+                lines.extend(inspect_row_lines(
+                    row,
+                    tick,
+                    total,
+                    self.footprint.imbalance.threshold_percent,
+                    self.footprint.imbalance.ignore_zeros,
+                ));
             }
             lines.push(("CANDLE".to_owned(), FP_INSPECT_MUTED));
             let mut rows: Vec<_> = point
@@ -4534,7 +4624,13 @@ impl FootprintRenderer<'_> {
                     FP_INSPECT_TEXT.scale_alpha(0.12),
                 )
             });
-            let lines = inspect_row_lines(&row, series.ticker_info.min_ticksize, total);
+            let lines = inspect_row_lines(
+                &row,
+                series.ticker_info.min_ticksize,
+                total,
+                self.footprint.imbalance.threshold_percent,
+                self.footprint.imbalance.ignore_zeros,
+            );
             paint_inspect_box(frame, plot, &lines, |width, height| {
                 let x = if at.x + 18.0 + width < plot.x + plot.width {
                     at.x + 18.0
@@ -4612,29 +4708,82 @@ fn inspect_row_lines(
     row: &FootprintInspectRow,
     tick: exchange::unit::MinTicksize,
     total: f64,
-) -> [(String, iced::Color); 3] {
+    threshold_percent: usize,
+    ignore_zeros: bool,
+) -> Vec<(String, iced::Color)> {
     let price = if row.low == row.high {
         row.low.to_string(tick)
     } else {
         format!("{}–{}", row.low.to_string(tick), row.high.to_string(tick))
     };
     let delta = row.buy - row.sell;
+    let volume = row.buy + row.sell;
     let share = if total > 0.0 {
-        100.0 * (row.buy + row.sell) / total
+        100.0 * volume / total
     } else {
         0.0
     };
-    [
-        (price, FP_INSPECT_TEXT),
+    let mut lines = vec![
         (
-            format!("Bid {}   Ask {}", short_qty(row.sell), short_qty(row.buy)),
+            if row.poc {
+                format!("{price}   POC: the bar's busiest price")
+            } else if row.busiest {
+                format!("{price}   busiest row (POC is elsewhere)")
+            } else {
+                price
+            },
+            FP_INSPECT_TEXT,
+        ),
+        (
+            format!(
+                "Bid {}   Ask {}   Vol {}",
+                short_qty(row.sell),
+                short_qty(row.buy),
+                short_qty(volume)
+            ),
             FP_INSPECT_TEXT,
         ),
         (
             format!("Δ {}   {:.1}% of bar volume", signed_qty(delta), share),
             delta_color(delta),
         ),
-    ]
+    ];
+    // diagonal imbalance, as the footprint marks it: Ask against the Bid one row down,
+    // Bid against the Ask one row up, past the footprint's threshold
+    let ratio = |qty: f64, diagonal: f64| {
+        if diagonal > 0.0 {
+            format!("{:.1}x", qty / diagonal)
+        } else {
+            "vs 0".to_owned()
+        }
+    };
+    if let Some(below) = row.below_sell
+        && exceeds_diagonal_threshold(row.buy, below, threshold_percent, ignore_zeros)
+        && row.buy > 0.0
+    {
+        lines.push((
+            format!(
+                "Buy imbalance: Ask {} the Bid below ({})",
+                ratio(row.buy, below),
+                short_qty(below)
+            ),
+            FP_INSPECT_BUY,
+        ));
+    }
+    if let Some(above) = row.above_buy
+        && exceeds_diagonal_threshold(row.sell, above, threshold_percent, ignore_zeros)
+        && row.sell > 0.0
+    {
+        lines.push((
+            format!(
+                "Sell imbalance: Bid {} the Ask above ({})",
+                ratio(row.sell, above),
+                short_qty(above)
+            ),
+            FP_INSPECT_SELL,
+        ));
+    }
+    lines
 }
 
 fn paint_inspect_box(
