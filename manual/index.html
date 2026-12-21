@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.100</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.101</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -95,7 +95,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
   <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a></li>
-  <li><a href="#of">หน้าจอ Order Flow</a></li>
+  <li><a href="#of">หน้าจอ Order Flow</a> และ <a href="#mdelta">Market Delta: Spot vs Futures ทุกกระดาน</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
   <li><a href="#alert">แจ้งเตือน</a>: <a href="#alert-set">ตั้งแจ้งเตือน</a>, <a href="#telegram">Telegram</a> และช่องทางอื่น</li>
@@ -327,6 +327,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <tr><td>Institutional</td><td>ทุกอย่าง: Session POC / Value area, Naked POC, Stop run, Big cluster, POC migration, Delta flip และตารางสถิติเต็ม</td></tr>
   <tr><td>Custom</td><td>เปิด/ปิดแต่ละอย่างเองใน Chart settings</td></tr>
  </table></div>
+ <div class="tip"><b>แถว LIQ (Liquidation)</b>ในตารางใต้กราฟ (Chart settings › Footprint stats) รวมการล้างพอร์ตของ <b>Binance, Bybit และ OKX</b> (สัญญา USDT) แดง = Long โดนล้างมากกว่า เขียว = Short โดนล้างมากกว่า กระดานอาจส่งให้ไม่ครบทุกรายการ (Binance ส่งสูงสุดวินาทีละ 1 รายการต่อเหรียญ) ตัวเลขจึงเป็น “อย่างน้อย” และนับเฉพาะช่วงที่ VAYNEX เปิดอยู่ (เก็บ 7 วัน)</div>
  <div class="tip"><b>หน่วยของตัวเลข</b>ค่าเริ่มต้นแสดงเป็นจำนวนเหรียญ/ออนซ์ (BTC, oz) เปลี่ยนเป็น Lot หรือ USD ได้ที่ Settings › Data &amp; network › <b>Show sizes as</b></div>
 </section>
 
@@ -367,7 +368,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>DOM เปลี่ยนตลอด: กำแพงอาจถูกถอนก่อนราคาจะไปถึง ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</li>
   </ul></div>
  </div>
- <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit, ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
+ <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
 
  <h3 id="oidom">OI Zones + DOM Order Book: ตัวอย่างการวางแผน</h3>
  <p class="what"><b>OI Zones</b> คือเส้นราคาจาก Open Interest ของออปชัน (ราคาที่มีสัญญาค้างอยู่มาก) BTC ดึงและอัปเดตให้เอง ส่วนทองใช้ไฟล์ OI รายวันของ CME (<a href="#oicme">ดูวิธีด้านล่าง</a>) ใช้คู่กับ DOM เพื่อดูว่าตอนราคาไปถึง มีคนรอจริงหรือไม่</p>
@@ -459,6 +460,44 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li>เปลี่ยนสัญลักษณ์ที่ช่องใดช่องหนึ่ง ช่องอื่นจะเปลี่ยนตาม</li>
   <li>ลากเส้นแบ่งระหว่างช่องเพื่อปรับขนาด</li>
  </ol></div>
+ <h3 id="mdelta">Market Delta: Spot vs Futures ทุกกระดาน</h3>
+ <p class="what">อินดิเคเตอร์ <b>VAYNEX Market Delta (Spot vs Futures)</b> รวมแรงซื้อ − แรงขายด้วยคำสั่ง Market ของเหรียญเดียวกันจากหลายกระดาน แยกฝั่ง <b>Spot</b> (เงินจริง ไม่มีเลเวอเรจ) กับ <b>Futures</b> (เลเวอเรจ วอลุ่มใหญ่กว่ามาก) แสดงเป็นแถบด้านล่างของกราฟ ใช้ดูว่าแรงซื้อขายมาจากไหน และหาจุด <b>Absorption</b> (Delta แรงแต่ราคาไม่ไป)</p>
+ <figure><img src="img/m26.jpg" alt="BTCUSDT 15 นาที: แถบ Spot delta สีส้ม และ Futures delta สีฟ้า ใต้กราฟ พร้อมสามเหลี่ยม Absorption บนแท่งเทียน" loading="lazy"><figcaption>BTCUSDT 15 นาที: แถบส้ม = Spot Δ, แถบฟ้า = Futures Δ (ตัวเลขข้างชื่อ = ผลรวมบนจอ, n/m live = กระดานที่ต่ออยู่), สามเหลี่ยมบนแท่ง = Absorption, มุมขวา = สัดส่วนวอลุ่ม Spot</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>เปิดใช้</h4><ol>
+   <li>เปิดกราฟเหรียญคริปโต (เช่น BTCUSDT) ไทม์เฟรม 1 นาทีขึ้นไป · ทองใช้ PAXG / XAUT / XAU ของกระดานคริปโต</li>
+   <li><b>ƒx Indicators</b> › พิมพ์ <b>Market Delta</b> › คลิก <b>VAYNEX Market Delta (Spot vs Futures)</b></li>
+   <li>กด ⚙ ที่ชื่ออินดิเคเตอร์ เลือกกระดานในกลุ่ม <b>Spot markets</b> / <b>Futures markets</b> (ติ๊กเปิด/ปิดได้ทีละกระดาน)</li>
+   <li><b>Show</b>: Spot และ Futures แยกสองแถว, Spot อย่างเดียว, Futures อย่างเดียว หรือ <b>Spot minus Futures</b> · <b>Style</b>: แท่ง Delta หรือเส้น CVD</li>
+  </ol></div>
+  <div class="steps"><h4>อ่านภาพ</h4><ul>
+   <li>แท่งเขียว = ซื้อด้วย Market มากกว่าขาย แท่งแดง = ขายมากกว่า รวมทุกกระดานที่เลือก · หน่วยตาม Settings › Data &amp; network › <b>Show sizes as</b>: จำนวนเหรียญ / ออนซ์ (ค่าเริ่มต้น), Lot หรือ USD</li>
+   <li>Spot ซื้อ แต่ Futures ขาย = เงินจริงเข้ามาแต่ฝั่งเลเวอเรจเปิด Short สวน · ราคาขึ้นจาก Futures อย่างเดียวโดย Spot ไม่ตาม มักไปต่อได้ไม่ไกล</li>
+   <li><b>สามเหลี่ยม Absorption</b>: Delta ของแท่งนั้นใหญ่กว่าค่าเฉลี่ยมาก แต่แท่งเทียนแทบไม่ขยับหรือขยับสวน · อยู่เหนือแท่ง = แรงซื้อถูกดูดซับ ใต้แท่ง = แรงขายถูกดูดซับ · สีบอกฝั่ง (ส้ม Spot / ฟ้า Futures) และเมื่อซูมเข้าจะเห็น <b>S 3/5</b> = เกิดที่ 3 จาก 5 กระดาน Spot</li>
+   <li>ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</li>
+  </ul></div>
+ </div>
+ <div class="tbl"><table>
+  <tr><th>ฝั่ง</th><th>กระดาน (ค่าเริ่มต้น)</th><th>ย้อนหลัง</th></tr>
+  <tr><td>Spot</td><td>Binance, Bybit, OKX, Coinbase, Kraken · MEXC เปิดเองได้</td><td>Binance ย้อนหลังครบจากแท่งเทียน กระดานอื่นเริ่มนับตั้งแต่เปิดกราฟ</td></tr>
+  <tr><td>Futures</td><td>Binance, Bybit, OKX, Hyperliquid · MEXC และสัญญา Coin-margined เปิดเองได้</td><td>เหมือนกัน</td></tr>
+ </table></div>
+ <h4>ตั้งค่า (กด ⚙ ที่ชื่อ VAYNEX Market Delta)</h4>
+ <div class="tbl"><table>
+  <tr><th>ช่อง</th><th>ค่าเริ่มต้น</th><th>ใช้ทำอะไร</th></tr>
+  <tr><td>Show</td><td>Spot and Futures</td><td>แสดงสองแถวแยกกัน · <b>Spot</b> หรือ <b>Futures</b> อย่างเดียว · <b>Spot minus Futures</b> = แถวเดียว บวกเมื่อ Spot ซื้อมากกว่า Futures (เงินจริงนำ)</td></tr>
+  <tr><td>Draw as</td><td>Delta bars</td><td><b>Delta bars</b> = แท่งต่อแท่ง · <b>CVD</b> = เส้นสะสม ดูแนวโน้มแรงซื้อขาย</td></tr>
+  <tr><td>CVD counts from</td><td>Visible range</td><td>เส้น CVD เริ่มนับจากแท่งซ้ายสุดบนจอ หรือ <b>Day</b> = เริ่มใหม่ทุกวัน (00:00 UTC)</td></tr>
+  <tr><td>Strip height</td><td>22%</td><td>ความสูงของแถบเทียบกับกราฟ</td></tr>
+  <tr><td>Spot markets / Futures markets</td><td>ดูตารางด้านบน</td><td>ติ๊กกระดานที่จะรวม · MEXC ปิดไว้เพราะวอลุ่มมักสูงเกินจริง · Coin-margined ปิดไว้ เปิดได้ถ้าต้องการรวม</td></tr>
+  <tr><td>Absorption marks</td><td>เปิด</td><td>สามเหลี่ยมบนแท่งเทียน</td></tr>
+  <tr><td>Average of the last (bars)</td><td>20</td><td>จำนวนแท่งย้อนหลังที่ใช้คิดค่าเฉลี่ย Delta และขนาดแท่งเทียน</td></tr>
+  <tr><td>Delta at least (x average)</td><td>2.5</td><td>Delta ต้องใหญ่กว่าค่าเฉลี่ยกี่เท่า ยิ่งสูงยิ่งเจอน้อยแต่ชัดขึ้น</td></tr>
+  <tr><td>Candle body at most (x average)</td><td>0.5</td><td>ตัวแท่งต้องเล็กกว่าค่าเฉลี่ยกี่เท่า (หรือแท่งวิ่งสวนทาง Delta) ยิ่งต่ำยิ่งเข้มงวด</td></tr>
+  <tr><td>Spot share of volume</td><td>เปิด</td><td>มุมขวาบอกว่าวอลุ่มบนจอเป็น Spot กี่ %</td></tr>
+  <tr><td>Colours</td><td>ส้ม / ฟ้า / เขียว / แดง</td><td>สี Spot, Futures, แรงซื้อ, แรงขาย</td></tr>
+ </table></div>
+ <div class="tip"><b>แท่งสีจาง</b>คือแท่งที่ยังได้ข้อมูลไม่ครบทุกกระดานที่เลือก (เช่น แท่งก่อนเปิดกราฟ ที่มีแค่ Binance) VAYNEX ไม่เดาตัวเลขแทน · ข้อมูลสดตรงกับข้อมูลของแต่ละกระดาน (ตรวจเทียบแท่ง 1 นาทีแล้ว)</div>
 </section>
 
 <div class="part">ส่วนที่ 4 · ฝึกเทรด</div>
@@ -702,7 +741,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 </main>
 <footer><div class="wrap">
  อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
- VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.100
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.101
 </div></footer>
 <div id="box"><img alt=""></div>
 <script>
