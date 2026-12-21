@@ -215,10 +215,47 @@ const KEEP_MINUTES: u64 = 8 * 86_400_000;
 /// Binance candles are fetched again after this long (they cover any gap in the stream).
 const HISTORY_REFRESH: Duration = Duration::from_secs(180);
 
+/// Bought and sold, in $ and in the coin (oz for gold).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Amt {
+    pub buy: f64,
+    pub sell: f64,
+    pub buy_coin: f64,
+    pub sell_coin: f64,
+}
+
+impl std::ops::AddAssign for Amt {
+    fn add_assign(&mut self, o: Self) {
+        self.buy += o.buy;
+        self.sell += o.sell;
+        self.buy_coin += o.buy_coin;
+        self.sell_coin += o.sell_coin;
+    }
+}
+
+impl Amt {
+    /// One trade: `usd` and `coin` of the market order, `sell` its side.
+    fn trade(sell: bool, usd: f64, coin: f64) -> Self {
+        if sell {
+            Amt {
+                sell: usd,
+                sell_coin: coin,
+                ..Amt::default()
+            }
+        } else {
+            Amt {
+                buy: usd,
+                buy_coin: coin,
+                ..Amt::default()
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Hist {
-    /// Bar open time -> ($ bought, $ sold).
-    bars: BTreeMap<u64, (f64, f64)>,
+    /// Bar open time -> what was bought and sold.
+    bars: BTreeMap<u64, Amt>,
     /// When the candles were asked for: trades after this come from the stream.
     upto: u64,
     fetched: Option<Instant>,
@@ -228,8 +265,8 @@ struct Hist {
 #[derive(Default)]
 struct Flow {
     symbol: Option<String>,
-    secs: BTreeMap<u64, (f64, f64)>,
-    mins: BTreeMap<u64, (f64, f64)>,
+    secs: BTreeMap<u64, Amt>,
+    mins: BTreeMap<u64, Amt>,
     /// Everything before this (a minute start) is in `mins`, the rest in `secs`.
     compacted_until: u64,
     /// Times the stream was listened to: (from, until; None = still).
@@ -239,15 +276,11 @@ struct Flow {
 }
 
 impl Flow {
-    fn add(&mut self, time: u64, buy: f64, sell: f64) {
+    fn add(&mut self, time: u64, amt: Amt) {
         if time < self.compacted_until {
-            let e = self.mins.entry(time / MIN * MIN).or_default();
-            e.0 += buy;
-            e.1 += sell;
+            *self.mins.entry(time / MIN * MIN).or_default() += amt;
         } else {
-            let e = self.secs.entry(time / SEC * SEC).or_default();
-            e.0 += buy;
-            e.1 += sell;
+            *self.secs.entry(time / SEC * SEC).or_default() += amt;
         }
     }
 
@@ -257,10 +290,8 @@ impl Flow {
             return;
         }
         let keep = self.secs.split_off(&cutoff);
-        for (t, (b, s)) in std::mem::replace(&mut self.secs, keep) {
-            let e = self.mins.entry(t / MIN * MIN).or_default();
-            e.0 += b;
-            e.1 += s;
+        for (t, a) in std::mem::replace(&mut self.secs, keep) {
+            *self.mins.entry(t / MIN * MIN).or_default() += a;
         }
         self.compacted_until = cutoff;
         let oldest = now.saturating_sub(KEEP_MINUTES);
@@ -269,24 +300,22 @@ impl Flow {
             .retain(|(_, until)| until.is_none_or(|u| u >= oldest));
     }
 
-    /// Live $ bought and sold in [from, to).
-    fn live(&self, from: u64, to: u64) -> (f64, f64) {
-        let mut sum = (0.0, 0.0);
+    /// Live buying and selling in [from, to).
+    fn live(&self, from: u64, to: u64) -> Amt {
+        let mut sum = Amt::default();
         if from >= to {
             return sum;
         }
         let (min_from, min_to) = (from.div_ceil(MIN) * MIN, to.min(self.compacted_until));
         if min_from < min_to {
-            for (_, (b, s)) in self.mins.range(min_from..min_to) {
-                sum.0 += b;
-                sum.1 += s;
+            for a in self.mins.range(min_from..min_to).map(|(_, a)| a) {
+                sum += *a;
             }
         }
         let sec_from = from.max(self.compacted_until);
         if sec_from < to {
-            for (_, (b, s)) in self.secs.range(sec_from..to) {
-                sum.0 += b;
-                sum.1 += s;
+            for a in self.secs.range(sec_from..to).map(|(_, a)| a) {
+                sum += *a;
             }
         }
         sum
@@ -341,6 +370,9 @@ pub fn status(asset: &str, venue: usize) -> String {
 pub struct BarFlow {
     pub buy: f64,
     pub sell: f64,
+    /// The same in the coin (oz for gold).
+    pub buy_coin: f64,
+    pub sell_coin: f64,
     /// Every trade of the bar is in (Binance candles, or listened to from the bar's start).
     pub complete: bool,
 }
@@ -383,33 +415,32 @@ pub fn bars(
         let first_hist = hist.and_then(|h| h.bars.keys().next().copied());
         bars.iter()
             .map(|&(open, close)| {
-                let mut buy = 0.0;
-                let mut sell = 0.0;
+                let mut sum = Amt::default();
                 let mut live_from = open;
                 let mut from_hist = false;
                 if let (Some(h), Some(first)) = (hist, first_hist)
                     && open >= first
                     && open < h.upto
                 {
-                    for (_, (b, s)) in h.bars.range(open..close.max(open)) {
-                        buy += b;
-                        sell += s;
+                    for a in h.bars.range(open..close.max(open)).map(|(_, a)| a) {
+                        sum += *a;
                     }
                     live_from = open.max(h.upto);
                     from_hist = true;
                 }
-                let (b, s) = flow.live(live_from, close);
-                buy += b;
-                sell += s;
+                let live = flow.live(live_from, close);
+                sum += live;
                 let until = close.min(now);
                 let complete = if from_hist && close <= live_from {
                     true
                 } else {
                     flow.covered(live_from, until)
                 };
-                (from_hist || complete || b + s > 0.0).then_some(BarFlow {
-                    buy,
-                    sell,
+                (from_hist || complete || live.buy + live.sell > 0.0).then_some(BarFlow {
+                    buy: sum.buy,
+                    sell: sum.sell,
+                    buy_coin: sum.buy_coin,
+                    sell_coin: sum.sell_coin,
                     complete,
                 })
             })
@@ -438,12 +469,8 @@ pub fn bars(
     out
 }
 
-/// Binance candles with their taker-buy value: open time -> ($ bought, $ sold).
-fn fetch_binance(
-    exchange: Exchange,
-    symbol: &str,
-    interval: &str,
-) -> Option<BTreeMap<u64, (f64, f64)>> {
+/// Binance candles with their taker-buy value: open time -> bought / sold.
+fn fetch_binance(exchange: Exchange, symbol: &str, interval: &str) -> Option<BTreeMap<u64, Amt>> {
     let (host, path, limit) = match exchange {
         Exchange::BinanceSpot => ("api.binance.com", "api/v3/klines", 1000),
         Exchange::BinanceLinear => ("fapi.binance.com", "fapi/v1/klines", 1500),
@@ -478,12 +505,31 @@ fn fetch_binance(
         rows.iter()
             .filter_map(|r| {
                 let time = r.first()?.as_u64()?;
-                let (total, buy) = if exchange == Exchange::BinanceInverse {
-                    (num(r.get(5)?)? * contract, num(r.get(9)?)? * contract)
+                // [$ total, $ taker buy, coin total, coin taker buy]
+                let (total, buy, coin, coin_buy) = if exchange == Exchange::BinanceInverse {
+                    (
+                        num(r.get(5)?)? * contract,
+                        num(r.get(9)?)? * contract,
+                        num(r.get(7)?)?,
+                        num(r.get(10)?)?,
+                    )
                 } else {
-                    (num(r.get(7)?)?, num(r.get(10)?)?)
+                    (
+                        num(r.get(7)?)?,
+                        num(r.get(10)?)?,
+                        num(r.get(5)?)?,
+                        num(r.get(9)?)?,
+                    )
                 };
-                Some((time, (buy, (total - buy).max(0.0))))
+                Some((
+                    time,
+                    Amt {
+                        buy,
+                        sell: (total - buy).max(0.0),
+                        buy_coin: coin_buy,
+                        sell_coin: (coin - coin_buy).max(0.0),
+                    },
+                ))
             })
             .collect(),
     )
@@ -586,16 +632,19 @@ pub fn stream(
                                 }
                                 for trade in &trades {
                                     let value = usd(exchange, trade);
-                                    if trade.is_sell {
-                                        flow.add(trade.time.as_u64(), 0.0, value);
-                                    } else {
-                                        flow.add(trade.time.as_u64(), value, 0.0);
-                                    }
+                                    let price = trade.price.to_f64();
+                                    let coin = if price > 0.0 { value / price } else { 0.0 };
+                                    flow.add(
+                                        trade.time.as_u64(),
+                                        Amt::trade(trade.is_sell, value, coin),
+                                    );
                                 }
                                 if last_compact.elapsed() >= Duration::from_secs(60) {
                                     if std::env::var_os("VAYNEX_DEBUG_MARKET_FLOW").is_some() {
                                         let minute = now / MIN * MIN - MIN;
-                                        let (b, s) = flow.live(minute, minute + MIN);
+                                        let Amt {
+                                            buy: b, sell: s, ..
+                                        } = flow.live(minute, minute + MIN);
                                         log::info!(
                                             "market flow {asset} {} {:?} minute {minute}: bought {b:.0} sold {s:.0} covered {}",
                                             def.name,
@@ -658,17 +707,14 @@ async fn run_extra(
                         flow.status = "live".into();
                     }
                     for t in &trades {
-                        let value = t.qty * t.price;
-                        if t.is_sell {
-                            flow.add(t.time, 0.0, value);
-                        } else {
-                            flow.add(t.time, value, 0.0);
-                        }
+                        flow.add(t.time, Amt::trade(t.is_sell, t.qty * t.price, t.qty));
                     }
                     if last_compact.elapsed() >= Duration::from_secs(60) {
                         if std::env::var_os("VAYNEX_DEBUG_MARKET_FLOW").is_some() {
                             let minute = now / MIN * MIN - MIN;
-                            let (b, s) = flow.live(minute, minute + MIN);
+                            let Amt {
+                                buy: b, sell: s, ..
+                            } = flow.live(minute, minute + MIN);
                             log::info!(
                                 "market flow {asset} {spot:?} {spot:?}Spot minute {minute}: bought {b:.0} sold {s:.0} covered {}",
                                 flow.covered(minute, minute + MIN)
@@ -721,24 +767,30 @@ mod tests {
         );
     }
 
+    fn bs(a: Amt) -> (f64, f64) {
+        (a.buy, a.sell)
+    }
+
     #[test]
     fn history_then_live_without_double_counting() {
         let mut flow = Flow::default();
         flow.spans.push((1_000, None));
-        flow.add(5 * MIN + 10 * SEC, 7.0, 0.0);
-        flow.add(5 * MIN + 50 * SEC, 0.0, 3.0);
+        flow.add(5 * MIN + 10 * SEC, Amt::trade(false, 7.0, 0.5));
+        flow.add(5 * MIN + 50 * SEC, Amt::trade(true, 3.0, 0.25));
         // live only after `from`
-        assert_eq!(flow.live(5 * MIN + 30 * SEC, 6 * MIN), (0.0, 3.0));
-        assert_eq!(flow.live(5 * MIN, 6 * MIN), (7.0, 3.0));
+        assert_eq!(bs(flow.live(5 * MIN + 30 * SEC, 6 * MIN)), (0.0, 3.0));
+        assert_eq!(bs(flow.live(5 * MIN, 6 * MIN)), (7.0, 3.0));
         // compaction keeps the sums
         flow.compact(5 * MIN + 31 * MIN + 1);
         assert!(flow.secs.is_empty());
-        assert_eq!(flow.live(5 * MIN, 6 * MIN), (7.0, 3.0));
+        assert_eq!(bs(flow.live(5 * MIN, 6 * MIN)), (7.0, 3.0));
         assert!(flow.covered(5 * MIN, 6 * MIN));
+        assert_eq!(flow.live(5 * MIN, 6 * MIN).buy_coin, 0.5);
+        assert_eq!(flow.live(5 * MIN, 6 * MIN).sell_coin, 0.25);
         assert!(!flow.covered(0, MIN));
         // ranges that end before the compacted / second parts start
-        assert_eq!(flow.live(5 * MIN + 10, 5 * MIN + 20), (0.0, 0.0));
-        assert_eq!(flow.live(40 * MIN, 41 * MIN), (0.0, 0.0));
-        assert_eq!(flow.live(6 * MIN, 5 * MIN), (0.0, 0.0));
+        assert_eq!(bs(flow.live(5 * MIN + 10, 5 * MIN + 20)), (0.0, 0.0));
+        assert_eq!(bs(flow.live(40 * MIN, 41 * MIN)), (0.0, 0.0));
+        assert_eq!(bs(flow.live(6 * MIN, 5 * MIN)), (0.0, 0.0));
     }
 }

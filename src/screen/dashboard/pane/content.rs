@@ -414,12 +414,12 @@ impl Content {
         }
     }
 
-    pub fn coinbase_book_base(&self) -> Option<String> {
+    pub fn spot_book_wants(&self) -> Vec<(String, exchange::adapter::venue_books::Venue)> {
         match self {
             Self::Kline {
                 chart: Some(chart), ..
-            } => chart.coinbase_book_base(),
-            _ => None,
+            } => chart.spot_book_wants(),
+            _ => Vec::new(),
         }
     }
 

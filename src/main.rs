@@ -2681,13 +2681,13 @@ impl Flowsurface {
                 }),
         );
 
-        let coinbase_books = Subscription::batch(
+        let spot_books = Subscription::batch(
             self.active_dashboard()
-                .coinbase_book_bases(self.main_window.id)
+                .spot_book_wants(self.main_window.id)
                 .into_iter()
-                .map(|base| {
-                    Subscription::run_with(base, |base| {
-                        exchange::adapter::venue_books::coinbase_stream(base.clone())
+                .map(|want| {
+                    Subscription::run_with(want, |(base, venue)| {
+                        exchange::adapter::venue_books::spot_stream(base.clone(), *venue)
                     })
                     .map(|book| Message::VenueBook(Box::new(book)))
                 }),
@@ -2709,7 +2709,7 @@ impl Flowsurface {
         Subscription::batch(vec![
             market_flows,
             venue_books,
-            coinbase_books,
+            spot_books,
             exchange_streams,
             recorder,
             sidebar,

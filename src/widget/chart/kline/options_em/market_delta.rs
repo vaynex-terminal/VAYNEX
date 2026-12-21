@@ -107,6 +107,36 @@ impl KlineWidget<'_> {
         let abs_mult = self.input_f64(ID, "abs_mult", 2.5).clamp(1.2, 10.0);
         let abs_move = self.input_f64(ID, "abs_move", 0.5).clamp(0.1, 2.0);
         let show_share = self.input_bool(ID, "show_share", true);
+        // Settings > Data > Show sizes as: coins (oz for gold), lots, or $
+        let (in_coin, coin_div, unit) = match data::util::size_display() {
+            data::util::SizeDisplay::Usd => (false, 1.0, String::new()),
+            data::util::SizeDisplay::Lots => {
+                let lot = data::util::lot_units(&symbol);
+                let lot = if lot.is_finite() && lot > 0.0 {
+                    lot
+                } else {
+                    1.0
+                };
+                (true, lot, " lots".to_owned())
+            }
+            data::util::SizeDisplay::Units => (
+                true,
+                1.0,
+                if asset == "GOLD" {
+                    " oz".to_owned()
+                } else {
+                    format!(" {asset}")
+                },
+            ),
+        };
+        let amount = |v: f64| {
+            if in_coin {
+                let sign = if v < 0.0 { "-" } else { "+" };
+                format!("{sign}{}{unit}", data::util::fmt_size_value(v.abs()))
+            } else {
+                signed_money(v)
+            }
+        };
 
         // the bars on screen plus the ones the averages look back on
         let klines: Vec<exchange::Kline> = self
@@ -158,8 +188,13 @@ impl KlineWidget<'_> {
                 }
                 side.chosen += 1;
                 if let Some(f) = bars[bar] {
-                    side.buy += f.buy;
-                    side.sell += f.sell;
+                    if in_coin {
+                        side.buy += f.buy_coin / coin_div;
+                        side.sell += f.sell_coin / coin_div;
+                    } else {
+                        side.buy += f.buy;
+                        side.sell += f.sell;
+                    }
                     side.with_data += 1;
                     side.complete += usize::from(f.complete);
                 }
@@ -289,7 +324,7 @@ impl KlineWidget<'_> {
                 let last = shown.last().map(|(_, v)| *v);
                 let whole_now = row.whole.last().copied().unwrap_or(false);
                 let mut label = match last {
-                    Some(v) => format!("{} {}", row.label, signed_money(v)),
+                    Some(v) => format!("{} {}", row.label, amount(v)),
                     None => format!("{} loading…", row.label),
                 };
                 let group = if r == 1 || show == "Futures" {

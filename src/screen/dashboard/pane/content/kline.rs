@@ -7470,24 +7470,35 @@ impl KlineChart {
     /// The base asset ("XAU") whose OKX / Bybit books the DOM adds, while it is on and asks
     /// for any of them.
     pub fn venue_book_base(&self) -> Option<String> {
-        let [okx, bybit, _] = self.dom_sources()?;
+        let [okx, bybit, ..] = self.dom_sources()?;
         if !okx && !bybit {
             return None;
         }
         exchange::adapter::venue_books::base_of(self.data.base_ticker())
     }
 
-    /// The base asset whose Coinbase spot book the DOM adds, while it asks for it.
-    pub fn coinbase_book_base(&self) -> Option<String> {
-        let [_, _, coinbase] = self.dom_sources()?;
-        if !coinbase {
-            return None;
-        }
-        exchange::adapter::venue_books::base_of(self.data.base_ticker())
+    /// The spot books (Coinbase, Binance spot) the DOM adds, with their base asset.
+    pub fn spot_book_wants(&self) -> Vec<(String, exchange::adapter::venue_books::Venue)> {
+        use exchange::adapter::venue_books::Venue;
+        let Some([_, _, coinbase, binance_spot]) = self.dom_sources() else {
+            return Vec::new();
+        };
+        let Some(base) = exchange::adapter::venue_books::base_of(self.data.base_ticker()) else {
+            return Vec::new();
+        };
+        [
+            (coinbase, Venue::Coinbase),
+            (binance_spot, Venue::BinanceSpot),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, venue)| (base.clone(), venue))
+        .collect()
     }
 
-    /// The DOM's other-exchange switches (OKX, Bybit, Coinbase), while the DOM is on.
-    fn dom_sources(&self) -> Option<[bool; 3]> {
+    /// The DOM's other-exchange switches (OKX, Bybit, Coinbase, Binance spot), while the DOM
+    /// is on.
+    fn dom_sources(&self) -> Option<[bool; 4]> {
         let dom = self
             .indicators
             .instances
@@ -7503,16 +7514,27 @@ impl KlineChart {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true)
         };
-        Some([on("src_okx"), on("src_bybit"), on("src_coinbase")])
+        Some([
+            on("src_okx"),
+            on("src_bybit"),
+            on("src_coinbase"),
+            on("src_binance_spot"),
+        ])
     }
 
     /// Another exchange's book for the DOM.
     pub fn insert_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
+        use exchange::adapter::venue_books::Venue;
         let wanted = match book.venue {
-            exchange::adapter::venue_books::Venue::Coinbase => self.coinbase_book_base(),
-            _ => self.venue_book_base(),
+            Venue::Coinbase | Venue::BinanceSpot => self
+                .spot_book_wants()
+                .into_iter()
+                .any(|(base, venue)| venue == book.venue && base == book.base),
+            Venue::Okx | Venue::Bybit => {
+                self.venue_book_base().as_deref() == Some(book.base.as_str())
+            }
         };
-        if wanted.as_deref() != Some(book.base.as_str()) {
+        if !wanted {
             return;
         }
         self.dom_book.get_or_insert_default().on_venue(book.clone());

@@ -125,6 +125,7 @@ mod tests {
             "src_okx",
             "src_bybit",
             "src_coinbase",
+            "src_binance_spot",
             "show_sizes",
             "big_mult",
             "show_events",

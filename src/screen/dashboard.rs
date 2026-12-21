@@ -1643,10 +1643,13 @@ impl Dashboard {
         bases
     }
 
-    pub fn coinbase_book_bases(&self, main_window: window::Id) -> Vec<String> {
-        let mut bases: Vec<String> = self
+    pub fn spot_book_wants(
+        &self,
+        main_window: window::Id,
+    ) -> Vec<(String, exchange::adapter::venue_books::Venue)> {
+        let mut bases: Vec<_> = self
             .iter_all_panes(main_window)
-            .filter_map(|(_, _, pane_state)| pane_state.content.coinbase_book_base())
+            .flat_map(|(_, _, pane_state)| pane_state.content.spot_book_wants())
             .collect();
         bases.sort();
         bases.dedup();

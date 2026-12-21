@@ -6,8 +6,10 @@
 //!   through `okx_origin` (www.okx.com, or my.okx.com where www does not resolve), then the
 //!   other host.
 //! - Bybit: the linear perpetual's `orderbook.1000` websocket (snapshot + deltas).
+//! - Binance spot: the SPOT book against USDT (one REST snapshot of 5000 levels per side, then
+//!   the `depth@100ms` diffs, as Binance documents); levels within `SPOT_RANGE` of the price.
 //! - Coinbase: the SPOT book against the dollar (`level2` of the public Advanced Trade
-//!   websocket: every level, snapshot + updates); levels within `COINBASE_RANGE` of the price.
+//!   websocket: every level, snapshot + updates); levels within `SPOT_RANGE` of the price.
 //!
 //! Sizes are in the base asset (oz for gold), or in USDT when sizes are shown in the quote
 //! currency, as for the chart's own book.
@@ -28,16 +30,23 @@ pub enum Venue {
     Okx,
     Bybit,
     Coinbase,
+    BinanceSpot,
 }
 
 impl Venue {
-    pub const ALL: [Venue; 3] = [Venue::Okx, Venue::Bybit, Venue::Coinbase];
+    pub const ALL: [Venue; 4] = [
+        Venue::Okx,
+        Venue::Bybit,
+        Venue::Coinbase,
+        Venue::BinanceSpot,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Venue::Okx => "OKX",
             Venue::Bybit => "Bybit",
             Venue::Coinbase => "Coinbase spot",
+            Venue::BinanceSpot => "Binance spot",
         }
     }
 }
@@ -74,7 +83,7 @@ fn quote_sizes() -> bool {
 pub fn stream(base: String) -> impl Stream<Item = VenueBook> {
     let base = base.to_uppercase();
     let tag = base.clone();
-    let mut logged = [false; 3];
+    let mut logged = [false; 4];
     futures::stream::select(okx_stream(base.clone()).boxed(), bybit_stream(base).boxed()).map(
         move |mut book| {
             book.base.clone_from(&tag);
@@ -120,27 +129,37 @@ fn bybit_stream(base: String) -> impl Stream<Item = VenueBook> {
     })
 }
 
-/// Coinbase levels kept: within this share of the mid price (its book reaches 0.01 and
+/// Spot book levels kept: within this share of the mid price (Coinbase's book reaches 0.01 and
 /// millions of dollars).
-const COINBASE_RANGE: f64 = 0.10;
-/// Coinbase updates come ~25 times a second: the DOM gets the book at most this often.
-const COINBASE_EMIT_MS: u64 = 300;
+const SPOT_RANGE: f64 = 0.10;
+/// Spot book updates come 10-25 times a second: the DOM gets the book at most this often.
+const SPOT_EMIT_MS: u64 = 300;
 
-/// Coinbase's spot book of `base` against the dollar (gold: PAXG-USD).
-pub fn coinbase_stream(base: String) -> impl Stream<Item = VenueBook> {
+/// A spot exchange's book of `base` (gold: PAXG): Coinbase or Binance spot.
+pub fn spot_stream(base: String, venue: Venue) -> impl Stream<Item = VenueBook> {
     let base = base.to_uppercase();
-    let product = format!("{}-USD", if base == "XAU" { "PAXG" } else { base.as_str() });
+    let coin = if base == "XAU" { "PAXG" } else { base.as_str() };
+    let product = match venue {
+        Venue::BinanceSpot => format!("{coin}USDT"),
+        _ => format!("{coin}-USD"),
+    };
     let (mut out, rx) = futures::channel::mpsc::channel::<VenueBook>(4);
     tokio::spawn(async move {
         use futures::SinkExt;
         let mut failures = 0u32;
         let mut logged = false;
         loop {
-            match coinbase_session(&product, &base, &mut out, &mut logged).await {
+            let session = match venue {
+                Venue::BinanceSpot => {
+                    binance_spot_session(&product, &base, &mut out, &mut logged).await
+                }
+                _ => coinbase_session(&product, &base, &mut out, &mut logged).await,
+            };
+            match session {
                 Ok(()) => return, // the DOM went away
                 Err(e) => {
                     if failures == 0 {
-                        log::warn!("Coinbase {product} book: {e}");
+                        log::warn!("{} {product} book: {e}", venue.name());
                     }
                     failures += 1;
                 }
@@ -257,7 +276,7 @@ async fn coinbase_session(
             }
         }
         let now = crate::clock::now_ms();
-        if !have_snapshot || now.saturating_sub(last_emit) < COINBASE_EMIT_MS {
+        if !have_snapshot || now.saturating_sub(last_emit) < SPOT_EMIT_MS {
             continue;
         }
         let (Some((bid, _)), Some((ask, _))) = (bids.last_key_value(), asks.first_key_value())
@@ -266,14 +285,14 @@ async fn coinbase_session(
         };
         last_emit = now;
         let mid = (bid.to_f64() + ask.to_f64()) / 2.0;
-        let depth = coinbase_depth(&bids, &asks, mid);
+        let depth = spot_depth(&bids, &asks, mid);
         if !*logged {
             *logged = true;
             log::info!(
                 "DOM: Coinbase {product} book live, {} bids / {} asks within {}%",
                 depth.bids.len(),
                 depth.asks.len(),
-                COINBASE_RANGE * 100.0
+                SPOT_RANGE * 100.0
             );
         }
         let book = VenueBook {
@@ -288,15 +307,145 @@ async fn coinbase_session(
     }
 }
 
-/// The levels within COINBASE_RANGE of `mid`, sized as the chart shows sizes.
-fn coinbase_depth(
+/// Binance spot: snapshot + diffs; Ok when the receiver is gone, Err to start again.
+async fn binance_spot_session(
+    symbol: &str,
+    base: &str,
+    out: &mut futures::channel::mpsc::Sender<VenueBook>,
+    logged: &mut bool,
+) -> Result<(), String> {
+    use futures::SinkExt;
+    use std::collections::BTreeMap;
+    const HOST: &str = "stream.binance.com";
+    let url = format!("wss://{HOST}:9443/ws/{}@depth@100ms", symbol.to_lowercase());
+    let mut ws = super::ws::WsTransport::establish(HOST, &url, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    #[derive(Deserialize)]
+    struct Diff {
+        #[serde(rename = "U")]
+        first: u64,
+        #[serde(rename = "u")]
+        last: u64,
+        #[serde(rename = "b")]
+        bids: Vec<(String, String)>,
+        #[serde(rename = "a")]
+        asks: Vec<(String, String)>,
+    }
+    #[derive(Deserialize)]
+    struct Snapshot {
+        #[serde(rename = "lastUpdateId")]
+        last_update_id: u64,
+        bids: Vec<(String, String)>,
+        asks: Vec<(String, String)>,
+    }
+    let next_diff = async |ws: &mut super::ws::WsTransport| -> Result<Diff, String> {
+        loop {
+            let payload = tokio::time::timeout(Duration::from_secs(30), ws.next_text())
+                .await
+                .map_err(|_| "no data for 30 s".to_owned())?
+                .map_err(|e| e.to_string())?
+                .ok_or("closed by Binance")?;
+            if let Ok(diff) = serde_json::from_slice::<Diff>(&payload) {
+                return Ok(diff);
+            }
+        }
+    };
+    // the stream first, then the snapshot: diffs from before it are dropped below
+    let first = next_diff(&mut ws).await?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let snapshot: Snapshot = client
+        .get(format!(
+            "https://api.binance.com/api/v3/depth?symbol={symbol}&limit=5000"
+        ))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut bids: BTreeMap<crate::Price, f64> = BTreeMap::new();
+    let mut asks: BTreeMap<crate::Price, f64> = BTreeMap::new();
+    let apply = |side: &mut BTreeMap<crate::Price, f64>, levels: &[(String, String)]| {
+        for (p, q) in levels {
+            let (Ok(p), Ok(q)) = (p.parse::<f64>(), q.parse::<f64>()) else {
+                continue;
+            };
+            let key = crate::Price::from_f64(p);
+            if q > 0.0 {
+                side.insert(key, q);
+            } else {
+                side.remove(&key);
+            }
+        }
+    };
+    apply(&mut bids, &snapshot.bids);
+    apply(&mut asks, &snapshot.asks);
+    let mut last_id = snapshot.last_update_id;
+    let mut pending = Some(first);
+    let mut synced = false;
+    let mut last_emit = 0u64;
+    loop {
+        let diff = match pending.take() {
+            Some(diff) => diff,
+            None => next_diff(&mut ws).await?,
+        };
+        if diff.last <= last_id {
+            continue; // already in the snapshot
+        }
+        if synced && diff.first != last_id + 1 {
+            return Err(format!("update gap ({last_id} -> {})", diff.first));
+        }
+        if !synced && diff.first > last_id + 1 {
+            return Err("snapshot older than the stream".to_owned());
+        }
+        synced = true;
+        apply(&mut bids, &diff.bids);
+        apply(&mut asks, &diff.asks);
+        last_id = diff.last;
+        let now = crate::clock::now_ms();
+        if now.saturating_sub(last_emit) < SPOT_EMIT_MS {
+            continue;
+        }
+        let (Some((bid, _)), Some((ask, _))) = (bids.last_key_value(), asks.first_key_value())
+        else {
+            continue;
+        };
+        last_emit = now;
+        let depth = spot_depth(&bids, &asks, (bid.to_f64() + ask.to_f64()) / 2.0);
+        if !*logged {
+            *logged = true;
+            log::info!(
+                "DOM: Binance spot {symbol} book live, {} bids / {} asks within {}%",
+                depth.bids.len(),
+                depth.asks.len(),
+                SPOT_RANGE * 100.0
+            );
+        }
+        let book = VenueBook {
+            base: base.to_owned(),
+            venue: Venue::BinanceSpot,
+            depth: Arc::new(depth),
+            at: now,
+        };
+        if out.send(book).await.is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// The levels within SPOT_RANGE of `mid`, sized as the chart shows sizes.
+fn spot_depth(
     bids: &std::collections::BTreeMap<crate::Price, f64>,
     asks: &std::collections::BTreeMap<crate::Price, f64>,
     mid: f64,
 ) -> Depth {
     let quote = quote_sizes();
-    let low = crate::Price::from_f64(mid * (1.0 - COINBASE_RANGE));
-    let high = crate::Price::from_f64(mid * (1.0 + COINBASE_RANGE));
+    let low = crate::Price::from_f64(mid * (1.0 - SPOT_RANGE));
+    let high = crate::Price::from_f64(mid * (1.0 + SPOT_RANGE));
     let size = |p: &crate::Price, q: f64| {
         let q = if quote { q * p.to_f64() } else { q };
         crate::unit::qty::Qty::from_f64(q)
@@ -510,7 +659,7 @@ mod tests {
         let p = crate::Price::from_f64;
         let bids: BTreeMap<_, _> = [(p(0.01), 5.0), (p(95.0), 1.0), (p(99.5), 2.0)].into();
         let asks: BTreeMap<_, _> = [(p(100.5), 3.0), (p(105.0), 1.0), (p(1e6), 9.0)].into();
-        let depth = coinbase_depth(&bids, &asks, 100.0);
+        let depth = spot_depth(&bids, &asks, 100.0);
         assert_eq!(depth.bids.len(), 2);
         assert_eq!(depth.asks.len(), 2);
     }
