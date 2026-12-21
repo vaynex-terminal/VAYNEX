@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>ภาพจากเวอร์ชัน 0.12.99</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.100</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -94,7 +94,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
-  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#oidom">OI Zones + DOM</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a></li>
   <li><a href="#of">หน้าจอ Order Flow</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
@@ -370,8 +370,8 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit, ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
 
  <h3 id="oidom">OI Zones + DOM Order Book: ตัวอย่างการวางแผน</h3>
- <p class="what"><b>OI Zones</b> คือเส้นราคาจาก Open Interest ของออปชัน (ราคาที่มีสัญญาค้างอยู่มาก) VAYNEX ดึงและอัปเดตให้เอง ใช้คู่กับ DOM เพื่อดูว่าตอนราคาไปถึง มีคนรอจริงหรือไม่</p>
- <figure><img src="img/m21.jpg" alt="แผนบน XAUUSD CFD 30 นาที: OI Zones, Volume Profile, Fib และ DOM Order Book" loading="lazy"><figcaption>แผนบน XAUUSD CFD 30 นาที: OI Zones (Binance XAU Options) + Fixed range volume profile + Fib + DOM · วางแผนไว้ก่อน แล้วราคาลงมาใกล้โซนตามแผน</figcaption></figure>
+ <p class="what"><b>OI Zones</b> คือเส้นราคาจาก Open Interest ของออปชัน (ราคาที่มีสัญญาค้างอยู่มาก) BTC ดึงและอัปเดตให้เอง ส่วนทองใช้ไฟล์ OI รายวันของ CME (<a href="#oicme">ดูวิธีด้านล่าง</a>) ใช้คู่กับ DOM เพื่อดูว่าตอนราคาไปถึง มีคนรอจริงหรือไม่</p>
+ <figure><img src="img/m21.jpg" alt="แผนบน XAUUSD CFD 30 นาที: OI Zones, Volume Profile, Fib และ DOM Order Book" loading="lazy"><figcaption>แผนบน XAUUSD CFD 30 นาที (ภาพนี้ถ่ายตอนทองยังใช้ Binance XAU Options ตอนนี้ค่าเริ่มต้นคือ CME): OI Zones + Fixed range volume profile + Fib + DOM · วางแผนไว้ก่อน แล้วราคาลงมาใกล้โซนตามแผน</figcaption></figure>
  <div class="two">
   <div class="steps"><h4>อ่านเส้นกับแท่ง</h4><ul>
    <li><b>เส้น OI</b> = ป้ายบอกทาง ว่าราคาตรงไหนที่ "คนในตลาดสนใจ"</li>
@@ -413,7 +413,40 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <tr><td>Max pain</td><td>ราคาที่ผู้ถือออปชันได้น้อยที่สุดตอนหมดอายุ</td></tr>
   <tr><td>broken 22:30 · retest held</td><td>ราคาทะลุเส้นไปแล้วตอน 22:30 แล้วกลับมาทดสอบและยืนได้ (โซนที่ถูกทะลุจะจางและเป็นเส้นประ)</td></tr>
  </table></div>
- <div class="tip"><b>ไม่มีอะไรแน่นอน</b>แค่มองว่าจุดนี้อาจจะมีรีเจคหรือมีอาการได้ ใช้เป็นแผนและจุดที่ต้องจับตา ไม่ใช่สัญญาณเข้าเทรด · ทองใช้ OI ของออปชันทอง ส่วน BTC ใช้ OI จาก Deribit, Bybit, OKX และ Binance</div>
+ <div class="tip"><b>ไม่มีอะไรแน่นอน</b>แค่มองว่าจุดนี้อาจจะมีรีเจคหรือมีอาการได้ ใช้เป็นแผนและจุดที่ต้องจับตา ไม่ใช่สัญญาณเข้าเทรด · ทองใช้ OI ของออปชันทอง CME (COMEX) ส่วน BTC ใช้ OI จาก Deribit, Bybit, OKX และ Binance</div>
+
+ <h3 id="oicme">OI Zones ทองจาก CME (COMEX)</h3>
+ <p class="what">ออปชันทองที่คนทั้งโลกเทรดจริงอยู่ที่ <b>CME (COMEX)</b> ซึ่งมีสัญญาค้างมากกว่า Binance XAU Options หลายหมื่นเท่า VAYNEX จึงใช้ OI ของ CME เป็นค่าเริ่มต้นสำหรับกราฟทอง CME ประกาศ OI วันละครั้งในไฟล์ <b>Daily Bulletin Section 64</b> (PDF) โปรแกรมเปิดไฟล์นี้ในเบราว์เซอร์ให้ อ่านตัวเลข แล้วตีเส้นบนกราฟเอง</p>
+ <figure><img src="img/m24.jpg" alt="XAUUSD CFD 1 ชั่วโมง: OI Zones จาก CME COMEX วันศุกร์ 18 ธ.ค. 2026" loading="lazy"><figcaption>XAUUSD CFD 1 ชั่วโมง กับ OI ของ CME วันศุกร์ 18 ธ.ค. 2026: Strike 3800 (Call wall, Max pain, 640k ออนซ์) อยู่ที่ 3782.62 บนกราฟ CFD · Strike 3700 (Put 368k ออนซ์) อยู่ที่ 3682.62</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>ใช้งาน (วันละครั้ง)</h4><ol>
+   <li>เปิดกราฟทอง เช่น <b>XAUUSD CFD</b> แล้วกดปุ่ม <b>OI Zones</b> (ครั้งแรก หรือเมื่อยังไม่มีไฟล์ของวันล่าสุด)</li>
+   <li>VAYNEX เปิดหน้าต่างเบราว์เซอร์ของมันเอง (Chrome ถ้ามี ไม่มีก็ใช้ Edge) ไปที่ไฟล์ของ CME แล้วดาวน์โหลดให้ ถ้า CME ขึ้นหน้าให้ยืนยันว่าเป็นคน ให้ทำในหน้าต่างนั้นตามปกติ</li>
+   <li>ไฟล์ลงโฟลเดอร์ <b>cme\inbox</b> ของโปรแกรม VAYNEX อ่านแล้วตีเส้นให้ในไม่กี่วินาที ไม่ต้องย้ายไฟล์เอง</li>
+   <li>เมื่อ CME มีไฟล์ใหม่ มุมขวาบนของกราฟจะมีปุ่ม <b>Update OI</b> (หรือ <b>Update OI · Final</b> เมื่อฉบับสุดท้ายออก) กดปุ่มนี้เพื่อโหลดรอบใหม่</li>
+  </ol></div>
+  <div class="steps"><h4>ช่องทางอื่น</h4><ul>
+   <li><b>ดาวน์โหลดเอง</b>: ถ้าเปิดไฟล์ Section 64 จากเว็บ CME แล้วบันทึกลง <b>Downloads</b> หรือ Desktop โปรแกรมเจอและนำเข้าให้เอง (ไฟล์ต้นฉบับยังอยู่ที่เดิม)</li>
+   <li><b>Choose file…</b> ในหน้าตั้งค่า: เลือกไฟล์ Section 64 (PDF) หรือ DailyBulletin (ZIP) ที่มีอยู่แล้ว</li>
+   <li><b>NY browser refresh</b>: ให้โปรแกรมเปิดเบราว์เซอร์โหลดเองวันละครั้งช่วง 09:30–09:40 เวลานิวยอร์ก <b>เปิดเฉพาะเมื่อคุณได้รับอนุญาตจาก CME ให้ดึงข้อมูลแบบอัตโนมัติ</b> ค่าเริ่มต้นปิดไว้</li>
+   <li><b>CME DataMine</b> (บริการเสียเงินของ CME): ถ้ามีบัญชี โปรแกรมดึงไฟล์ผ่าน DataMine ได้เองโดยไม่ต้องเปิดเบราว์เซอร์</li>
+  </ul></div>
+ </div>
+ <figure><img src="img/m25.jpg" alt="หน้าตั้งค่า OI Zones: Gold options source CME (COMEX), Download CME PDF, Choose file" loading="lazy"><figcaption>กด ⚙ ข้างปุ่ม OI Zones: Gold options source = <b>CME (COMEX)</b> · บรรทัดถัดมาบอกว่าโหลดไฟล์วันไหน (Preliminary / Final) · ปุ่ม Download CME PDF และ Choose file…</figcaption></figure>
+ <h4>โปรแกรมเลื่อน Strike ให้ตรงกับกราฟ CFD อย่างไร</h4>
+ <ul>
+  <li>Strike ของ CME เป็นราคา <b>ฟิวเจอร์ส</b> (GC) ซึ่งสูงกว่าราคา spot / CFD เสมอ เช่นวันศุกร์ 18 ธ.ค. GC ก.พ. ปิด 3677.90 ขณะที่ CFD อยู่ราว 3660</li>
+  <li>VAYNEX หาราคาฟิวเจอร์สจากราคาปิดของออปชันในไฟล์เอง แยกตามสัญญา (ออปชัน ม.ค./ก.พ. อ้างอิง GC ก.พ., มี.ค./เม.ย. อ้างอิง GC เม.ย.) แล้วเทียบกับราคา CFD ตอน CME ปิดราคา 13:30 นิวยอร์ก</li>
+  <li>ส่วนต่างนี้ (วันนั้นราว 17.38) ถูกหักออกจากทุก Strike: Strike 3800 จึงอยู่ที่ <b>3782.62</b> บนกราฟ CFD</li>
+  <li>ส่วนต่างฟิวเจอร์สกับ spot ขยับเล็กน้อยระหว่างวัน เส้นจึงคลาดได้ไม่กี่ดอลลาร์ ใช้เป็นโซน ไม่ใช่ราคาเป๊ะ</li>
+ </ul>
+ <div class="tbl"><table>
+  <tr><th>สิ่งที่ปรับได้ (⚙ ข้างปุ่ม OI Zones)</th><th>ทำอะไร</th></tr>
+  <tr><td>Gold options source: CME (COMEX) / GLD / IAU / Binance</td><td>เลือกแหล่ง OI ของทอง แนะนำ CME · GLD/IAU และ Binance เป็นค่าประมาณ ตำแหน่งเส้นหนักไม่ตรงกับ CME</td></tr>
+  <tr><td>Strikes › Gold CME (แถบเลื่อน)</td><td>ซ่อน Strike เล็ก ค่าเริ่มต้น 20% = แสดงเฉพาะ Strike ที่ OI อย่างน้อย 20% ของ Strike ที่หนักที่สุดบนจอ (CME มี Strike ทุก 5 ดอลลาร์ ถ้าตั้ง 0% จะรกมาก) · BTC มีแถบของตัวเอง</td></tr>
+  <tr><td>Expiry</td><td>Nearest = รอบใกล้สุด · Within 1 week · All ≤ 35 days = รวม OI ทุกรอบภายใน 35 วัน</td></tr>
+ </table></div>
+ <div class="tip"><b>ไฟล์ใหม่ออกเมื่อไหร่ (เวลาไทย)</b>CME นับ OI วันละครั้งหลังปิดตลาด ไฟล์ของวันทำการหนึ่งออกวันถัดไป · ตั้งแต่ 1 ม.ค. 2027: ฉบับแรก (Preliminary) ราว <b>20:00</b> และฉบับสุดท้าย (Final) ราว <b>23:00</b> (ช่วงเวลาออมแสงของสหรัฐฯ ราว มี.ค.–พ.ย. เร็วขึ้น 1 ชั่วโมง) · ก่อนหน้านั้นฉบับแรกออกราว 13:00 · เสาร์-อาทิตย์ไม่มีไฟล์ใหม่ ใช้ของวันศุกร์ · OI เปลี่ยนวันละครั้ง ไม่ต้องกดซ้ำระหว่างวัน</div>
 </section>
 
 <section id="of">
@@ -661,6 +694,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="card"><h4>High/Low เมื่อวานไม่ตรงกับ MT5</h4><p>ตั้ง Settings › Data &amp; network › Gold CFD days ให้ตรงกับโบรกเกอร์ ถ้าไม่มีในรายการ ดูเวลาเซิร์ฟเวอร์ใน Market Watch ของ MT5 (GMT+2/+3 = 17:00 New York)</p></div>
   <div class="card"><h4>เปิดโปรแกรมไม่ขึ้น / จอดำ</h4><p>อัปเดตไดรเวอร์การ์ดจอ การ์ดจอต้องรองรับ DirectX 12 หรือ Vulkan เครื่องเก่ามากหรือ Remote Desktop บางแบบอาจเปิดไม่ได้</p></div>
   <div class="card"><h4>ตัวเลข Footprint ย่อเป็น 12.4k</h4><p>ปิด/เปิด “Short numbers” ได้ที่ Settings › Data &amp; network › Show sizes as</p></div>
+  <div class="card"><h4>OI Zones ทองไม่ขึ้นเส้น</h4><p>เช็กว่า ⚙ ข้างปุ่ม OI Zones เลือก CME (COMEX) แล้วดูบรรทัดสถานะ ถ้าเขียน No CME file yet ให้กด Download CME PDF หรือ Choose file… ถ้าหน้าต่างเบราว์เซอร์ค้างที่หน้ายืนยันของ CME ให้ทำให้เสร็จในหน้าต่างนั้น</p></div>
   <div class="card"><h4>ย้ายเครื่องใหม่</h4><p>ใช้ Settings › Data &amp; network › Backup สำรองไว้ แล้วกู้คืนบนเครื่องใหม่หลังติดตั้ง</p></div>
  </div>
 </section>
@@ -668,7 +702,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 </main>
 <footer><div class="wrap">
  อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
- VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.100
 </div></footer>
 <div id="box"><img alt=""></div>
 <script>
