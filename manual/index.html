@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.101</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.102</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -368,7 +368,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>DOM เปลี่ยนตลอด: กำแพงอาจถูกถอนก่อนราคาจะไปถึง ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</li>
   </ul></div>
  </div>
- <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
+ <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), บุ๊กแบบ<b>รายออเดอร์ (Level 3)</b> ของ <b>Bitstamp</b> และ <b>Bitfinex</b> (Add Bitstamp book / Add Bitfinex book: รู้ว่าแต่ละราคามีกี่ออเดอร์และออเดอร์เดี่ยวที่ใหญ่สุดเท่าไร), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด และบรรทัด <b>Orders</b> = จำนวนออเดอร์ / ออเดอร์ใหญ่สุดของ Bitstamp และ Bitfinex) · เปิด <b>Faint marks</b> แล้วจะเห็น <b>กรอบเส้นประสีม่วง</b> = ออเดอร์ใหญ่ออเดอร์เดียวถูกยกเลิกตอนราคาเข้ามาใกล้ (ค้างไว้อย่างน้อย 10 วินาที และไม่ได้วางกลับใกล้ ๆ: Market Maker ขยับราคาเสนอไม่นับ) และ <b>กรอบเส้นทึบ</b> = ออเดอร์ใหญ่ถูกเทรดจริง · Bitstamp บอกเองว่าแต่ละออเดอร์ถูกยกเลิกหรือถูกเทรด ส่วน Bitfinex ดูจากการเทรดที่ราคานั้นภายใน 1.5 วินาที · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
 
  <h3 id="oidom">OI Zones + DOM Order Book: ตัวอย่างการวางแผน</h3>
  <p class="what"><b>OI Zones</b> คือเส้นราคาจาก Open Interest ของออปชัน (ราคาที่มีสัญญาค้างอยู่มาก) BTC ดึงและอัปเดตให้เอง ส่วนทองใช้ไฟล์ OI รายวันของ CME (<a href="#oicme">ดูวิธีด้านล่าง</a>) ใช้คู่กับ DOM เพื่อดูว่าตอนราคาไปถึง มีคนรอจริงหรือไม่</p>
@@ -479,8 +479,8 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  </div>
  <div class="tbl"><table>
   <tr><th>ฝั่ง</th><th>กระดาน (ค่าเริ่มต้น)</th><th>ย้อนหลัง</th></tr>
-  <tr><td>Spot</td><td>Binance, Bybit, OKX, Coinbase, Kraken · MEXC เปิดเองได้</td><td>Binance ย้อนหลังครบจากแท่งเทียน กระดานอื่นเริ่มนับตั้งแต่เปิดกราฟ</td></tr>
-  <tr><td>Futures</td><td>Binance, Bybit, OKX, Hyperliquid · MEXC และสัญญา Coin-margined เปิดเองได้</td><td>เหมือนกัน</td></tr>
+  <tr><td>Spot (11)</td><td>Binance, Bybit, OKX, Coinbase, Kraken, Bitfinex, Bitstamp, Gemini, Bitget, Gate, Crypto.com · MEXC เปิดเองได้</td><td>Binance ย้อนหลังครบจากแท่งเทียน กระดานอื่นเริ่มนับตั้งแต่เปิดกราฟ</td></tr>
+  <tr><td>Futures (10)</td><td>Binance, Bybit, OKX, Hyperliquid, Bitget, Gate, Bitfinex, Deribit, dYdX, Lighter · Aster, MEXC และสัญญา Coin-margined เปิดเองได้</td><td>เหมือนกัน</td></tr>
  </table></div>
  <h4>ตั้งค่า (กด ⚙ ที่ชื่อ VAYNEX Market Delta)</h4>
  <div class="tbl"><table>
@@ -489,7 +489,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <tr><td>Draw as</td><td>Delta bars</td><td><b>Delta bars</b> = แท่งต่อแท่ง · <b>CVD</b> = เส้นสะสม ดูแนวโน้มแรงซื้อขาย</td></tr>
   <tr><td>CVD counts from</td><td>Visible range</td><td>เส้น CVD เริ่มนับจากแท่งซ้ายสุดบนจอ หรือ <b>Day</b> = เริ่มใหม่ทุกวัน (00:00 UTC)</td></tr>
   <tr><td>Strip height</td><td>22%</td><td>ความสูงของแถบเทียบกับกราฟ</td></tr>
-  <tr><td>Spot markets / Futures markets</td><td>ดูตารางด้านบน</td><td>ติ๊กกระดานที่จะรวม · MEXC ปิดไว้เพราะวอลุ่มมักสูงเกินจริง · Coin-margined ปิดไว้ เปิดได้ถ้าต้องการรวม</td></tr>
+  <tr><td>Spot markets / Futures markets</td><td>ดูตารางด้านบน</td><td>ติ๊กกระดานที่จะรวม · MEXC และ Aster ปิดไว้เพราะวอลุ่มมักสูงเกินจริง · กระดานที่ไม่มีตลาดของเหรียญนั้นขึ้นว่า not listed (เช่น Deribit ไม่มีทอง) · เมื่อเลือกเกิน 4 กระดาน ชื่อแถบจะย่อเป็น "11 exchanges" · Coin-margined ปิดไว้ เปิดได้ถ้าต้องการรวม</td></tr>
   <tr><td>Absorption marks</td><td>เปิด</td><td>สามเหลี่ยมบนแท่งเทียน</td></tr>
   <tr><td>Average of the last (bars)</td><td>20</td><td>จำนวนแท่งย้อนหลังที่ใช้คิดค่าเฉลี่ย Delta และขนาดแท่งเทียน</td></tr>
   <tr><td>Delta at least (x average)</td><td>2.5</td><td>Delta ต้องใหญ่กว่าค่าเฉลี่ยกี่เท่า ยิ่งสูงยิ่งเจอน้อยแต่ชัดขึ้น</td></tr>
@@ -741,7 +741,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 </main>
 <footer><div class="wrap">
  อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
- VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.101
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.102
 </div></footer>
 <div id="box"><img alt=""></div>
 <script>
