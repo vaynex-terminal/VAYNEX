@@ -352,6 +352,8 @@ mod tests {
 
     fn frame(index: usize, time: i64, close: f64) -> IndicatorFrame {
         IndicatorFrame {
+            gold_levels: None,
+            gold_setup: [0.; 6],
             index,
             time,
             basis: TimeOrTick::Time,
@@ -2211,6 +2213,7 @@ mod tests {
         flow_frame.chart.directional_volume_available = true;
         flow_frame.chart.buy_qty = 3.0;
         flow_frame.chart.trade = Some(TradeAggregate {
+            wick: [None; 12],
             buy_qty: 3.0,
             sell_qty: 0.0,
             buy_count: 2,
@@ -2247,6 +2250,7 @@ mod tests {
             .instantiate(IndicatorConfig::default())
             .expect("inputs should bind");
         let trade = TradeAggregate {
+            wick: [None; 12],
             buy_qty: 7.0,
             sell_qty: 3.0,
             buy_count: 3,

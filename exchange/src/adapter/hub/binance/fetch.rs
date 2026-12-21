@@ -602,7 +602,7 @@ async fn fetch_intraday_trades(
     let trades = de_trades
         .into_iter()
         .map(|de_trade| Trade {
-            aggregate_id: 0,
+            aggregate_id: de_trade.id,
             time: de_trade.time.into(),
             is_sell: de_trade.is_sell,
             price: Price::from_f64(de_trade.price).round_to_min_tick(ticker_info.min_ticksize),
@@ -738,7 +738,7 @@ async fn get_hist_trades_with_client(
                 let qty = qty_norm.normalize_qty(record.get(2)?.parse::<f64>().ok()?, price_f64);
 
                 Some(Trade {
-                    aggregate_id: 0,
+                    aggregate_id: record.get(0)?.parse().ok()?,
                     time: time.into(),
                     is_sell,
                     price,

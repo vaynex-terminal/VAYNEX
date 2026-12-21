@@ -31,14 +31,20 @@ pub enum Venue {
     Bybit,
     Coinbase,
     BinanceSpot,
+    /// Order by order (L3).
+    Bitstamp,
+    /// Order by order (L3), the 250 nearest per side.
+    Bitfinex,
 }
 
 impl Venue {
-    pub const ALL: [Venue; 4] = [
+    pub const ALL: [Venue; 6] = [
         Venue::Okx,
         Venue::Bybit,
         Venue::Coinbase,
         Venue::BinanceSpot,
+        Venue::Bitstamp,
+        Venue::Bitfinex,
     ];
 
     pub fn name(self) -> &'static str {
@@ -47,6 +53,8 @@ impl Venue {
             Venue::Bybit => "Bybit",
             Venue::Coinbase => "Coinbase spot",
             Venue::BinanceSpot => "Binance spot",
+            Venue::Bitstamp => "Bitstamp",
+            Venue::Bitfinex => "Bitfinex",
         }
     }
 }
@@ -59,6 +67,46 @@ pub struct VenueBook {
     pub depth: Arc<Depth>,
     /// When the book was last updated (local clock, ms).
     pub at: u64,
+    /// Order-by-order books (Bitstamp, Bitfinex): orders per price and the biggest one.
+    pub orders: Option<Arc<OrderCounts>>,
+    /// ... and the big orders that left since the book before.
+    pub exits: Vec<OrderExit>,
+}
+
+/// The orders resting at one price of an order-by-order book.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct L3Level {
+    pub orders: u32,
+    /// The biggest single order, sized as the book.
+    pub biggest: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OrderCounts {
+    pub bids: std::collections::BTreeMap<crate::Price, L3Level>,
+    pub asks: std::collections::BTreeMap<crate::Price, L3Level>,
+}
+
+/// A big single order that left the book. Sizes as the book (coin, or quote).
+#[derive(Debug, Clone, Copy)]
+pub struct OrderExit {
+    pub price: f64,
+    pub is_bid: bool,
+    /// the largest size it showed
+    pub shown: f64,
+    pub filled: f64,
+    pub cancelled: f64,
+    /// how long it rested
+    pub rested_ms: u64,
+    pub at: u64,
+    /// Bitstamp says why it left; Bitfinex's is told from its trades at that price.
+    pub exact: bool,
+    /// how far from the price it was placed, and was when it left
+    pub start_distance: f64,
+    pub distance: f64,
+    /// cancelled, but one about as big was placed near it right after (a market maker moving
+    /// its quote, not a pulled wall)
+    pub replaced: bool,
 }
 
 /// How often the OKX full book is asked for (its limit: 10 requests / 2 s per IP).
@@ -75,7 +123,7 @@ fn okx_hosts() -> [&'static str; 2] {
 /// Price step the venues' prices are kept to (finer than any of their ticks).
 const PRICE_TICK: f32 = 0.0001;
 
-fn quote_sizes() -> bool {
+pub(super) fn quote_sizes() -> bool {
     volume_size_unit() == SizeUnit::Quote
 }
 
@@ -123,6 +171,8 @@ fn bybit_stream(base: String) -> impl Stream<Item = VenueBook> {
                 venue: Venue::Bybit,
                 depth,
                 at: crate::clock::now_ms(),
+                orders: None,
+                exits: Vec::new(),
             }),
             _ => None,
         }
@@ -131,9 +181,9 @@ fn bybit_stream(base: String) -> impl Stream<Item = VenueBook> {
 
 /// Spot book levels kept: within this share of the mid price (Coinbase's book reaches 0.01 and
 /// millions of dollars).
-const SPOT_RANGE: f64 = 0.10;
+pub(super) const SPOT_RANGE: f64 = 0.10;
 /// Spot book updates come 10-25 times a second: the DOM gets the book at most this often.
-const SPOT_EMIT_MS: u64 = 300;
+pub(super) const SPOT_EMIT_MS: u64 = 300;
 
 /// A spot exchange's book of `base` (gold: PAXG): Coinbase or Binance spot.
 pub fn spot_stream(base: String, venue: Venue) -> impl Stream<Item = VenueBook> {
@@ -141,6 +191,16 @@ pub fn spot_stream(base: String, venue: Venue) -> impl Stream<Item = VenueBook> 
     let coin = if base == "XAU" { "PAXG" } else { base.as_str() };
     let product = match venue {
         Venue::BinanceSpot => format!("{coin}USDT"),
+        Venue::Bitstamp => format!("{coin}usd").to_lowercase(),
+        Venue::Bitfinex => {
+            // Bitfinex's gold token is XAUT; symbols over 3 letters take a colon
+            let coin = if base == "XAU" { "XAUT" } else { base.as_str() };
+            if coin.len() > 3 {
+                format!("t{coin}:USD")
+            } else {
+                format!("t{coin}USD")
+            }
+        }
         _ => format!("{coin}-USD"),
     };
     let (mut out, rx) = futures::channel::mpsc::channel::<VenueBook>(4);
@@ -152,6 +212,12 @@ pub fn spot_stream(base: String, venue: Venue) -> impl Stream<Item = VenueBook> 
             let session = match venue {
                 Venue::BinanceSpot => {
                     binance_spot_session(&product, &base, &mut out, &mut logged).await
+                }
+                Venue::Bitstamp => {
+                    super::venue_l3::bitstamp_session(&product, &base, &mut out, &mut logged).await
+                }
+                Venue::Bitfinex => {
+                    super::venue_l3::bitfinex_session(&product, &base, &mut out, &mut logged).await
                 }
                 _ => coinbase_session(&product, &base, &mut out, &mut logged).await,
             };
@@ -300,6 +366,8 @@ async fn coinbase_session(
             venue: Venue::Coinbase,
             depth: Arc::new(depth),
             at: now,
+            orders: None,
+            exits: Vec::new(),
         };
         if out.send(book).await.is_err() {
             return Ok(());
@@ -430,6 +498,8 @@ async fn binance_spot_session(
             venue: Venue::BinanceSpot,
             depth: Arc::new(depth),
             at: now,
+            orders: None,
+            exits: Vec::new(),
         };
         if out.send(book).await.is_err() {
             return Ok(());
@@ -438,7 +508,7 @@ async fn binance_spot_session(
 }
 
 /// The levels within SPOT_RANGE of `mid`, sized as the chart shows sizes.
-fn spot_depth(
+pub(super) fn spot_depth(
     bids: &std::collections::BTreeMap<crate::Price, f64>,
     asks: &std::collections::BTreeMap<crate::Price, f64>,
     mid: f64,
@@ -577,6 +647,8 @@ async fn okx_fetch(state: &mut OkxState) -> Result<VenueBook, String> {
         venue: Venue::Okx,
         depth: Arc::new(okx_depth(&book, contract, &state.inst_id)),
         at: crate::clock::now_ms(),
+        orders: None,
+        exits: Vec::new(),
     })
 }
 

@@ -212,10 +212,11 @@ impl KlineWidget<'_> {
                 .filter(|v| VENUES[**v].group == group)
                 .map(|v| VENUES[*v].name)
                 .collect();
-            if n.is_empty() {
-                "none chosen".to_owned()
-            } else {
-                n.join(" · ")
+            match n.len() {
+                0 => "none chosen".to_owned(),
+                // many exchanges: the count, their names are in the settings
+                1..=4 => n.join(" · "),
+                k => format!("{k} exchanges"),
             }
         };
         // exchanges that give nothing yet, with why
@@ -342,7 +343,12 @@ impl KlineWidget<'_> {
                             .count();
                         label.push_str(&format!("  {live}/{} live", s.chosen));
                     }
-                    let waiting = waiting(group);
+                    let mut waiting = waiting(group);
+                    if waiting.len() > 3 {
+                        let more = waiting.len() - 3;
+                        waiting.truncate(3);
+                        waiting.push(format!("+{more} more"));
+                    }
                     if !waiting.is_empty() {
                         label.push_str(&format!("  ({})", waiting.join(", ")));
                     }

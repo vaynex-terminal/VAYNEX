@@ -11,7 +11,7 @@
 //! that was not listened to from its first second is marked incomplete (the chart shows how many
 //! of the chosen exchanges each bar has).
 
-use exchange::adapter::extra_spot::{self, SpotEvent, SpotVenue};
+use exchange::adapter::extra_venues::{self, ExtraEvent, ExtraVenue};
 use exchange::adapter::{AdapterHandles, Event, Exchange, MarketKind, StreamConfig};
 use exchange::{PushFrequency, TickerInfo, Trade};
 use std::collections::{BTreeMap, HashMap};
@@ -31,14 +31,14 @@ pub struct VenueDef {
     pub input: &'static str,
     pub name: &'static str,
     pub exchange: Exchange,
-    /// Coinbase / Kraken: a spot exchange with its own small trade feed (`exchange` unused).
-    pub extra: Option<SpotVenue>,
+    /// An exchange with its own small trade feed (`exchange_venues`; `exchange` unused).
+    pub extra: Option<ExtraVenue>,
     pub group: Group,
     /// On by default.
     pub on: bool,
 }
 
-pub const VENUES: [VenueDef; 14] = [
+pub const VENUES: [VenueDef; 27] = [
     VenueDef {
         input: "spot_binance",
         name: "Binance",
@@ -139,7 +139,7 @@ pub const VENUES: [VenueDef; 14] = [
         input: "spot_coinbase",
         name: "Coinbase",
         exchange: Exchange::BinanceSpot,
-        extra: Some(SpotVenue::Coinbase),
+        extra: Some(ExtraVenue::Coinbase),
         group: Group::Spot,
         on: true,
     },
@@ -147,9 +147,113 @@ pub const VENUES: [VenueDef; 14] = [
         input: "spot_kraken",
         name: "Kraken",
         exchange: Exchange::BinanceSpot,
-        extra: Some(SpotVenue::Kraken),
+        extra: Some(ExtraVenue::Kraken),
         group: Group::Spot,
         on: true,
+    },
+    VenueDef {
+        input: "spot_bitfinex",
+        name: "Bitfinex",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Bitfinex),
+        group: Group::Spot,
+        on: true,
+    },
+    VenueDef {
+        input: "spot_bitstamp",
+        name: "Bitstamp",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Bitstamp),
+        group: Group::Spot,
+        on: true,
+    },
+    VenueDef {
+        input: "spot_gemini",
+        name: "Gemini",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Gemini),
+        group: Group::Spot,
+        on: true,
+    },
+    VenueDef {
+        input: "spot_bitget",
+        name: "Bitget",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::BitgetSpot),
+        group: Group::Spot,
+        on: true,
+    },
+    VenueDef {
+        input: "spot_gate",
+        name: "Gate",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::GateSpot),
+        group: Group::Spot,
+        on: true,
+    },
+    VenueDef {
+        input: "spot_cryptocom",
+        name: "Crypto.com",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::CryptoCom),
+        group: Group::Spot,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_bitget",
+        name: "Bitget",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::BitgetPerp),
+        group: Group::Futures,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_gate",
+        name: "Gate",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::GatePerp),
+        group: Group::Futures,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_bitfinex",
+        name: "Bitfinex",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::BitfinexPerp),
+        group: Group::Futures,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_deribit",
+        name: "Deribit",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Deribit),
+        group: Group::Futures,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_dydx",
+        name: "dYdX",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Dydx),
+        group: Group::Futures,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_lighter",
+        name: "Lighter",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Lighter),
+        group: Group::Futures,
+        on: true,
+    },
+    VenueDef {
+        input: "perp_aster",
+        name: "Aster",
+        exchange: Exchange::BinanceSpot,
+        extra: Some(ExtraVenue::Aster),
+        group: Group::Futures,
+        on: false,
     },
 ];
 
@@ -683,23 +787,21 @@ pub fn stream(
 /// Coinbase / Kraken: their own trade feed; size in coins times price is the dollar value.
 async fn run_extra(
     output: &mut iced::futures::channel::mpsc::Sender<()>,
-    spot: SpotVenue,
+    extra: ExtraVenue,
     asset: &str,
     venue: usize,
 ) {
     use iced::futures::{SinkExt, StreamExt};
-    // gold: PAXG is the gold token both list against the dollar
-    let base = if asset == "GOLD" { "PAXG" } else { asset };
-    let symbol = spot.symbol(base);
-    with_flow(asset, venue, |flow| flow.symbol = Some(symbol.clone()));
+    let name = VENUES[venue].name;
+    with_flow(asset, venue, |flow| flow.symbol = extra.symbol(asset));
     set_status(asset, venue, "connecting…");
-    let mut events = Box::pin(extra_spot::trades(spot, symbol));
+    let mut events = Box::pin(extra_venues::trades(extra, asset.to_owned()));
     let mut last_yield = Instant::now();
     let mut last_compact = Instant::now();
     while let Some(event) = events.next().await {
         let now = exchange::clock::now_ms();
         match event {
-            SpotEvent::Trades(trades) => {
+            ExtraEvent::Trades(trades) => {
                 with_flow(asset, venue, |flow| {
                     if flow.spans.last().is_none_or(|(_, until)| until.is_some()) {
                         let first = trades.iter().map(|t| t.time).min();
@@ -707,7 +809,7 @@ async fn run_extra(
                         flow.status = "live".into();
                     }
                     for t in &trades {
-                        flow.add(t.time, Amt::trade(t.is_sell, t.qty * t.price, t.qty));
+                        flow.add(t.time, Amt::trade(t.is_sell, t.coin * t.price, t.coin));
                     }
                     if last_compact.elapsed() >= Duration::from_secs(60) {
                         if std::env::var_os("VAYNEX_DEBUG_MARKET_FLOW").is_some() {
@@ -716,7 +818,7 @@ async fn run_extra(
                                 buy: b, sell: s, ..
                             } = flow.live(minute, minute + MIN);
                             log::info!(
-                                "market flow {asset} {spot:?} {spot:?}Spot minute {minute}: bought {b:.0} sold {s:.0} covered {}",
+                                "market flow {asset} {name} {extra:?} minute {minute}: bought {b:.0} sold {s:.0} covered {}",
                                 flow.covered(minute, minute + MIN)
                             );
                         }
@@ -729,20 +831,18 @@ async fn run_extra(
                     let _ = output.send(()).await;
                 }
             }
-            SpotEvent::Connected => set_status(asset, venue, "connected"),
-            SpotEvent::Disconnected(why) => {
-                log::warn!("market delta: {spot:?} {asset}: {why}");
-                let lower = why.to_ascii_lowercase();
-                let unlisted = ["unknown", "not found", "invalid", "currency pair"]
-                    .iter()
-                    .any(|w| lower.contains(w));
+            ExtraEvent::Connected => set_status(asset, venue, "connected"),
+            ExtraEvent::NotListed => {
                 with_flow(asset, venue, |flow| {
                     flow.close_span(now);
-                    flow.status = if unlisted {
-                        "not listed".into()
-                    } else {
-                        format!("reconnecting ({why})")
-                    };
+                    flow.status = "not listed".into();
+                });
+            }
+            ExtraEvent::Disconnected(why) => {
+                log::warn!("market delta: {name} {extra:?} {asset}: {why}");
+                with_flow(asset, venue, |flow| {
+                    flow.close_span(now);
+                    flow.status = format!("reconnecting ({why})");
                 });
             }
         }

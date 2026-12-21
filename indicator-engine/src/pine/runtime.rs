@@ -240,7 +240,9 @@ struct Bars {
     cap: usize,
 }
 
-const BAR_COLUMNS: usize = 6;
+fn bar_columns(prog: &Program) -> usize {
+    if prog.uses_wick { 24 } else { 6 }
+}
 
 impl Bars {
     fn new(columns: usize, cap: usize) -> Self {
@@ -388,7 +390,7 @@ impl Child {
             owner: spec
                 .owner
                 .map(|func| Ctx::new(&prog.funcs[func as usize].layout, prog.max_bars_back)),
-            bars: Bars::new(BAR_COLUMNS + prog.source_history.len(), cap),
+            bars: Bars::new(bar_columns(&prog) + prog.source_history.len(), cap),
             results: Vec::new(),
             last_served: None,
             developing: None,
@@ -405,6 +407,8 @@ fn htf_row(prog: &Program, bar: &crate::htf::HtfBar) -> Vec<f64> {
         bar.volume,
         bar.time as f64,
     ];
+    // HTF history has only OHLCV. Never substitute chart footprint values.
+    row.resize(bar_columns(prog), f64::NAN);
     for spec in &prog.inputs {
         if spec.kind == InputKind::Source {
             row.push(match spec.source_field.unwrap_or(Field::Close) {
@@ -594,7 +598,7 @@ impl PineInstance {
             })
             .collect();
         let cap = prog.bar_history.capacity(prog.max_bars_back).max(3);
-        let bars = Bars::new(BAR_COLUMNS + prog.source_history.len(), cap);
+        let bars = Bars::new(bar_columns(&prog) + prog.source_history.len(), cap);
         let state = State::new(&prog);
         let children = (0..prog.securities.len()).map(|_| None).collect();
         Self {
@@ -738,6 +742,10 @@ impl PineInstance {
             finite(frame.chart.volume),
             frame.time as f64,
         ];
+        if self.prog.uses_wick {
+            row.extend(frame.chart.trade.map_or([None; 12], |t| t.wick).map(finite));
+            row.extend(frame.gold_setup);
+        }
         for (index, spec) in self.prog.inputs.iter().enumerate() {
             if spec.kind == InputKind::Source {
                 row.push(source_value(spec, frame, self.source_ordinal[index]));
@@ -1017,6 +1025,7 @@ impl Run<'_> {
             Field::Low => column(2),
             Field::Close => column(3),
             Field::Volume => column(4),
+            Field::Wick(i) => column(6 + i as usize),
             Field::Time => {
                 let t = column(5);
                 return if t.is_finite() {
@@ -1318,12 +1327,12 @@ impl Run<'_> {
             }
             Ex::Input(index) => self.inputs[*index as usize].clone(),
             Ex::Source(index) => {
-                let column = BAR_COLUMNS + self.source_ordinal[*index as usize];
+                let column = bar_columns(self.prog) + self.source_ordinal[*index as usize];
                 V::float(self.bars.get(column, 0))
             }
             Ex::SourceHist(index, offset) => {
                 let offset = self.eval(ctx, offset)?;
-                let column = BAR_COLUMNS + self.source_ordinal[*index as usize];
+                let column = bar_columns(self.prog) + self.source_ordinal[*index as usize];
                 offset_of(&offset).map_or(V::Na, |back| V::float(self.bars.get(column, back)))
             }
             Ex::ExprHist { site, expr, offset } => {

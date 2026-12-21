@@ -485,6 +485,8 @@ fn smoke_frame(index: usize) -> IndicatorFrame {
     let step = index as f64;
     let close = 100.0 + step * 0.25 + (index % 7) as f64;
     IndicatorFrame {
+        gold_levels: None,
+        gold_setup: [0.; 6],
         index,
         time: (index as i64).saturating_mul(60_000),
         basis: TimeOrTick::Time,
@@ -503,6 +505,7 @@ fn smoke_frame(index: usize) -> IndicatorFrame {
             buy_qty: 40.0 + (index % 11) as f64,
             sell_qty: 30.0 + (index % 9) as f64,
             trade: Some(TradeAggregate {
+                wick: [None; 12],
                 buy_qty: 12.0 + (index % 5) as f64,
                 sell_qty: 8.0 + (index % 4) as f64,
                 buy_count: 3 + (index % 6) as u64,
@@ -1019,7 +1022,7 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
             _ => return Err(usage.to_owned()),
         }
     }
-    let read_csv = |path: &str| -> Result<Vec<[f64; 6]>, String> {
+    let read_csv = |path: &str| -> Result<Vec<Vec<f64>>, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let mut rows = Vec::new();
         for line in text.lines() {
@@ -1028,7 +1031,7 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
                 .filter_map(|c| c.trim().parse().ok())
                 .collect();
             if cells.len() >= 5 {
-                rows.push([
+                rows.push(vec![
                     cells[0],
                     cells[1],
                     cells[2],
@@ -1036,6 +1039,10 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
                     cells[4],
                     cells.get(5).copied().unwrap_or(0.0),
                 ]);
+                // Optional exact footprint columns, in TradeAggregate.wick order.
+                if matches!(cells.len(), 14 | 18 | 24) && line.split(',').count() == cells.len() {
+                    rows.last_mut().unwrap().extend_from_slice(&cells[6..]);
+                }
             }
         }
         Ok(rows)
@@ -1097,7 +1104,14 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
         .min()
         .unwrap_or(0);
     let context = std::sync::Arc::new(flowsurface_indicator_engine::ChartContext {
-        ticker: if asset == 2 { "BTCUSDT" } else { "XAUUSD" }.to_owned(),
+        ticker: if asset == 2 {
+            "BTCUSDT"
+        } else if bars.first().is_some_and(|r| r.len() == 24) {
+            "XAUUSD_CFD"
+        } else {
+            "XAUUSD"
+        }
+        .to_owned(),
         exchange: "CLI".to_owned(),
         interval_ms,
         last_index: total.saturating_sub(1),
@@ -1108,6 +1122,13 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
     let mut strategy = None;
     for (index, r) in bars.iter().enumerate() {
         let frame = IndicatorFrame {
+            gold_levels: None,
+            gold_setup: std::array::from_fn(|i| {
+                r.get(i + 18)
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.)
+            }),
             index,
             time: r[0] as i64,
             basis: TimeOrTick::Time,
@@ -1125,7 +1146,10 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
                 directional_volume_available: false,
                 buy_qty: 0.0,
                 sell_qty: 0.0,
-                trade: None,
+                trade: (matches!(r.len(), 14 | 18 | 24)).then(|| TradeAggregate {
+                    wick: std::array::from_fn(|i| r.get(i + 6).copied().filter(|v| v.is_finite())),
+                    ..Default::default()
+                }),
             },
             open_interest: None,
             series_inputs: Vec::new().into(),

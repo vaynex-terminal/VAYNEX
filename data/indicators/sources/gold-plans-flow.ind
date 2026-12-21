@@ -1,0 +1,549 @@
+//@version=5
+// @vaynex-id core.gold-plans-flow
+// @vaynex-description XAUUSD paper signals. One shared log. Split exits are simulated. M1 Convert CFD: IR H1 2R, TailStepShake 1R, Multi-HVN 4R, QuietDrive Tight 1R, TailStepSweep 1R. Three Bar M30 2R with exact M1 footprint and H1 range, Day and Extended. M5: Scalp, Day and Extended. M15 shows Extended only. Click labels to toggle risk boxes or a log row to locate a signal. OHLC simulation, Scalp requires M5 XAUUSD CFD and exact Binance flow. Research only, no orders.
+indicator("Gold Plans | Flow Paper",shorttitle="Gold Plans Flow",overlay=true,max_labels_count=160,max_boxes_count=500)
+shortOn = input.bool(true,"Scalp M5",group="1 · Plans")
+dayOn = input.bool(false,"Day M5",group="1 · Plans")
+longOn = input.bool(false,"Extended M15",group="1 · Plans")
+shortR = input.float(1.0,"Single exit only · net R",minval=1.0,maxval=3.0,step=0.5,tooltip="Net target after the estimated cost on both winning and losing outcomes. Gross chart distance is larger.",group="2 · Scalp M5")
+shortMin = input.int(30,"Minutes",minval=5,maxval=60,step=5,group="2 · Scalp M5")
+fixed = input.float(4.0,"Stop USD",minval=0.5,maxval=15.0,step=0.25,group="2 · Scalp M5")
+dayR = input.float(1.0,"Single exit only · net R",minval=1.0,maxval=3.0,step=0.5,tooltip="Net target after the estimated cost on both winning and losing outcomes. Gross chart distance is larger.",group="3 · Day M5")
+dayMin = input.int(180,"Minutes",minval=15,maxval=720,step=15,group="3 · Day M5")
+longR = input.float(1.0,"Single exit only · net R",minval=1.0,maxval=3.0,step=0.5,tooltip="Net target after the estimated cost on both winning and losing outcomes. Gross chart distance is larger.",group="4 · Extended M15")
+longMin = input.int(360,"Minutes",minval=15,maxval=720,step=15,group="4 · Extended M15")
+cost = input.float(0.35,"Estimated round trip USD/oz",minval=0,step=0.05,group="1 · Plans")
+boxMode = input.string("On click","Trade boxes",options=["On click","Always","Off"],group="Display")
+info = input.bool(true,"Signal log",group="Display")
+loc = input.string("Bottom left","Log corner",options=["Bottom left","Bottom right","Top left","Top right"],group="Display")
+keep = input.int(12,"Log rows",minval=2,maxval=40,group="Display")
+showReach = input.bool(true,"Show independent Best column",group="Display",tooltip="Follow each signal to its time limit even after the paper exit. Best is the highest net R touched, not booked profit. Stop wins ambiguous bars.")
+reachBE = input.bool(true,"Reach study: stop at entry after TP1",group="Display",tooltip="From the next bar. This affects Best and hit counts only, never the plan exit.")
+scSplit = input.string("25 / 25 / 50","Paper exits",options=["Single","50 / 50","70 / 30","Equal thirds","50 / 30 / 20","25 / 25 / 50"],group="2 · Scalp M5",tooltip="Single uses the configured net R. Split exits use 1R, 2R and optionally 3R. Percent of initial size.")
+scStop = input.string("Entry at TP1, 1R at TP2","Remaining stop",options=["Original SL","Entry after TP1","Costs after TP1","Entry after TP2","Entry at TP1, 1R at TP2"],group="2 · Scalp M5",tooltip="Changes take effect on the next chart bar. Entry does not cover costs. Single exits keep the original stop.")
+dySplit = input.string("25 / 25 / 50","Paper exits",options=["Single","50 / 50","70 / 30","Equal thirds","50 / 30 / 20","25 / 25 / 50"],group="3 · Day M5",tooltip="Single uses the configured net R. Split exits use 1R, 2R and optionally 3R. Percent of initial size.")
+dyStop = input.string("Original SL","Remaining stop",options=["Original SL","Entry after TP1","Costs after TP1","Entry after TP2","Entry at TP1, 1R at TP2"],group="3 · Day M5",tooltip="Changes take effect on the next chart bar. Entry does not cover costs. Single exits keep the original stop.")
+exSplit = input.string("25 / 25 / 50","Paper exits",options=["Single","50 / 50","70 / 30","Equal thirds","50 / 30 / 20","25 / 25 / 50"],group="4 · Extended M15",tooltip="Single uses the configured net R. Split exits use 1R, 2R and optionally 3R. Percent of initial size.")
+exStop = input.string("Entry after TP1","Remaining stop",options=["Original SL","Entry after TP1","Costs after TP1","Entry after TP2","Entry at TP1, 1R at TP2"],group="4 · Extended M15",tooltip="Changes take effect on the next chart bar. Entry does not cover costs. Single exits keep the original stop.")
+triOn = input.bool(true,"Three Bar M30 · 2R (M1 only)",group="1 · Plans",tooltip="Paper study on XAUUSD CFD. Closed M30 setup, H1 range, exact M1 Delta rotation + POC. Full 2R exit or 240 min, latest 20:55 UTC. Fixed cooldown. Forward results from 21 Dec 2026.")
+irOn = input.bool(true,"Impulse Retest H1 · 2R",group="5 · Convert CFD M1 · Paper",tooltip="M5/M15/H1 impulse retest + M1 Delta rotation + H1 bias. Market. 105 minutes.")
+shakeOn = input.bool(true,"TailStepShake · 1R",group="5 · Convert CFD M1 · Paper",tooltip="M5 Tail60 / StepBack / ShakeOut. M1 confirmation and 10m limit. 120m from setup.")
+multiOn = input.bool(true,"Multi-HVN · 4R",group="5 · Convert CFD M1 · Paper",tooltip="Prior H4 volume node with M15, H1 or daily node. POC migration and expansion. Market, half M15 structure stop. 240m.")
+tightOn = input.bool(true,"QuietDrive Tight · 1R",group="5 · Convert CFD M1 · Paper",tooltip="M5 compression < 0.65 ATR. M1 confirmation and 10m limit. Small research sample.")
+sweepOn = input.bool(true,"TailStepSweep · 1R",group="5 · Convert CFD M1 · Paper",tooltip="M5 Tail60 / StepBack / ThinSweep. M1 confirmation and 10m limit.")
+activePlan(int id) =>
+    id==0 ? shortOn : id==1 ? dayOn : id==2 ? longOn : id==3 ? triOn : id==4 ? irOn : id==5 ? shakeOn : id==6 ? multiOn : id==7 ? tightOn : sweepOn
+rr(int id) =>
+    id==6 ? 4 : id==3 or id==4 ? 2 : 1
+ttlOf(int id) =>
+    id==0 ? shortMin : id==1 ? dayMin : id==2 ? longMin : id==4 ? 105 : id==3 or id==6 ? 240 : 120
+codeOf(int id) =>
+    id==4 ? "IRv1" : id==5 ? "TSv1" : id==6 ? "MHv1" : id==7 ? "QDv1" : "SWv1"
+isLimit(int id) =>
+    id==5 or id==7 or id==8
+modeFor(int id) =>
+    id==0 ? scSplit : id==1 ? dySplit : id==2 ? exSplit : "Single"
+stopFor(int id) =>
+    id==0 ? scStop : id==1 ? dyStop : id==2 ? exStop : "Original SL"
+legs(string mode) =>
+    mode=="Single" ? 1 : mode=="50 / 50" or mode=="70 / 30" ? 2 : 3
+portion(string mode,int k) =>
+    mode=="Single" ? 1.0 : mode=="50 / 50" ? 0.5 : mode=="70 / 30" ? (k==1 ? 0.7 : 0.3) : mode=="Equal thirds" ? 1.0/3.0 : mode=="50 / 30 / 20" ? (k==1 ? 0.5 : k==2 ? 0.3 : 0.2) : (k==3 ? 0.5 : 0.25)
+mid(int n) =>
+    (ta.highest(high,n)+ta.lowest(low,n))*0.5
+context(int n) =>
+    float m = mid(n)
+    [close,m,m[2],low,high]
+[c4,m4,p4,l4,h4] = request.security(syminfo.tickerid,"240",context(6)[1],lookahead=barmerge.lookahead_on)
+[c1,m1,p1,l1,h1] = request.security(syminfo.tickerid,"60",context(12)[1],lookahead=barmerge.lookahead_on)
+[ca,ma,pa,la,ha] = request.security(syminfo.tickerid,"15",context(8)[1],lookahead=barmerge.lookahead_on)
+
+scan() =>
+    [time,open,high,low,close,high[1],low[1],ta.highest(high,5)[1],ta.lowest(low,5)[1],ta.sma(ta.tr(true),14),time[1]]
+[t5,o5,h5,l5,c5,ph5,pl5,hh5,ll5,a5,pt5] = request.security(syminfo.tickerid,"5",scan()[1],lookahead=barmerge.lookahead_on)
+[t15,o15,h15,l15,c15,ph15,pl15,hh15,ll15,a15,pt15] = request.security(syminfo.tickerid,"15",scan()[1],lookahead=barmerge.lookahead_on)
+tf = timeframe.in_seconds()/60.0
+ok = tf == 1 or tf == 5 or tf == 15
+d = c4 > m4 and c1 <= m1 ? 1 : c4 < m4 and c1 >= m1 ? -1 : 0
+utc = hour(time,"UTC")
+tip5 = d == 1 ? l5 : h5
+tip15 = d == 1 ? l15 : h15
+risk5 = math.max(4.0,math.max((c5-tip5)*d+0.15*a5,1.75*a5))
+risk15 = math.max(6.0,math.max((c15-tip15)*d+0.1*a15,a15))
+good5 = (c5-o5)*d > 0 and (c5-(l5+h5)*0.5)*d > 0 and h5-l5 < 2*a5
+good15 = (c15-o15)*d > 0 and (c15-(l15+h15)*0.5)*d > 0 and h15-l15 < 2*a15
+edge15 = d == 1 ? ll15 : hh15
+goldChart = syminfo.ticker == "XAUUSD" or str.contains(syminfo.ticker,"XAUUSD_CFD")
+delta = d == 1 ? fp_lower_delta[1] : fp_upper_delta[1]
+prints = d == 1 ? fp_lower_count[1] : fp_upper_count[1]
+wickWidth = d == 1 ? fp_lower_width[1] : fp_upper_width[1]
+hasFlow = not na(fp_ready[1]) and fp_ready[1] == 1 and time-time[1]==300000
+absorb = tf==5 and goldChart and hasFlow and not na(delta) and prints>=5 and wickWidth>=0.019999 and fp_body[1]*d>0 and delta*d<=-0.25
+trigger5 = ok and tf <= 5 and time-t5 == 300000 and t5-pt5 == 300000 and d != 0 and utc >= 6 and utc < 18 and good5 and (c5-(d==1?ph5:pl5))*d>0 and (tip5-ma)*d<0 and (c5-ma)*d>0 and risk5<=15
+trigger15 = ok and time-t15 == 900000 and t15-pt15 == 900000 and d != 0 and utc >= 6 and utc < 14 and good15 and (tip15-edge15)*d<0 and (c15-edge15)*d>0 and risk15<=25
+triScan() =>
+    [time,open,high,low,close,open[2],close[2],low[1],low[2],high[1],high[2],ta.sma(ta.tr(true),14)[1],time[7]]
+[bt,bo,bh,bl,bc,bo2,bc2,bl1,bl2,bh1,bh2,ba,bt7] = request.security(syminfo.tickerid,"30",triScan()[1],lookahead=barmerge.lookahead_on)
+range8() =>
+    math.abs(close-close[8]) <= 0.30*8*ta.sma(math.abs(close-close[1]),8) ? 1 : 0
+flatHour = request.security(syminfo.tickerid,"60",range8()[1],lookahead=barmerge.lookahead_on)
+var int lockUntil = 0
+var int armed = 0
+var int anchor = 0
+var float baseSL = na
+var int triWins = 0
+var int freshN = 0
+var int freshW = 0
+var float freshR = 0.0
+minuteNow = hour(time,"UTC")*60+minute(time,"UTC")
+triChart = tf==1 and str.contains(syminfo.ticker,"XAUUSD_CFD")
+flowOK = fp_first_id[1]>0 and fp_last_id[2]>0 and fp_first_id[1]==fp_last_id[2]+1 and time-time[2]==120000
+if triOn and triChart and time-bt==1800000
+    armed := 0
+    int dir = bc>bo and bc>(bh+bl)*0.5 and bo2>bc2 and bl1<bl2 and bc>bh1 ? 1 : bc<bo and bc<(bh+bl)*0.5 and bo2<bc2 and bh1>bh2 and bc<bl1 ? -1 : 0
+    float width = dir==1 ? bc-math.min(bl1,bl)+0.12*ba : math.max(bh1,bh)-bc+0.12*ba
+    if time>=lockUntil and minuteNow>=180 and minuteNow<1140 and time-time[240]==14400000 and bt-bt7==12600000 and flatHour==1 and width>0 and width<=4*ba
+        armed := dir
+        anchor := time
+        baseSL := math.max(1.5,math.ceil(width*100-0.0000001)/100)
+if armed!=0 and (time-anchor>180000 or (time>anchor and (high[1]>=bc+baseSL or low[1]<=bc-baseSL)))
+    armed := 0
+triDir = armed
+triRisk = baseSL+(close[1]-bc)*triDir
+triFire = triOn and triChart and triDir!=0 and flowOK and (close[1]-open[1])*triDir>0 and fp_ratio[1]*triDir>0.08 and fp_ratio[2]*triDir<0 and (close[1]-fp_minute_poc[1])*triDir>0 and triRisk>=0.5
+if triFire
+    armed := 0
+    lockUntil := time+14400000
+nameOf(int id) =>
+    id == 0 ? "ABS M5" : id == 1 ? "DAY M5" : id==2 ? "EXT M15" : id==3 ? "3B M30 2R" : id==4 ? "IR H1 2R" : id==5 ? "Shake 1R" : id==6 ? "HVN 4R" : id==7 ? "Tight 1R" : "Sweep 1R"
+keyOf(int id,int stamp) =>
+    "gp" + str.tostring(id) + "-" + str.tostring(stamp)
+px(float v) =>
+    str.tostring(v,"#.00")
+pad(int n) =>
+    (n < 10 ? "0" : "") + str.tostring(n)
+stampText(int stamp) =>
+    pad(dayofmonth(stamp,"UTC")) + "/" + pad(month(stamp,"UTC")) + " " + pad(hour(stamp,"UTC")) + ":" + pad(minute(stamp,"UTC"))
+levelPx(float entry, float stop, int dir, int multiple) =>
+    float tickSize = math.max(syminfo.mintick,0.000001)
+    entry+dir*math.ceil(((math.abs(entry-stop)+cost)*multiple+cost)/tickSize-0.00000001)*tickSize
+countText(int count, int total) =>
+    str.tostring(count)+(total>0 ? " ("+str.tostring(100.0*count/total,"#")+"%)" : "")
+var int[] fills = array.new_int()
+var float[] remain = array.new_float()
+var float[] activeSL = array.new_float()
+var box[] secondBox = array.new_box(9,na)
+var box[] thirdBox = array.new_box(9,na)
+var int[] paid1 = array.new_int(9,0)
+var int[] paid2 = array.new_int(9,0)
+var int[] paid3 = array.new_int(9,0)
+var int[] starts = array.new_int(9,0)
+var int[] watching = array.new_int()
+var int[] best = array.new_int()
+var int[] tm = array.new_int()
+var int[] dirs = array.new_int()
+var float[] prices = array.new_float()
+var float[] stops = array.new_float()
+var float[] goals = array.new_float()
+var string[] results = array.new_string()
+var float[] pnl = array.new_float()
+
+var int[] ids = array.new_int()
+var int[] placed = array.new_int(9,0)
+var float[] pendingRisk = array.new_float(9,0.0)
+var float[] pendingPrice = array.new_float(9,0.0)
+var int[] origin = array.new_int(9,0)
+var int[] positive = array.new_int(9,0)
+var int[] repeats = array.new_int()
+var int distinct = 0
+var int shared = 0
+var float distinctNet = 0.0
+int buySeen = 0
+int sellSeen = 0
+var int[] running = array.new_int(9,-1)
+var int[] won = array.new_int(9,0)
+var int[] lost = array.new_int(9,0)
+var int[] expiredN = array.new_int(9,0)
+var float[] totals = array.new_float(9,0.0)
+var box[] riskBoxes = array.new_box(9,na)
+var box[] profitBoxes = array.new_box(9,na)
+var label[] markers = array.new_label(9,na)
+var int[] begins = array.new_int(9,0)
+up = color.rgb(23,186,154)
+down = color.rgb(244,90,102)
+ink = color.rgb(227,232,242)
+dim = color.rgb(153,170,190)
+header = color.rgb(32,40,55)
+click = boxMode == "On click"
+
+// Research outcomes are tracked separately from the configured single paper exit.
+if showReach and array.size(watching)>0
+    for k = array.size(watching)-1 to 0
+        int j = array.get(watching,k)
+        int plan = array.get(ids,j)
+        int pos = array.get(dirs,j)
+        float entry = array.get(prices,j)
+        float stop = array.get(stops,j)
+        int got = array.get(best,j)
+        int ttl = ttlOf(plan)
+        float barrier = reachBE and got>0 ? entry : stop
+        bool hitStop = pos==1 ? low[1]<=barrier : high[1]>=barrier
+        if not hitStop
+            float extreme = pos==1 ? high[1] : low[1]
+            while got<(plan==6 ? 4 : 3) and (extreme-levelPx(entry,stop,pos,got+1))*pos>=0
+                got += 1
+            array.set(best,j,got)
+        if (plan>=3 and plan!=4 and minuteNow>=1255) or hitStop or got==(plan==6 ? 4 : 3) or time-array.get(tm,j)>=ttl*60000
+            array.remove(watching,k)
+
+for id = 0 to 8
+    int at = array.get(running,id)
+    string tag = nameOf(id)
+    int hold = ttlOf(id)
+    float reward = id == 0 ? shortR : id == 1 ? dayR : id>=3 ? rr(id) : longR
+    string mode = modeFor(id)
+    string policy = stopFor(id)
+    int steps = legs(mode)
+    if at >= 0
+        int pos = array.get(dirs,at)
+        int start = array.get(tm,at)
+        int begin = array.get(begins,id)
+        if array.get(repeats,at)>0
+            tag := tag+" *"
+        float en = array.get(prices,at)
+        float sl = array.get(stops,at)
+        float tp = array.get(goals,at)
+        box lossBox = array.get(riskBoxes,id)
+        box winBox = array.get(profitBoxes,id)
+        label marker = array.get(markers,id)
+        int got = array.get(fills,at)
+        float leftQty = array.get(remain,at)
+        float net = array.get(pnl,at)
+        float barrier = array.get(activeSL,at)
+        bool stopped = pos == 1 ? low[1] <= barrier : high[1] >= barrier
+        bool expired = time-array.get(origin,id) >= hold*60000 or (id>=3 and id!=4 and minuteNow>=1255)
+        float risk = math.abs(en-sl)+cost
+        if not na(lossBox)
+            box.set_right(lossBox,math.max(begin+25,bar_index))
+            if got<1
+                box.set_right(winBox,math.max(begin+25,bar_index))
+            if steps>=2 and got<2
+                box.set_right(array.get(secondBox,id),math.max(begin+25,bar_index))
+            if steps>=3 and got<3
+                box.set_right(array.get(thirdBox,id),math.max(begin+25,bar_index))
+        if not stopped and (not isLimit(id) or time[1]!=start or (close[1]-tp)*pos>=0)
+            float extreme = pos==1 ? high[1] : low[1]
+            while got<steps
+                float goal = got==0 ? tp : levelPx(en,sl,pos,got+1)
+                if (extreme-goal)*pos < 0
+                    break
+                got += 1
+                float qty = got==steps ? leftQty : portion(mode,got)
+                net += qty*((goal-en)*pos-cost)/risk
+                leftQty := math.max(0.0,leftQty-qty)
+                if got==1
+                    array.set(paid1,id,array.get(paid1,id)+1)
+                if got==2
+                    array.set(paid2,id,array.get(paid2,id)+1)
+                if got==3
+                    array.set(paid3,id,array.get(paid3,id)+1)
+                if not na(winBox)
+                    box paid = got==1 ? winBox : got==2 ? array.get(secondBox,id) : array.get(thirdBox,id)
+                    box.set_text(paid,(id>=3?"✓ "+str.tostring(rr(id))+"R":"✓ TP"+str.tostring(got))+" "+px(goal)+" · "+str.tostring(qty*100,"#.#")+"%")
+                    box.set_bgcolor(paid,color.new(up,92))
+                if got<steps
+                    if got==1 and (policy=="Entry after TP1" or policy=="Entry at TP1, 1R at TP2")
+                        barrier := en
+                    if got==1 and policy=="Costs after TP1"
+                        barrier := en+pos*cost
+                    if got==2 and policy=="Entry after TP2"
+                        barrier := en
+                    if got==2 and policy=="Entry at TP1, 1R at TP2"
+                        barrier := tp
+                    array.set(activeSL,at,barrier)
+                    if not na(lossBox)
+                        box.set_text(lossBox,"Entry "+px(en)+" · SL "+px(barrier)+" · "+str.tostring(leftQty*100,"#.#")+"% left")
+                    label.set_text(marker,tag+(pos==1?" BUY":" SELL")+" · TP"+str.tostring(got)+" ✓")
+        array.set(fills,at,got)
+        array.set(remain,at,leftQty)
+        array.set(pnl,at,net)
+        if stopped or got==steps or expired
+            float exitPx = stopped ? (pos == 1 ? math.min(open[1],barrier) : math.max(open[1],barrier)) : close[1]
+            net += leftQty*(pos*(exitPx-en)-cost)/risk
+            array.set(remain,at,0.0)
+            string why = stopped ? "SL" : got==steps ? "TP" : "TIME"
+            string result = got==steps ? (id>=3 ? str.tostring(rr(id))+"R" : "TP"+str.tostring(got)) : (got>0 ? "T"+str.tostring(got)+" " : "")+(stopped and barrier==en ? "BE" : why)
+            if array.get(repeats,at)==0
+                distinctNet += net
+            if net>0
+                array.set(positive,id,array.get(positive,id)+1)
+            if id>=4
+                label.set_tooltip(marker,"GP Paper UTC · "+tag+" "+stampText(start)+" · "+why+" "+px(net)+"R\nEntry "+px(en)+" SL "+px(sl)+" TP "+px(tp)+"\n"+codeOf(id)+","+str.tostring(start)+","+str.tostring(time)+","+str.tostring(pos)+","+px(en)+","+px(sl)+","+px(tp)+","+why+","+str.tostring(net,"#.####")+","+px(cost))
+            if id==3
+                triWins += net>0 ? 1 : 0
+                if start>=1797811200000
+                    freshN += 1
+                    freshW += net>0 ? 1 : 0
+                    freshR += net
+                    label.set_tooltip(marker,"3B Paper UTC · "+stampText(start)+" · "+why+" "+px(net)+"R\nEntry "+px(en)+" SL "+px(sl)+" TP "+px(tp)+"\n3Bv1,"+str.tostring(start)+","+str.tostring(time)+","+str.tostring(pos)+","+px(en)+","+px(sl)+","+px(tp)+","+why+","+str.tostring(net,"#.####")+","+px(cost))
+            array.set(won,id,array.get(won,id)+(why=="TP"?1:0))
+            array.set(lost,id,array.get(lost,id)+(why=="SL"?1:0))
+            array.set(expiredN,id,array.get(expiredN,id)+(why=="TIME"?1:0))
+            array.set(totals,id,array.get(totals,id)+net)
+            if not na(lossBox)
+                box.set_text(lossBox,"Entry "+px(en)+" · "+result+" · "+(net>0?"+":"")+px(net)+"R · Closed")
+            array.set(results,at,result+" "+(net>0?"+":"")+px(net)+"R")
+            array.set(pnl,at,net)
+            label.set_text(marker,tag+(pos==1?" BUY":" SELL")+" · "+result)
+            label.set_color(marker,color.new(pos==1?up:down,50))
+            array.set(running,id,-1)
+    tag := nameOf(id)
+    float setup = id==4 ? gp_ir[1] : id==5 ? gp_shake[1] : id==6 ? gp_multi[1] : id==7 ? gp_tight[1] : id==8 ? gp_sweep[1] : 0.0
+    bool candidate = id>=4 and triChart and activePlan(id) and time-time[1]==60000 and not na(setup) and setup!=0 and cost<=math.abs(setup)*(id==4 ? 0.10 : 0.20)
+    bool filledLimit = false
+    if isLimit(id) and triChart and activePlan(id) and array.get(running,id)<0
+        int sent = array.get(placed,id)
+        if sent!=0 and (time-sent>=600000 or time-time[1]!=60000)
+            sent := 0
+        if sent==0 and candidate
+            sent := time
+            array.set(pendingPrice,id,math.round((open-(setup>0?1:-1)*gp_offset[1])*100)/100)
+            array.set(pendingRisk,id,setup)
+        if sent!=0
+            setup := array.get(pendingRisk,id)
+            float lim = array.get(pendingPrice,id)
+            bool invalid = setup>0 ? high>=lim+setup : low<=lim+setup
+            filledLimit := setup>0 ? low<=lim-0.009999 : high>=lim+0.009999
+            if filledLimit and time>sent and (open-lim)*(setup>0?1:-1)>=math.abs(setup)
+                filledLimit := false
+            if filledLimit
+                array.set(origin,id,sent)
+            if invalid or filledLimit
+                sent := 0
+        array.set(placed,id,sent)
+    bool fire = id == 0 ? shortOn and trigger5 and absorb : id == 1 ? dayOn and trigger5 : id==2 ? longOn and trigger15 : id==3 ? triFire : isLimit(id) ? filledLimit : candidate
+    if goldChart and fire and array.get(running,id)<0
+        int tradeDir = id>=4 ? (setup>0 ? 1 : -1) : id==3 ? triDir : d
+        if not isLimit(id)
+            array.set(origin,id,time)
+        int overlap = tradeDir==1 ? buySeen : sellSeen
+        if tradeDir==1
+            buySeen += 1
+        else
+            sellSeen += 1
+        if overlap==0
+            distinct += 1
+        else
+            shared += 1
+        array.push(repeats,overlap)
+        if overlap>0
+            tag := tag+" *"
+        int start = time
+        float en = isLimit(id) ? array.get(pendingPrice,id) : open
+        float distance = id>=4 ? math.abs(setup) : id == 0 ? fixed : id == 1 ? risk5 : id==3 ? triRisk : risk15
+        float tick = math.max(syminfo.mintick,0.000001)
+        distance := math.ceil(distance/tick-0.00000001)*tick
+        float gain = math.ceil(((distance+cost)*(steps==1 ? math.max(1.0,reward) : 1.0)+cost)/tick-0.00000001)*tick
+        float grossR = gain/distance
+        float netR = (gain-cost)/(distance+cost)
+        float sl = en-tradeDir*distance
+        float tp = en+tradeDir*gain
+        float atr = id>=4 ? math.max(0.5,high[1]-low[1]) : id == 2 ? a15 : a5
+        box lossBox = na
+        box winBox = na
+        label marker = na
+        string direction = tradeDir == 1 ? "BUY" : "SELL"
+        string tooltip = tag + (id==0 ? " · Wick Delta "+px(delta*100)+"%" : "") + " · PAPER · " + stampText(time) + " UTC\nEntry " + px(en) + "  SL " + px(sl) + "  TP " + px(tp) + "\nRisk $" + px(distance) + " · " + px(grossR) + "R gross · " + px(netR) + "R net · " + str.tostring(hold) + "m" + (click ? "\nClick to show or hide the trade box" : "")
+        tooltip := tooltip+"\n"+mode+(steps>1 ? " · "+policy : "")
+        if showReach or steps>1
+            tooltip := tooltip+"\nReach study   TP1 "+px(levelPx(en,sl,tradeDir,1))+"   TP2 "+px(levelPx(en,sl,tradeDir,2))+"   TP3 "+px(levelPx(en,sl,tradeDir,3))
+        marker := label.new(bar_index,en-tradeDir*atr*(id>=4 ? 0.5+overlap*1.6 : id==0 ? 0.35 : id==1 ? 1.75 : 2.4),tag + " " + direction,style=tradeDir == 1 ? label.style_label_up : label.style_label_down,color=tradeDir == 1 ? up : down,textcolor=color.white,size=size.tiny,tooltip=tooltip)
+        if boxMode != "Off"
+            lossBox := box.new(bar_index,math.max(en,sl),bar_index+25,math.min(en,sl),border_color=color.new(down,38),bgcolor=color.new(down,85),text="Entry " + px(en) + " · SL " + px(sl) + " (-" + px(distance) + ")",text_color=ink,text_size=size.tiny,text_halign=text.align_right)
+            winBox := box.new(bar_index,math.max(en,tp),bar_index+25,math.min(en,tp),border_color=color.new(up,38),bgcolor=color.new(up,85),text=(id>=3?str.tostring(rr(id))+"R ":"TP1 ")+px(tp)+" · "+str.tostring(portion(mode,1)*100,"#.#")+"%",text_color=ink,text_size=size.tiny,text_halign=text.align_right)
+            if click
+                label.set_group(marker,keyOf(id,start))
+                box.set_group(lossBox,keyOf(id,start))
+                box.set_group(winBox,keyOf(id,start))
+            if steps>1
+                for j = 2 to steps
+                    float p0 = levelPx(en,sl,tradeDir,j-1)
+                    float p1 = levelPx(en,sl,tradeDir,j)
+                    box extra = box.new(bar_index,math.max(p0,p1),bar_index+25,math.min(p0,p1),border_color=color.new(up,38),bgcolor=color.new(up,j==2?88:91),text="TP"+str.tostring(j)+" "+px(p1)+" · "+str.tostring(portion(mode,j)*100,"#.#")+"%",text_color=ink,text_size=size.tiny,text_halign=text.align_right)
+                    if click
+                        box.set_group(extra,keyOf(id,start))
+                    if j==2
+                        array.set(secondBox,id,extra)
+                    else
+                        array.set(thirdBox,id,extra)
+        array.push(fills,0)
+        array.push(activeSL,sl)
+        array.push(remain,1.0)
+        array.set(starts,id,array.get(starts,id)+1)
+        array.push(tm,time)
+        array.push(dirs,tradeDir)
+        array.push(prices,en)
+        array.push(stops,sl)
+        array.push(goals,tp)
+        array.push(results,"OPEN")
+        array.push(pnl,0.0)
+
+        array.push(ids,id)
+        array.push(best,0)
+        if showReach
+            array.push(watching,array.size(tm)-1)
+        array.set(running,id,array.size(tm)-1)
+        array.set(begins,id,bar_index)
+        array.set(markers,id,marker)
+        array.set(riskBoxes,id,lossBox)
+        array.set(profitBoxes,id,winBox)
+        if array.size(tm)>80
+            int rm = 0
+            while array.get(results,rm)=="OPEN" or array.indexof(watching,rm)>=0
+                rm += 1
+            if array.size(watching)>0
+                for w = 0 to array.size(watching)-1
+                    int ix = array.get(watching,w)
+                    if ix>rm
+                        array.set(watching,w,ix-1)
+            array.remove(fills,rm)
+            array.remove(activeSL,rm)
+            array.remove(remain,rm)
+            array.remove(best,rm)
+            array.remove(ids,rm)
+            array.remove(repeats,rm)
+            array.remove(tm,rm)
+            array.remove(dirs,rm)
+            array.remove(prices,rm)
+            array.remove(stops,rm)
+            array.remove(goals,rm)
+            array.remove(results,rm)
+            array.remove(pnl,rm)
+            for a = 0 to 8
+                if array.get(running,a)>rm
+                    array.set(running,a,array.get(running,a)-1)
+plot(close,title="Chart close",color=color.new(color.white,100))
+var table tb = table.new(loc=="Top left"?position.top_left:loc=="Top right"?position.top_right:loc=="Bottom right"?position.bottom_right:position.bottom_left,11,100,bgcolor=color.rgb(19,23,32),frame_color=color.rgb(50,58,74),frame_width=1)
+if info and barstate.islast
+    table.clear(tb,0,0,10,99)
+    int openN = 0
+    for id = 0 to 8
+        if array.get(running,id)>=0
+            openN += 1
+    int n = array.size(tm)
+    table.cell(tb,0,0,"◆ GOLD PLANS · PAPER",text_color=ink,bgcolor=header,text_size=size.small,text_halign=text.align_left,tooltip="Click to collapse or expand the log")
+    table.merge_cells(tb,0,0,2,0)
+    string status = "Open "+str.tostring(openN)+"   Full TP "+str.tostring(array.sum(won))+"   Stops "+str.tostring(array.sum(lost))+"   Net "+px(array.sum(totals))+"R"
+    if triChart
+        status := "Unique "+str.tostring(distinct)+"   Shared * "+str.tostring(shared)+"   Net "+px(distinctNet)+"R"
+    table.cell(tb,3,0,not goldChart ? "Use XAUUSD CFD" : not ok ? "Use M1, M5 or M15" : status,text_color=ink,bgcolor=header,text_size=size.tiny,tooltip="M1 counts one per minute and side. * also tracked independently per plan. Net takes first plan in list for simultaneous entries. Loaded history only.")
+    table.merge_cells(tb,3,0,10,0)
+    int row = 1
+    if n > 0
+        int last = n-1
+        int latestTime = array.get(tm,last)
+        int latestId = array.get(ids,last)
+        color sideColor = array.get(dirs,last)==1 ? up : down
+        color card = color.new(sideColor,86)
+        string linkKey = click ? keyOf(latestId,latestTime) : ""
+        string title = "LATEST   "+(array.get(dirs,last)==1 ? "▲ BUY   " : "▼ SELL   ")+nameOf(latestId)+"   ·   "+stampText(latestTime)+" UTC   ·   "+array.get(results,last)
+        table.cell(tb,0,row,title,text_color=sideColor,text_size=size.tiny,text_halign=text.align_left,bgcolor=card)
+        table.merge_cells(tb,0,row,10,row)
+        table.cell_set_link(tb,0,row,latestTime,linkKey)
+        row += 1
+        int latestSteps = legs(modeFor(latestId))
+        float e0 = array.get(prices,last)
+        float s0 = array.get(stops,last)
+        int side0 = array.get(dirs,last)
+        string pricesText = "Entry "+px(e0)+"   SL "+px(array.get(activeSL,last))+(latestId>=3?"   "+str.tostring(rr(latestId))+"R ":"   TP1 ")+px(array.get(goals,last))+(latestSteps>=2 ? "   TP2 "+px(levelPx(e0,s0,side0,2)) : "")+(latestSteps==3 ? "   TP3 "+px(levelPx(e0,s0,side0,3)) : "")
+        table.cell(tb,0,row,pricesText,text_color=ink,text_size=size.tiny,text_halign=text.align_left,bgcolor=card)
+        table.merge_cells(tb,0,row,10,row)
+        table.cell_set_link(tb,0,row,latestTime,linkKey)
+        row += 1
+    for id = 0 to 8
+        bool enabled = activePlan(id) and (id<4 or triChart)
+        if enabled
+            string summary = "Full TP "+str.tostring(array.get(won,id))+"   Stops "+str.tostring(array.get(lost,id))+"   TIME "+str.tostring(array.get(expiredN,id))+"   "+px(array.get(totals,id))+"R"
+            if id>=4
+                summary := "TP "+str.tostring(array.get(won,id))+"   SL "+str.tostring(array.get(lost,id))+"   Time "+str.tostring(array.get(expiredN,id))+"   Win "+countText(array.get(positive,id),array.get(won,id)+array.get(lost,id)+array.get(expiredN,id))+"   "+px(array.get(totals,id))+"R"
+            if array.get(placed,id)!=0
+                summary := "Limit "+px(array.get(pendingPrice,id))+"   "+summary
+            table.cell(tb,0,row,nameOf(id),text_color=ink,text_size=size.tiny)
+            table.merge_cells(tb,0,row,1,row)
+            table.cell(tb,2,row,not goldChart ? "Use XAUUSD CFD" : id==3 and not triChart ? "Use XAUUSD CFD M1" : id>=3 and not flowOK and array.get(starts,id)==0 ? "Waiting for M1 Footprint" : not ok or (id<2 and tf>5) or (id==0 and tf!=5) ? "Switch to M5" : id==0 and not hasFlow ? "Waiting for complete M5 footprint" : summary,text_color=dim,text_size=size.tiny)
+            table.merge_cells(tb,2,row,10,row)
+            row += 1
+            if id<4 and goldChart and ok and ((id>=3 and triChart) or id==2 or (id==1 and tf<=5) or (id==0 and tf==5))
+                int total = array.get(starts,id)
+                string mode = modeFor(id)
+                int steps = legs(mode)
+                string hits = id>=3 ? str.tostring(rr(id))+"R "+countText(array.get(paid1,id),total)+"   Win "+countText(array.get(positive,id),total)+" / "+str.tostring(total) : "TP1 "+countText(array.get(paid1,id),total)+(steps>=2 ? "   TP2 "+countText(array.get(paid2,id),total) : "")+(steps==3 ? "   TP3 "+countText(array.get(paid3,id),total) : "")+"   / "+str.tostring(total)
+                float targetR = id==0 ? shortR : id==1 ? dayR : id>=3 ? rr(id) : longR
+                table.cell(tb,0,row,steps==1?"Exit "+px(targetR)+"R":mode+"%",text_color=dim,text_size=size.tiny,tooltip=steps==1?"Full exit":stopFor(id))
+                table.merge_cells(tb,0,row,1,row)
+                table.cell(tb,2,row,hits,text_color=ink,text_size=size.tiny,tooltip="Paper target fills / all starts, including open trades. Stops include remaining size after partial exits.")
+                table.merge_cells(tb,2,row,10,row)
+                row += 1
+    if row > 1
+        table.set_collapse(tb,1,row-1)
+    hd = array.from("UTC","Plan","Side","Entry","SL","TP1","TP2","TP3/4","Left","Net",showReach?"Best":"")
+    for j = 0 to 10
+        table.cell(tb,j,row,array.get(hd,j),text_color=dim,text_size=size.tiny)
+    row += 1
+    int first = row
+    int closedAt = -1
+    for pass = 0 to 1
+        if pass == 1
+            closedAt := row
+        if n > 0
+            table.cell(tb,0,row,pass==0 ? "RUNNING  "+str.tostring(openN) : "CLOSED  "+str.tostring(n-openN),text_color=pass==0 ? color.orange : dim,bgcolor=header,text_size=size.tiny)
+            table.merge_cells(tb,0,row,10,row)
+            row += 1
+            for i = n-1 to 0
+                if row<96 and (pass==0)==(array.get(results,i)=="OPEN")
+                    int stamp = array.get(tm,i)
+                    int id = array.get(ids,i)
+                    bool buy = array.get(dirs,i)==1
+                    color bg = row%2==0 ? color.rgb(27,33,45) : color.rgb(19,23,32)
+                    table.cell(tb,0,row,stampText(stamp),text_color=dim,text_size=size.tiny,bgcolor=bg)
+                    table.cell(tb,1,row,nameOf(id)+(array.get(repeats,i)>0?" *":""),text_color=pass==0?ink:dim,text_size=size.tiny,bgcolor=bg)
+                    table.cell(tb,2,row,buy?"BUY":"SELL",text_color=buy?up:down,text_size=size.tiny,bgcolor=bg)
+                    table.cell(tb,3,row,px(array.get(prices,i)),text_color=ink,text_size=size.tiny,bgcolor=bg)
+                    int filled = array.get(fills,i)
+                    int steps = legs(modeFor(id))
+                    float entry = array.get(prices,i)
+                    float initialSL = array.get(stops,i)
+                    float currentSL = array.get(activeSL,i)
+                    table.cell(tb,4,row,px(currentSL),text_color=currentSL==initialSL?down:color.orange,text_size=size.tiny,bgcolor=bg,tooltip="Initial SL "+px(initialSL))
+                    for leg = 1 to 3
+                        float price = leg==1 ? array.get(goals,i) : levelPx(entry,initialSL,array.get(dirs,i),leg)
+                        string text = id>=3 ? (leg==math.min(3,rr(id)) ? (id==6?"4R ":"")+ (filled>=1?"✓":"")+px(array.get(goals,i)) : "—") : leg>steps ? "—" : (filled>=leg?"✓":"")+px(price)
+                        table.cell(tb,4+leg,row,text,text_color=(id>=3?leg==math.min(3,rr(id)) and filled==1:filled>=leg)?up:dim,text_size=size.tiny,bgcolor=bg)
+                    table.cell(tb,8,row,str.tostring(array.get(remain,i)*100,"#.#")+"%",text_color=pass==0?color.orange:dim,text_size=size.tiny,bgcolor=bg)
+                    string netText = pass==0 ? (filled>0 ? "T"+str.tostring(filled)+" +"+px(array.get(pnl,i))+"R" : "OPEN") : array.get(results,i)
+                    table.cell(tb,9,row,netText,text_color=pass==0?color.orange:array.get(pnl,i)>0?up:down,text_size=size.tiny,bgcolor=bg)
+                    if showReach
+                        int highest = array.get(best,i)
+                        string bestText = (highest>0 ? "TP"+str.tostring(highest) : "—")+(array.indexof(watching,i)>=0 ? "*" : "")
+                        table.cell(tb,10,row,bestText,text_color=highest>0?up:dim,text_size=size.tiny,bgcolor=bg,tooltip="Highest net target touched. * = tracking. Independent reach study, not the booked exit.")
+                    table.cell_set_link(tb,0,row,stamp,click?keyOf(id,stamp):"")
+                    row += 1
+    if n > 0
+        table.set_scroll(tb,first,row-1,keep+2)
+    else
+        string empty = not shortOn and not dayOn and not longOn and not triOn and not irOn and not shakeOn and not tightOn and not sweepOn and not multiOn ? "Enable a plan in Settings" : "No signals on this chart yet"
+        table.cell(tb,0,row,empty,text_color=dim,text_size=size.tiny,text_halign=text.align_left)
+        table.merge_cells(tb,0,row,10,row)
+        row += 1
+    if triOn and triChart
+        table.cell(tb,0,row,"3B since 21 Dec 2026 · Closed "+str.tostring(freshN)+"   Wins "+str.tostring(freshW)+"   Net "+px(freshR)+"R",text_color=dim,text_size=size.tiny,tooltip="Loaded chart only. Closed paper results saved locally. Time limit 240m / 20:55 UTC.")
+        table.merge_cells(tb,0,row,10,row)
+        row += 1
+    table.set_collapse(tb,closedAt>=0 ? closedAt : row,row+1)
+    table.cell(tb,0,row,click ? "Row: locate + open   ·   Label: toggle box   ·   Wheel: scroll" : "Row: locate   ·   Wheel: scroll   ·   Title: collapse",text_color=dim,bgcolor=header,text_size=size.tiny,text_halign=text.align_left)
+    table.merge_cells(tb,0,row,10,row)
+    row += 1
+    string liveWick = shortOn and tf==5 ? "Live wick L "+(na(fp_lower_delta)?"—":px(fp_lower_delta*100)+"%")+"  H "+(na(fp_upper_delta)?"—":px(fp_upper_delta*100)+"%") : "Target ≥ 1R net"
+    table.cell(tb,0,row,liveWick+" · $"+px(cost)+"/oz"+(showReach ? (reachBE ? " · Best* study BE" : " · Best* study SL") : ""),text_color=dim,text_size=size.tiny)
+    table.merge_cells(tb,0,row,10,row)
+

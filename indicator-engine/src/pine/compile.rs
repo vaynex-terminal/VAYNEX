@@ -32,6 +32,7 @@ pub struct Compiler {
     shapes: u32,
     alerts: u32,
     bar_history: History,
+    uses_wick: bool,
     source_history: Vec<History>,
     max_length: usize,
     header: Option<Header>,
@@ -109,6 +110,24 @@ fn field_of(name: &str) -> Option<Field> {
         "high" => Field::High,
         "low" => Field::Low,
         "close" => Field::Close,
+        "fp_lower_delta" => Field::Wick(0),
+        "fp_upper_delta" => Field::Wick(1),
+        "fp_lower_count" => Field::Wick(2),
+        "fp_upper_count" => Field::Wick(3),
+        "fp_lower_width" => Field::Wick(4),
+        "fp_upper_width" => Field::Wick(5),
+        "fp_body" => Field::Wick(6),
+        "fp_ready" => Field::Wick(7),
+        "fp_ratio" => Field::Wick(8),
+        "fp_minute_poc" => Field::Wick(9),
+        "fp_first_id" => Field::Wick(10),
+        "gp_ir" => Field::Wick(12),
+        "gp_shake" => Field::Wick(13),
+        "gp_multi" => Field::Wick(14),
+        "gp_tight" => Field::Wick(15),
+        "gp_sweep" => Field::Wick(16),
+        "gp_offset" => Field::Wick(17),
+        "fp_last_id" => Field::Wick(11),
         "volume" => Field::Volume,
         "time" => Field::Time,
         "hl2" => Field::Hl2,
@@ -319,6 +338,7 @@ impl Compiler {
             shapes: 0,
             alerts: 0,
             bar_history: History::Fixed(2),
+            uses_wick: false,
             source_history: Vec::new(),
             max_length: 0,
             header: None,
@@ -382,6 +402,7 @@ impl Compiler {
             backgrounds: self.backgrounds,
             shapes: self.shapes,
             bar_history: self.bar_history,
+            uses_wick: self.uses_wick,
             source_history: self.source_history,
             max_length: self.max_length,
             types: self.types,
@@ -1656,7 +1677,7 @@ impl Compiler {
                 );
             };
             match field_of(name) {
-                Some(field) if field != Field::Time && field != Field::BarIndex => {
+                Some(field) if !matches!(field, Field::Time | Field::BarIndex | Field::Wick(_)) => {
                     kind = InputKind::Source;
                     source_field = Some(field);
                     V::Na
@@ -1937,6 +1958,7 @@ impl Compiler {
             );
         }
         if let Some(field) = field_of(name) {
+            self.uses_wick |= matches!(field, Field::Wick(_));
             return Ok(Ex::Bar(field));
         }
         let builtin = match name {
@@ -2041,6 +2063,7 @@ impl Compiler {
                 });
             }
             if let Some(field) = field_of(name) {
+                self.uses_wick |= matches!(field, Field::Wick(_));
                 self.bar_history = self.bar_history.merge(history);
                 return Ok(Ex::BarHist(field, Box::new(offset_ex)));
             }

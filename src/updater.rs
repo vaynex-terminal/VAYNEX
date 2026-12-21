@@ -277,7 +277,7 @@ impl State {
         column![
             text(if cfg!(feature = "private") {
                 format!(
-                    "VAYNEX {CURRENT} · Private updates from the installer folder beside the app"
+                    "VAYNEX {CURRENT} · Private build: updates from the installer folder beside the app, else from GitHub"
                 )
             } else {
                 format!("VAYNEX {CURRENT} · Public updates from GitHub")
@@ -318,13 +318,23 @@ fn client() -> Result<reqwest::Client, String> {
 
 /// The latest release if it is newer than this one.
 pub async fn fetch_latest() -> Result<Option<Release>, String> {
+    fetch_latest_after(CURRENT).await
+}
+
+/// The latest release if it is newer than `current`.
+async fn fetch_latest_after(current: &str) -> Result<Option<Release>, String> {
     if cfg!(feature = "private") {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let folder = executable
             .parent()
             .ok_or("cannot locate the installation folder")?
             .join("installer");
-        return latest_private_installer(&folder, CURRENT);
+        // a private installer put beside the app wins; else the public release on GitHub
+        // (it installs over this copy; old chart history is then downloaded once instead of
+        // being packed in the program)
+        if let Some(release) = latest_private_installer(&folder, current)? {
+            return Ok(Some(release));
+        }
     }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let reply = client()?
@@ -340,7 +350,18 @@ pub async fn fetch_latest() -> Result<Option<Release>, String> {
         return Err(format!("GitHub answered {}", reply.status()));
     }
     let json: serde_json::Value = reply.json().await.map_err(|e| e.to_string())?;
-    Ok(parse_release(&json).filter(|r| is_newer(&r.version, CURRENT)))
+    Ok(parse_release(&json)
+        .filter(|r| is_newer(&r.version, current))
+        .map(|mut release| {
+            if cfg!(feature = "private") {
+                release.notes = format!(
+                    "Public build from GitHub: installs over this private copy, keeps your data \
+                     and charts, and updates from GitHub from then on.\n\n{}",
+                    release.notes
+                );
+            }
+            release
+        }))
 }
 
 fn private_version(name: &str) -> Option<&str> {
@@ -589,6 +610,51 @@ mod tests {
         expected.push(&folder);
         assert_eq!(command.get_args().last(), Some(expected.as_os_str()));
         assert!(installer_command(Path::new("setup.exe"), Path::new("vaynex.exe")).is_err());
+    }
+
+    /// Network check (run by hand): an older copy is offered the GitHub release, private
+    /// builds included (no -private installer sits beside the test binary).
+    #[test]
+    #[ignore = "asks GitHub"]
+    fn an_older_copy_is_offered_the_github_release() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let release = runtime
+            .block_on(fetch_latest_after("0.12.90"))
+            .unwrap()
+            .expect("GitHub offers a newer release");
+        println!(
+            "offered {} {} checksum={:?}",
+            release.version, release.installer, release.checksum
+        );
+        assert!(is_newer(&release.version, "0.12.90"));
+        assert!(release.installer.starts_with("https://github.com/"));
+        assert!(!release.installer_name.contains("private"));
+        assert!(release.checksum.is_some());
+    }
+
+    /// Network check (run by hand, with VAYNEX_DATA_PATH set to a test folder): the offered
+    /// GitHub installer downloads and passes its SHA-256 check, as the Update button does.
+    #[test]
+    #[ignore = "downloads the GitHub installer"]
+    fn the_offered_github_installer_downloads_and_verifies() {
+        assert!(
+            std::env::var_os("VAYNEX_DATA_PATH").is_some(),
+            "use a test data folder"
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let release = runtime
+            .block_on(fetch_latest_after("0.12.90"))
+            .unwrap()
+            .expect("GitHub offers a newer release");
+        let path = runtime.block_on(download(release)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        println!(
+            "staged {} ({} bytes, sha256 {})",
+            path.display(),
+            bytes.len(),
+            sha256_hex(&bytes)
+        );
+        assert!(bytes.len() > 1_000_000);
     }
 
     #[test]

@@ -7477,10 +7477,10 @@ impl KlineChart {
         exchange::adapter::venue_books::base_of(self.data.base_ticker())
     }
 
-    /// The spot books (Coinbase, Binance spot) the DOM adds, with their base asset.
+    /// The spot books (Coinbase, Binance spot, Bitstamp, Bitfinex) the DOM adds, with their base asset.
     pub fn spot_book_wants(&self) -> Vec<(String, exchange::adapter::venue_books::Venue)> {
         use exchange::adapter::venue_books::Venue;
-        let Some([_, _, coinbase, binance_spot]) = self.dom_sources() else {
+        let Some([_, _, coinbase, binance_spot, bitstamp, bitfinex]) = self.dom_sources() else {
             return Vec::new();
         };
         let Some(base) = exchange::adapter::venue_books::base_of(self.data.base_ticker()) else {
@@ -7489,6 +7489,8 @@ impl KlineChart {
         [
             (coinbase, Venue::Coinbase),
             (binance_spot, Venue::BinanceSpot),
+            (bitstamp, Venue::Bitstamp),
+            (bitfinex, Venue::Bitfinex),
         ]
         .into_iter()
         .filter(|(on, _)| *on)
@@ -7498,7 +7500,7 @@ impl KlineChart {
 
     /// The DOM's other-exchange switches (OKX, Bybit, Coinbase, Binance spot), while the DOM
     /// is on.
-    fn dom_sources(&self) -> Option<[bool; 4]> {
+    fn dom_sources(&self) -> Option<[bool; 6]> {
         let dom = self
             .indicators
             .instances
@@ -7519,6 +7521,8 @@ impl KlineChart {
             on("src_bybit"),
             on("src_coinbase"),
             on("src_binance_spot"),
+            on("src_bitstamp"),
+            on("src_bitfinex"),
         ])
     }
 
@@ -7526,7 +7530,7 @@ impl KlineChart {
     pub fn insert_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
         use exchange::adapter::venue_books::Venue;
         let wanted = match book.venue {
-            Venue::Coinbase | Venue::BinanceSpot => self
+            Venue::Coinbase | Venue::BinanceSpot | Venue::Bitstamp | Venue::Bitfinex => self
                 .spot_book_wants()
                 .into_iter()
                 .any(|(base, venue)| venue == book.venue && base == book.base),

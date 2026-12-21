@@ -1071,6 +1071,7 @@ impl KlineSeries {
     fn trade_totals(&self, footprint: Option<&KlineTrades>) -> Option<TradeAggregate> {
         let summary = footprint?.trade_summary()?;
         Some(TradeAggregate {
+            wick: footprint?.wick_flow(),
             buy_qty: summary.buy_qty.to_f64(),
             sell_qty: summary.sell_qty.to_f64(),
             buy_count: summary.buy_count,
@@ -1085,7 +1086,25 @@ impl KlineSeries {
         open_interest: Option<f64>,
         trade_data_enabled: bool,
     ) -> IndicatorFrame {
+        let chart = self.indicator_chart_frame(index, time, trade_data_enabled);
+        let context = self.chart_context();
+        let gold_levels = if context.interval_ms == 60000
+            && chart.trade.is_some_and(|t| t.wick[10].is_some())
+            && context.ticker.contains("XAUUSD_CFD")
+        {
+            match &self.data {
+                PlotData::TimeBased(series) => series
+                    .datapoints
+                    .get(&time)
+                    .map(|p| p.footprint.gold_levels()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         IndicatorFrame {
+            gold_levels,
+            gold_setup: [0.; 6],
             index,
             time: time.as_u64() as i64,
             basis: self.indicator_frame_basis(),
@@ -1094,10 +1113,10 @@ impl KlineSeries {
                 key: crate::htf_key(&self.ticker_info),
                 asset: crate::asset_code(&self.ticker_info),
             },
-            chart: self.indicator_chart_frame(index, time, trade_data_enabled),
+            chart,
             open_interest,
             series_inputs: Vec::new().into(),
-            context: Some(self.chart_context()),
+            context: Some(context),
         }
     }
 

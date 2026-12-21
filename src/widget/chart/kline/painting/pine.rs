@@ -639,7 +639,19 @@ impl<'a> MarkRenderer<'a> {
                 }) else {
                     continue;
                 };
-                all.push((rect, value_id, centre - x, group));
+                // Keep the linked marker clear of a corner log in narrow chart panes.
+                // Row bounds are in frame coordinates, xmap is plot-relative.
+                let left = rect.x - plot.x;
+                let right = left + rect.width;
+                let width = centre * 2.0;
+                let target = if left <= 12.0 && right < width {
+                    centre.max(right + 56.0_f32.min((width - right) * 0.5))
+                } else if right >= width - 12.0 && left > 0.0 {
+                    centre.min(left - 56.0_f32.min(left * 0.5))
+                } else {
+                    centre
+                };
+                all.push((rect, value_id, target - x, group));
             }
         }
     }

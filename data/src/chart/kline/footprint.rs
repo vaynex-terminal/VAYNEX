@@ -84,6 +84,11 @@ impl GroupedTrades {
 pub struct KlineTrades {
     pub trades: FxHashMap<Price, GroupedTrades>,
     exact_trades: FxHashMap<Price, GroupedTrades>,
+    // Native first/last price ordered by exchange time then aggregate ID.
+    edges: Option<[(u64, u64, Price); 2]>,
+    minute_mask: u8,
+    id_count: u64,
+    id_sum: u64,
     pub poc: Option<PointOfControl>,
     /// The big trades of the bar (Flow Marks): their value summed per side and size tier.
     pub big: BigFlow,
@@ -159,6 +164,10 @@ impl KlineTrades {
         Self {
             trades: FxHashMap::default(),
             exact_trades: FxHashMap::default(),
+            edges: None,
+            minute_mask: 0,
+            id_count: 0,
+            id_sum: 0,
             poc: None,
             big: BigFlow::default(),
         }
@@ -242,6 +251,11 @@ impl KlineTrades {
     }
 
     pub fn add_exact_trade_in(&mut self, trade: &Trade, quote_size: bool) {
+        let t = trade.time.as_u64();
+        self.minute_mask |= 1 << ((t / 60000) % 5);
+        self.id_sum = self.id_sum.wrapping_add(trade.aggregate_id);
+        self.id_count += u64::from(trade.aggregate_id != 0);
+        self.record_edge((t, trade.aggregate_id, trade.price));
         self.big.add(trade, quote_size);
         self.exact_trades
             .entry(trade.price)
@@ -249,7 +263,92 @@ impl KlineTrades {
             .or_insert_with(|| GroupedTrades::new(trade));
     }
 
+    fn record_edge(&mut self, p: (u64, u64, Price)) {
+        let e = self.edges.get_or_insert([p, p]);
+        if (p.0, p.1) < (e[0].0, e[0].1) {
+            e[0] = p;
+        }
+        if (p.0, p.1) >= (e[1].0, e[1].1) {
+            e[1] = p;
+        }
+    }
+
+    pub(super) fn gold_levels(&self) -> std::sync::Arc<[(f64, f64)]> {
+        self.exact_trades
+            .iter()
+            .map(|(price, group)| {
+                (
+                    price.to_f64(),
+                    group.buy_qty.to_f64() + group.sell_qty.to_f64(),
+                )
+            })
+            .collect()
+    }
+    pub fn wick_flow(&self) -> [Option<f64>; 12] {
+        let mut out = [None; 12];
+        let Some([a, b]) = self.edges else { return out };
+        let (mut lo, mut hi) = (a.2, b.2);
+        let mut count = 0u64;
+        let (mut buy, mut sell, mut peak, mut poc) = (0.0, 0.0, 0.0, a.2);
+        for (&p, g) in &self.exact_trades {
+            let (bid, ask) = (g.sell_qty.to_f64(), g.buy_qty.to_f64());
+            buy += ask;
+            sell += bid;
+            if ask + bid > peak || (ask + bid == peak && p < poc) {
+                peak = bid + ask;
+                poc = p;
+            }
+            lo = lo.min(p);
+            hi = hi.max(p);
+            count += (g.buy_count + g.sell_count) as u64;
+        }
+        let body = [a.2.min(b.2), a.2.max(b.2)];
+        let widths = [body[0].units - lo.units, hi.units - body[1].units];
+        let mut sides = [[0.0; 3]; 2];
+        for (&p, g) in &self.exact_trades {
+            let i = if widths[0] > 0 && p.units - lo.units <= widths[0] / 2 {
+                0
+            } else if widths[1] > 0 && hi.units - p.units <= widths[1] / 2 {
+                1
+            } else {
+                continue;
+            };
+            sides[i][0] += g.buy_qty.to_f64();
+            sides[i][1] += g.sell_qty.to_f64();
+            sides[i][2] += (g.buy_count + g.sell_count) as f64;
+        }
+        for (i, [buy, sell, n]) in sides.into_iter().enumerate() {
+            if buy + sell > 0.0 {
+                out[i] = Some((buy - sell) / (buy + sell));
+            }
+            out[2 + i] = Some(n);
+            out[4 + i] = Some(Price::from_units(widths[i]).to_f64());
+        }
+        out[6] = Some(b.2.to_f64() - a.2.to_f64());
+        let contiguous = self.id_count == count
+            && a.1 != 0
+            && self.id_sum == (((a.1 as u128 + b.1 as u128) * count as u128) / 2) as u64
+            && b.1.checked_sub(a.1) == count.checked_sub(1);
+        if contiguous && a.0 / 60000 == b.0 / 60000 && peak > 0. && b.1 < 1 << 53 {
+            out[8] = Some((buy - sell) / (buy + sell));
+            out[9] = Some(poc.to_f64());
+            out[10] = Some(a.1 as f64);
+            out[11] = Some(b.1 as f64);
+        }
+        let ready = contiguous && self.minute_mask == 31 && a.0 / 300000 == b.0 / 300000;
+        out[7] = Some(if ready { 1.0 } else { 0.0 });
+        out
+    }
+
     pub fn merge_exact_trades(&mut self, source: &Self) {
+        if let Some(edges) = source.edges {
+            for p in edges {
+                self.record_edge(p);
+            }
+        }
+        self.minute_mask |= source.minute_mask;
+        self.id_sum = self.id_sum.wrapping_add(source.id_sum);
+        self.id_count += source.id_count;
         for (&price, group) in &source.exact_trades {
             self.exact_trades
                 .entry(price)
@@ -269,6 +368,11 @@ impl KlineTrades {
     /// Apply a constant display-price offset before binning quote-volume history.
     pub fn shift_exact_quote_prices(&mut self, units: i64) {
         if units != 0 {
+            if let Some(edges) = &mut self.edges {
+                for p in edges {
+                    p.2 = Price::from_units(p.2.units + units);
+                }
+            }
             self.exact_trades = std::mem::take(&mut self.exact_trades)
                 .into_iter()
                 .map(|(price, groups)| (Price::from_units(price.units + units), groups))
@@ -359,6 +463,10 @@ impl KlineTrades {
 
     pub fn clear(&mut self) {
         self.trades.clear();
+        self.edges = None;
+        self.minute_mask = 0;
+        self.id_sum = 0;
+        self.id_count = 0;
         self.exact_trades.clear();
         self.poc = None;
         self.big = BigFlow::default();
@@ -455,3 +563,62 @@ impl std::fmt::Display for ClusterScaling {
 }
 
 impl std::cmp::Eq for ClusterScaling {}
+
+#[test]
+fn wick_flow_exact_levels_and_gaps() {
+    let mut f = KlineTrades::new();
+    let mut tail = KlineTrades::new();
+    for (i, (p, sell, q)) in [
+        (100., false, 1.),
+        (98., true, 3.),
+        (99., false, 1.),
+        (105., false, 4.),
+        (101., false, 1.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = Trade {
+            price: Price::from_f64(p),
+            is_sell: sell,
+            qty: Qty::from_f64(q),
+            time: UnixMs::new(i as u64 * 60000),
+            aggregate_id: i as u64 + 1,
+        };
+        if i == 2 {
+            tail.add_exact_trade_in(&t, false);
+        } else {
+            f.add_exact_trade_in(&t, false);
+        }
+    }
+    assert_eq!(f.wick_flow()[7], Some(0.));
+    f.merge_exact_trades(&tail);
+    let expected = [-0.5, 1., 2., 1., 2., 4., 1., 1.].map(Some);
+    assert_eq!(f.wick_flow()[..8], expected);
+    f.shift_exact_quote_prices(100);
+    assert_eq!(f.wick_flow()[..8], expected);
+    f.clear();
+    assert_eq!(f.wick_flow(), [None; 12]);
+}
+
+#[test]
+fn minute_rotation_flow() {
+    let mut f = KlineTrades::new();
+    for id in [1, 3, 2] {
+        let t = Trade {
+            price: Price::from_f64(if id == 2 { 100. } else { 101. }),
+            is_sell: id == 2,
+            qty: Qty::from_f64(1.),
+            time: UnixMs::new(id * 100),
+            aggregate_id: id,
+        };
+        f.add_exact_trade_in(&t, false);
+        if id == 3 {
+            assert!(f.wick_flow()[8].is_none());
+        }
+    }
+    assert_eq!(
+        f.wick_flow()[8..],
+        [Some(1. / 3.), Some(101.), Some(1.), Some(3.)]
+    );
+}

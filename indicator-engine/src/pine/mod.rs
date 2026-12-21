@@ -229,6 +229,7 @@ pub fn compile(source: &str, path: &Path) -> Result<crate::CompiledIndicator, Ve
                 })
                 .collect::<Vec<_>>()
         })?;
+    compiled.requirements.trades |= program.uses_wick;
     compiled.pine = Some(Arc::new(program));
     Ok(compiled)
 }

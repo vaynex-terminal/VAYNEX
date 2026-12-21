@@ -2,7 +2,7 @@ pub mod aggtrades;
 mod client;
 pub mod convert;
 pub mod dukascopy;
-pub mod extra_spot;
+pub mod extra_venues;
 pub mod history_prefetch;
 mod http;
 mod hub;
@@ -11,6 +11,7 @@ pub mod liquidations;
 pub mod proxy;
 pub mod spot_backfill;
 pub mod venue_books;
+pub mod venue_l3;
 
 pub use hub::okex::okx_origin;
 mod ws;

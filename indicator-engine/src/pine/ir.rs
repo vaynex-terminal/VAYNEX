@@ -15,6 +15,7 @@ pub enum Field {
     Low,
     Close,
     Volume,
+    Wick(u8),
     Time,
     Hl2,
     Hlc3,
@@ -517,6 +518,7 @@ pub struct Program {
     pub backgrounds: u32,
     pub shapes: u32,
     pub bar_history: History,
+    pub uses_wick: bool,
     pub source_history: Vec<History>,
     /// Largest literal length passed to a windowed builtin, for warmup planning.
     pub max_length: usize,

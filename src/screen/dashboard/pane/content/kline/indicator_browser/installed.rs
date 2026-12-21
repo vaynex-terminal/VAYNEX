@@ -210,6 +210,7 @@ impl Category {
             // Both markets have zones; the displayed volume comparison is market-specific.
             "vaynex-absorption-zones" => &[Self::Gold, Self::Bitcoin],
             "vaynex-gold-signals" => &[Self::Gold],
+            "gold-plans-flow" if id == "core.gold-plans-flow" => &[Self::Gold],
             _ => &[],
         }
     }
@@ -220,7 +221,7 @@ impl Category {
         if id.starts_with("pine.") {
             return Self::Pine;
         }
-        if name.starts_with("vaynex-") {
+        if name.starts_with("vaynex-") || id == "core.gold-plans-flow" {
             // a market's own tools are listed under that market, the rest under VAYNEX tools
             return Self::markets_of(indicator)
                 .first()
@@ -824,4 +825,11 @@ fn availability_tooltip(
         .into(),
         None => row.into(),
     }
+}
+
+#[test]
+fn gold_plans_flow_uses_gold_category() {
+    let plans = IndicatorId::new("core.gold-plans-flow").unwrap();
+    assert_eq!(Category::of(&plans), Category::Gold);
+    assert_eq!(Category::markets_of(&plans), &[Category::Gold]);
 }

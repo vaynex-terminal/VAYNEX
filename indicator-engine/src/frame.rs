@@ -13,6 +13,8 @@ pub enum TimeOrTick {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TradeAggregate {
+    /// Lower/upper outer-half signed volume ratios, counts, widths, body, M5 coverage, exact delta ratio, POC, first and last contiguous minute trade IDs.
+    pub wick: [Option<f64>; 12],
     pub buy_qty: f64,
     pub sell_qty: f64,
     pub buy_count: u64,
@@ -216,6 +218,10 @@ pub struct ChartContext {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndicatorFrame {
+    /// Exact price and volume pairs only when the CFD minute has contiguous trades.
+    pub gold_levels: Option<Arc<[(f64, f64)]>>,
+    /// Signed paper risks and limit offset, computed only by the bundled Gold Plans runtime.
+    pub gold_setup: [f64; 6],
     pub index: usize,
     pub time: i64,
     pub basis: TimeOrTick,

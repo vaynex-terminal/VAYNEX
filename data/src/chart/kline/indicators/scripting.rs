@@ -1476,7 +1476,9 @@ enum ScriptRuntimeState {
     Quarantined(String),
 }
 
+mod gold_native;
 pub(crate) struct ScriptIndicatorRuntime {
+    gold: Option<Box<gold_native::State>>,
     compiled: Arc<CompiledIndicator>,
     state: ScriptRuntimeState,
     outputs: IndicatorOutputStore,
@@ -1492,6 +1494,7 @@ impl ScriptIndicatorRuntime {
             compiled,
             state: ScriptRuntimeState::Active(Box::new(instance)),
             outputs: IndicatorOutputStore::default(),
+            gold: None,
         })
     }
 
@@ -1540,9 +1543,21 @@ impl ScriptIndicatorRuntime {
         let ScriptRuntimeState::Active(instance) = &mut self.state else {
             return;
         };
-        let result = instance
-            .evaluate_closed(frame.clone())
-            .and_then(|output| self.outputs.apply_output(output, false));
+        let mut feed = frame.clone();
+        if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow"
+            && frame
+                .context
+                .as_ref()
+                .is_some_and(|c| c.interval_ms == 60000 && c.ticker.contains("XAUUSD_CFD"))
+        {
+            feed.gold_setup = self.gold.get_or_insert_with(Default::default).step(frame);
+        }
+        let result = instance.evaluate_closed(feed).and_then(|output| {
+            if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
+                gold_paper::observe(&output);
+            }
+            self.outputs.apply_output(output, false)
+        });
         if let Err(error) = result {
             self.quarantine(&format!("closed bar {} failed", frame.index), error);
         }
@@ -1552,9 +1567,12 @@ impl ScriptIndicatorRuntime {
         let ScriptRuntimeState::Active(instance) = &mut self.state else {
             return;
         };
-        let result = instance
-            .preview_open(frame.clone())
-            .and_then(|output| self.outputs.apply_output(output, true));
+        let result = instance.preview_open(frame.clone()).and_then(|output| {
+            if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
+                gold_paper::observe(&output);
+            }
+            self.outputs.apply_output(output, true)
+        });
         if let Err(error) = result {
             self.quarantine(&format!("preview bar {} failed", frame.index), error);
         }
@@ -1723,6 +1741,8 @@ mod tests {
 
     fn input_coverage(directional_volume: bool) -> IndicatorInputCoverage {
         IndicatorInputCoverage::from_frames(&[IndicatorFrame {
+            gold_levels: None,
+            gold_setup: [0.; 6],
             index: 0,
             time: 0,
             basis: indicator_engine::TimeOrTick::Time,
@@ -2203,5 +2223,176 @@ mod style_by_marks {
                 assert_eq!(mark.false_color_slot.as_deref(), Some("down"), "{mark:?}");
             }
         }
+    }
+}
+
+// Only closed, timestamped paper events from the bundled plan. No broker/account access.
+mod gold_paper {
+    use std::{
+        collections::HashSet,
+        io::{self, Write},
+        path::Path,
+        sync::{Mutex, OnceLock},
+    };
+    const HEADER: &str = "model,entry_ms,exit_ms,side,entry,sl,tp,reason,net_r,cost";
+    const MODELS: [&str; 6] = ["3Bv1", "IRv1", "TSv1", "MHv1", "QDv1", "SWv1"];
+    fn model(name: &str) -> Option<usize> {
+        MODELS.iter().position(|&s| s == name)
+    }
+    fn key(row: &str) -> Option<(i64, u64)> {
+        let fields: Vec<_> = row.split(',').collect();
+        if fields.len() != 10
+            || model(fields[0]).is_none()
+            || !matches!(fields[3], "1" | "-1")
+            || !matches!(fields[7], "TP" | "SL" | "TIME")
+        {
+            return None;
+        }
+        let start = fields[1].parse::<i64>().ok()?;
+        let end = fields[2].parse::<i64>().ok()?;
+        if start <= 0
+            || (fields[0] == "3Bv1" && start < 1797811200000)
+            || end <= start
+            || fields[4..7]
+                .iter()
+                .chain(&fields[8..])
+                .any(|x| !x.parse::<f64>().is_ok_and(f64::is_finite))
+        {
+            return None;
+        }
+        Some((start, fields[9].parse::<f64>().ok()?.to_bits()))
+    }
+    #[derive(Default)]
+    struct Ledger {
+        loaded: bool,
+        seen: HashSet<(i64, u64)>,
+    }
+    impl Ledger {
+        fn record(&mut self, path: &Path, row: &str) -> io::Result<()> {
+            let Some(id) = key(row) else { return Ok(()) };
+            if !self.loaded {
+                match std::fs::read_to_string(path) {
+                    Ok(text) => self.seen.extend(text.lines().filter_map(key)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+                self.loaded = true;
+            }
+            if self.seen.contains(&id) {
+                return Ok(());
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
+            if file.metadata()?.len() == 0 {
+                writeln!(file, "{HEADER}")?;
+            }
+            writeln!(file, "{row}")?;
+            file.flush()?;
+            self.seen.insert(id);
+            Ok(())
+        }
+    }
+    fn forward_start() -> i64 {
+        static START: OnceLock<i64> = OnceLock::new();
+        *START.get_or_init(|| {
+            let file = crate::market_cache_path("gold-plans/forward-start-ms.txt");
+            if let Ok(s) = std::fs::read_to_string(&file)
+                && let Ok(t) = s.trim().parse::<i64>()
+            {
+                return t;
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let start = (now / 60000 + 1) * 60000;
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(file, start.to_string()) {
+                log::warn!("Gold Plans forward date: {e}");
+            }
+            start
+        })
+    }
+    pub(super) fn observe(output: &super::FrameOutput) {
+        static LOG: OnceLock<Mutex<[Ledger; 6]>> = OnceLock::new();
+        let from = forward_start();
+        if output.time < from.min(1797811200000) {
+            return;
+        }
+        let Some(set) = &output.drawings else { return };
+        for label in &set.labels {
+            if !label.tooltip.starts_with("3B Paper UTC")
+                && !label.tooltip.starts_with("GP Paper UTC")
+            {
+                continue;
+            }
+            if let Some(row) = label.tooltip.lines().last()
+                && row.split(',').nth(2).and_then(|x| x.parse::<i64>().ok()) == Some(output.time)
+                && let Some(id) = row.split(',').next().and_then(model)
+                && (id == 0 || key(row).is_some_and(|(start, _)| start >= from))
+                && let Ok(mut log) = LOG.get_or_init(Default::default).lock()
+                && let Err(e) = log[id].record(
+                    &crate::market_cache_path(
+                        [
+                            "gold-plans/three-bar-paper.csv",
+                            "gold-plans/ir-h1.csv",
+                            "gold-plans/tail-shake.csv",
+                            "gold-plans/multi-hvn.csv",
+                            "gold-plans/quiet-tight.csv",
+                            "gold-plans/tail-sweep.csv",
+                        ][id],
+                    ),
+                    row,
+                )
+            {
+                log::warn!("Gold Plans paper log: {e}");
+            }
+        }
+    }
+    #[test]
+    fn paper_per_engine() {
+        for (i, m) in MODELS.iter().enumerate() {
+            assert_eq!(model(m), Some(i));
+            let path = std::env::temp_dir().join(format!(
+                "gp5-{}-{}-{}.csv",
+                std::process::id(),
+                m,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let row = format!("{m},1797811200000,1797811260000,-1,3000,3004,2991,TP,2,0.35");
+            for _ in 0..2 {
+                Ledger::default().record(&path, &row).unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    #[test]
+    fn paper_reopen_dedup() {
+        let path = std::env::temp_dir().join(format!(
+            "vaynex-3b-{}-{}.csv",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let row = "3Bv1,1797811200000,1797811260000,1,3000,2990,3021,TP,2,0.35";
+        let mut l = Ledger::default();
+        l.record(&path, row).unwrap();
+        l.record(&path, row).unwrap();
+        Ledger::default().record(&path, row).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use exchange::adapter::venue_books::{Venue, VenueBook};
+use exchange::adapter::venue_books::{OrderCounts, OrderExit, Venue, VenueBook};
 use exchange::depth::Depth;
 use exchange::{Trade, UnixMs};
 use iced::widget::canvas;
@@ -51,6 +51,10 @@ const MIN_ROW_PX: f64 = 5.0;
 pub enum EventKind {
     Pulled,
     Iceberg,
+    /// One big order cancelled as price came near, seen order by order (Bitstamp, Bitfinex).
+    OrderPulled,
+    /// One big order traded away, seen order by order.
+    OrderFilled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +67,12 @@ pub struct BookEvent {
     pub shown: f64,
     /// traded at its price while it stood
     pub traded: f64,
+    /// Order-by-order events: the exchange, what was cancelled, how long it rested, and
+    /// whether the exchange said so (Bitstamp) or it was told from the trades (Bitfinex).
+    pub venue: Option<Venue>,
+    pub cancelled: f64,
+    pub rested_ms: u64,
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +152,22 @@ impl DomBook {
             };
             self.venue_shift.insert(book.venue, (shift, book.at));
         }
+        let shift = self.venue_shift(book.venue).unwrap_or(0.0);
+        let mid = mid(&book.depth).unwrap_or(0.0);
+        for exit in &book.exits {
+            if let Some(event) = order_event(book.venue, exit, shift, mid) {
+                log::info!(
+                    "dom: marked {:?} {} {} @{:.2} shown {:.2}, rested {} s",
+                    event.kind,
+                    book.venue.name(),
+                    side(event.is_bid),
+                    event.price,
+                    event.shown,
+                    event.rested_ms / 1000
+                );
+                self.push_event(event);
+            }
+        }
         self.venues.insert(book.venue, book);
     }
 
@@ -213,6 +239,10 @@ impl DomBook {
                     at: t,
                     shown: wall.max_qty,
                     traded: wall.traded,
+                    venue: None,
+                    cancelled: 0.0,
+                    rested_ms: t.saturating_sub(wall.first_seen),
+                    exact: false,
                 };
                 log::info!(
                     "dom: iceberg {} @{} traded {:.2} vs {:.2} shown",
@@ -375,10 +405,45 @@ impl DomBook {
                     at: t,
                     shown: wall.max_qty,
                     traded: wall.traded,
+                    venue: None,
+                    cancelled: wall.max_qty,
+                    rested_ms: wall.last_seen.saturating_sub(wall.first_seen),
+                    exact: false,
                 });
             }
         }
     }
+}
+
+/// What a big single order's leaving means for the DOM, if anything: a pull (cancelled as
+/// price came near, after resting a while, and not re-placed nearby: a market maker moving its
+/// quote is not a pull) or a fill.
+fn order_event(venue: Venue, exit: &OrderExit, shift: f64, mid: f64) -> Option<BookEvent> {
+    let near = mid * 0.001;
+    let kind = if exit.filled >= exit.shown * 0.5 && exit.filled >= exit.cancelled {
+        EventKind::OrderFilled
+    } else if exit.cancelled > exit.filled
+        && !exit.replaced
+        && exit.rested_ms >= MIN_PULLED_AGE_MS
+        && exit.distance <= near
+        && exit.distance < exit.start_distance
+    {
+        EventKind::OrderPulled
+    } else {
+        return None;
+    };
+    Some(BookEvent {
+        kind,
+        price: exit.price + shift,
+        is_bid: exit.is_bid,
+        at: exit.at,
+        shown: exit.shown,
+        traded: exit.filled,
+        venue: Some(venue),
+        cancelled: exit.cancelled,
+        rested_ms: exit.rested_ms,
+        exact: exit.exact,
+    })
 }
 
 fn side(is_bid: bool) -> &'static str {
@@ -406,17 +471,24 @@ struct Row {
     partial: bool,
     /// Size by source: this chart's own book (Binance), OKX, Bybit.
     parts: [f64; SOURCES],
+    /// Order-by-order books (Bitstamp, Bitfinex): orders in the row and the biggest one.
+    orders: [(u32, f64); L3_SOURCES],
 }
 
 /// The chart's own book plus the other exchanges' (see `venue_slot`).
-const SOURCES: usize = 5;
+const SOURCES: usize = 7;
 const SOURCE_NAMES: [&str; SOURCES] = [
     "Binance futures",
     "OKX",
     "Bybit",
     "Coinbase spot",
     "Binance spot",
+    "Bitstamp",
+    "Bitfinex",
 ];
+/// The order-by-order sources are the last slots.
+const L3_SOURCES: usize = 2;
+const FIRST_L3: usize = SOURCES - L3_SOURCES;
 /// Another exchange's book older than this is left out.
 const VENUE_STALE_MS: u64 = 20_000;
 
@@ -426,6 +498,8 @@ fn venue_slot(venue: Venue) -> usize {
         Venue::Bybit => 2,
         Venue::Coinbase => 3,
         Venue::BinanceSpot => 4,
+        Venue::Bitstamp => 5,
+        Venue::Bitfinex => 6,
     }
 }
 
@@ -643,7 +717,7 @@ impl KlineWidget<'_> {
         // the same market's books on other exchanges (OKX, Bybit), moved by the gap between
         // their mid price and this book's, so they line up with the chart's price
         let chart_mid = (best_bid + best_ask) / 2.0;
-        let venues: Vec<(usize, &Depth, f64, (f64, f64))> = book
+        let venues: Vec<(usize, &Depth, f64, (f64, f64), Option<&OrderCounts>)> = book
             .venues()
             .filter(|v| now.saturating_sub(v.at) < VENUE_STALE_MS)
             .filter(|v| match v.venue {
@@ -651,6 +725,8 @@ impl KlineWidget<'_> {
                 Venue::Bybit => self.input_bool(ID, "src_bybit", true),
                 Venue::Coinbase => self.input_bool(ID, "src_coinbase", true),
                 Venue::BinanceSpot => self.input_bool(ID, "src_binance_spot", true),
+                Venue::Bitstamp => self.input_bool(ID, "src_bitstamp", true),
+                Venue::Bitfinex => self.input_bool(ID, "src_bitfinex", true),
             })
             .filter_map(|v| {
                 let depth = v.depth.as_ref();
@@ -661,7 +737,13 @@ impl KlineWidget<'_> {
                     .unwrap_or(chart_mid - (bid + ask) / 2.0);
                 let low = depth.bids.first_key_value()?.0.to_f64() + shift;
                 let high = depth.asks.last_key_value()?.0.to_f64() + shift;
-                Some((venue_slot(v.venue), depth, shift, (low, high)))
+                Some((
+                    venue_slot(v.venue),
+                    depth,
+                    shift,
+                    (low, high),
+                    v.orders.as_deref(),
+                ))
             })
             .collect();
         let in_full = |p: f64| {
@@ -669,26 +751,42 @@ impl KlineWidget<'_> {
                 && full_high.is_none_or(|high| p <= high + 1e-9))
                 || venues
                     .iter()
-                    .any(|(_, _, _, (low, high))| p >= low - 1e-9 && p <= high + 1e-9)
+                    .any(|(_, _, _, (low, high), _)| p >= low - 1e-9 && p <= high + 1e-9)
         };
-        let add = |rows: &mut BTreeMap<i64, [f64; SOURCES]>, k: i64, slot: usize, q: f64| {
-            let part = &mut rows.entry(k).or_default()[slot];
+        // per row: size by source, and the order-by-order books' orders and biggest order
+        type RowParts = ([f64; SOURCES], [(u32, f64); L3_SOURCES]);
+        let add = |rows: &mut BTreeMap<i64, RowParts>,
+                   k: i64,
+                   slot: usize,
+                   q: f64,
+                   level: Option<exchange::adapter::venue_books::L3Level>| {
+            let (parts, orders) = rows.entry(k).or_default();
+            // an order-by-order book knows the biggest single order, not just the level
+            let single = level.map_or(q, |l| l.biggest);
+            let part = &mut parts[slot];
             if biggest_order {
-                *part = part.max(q);
+                *part = part.max(single);
             } else {
                 *part += q;
             }
+            if let Some(level) = level
+                && slot >= FIRST_L3
+            {
+                let (n, biggest) = &mut orders[slot - FIRST_L3];
+                *n += level.orders;
+                *biggest = biggest.max(level.biggest);
+            }
         };
-        let mut ask_rows: BTreeMap<i64, [f64; SOURCES]> = BTreeMap::new();
-        let mut bid_rows: BTreeMap<i64, [f64; SOURCES]> = BTreeMap::new();
-        let sources = std::iter::once((0, depth, 0.0)).chain(
+        let mut ask_rows: BTreeMap<i64, RowParts> = BTreeMap::new();
+        let mut bid_rows: BTreeMap<i64, RowParts> = BTreeMap::new();
+        let sources = std::iter::once((0, depth, 0.0, None)).chain(
             venues
                 .iter()
-                .map(|&(slot, depth, shift, _)| (slot, depth, shift)),
+                .map(|&(slot, depth, shift, _, orders)| (slot, depth, shift, orders)),
         );
-        for (slot, source, shift) in sources {
-            for (p, q) in &source.asks {
-                let p = p.to_f64() + shift;
+        for (slot, source, shift, orders) in sources {
+            for (price, q) in &source.asks {
+                let p = price.to_f64() + shift;
                 if !show_far && !in_full(p) {
                     break;
                 }
@@ -696,10 +794,11 @@ impl KlineWidget<'_> {
                 if !ask_rows.contains_key(&k) && ask_rows.len() >= max_levels {
                     break;
                 }
-                add(&mut ask_rows, k, slot, q.to_f64());
+                let level = orders.and_then(|o| o.asks.get(price).copied());
+                add(&mut ask_rows, k, slot, q.to_f64(), level);
             }
-            for (p, q) in source.bids.iter().rev() {
-                let p = p.to_f64() + shift;
+            for (price, q) in source.bids.iter().rev() {
+                let p = price.to_f64() + shift;
                 if !show_far && !in_full(p) {
                     break;
                 }
@@ -707,19 +806,20 @@ impl KlineWidget<'_> {
                 if !bid_rows.contains_key(&k) && bid_rows.len() >= max_levels {
                     break;
                 }
-                add(&mut bid_rows, k, slot, q.to_f64());
+                let level = orders.and_then(|o| o.bids.get(price).copied());
+                add(&mut bid_rows, k, slot, q.to_f64(), level);
             }
         }
         // the edges of the full books are marked, so the thinner area past them reads as
         // "partly known", not as "few orders"
         let ask_edge = venues
             .iter()
-            .map(|(_, _, _, (_, high))| *high)
+            .map(|(_, _, _, (_, high), _)| *high)
             .chain(full_high)
             .reduce(f64::max);
         let bid_edge = venues
             .iter()
-            .map(|(_, _, _, (low, _))| *low)
+            .map(|(_, _, _, (low, _), _)| *low)
             .chain(full_low)
             .reduce(f64::min);
         let icebergs: Vec<&Wall> = if show_events {
@@ -729,7 +829,7 @@ impl KlineWidget<'_> {
         };
         let mut rows: Vec<Row> = Vec::with_capacity(ask_rows.len() + bid_rows.len());
         for (is_bid, map) in [(false, &ask_rows), (true, &bid_rows)] {
-            for (&k, parts) in map {
+            for (&k, (parts, orders)) in map {
                 let qty = if biggest_order {
                     parts.iter().copied().fold(0.0, f64::max)
                 } else {
@@ -765,6 +865,7 @@ impl KlineWidget<'_> {
                     iceberg,
                     partial: !in_full(if is_bid { hi } else { lo }),
                     parts: *parts,
+                    orders: *orders,
                 });
             }
         }
@@ -810,7 +911,10 @@ impl KlineWidget<'_> {
         let pulled: Vec<_> = if show_events {
             book.events()
                 .filter(|event| {
-                    event.kind == EventKind::Pulled && now.saturating_sub(event.at) < EVENT_KEEP_MS
+                    matches!(
+                        event.kind,
+                        EventKind::Pulled | EventKind::OrderPulled | EventKind::OrderFilled
+                    ) && now.saturating_sub(event.at) < EVENT_KEEP_MS
                 })
                 .rev()
                 .take(MAX_PULLED_SHOWN)
@@ -887,6 +991,7 @@ impl KlineWidget<'_> {
                 // walls pulled in the last two minutes: a faint dashed ghost of the size they
                 // showed, no text (the hover explains it)
                 let amber = iced::Color::from_rgb8(255, 200, 80);
+                let violet = iced::Color::from_rgb8(200, 140, 255);
                 for event in &pulled {
                     let age = now.saturating_sub(event.at);
                     let fade = 1.0 - (age as f32 / EVENT_KEEP_MS as f32).clamp(0.0, 1.0);
@@ -896,6 +1001,16 @@ impl KlineWidget<'_> {
                     }
                     let length = len_of(event.shown).min(full);
                     let h = row_px.max(3.0);
+                    // pulled: dashed amber (one order seen leaving: violet); filled: a solid
+                    // outline in its side's colour
+                    let (color, dashed) = match event.kind {
+                        EventKind::OrderPulled => (violet, true),
+                        EventKind::OrderFilled => (
+                            lighten(if event.is_bid { bid_color } else { ask_color }),
+                            false,
+                        ),
+                        _ => (amber, true),
+                    };
                     frame.stroke(
                         &canvas::Path::rectangle(
                             Point::new(right - length, y - h / 2.0),
@@ -903,11 +1018,11 @@ impl KlineWidget<'_> {
                         ),
                         canvas::Stroke {
                             line_dash: canvas::LineDash {
-                                segments: &[3.0, 3.0],
+                                segments: if dashed { &[3.0, 3.0] } else { &[] },
                                 offset: 0,
                             },
                             ..canvas::Stroke::default()
-                                .with_color(amber.scale_alpha(0.15 + 0.4 * fade))
+                                .with_color(color.scale_alpha(0.15 + 0.4 * fade))
                                 .with_width(1.0)
                         },
                     );
@@ -1000,169 +1115,260 @@ impl KlineWidget<'_> {
         let [ask_edge, bid_edge] = dom.edges;
         let [bid_color, ask_color] = dom.colors;
         let text_color = iced::Color::from_rgb8(235, 235, 240);
-        let lines: Vec<(String, iced::Color, f32)> = if let Some(event) = pulled {
-            let ago = now.saturating_sub(event.at) / 1000;
-            let (name, means) = if event.is_bid {
-                (
-                    "Bid pulled (spoof)",
-                    "Fake support: it was not meant to be filled.",
-                )
-            } else {
-                (
-                    "Ask pulled (spoof)",
-                    "Fake resistance: it was not meant to be filled.",
-                )
-            };
-            vec![
-                (
-                    format!("{name} at {}", price_text(event.price)),
-                    iced::Color::from_rgb8(255, 200, 80),
-                    11.0,
-                ),
-                (
-                    format!(
-                        "A {} wall was removed {ago} s ago as price came near,",
-                        abbr(event.shown)
+        let lines: Vec<(String, iced::Color, f32)> =
+            if let Some(event) = pulled.filter(|e| e.venue.is_some()) {
+                let ago = now.saturating_sub(event.at) / 1000;
+                let venue = event.venue.map_or("", Venue::name);
+                let side_name = if event.is_bid { "bid" } else { "ask" };
+                let how = if event.exact {
+                    format!("{venue} reports each order and why it left.")
+                } else {
+                    format!("{venue} reports each order; fill told from its trades.")
+                };
+                let rested = event.rested_ms / 1000;
+                if event.kind == EventKind::OrderFilled {
+                    vec![
+                        (
+                            format!(
+                                "One {side_name} order filled at {}",
+                                price_text(event.price)
+                            ),
+                            if event.is_bid { bid_color } else { ask_color },
+                            11.0,
+                        ),
+                        (
+                            format!(
+                                "A single {} order on {venue} was traded {ago} s ago",
+                                abbr(event.shown)
+                            ),
+                            text_color,
+                            10.0,
+                        ),
+                        (
+                            format!("({} filled) after resting {rested} s.", abbr(event.traded)),
+                            text_color,
+                            10.0,
+                        ),
+                        (how, iced::Color::from_rgb8(180, 180, 190), 10.0),
+                        (
+                            "Means: a real order: someone traded into it.".to_string(),
+                            iced::Color::from_rgb8(180, 180, 190),
+                            10.0,
+                        ),
+                    ]
+                } else {
+                    vec![
+                        (
+                            format!(
+                                "One {side_name} order pulled at {}",
+                                price_text(event.price)
+                            ),
+                            iced::Color::from_rgb8(200, 140, 255),
+                            11.0,
+                        ),
+                        (
+                            format!(
+                                "A single {} order on {venue} was cancelled {ago} s ago",
+                                abbr(event.shown)
+                            ),
+                            text_color,
+                            10.0,
+                        ),
+                        (
+                            format!(
+                                "as price came near, after resting {rested} s ({} filled).",
+                                abbr(event.traded)
+                            ),
+                            text_color,
+                            10.0,
+                        ),
+                        (how, iced::Color::from_rgb8(180, 180, 190), 10.0),
+                        (
+                            "Means: it was not meant to be filled (spoof).".to_string(),
+                            iced::Color::from_rgb8(180, 180, 190),
+                            10.0,
+                        ),
+                    ]
+                }
+            } else if let Some(event) = pulled {
+                let ago = now.saturating_sub(event.at) / 1000;
+                let (name, means) = if event.is_bid {
+                    (
+                        "Bid pulled (spoof)",
+                        "Fake support: it was not meant to be filled.",
+                    )
+                } else {
+                    (
+                        "Ask pulled (spoof)",
+                        "Fake resistance: it was not meant to be filled.",
+                    )
+                };
+                vec![
+                    (
+                        format!("{name} at {}", price_text(event.price)),
+                        iced::Color::from_rgb8(255, 200, 80),
+                        11.0,
                     ),
-                    text_color,
-                    10.0,
-                ),
-                ("without being traded.".to_string(), text_color, 10.0),
-                (
-                    format!("Means: {means}"),
-                    iced::Color::from_rgb8(180, 180, 190),
-                    10.0,
-                ),
-            ]
-        } else if let Some(row) = row {
-            let color = if row.is_bid { bid_color } else { ask_color };
-            let range = if dom.grouped {
-                format!("{} – {}", price_text(row.lo), price_text(row.hi))
-            } else {
-                price_text(if row.is_bid { row.lo } else { row.hi })
-            };
-            let (name, what) = if row.is_bid {
-                ("Bids", "Buy orders waiting here (resting, not yet traded).")
-            } else {
-                (
-                    "Asks",
-                    "Sell orders waiting here (resting, not yet traded).",
-                )
-            };
-            let mut lines = vec![
-                (format!("{name} {range}: {}", abbr(row.qty)), color, 11.0),
-                (what.to_string(), text_color, 10.0),
-                (
-                    match row.qty / dom.average.max(f64::MIN_POSITIVE) {
-                        r if r < 0.1 => "Under 0.1x the average row on screen.".to_string(),
-                        r => format!("{r:.1}x the average row on screen."),
-                    },
-                    text_color,
-                    10.0,
-                ),
-            ];
-            let sources: Vec<String> = row
-                .parts
-                .iter()
-                .zip(SOURCE_NAMES)
-                .filter(|(q, _)| **q > 0.0)
-                .map(|(q, name)| format!("{name} {}", abbr(*q)))
-                .collect();
-            if sources.len() > 1 || row.parts[0] <= 0.0 {
-                lines.push((
-                    format!(
-                        "{}: {}",
-                        if dom.biggest_order {
-                            "Biggest order"
-                        } else {
-                            "By exchange"
+                    (
+                        format!(
+                            "A {} wall was removed {ago} s ago as price came near,",
+                            abbr(event.shown)
+                        ),
+                        text_color,
+                        10.0,
+                    ),
+                    ("without being traded.".to_string(), text_color, 10.0),
+                    (
+                        format!("Means: {means}"),
+                        iced::Color::from_rgb8(180, 180, 190),
+                        10.0,
+                    ),
+                ]
+            } else if let Some(row) = row {
+                let color = if row.is_bid { bid_color } else { ask_color };
+                let range = if dom.grouped {
+                    format!("{} – {}", price_text(row.lo), price_text(row.hi))
+                } else {
+                    price_text(if row.is_bid { row.lo } else { row.hi })
+                };
+                let (name, what) = if row.is_bid {
+                    ("Bids", "Buy orders waiting here (resting, not yet traded).")
+                } else {
+                    (
+                        "Asks",
+                        "Sell orders waiting here (resting, not yet traded).",
+                    )
+                };
+                let mut lines = vec![
+                    (format!("{name} {range}: {}", abbr(row.qty)), color, 11.0),
+                    (what.to_string(), text_color, 10.0),
+                    (
+                        match row.qty / dom.average.max(f64::MIN_POSITIVE) {
+                            r if r < 0.1 => "Under 0.1x the average row on screen.".to_string(),
+                            r => format!("{r:.1}x the average row on screen."),
                         },
-                        sources.join(" · ")
+                        text_color,
+                        10.0,
                     ),
-                    text_color,
-                    10.0,
-                ));
-            }
-            if row.partial {
-                lines.push((
-                    "Past the full book: only orders that changed while VAYNEX".to_string(),
-                    iced::Color::from_rgb8(255, 200, 80),
-                    10.0,
-                ));
-                lines.push((
-                    "was connected; older untouched orders here are not known.".to_string(),
-                    iced::Color::from_rgb8(255, 200, 80),
-                    10.0,
-                ));
-            }
-            if let Some((traded, shown)) = row.iceberg {
-                lines.push((
-                    format!(
-                        "ICEBERG: {} traded here vs {} ever shown, still there.",
-                        abbr(traded),
-                        abbr(shown)
+                ];
+                let sources: Vec<String> = row
+                    .parts
+                    .iter()
+                    .zip(SOURCE_NAMES)
+                    .filter(|(q, _)| **q > 0.0)
+                    .map(|(q, name)| format!("{name} {}", abbr(*q)))
+                    .collect();
+                if sources.len() > 1 || row.parts[0] <= 0.0 {
+                    lines.push((
+                        format!(
+                            "{}: {}",
+                            if dom.biggest_order {
+                                "Biggest order"
+                            } else {
+                                "By exchange"
+                            },
+                            sources.join(" · ")
+                        ),
+                        text_color,
+                        10.0,
+                    ));
+                }
+                let orders: Vec<String> = row
+                    .orders
+                    .iter()
+                    .zip(&SOURCE_NAMES[FIRST_L3..])
+                    .filter(|((n, _), _)| *n > 0)
+                    .map(|((n, biggest), name)| {
+                        format!(
+                            "{name} {n} order{}, biggest {}",
+                            if *n == 1 { "" } else { "s" },
+                            abbr(*biggest)
+                        )
+                    })
+                    .collect();
+                if !orders.is_empty() {
+                    lines.push((format!("Orders: {}", orders.join(" · ")), text_color, 10.0));
+                }
+                if row.partial {
+                    lines.push((
+                        "Past the full book: only orders that changed while VAYNEX".to_string(),
+                        iced::Color::from_rgb8(255, 200, 80),
+                        10.0,
+                    ));
+                    lines.push((
+                        "was connected; older untouched orders here are not known.".to_string(),
+                        iced::Color::from_rgb8(255, 200, 80),
+                        10.0,
+                    ));
+                }
+                if let Some((traded, shown)) = row.iceberg {
+                    lines.push((
+                        format!(
+                            "ICEBERG: {} traded here vs {} ever shown, still there.",
+                            abbr(traded),
+                            abbr(shown)
+                        ),
+                        iced::Color::from_rgb8(90, 200, 255),
+                        10.0,
+                    ));
+                    lines.push((
+                        format!(
+                            "Means: hidden size keeps refilling: real {}.",
+                            if row.is_bid { "support" } else { "resistance" }
+                        ),
+                        iced::Color::from_rgb8(180, 180, 190),
+                        10.0,
+                    ));
+                } else if row.big {
+                    lines.push((
+                        format!(
+                            "Means: a big wall. Price often {} here; if it is pulled",
+                            if row.is_bid {
+                                "stops falling"
+                            } else {
+                                "stops rising"
+                            }
+                        ),
+                        iced::Color::from_rgb8(180, 180, 190),
+                        10.0,
+                    ));
+                    lines.push((
+                        "as price comes near, it was not real.".to_string(),
+                        iced::Color::from_rgb8(180, 180, 190),
+                        10.0,
+                    ));
+                } else {
+                    lines.push((
+                        "Means: longer bar = more size price has to get through.".to_string(),
+                        iced::Color::from_rgb8(180, 180, 190),
+                        10.0,
+                    ));
+                }
+                lines
+            } else if let Some(edge) = ask_edge
+                .filter(|edge| at.y < y_of(*edge))
+                .or(bid_edge.filter(|edge| at.y > y_of(*edge)))
+            {
+                vec![
+                    (
+                        format!("Full book ends at {}", price_text(edge)),
+                        iced::Color::from_rgb8(200, 200, 210),
+                        11.0,
                     ),
-                    iced::Color::from_rgb8(90, 200, 255),
-                    10.0,
-                ));
-                lines.push((
-                    format!(
-                        "Means: hidden size keeps refilling: real {}.",
-                        if row.is_bid { "support" } else { "resistance" }
+                    (
+                        "The exchange sends its nearest 1000 levels per side;".to_string(),
+                        text_color,
+                        10.0,
                     ),
-                    iced::Color::from_rgb8(180, 180, 190),
-                    10.0,
-                ));
-            } else if row.big {
-                lines.push((
-                    format!(
-                        "Means: a big wall. Price often {} here; if it is pulled",
-                        if row.is_bid {
-                            "stops falling"
-                        } else {
-                            "stops rising"
-                        }
+                    (
+                        "beyond this line: only orders that changed while connected.".to_string(),
+                        text_color,
+                        10.0,
                     ),
-                    iced::Color::from_rgb8(180, 180, 190),
-                    10.0,
-                ));
-                lines.push((
-                    "as price comes near, it was not real.".to_string(),
-                    iced::Color::from_rgb8(180, 180, 190),
-                    10.0,
-                ));
+                ]
             } else {
-                lines.push((
-                    "Means: longer bar = more size price has to get through.".to_string(),
-                    iced::Color::from_rgb8(180, 180, 190),
-                    10.0,
-                ));
-            }
-            lines
-        } else if let Some(edge) = ask_edge
-            .filter(|edge| at.y < y_of(*edge))
-            .or(bid_edge.filter(|edge| at.y > y_of(*edge)))
-        {
-            vec![
-                (
-                    format!("Full book ends at {}", price_text(edge)),
-                    iced::Color::from_rgb8(200, 200, 210),
-                    11.0,
-                ),
-                (
-                    "The exchange sends its nearest 1000 levels per side;".to_string(),
-                    text_color,
-                    10.0,
-                ),
-                (
-                    "beyond this line: only orders that changed while connected.".to_string(),
-                    text_color,
-                    10.0,
-                ),
-            ]
-        } else {
-            return;
-        };
+                return;
+            };
         let width =
             lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0) as f32 * 6.2 + 20.0;
         let height = 16.0 * lines.len() as f32 + 10.0;
@@ -1320,6 +1526,8 @@ mod tests {
             venue: Venue::Okx,
             depth: book_of(&[(bid, 1.0)], &[(ask, 1.0)]),
             at,
+            orders: None,
+            exits: Vec::new(),
         };
         book.on_venue(venue(98.9, 99.1, 1_000));
         assert!((book.venue_shift(Venue::Okx).unwrap() - 1.0).abs() < 1e-9);
@@ -1327,6 +1535,35 @@ mod tests {
         book.on_venue(venue(98.5, 98.7, 4_000));
         let shift = book.venue_shift(Venue::Okx).unwrap();
         assert!(shift > 1.0 && shift < 1.06, "{shift}");
+    }
+
+    #[test]
+    fn single_orders_pulled_or_filled() {
+        let exit = |filled: f64, cancelled: f64, rested_ms: u64, replaced: bool| OrderExit {
+            price: 100.0,
+            is_bid: true,
+            shown: 10.0,
+            filled,
+            cancelled,
+            rested_ms,
+            at: 1,
+            exact: true,
+            start_distance: 0.5,
+            distance: 0.05,
+            replaced,
+        };
+        let kind = |e: OrderExit| order_event(Venue::Bitstamp, &e, 0.0, 100.1).map(|e| e.kind);
+        assert_eq!(
+            kind(exit(0.0, 10.0, 30_000, false)),
+            Some(EventKind::OrderPulled)
+        );
+        // a market maker moving its quote, or an order that came and went at once
+        assert_eq!(kind(exit(0.0, 10.0, 30_000, true)), None);
+        assert_eq!(kind(exit(0.0, 10.0, 200, false)), None);
+        assert_eq!(
+            kind(exit(10.0, 0.0, 200, false)),
+            Some(EventKind::OrderFilled)
+        );
     }
 
     fn book_of(bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Arc<Depth> {

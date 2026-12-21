@@ -16,6 +16,33 @@ struct Bar {
     volume: f64,
 }
 
+#[test]
+fn wick_flow_history_is_optional_and_shifted() {
+    let src = "//@version=5\nindicator(\"Flow\")\nplot(fp_lower_delta[1])\nplot(fp_ready)\nplot(fp_lower_delta)\n";
+    let c = compile(src);
+    assert!(c.requirements.trades);
+    let mut instance = c.instantiate(IndicatorConfig::default()).unwrap();
+    let mut out = Vec::new();
+    for (i, b) in bars(3).into_iter().enumerate() {
+        let mut f = frame(i, b);
+        if i == 0 {
+            let mut t = crate::TradeAggregate::default();
+            for v in [-0.5, 0.25] {
+                t.wick[0] = Some(v);
+                f.chart.trade = Some(t);
+                let preview = instance.preview_open(f.clone()).unwrap();
+                assert_eq!(series(&[preview], "p2"), vec![Some(v)]);
+            }
+            t.wick[0] = Some(-0.75);
+            t.wick[7] = Some(1.0);
+            f.chart.trade = Some(t);
+        }
+        out.push(instance.evaluate_closed(f).unwrap());
+    }
+    assert_eq!(series(&out, "p0"), vec![None, Some(-0.75), None]);
+    assert_eq!(series(&out, "p1"), vec![Some(1.0), None, None]);
+}
+
 /// Deterministic pseudo-random walk.
 fn bars(count: usize) -> Vec<Bar> {
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
@@ -58,6 +85,8 @@ fn closes(values: &[f64]) -> Vec<Bar> {
 
 fn frame(index: usize, bar: Bar) -> IndicatorFrame {
     IndicatorFrame {
+        gold_levels: None,
+        gold_setup: [0.; 6],
         index,
         time: 1_700_000_000_000 + index as i64 * 60_000,
         basis: TimeOrTick::Time,
