@@ -318,7 +318,7 @@ for id = 0 to 8
             net += leftQty*(pos*(exitPx-en)-cost)/risk
             array.set(remain,at,0.0)
             string why = stopped ? "SL" : got==steps ? "TP" : "TIME"
-            string result = got==steps ? (id>=3 ? str.tostring(rr(id))+"R" : "TP"+str.tostring(got)) : (got>0 ? "T"+str.tostring(got)+" " : "")+(stopped and barrier==en ? "BE" : why)
+            string result = got==steps ? (id>=3 ? str.tostring(rr(id))+"R" : "TP"+str.tostring(got)) : (got>0 ? "T"+str.tostring(got)+" " : touched>0 ? "TP"+str.tostring(touched)+"✓ " : "")+(stopped and barrier==en ? "BE" : why)
             if array.get(repeats,at)==0
                 distinctNet += net
                 uniqClosed += 1
@@ -351,7 +351,11 @@ for id = 0 to 8
             array.set(results,at,result+" "+(net>0?"+":"")+px(net)+"R")
             array.set(pnl,at,net)
             label.set_text(marker,tag+(pos==1?" BUY":" SELL")+" · "+result+"\n"+recText(id))
-            label.set_color(marker,color.new(pos==1?up:down,50))
+            // stopped at a loss: grey, as in Gold Signals
+            bool lostIt = why=="SL" and net<0
+            label.set_color(marker,lostIt ? color.rgb(46, 50, 60) : color.new(pos==1?up:down,50))
+            if lostIt
+                label.set_textcolor(marker,color.rgb(150,154,162))
             array.set(running,id,-1)
     tag := nameOf(id)
     float setup = id==4 ? gp_ir[1] : id==5 ? gp_shake[1] : id==6 ? gp_multi[1] : id==7 ? gp_tight[1] : id==8 ? gp_sweep[1] : 0.0
@@ -484,6 +488,10 @@ for id = 0 to 8
                 if array.get(running,a)>rm
                     array.set(running,a,array.get(running,a)-1)
 plot(close,title="Chart close",color=color.new(color.white,100))
+// the plans' record: docked beside the log by VAYNEX (its own position keeps its own collapse state)
+var table st = table.new(str.startswith(loc,"Top")?position.top_center:position.bottom_center,10,20,bgcolor=color.rgb(19,23,32),frame_color=color.rgb(50,58,74),frame_width=1)
+statCell(int col, int row, string text, color ink_, string align, color bg) =>
+    table.cell(st,col,row,text,text_color=ink_,text_size=size.tiny,text_halign=align,bgcolor=bg)
 var table tb = table.new(loc=="Top left"?position.top_left:loc=="Top right"?position.top_right:loc=="Bottom right"?position.bottom_right:position.bottom_left,11,100,bgcolor=color.rgb(19,23,32),frame_color=color.rgb(50,58,74),frame_width=1)
 if info and barstate.islast
     table.clear(tb,0,0,10,99)
@@ -498,14 +506,6 @@ if info and barstate.islast
     table.cell(tb,3,0,not goldChart ? "Use XAUUSD CFD" : not ok ? "Use M1, M5 or M15" : status,text_color=ink,bgcolor=header,text_size=size.tiny,tooltip="Loaded history. TP = TP1 touched before the exit, SL = stopped before TP1, Time = timed out before TP1. Win = TP / closed. One per minute and side. * also tracked independently per plan. Net takes first plan in list for simultaneous entries. Loaded history only.")
     table.merge_cells(tb,3,0,10,0)
     int row = 1
-    string coverage = "Chart "+stampText(sinceBar)+" UTC   ·   Unique "+str.tostring(distinct)+"   Closed "+str.tostring(uniqClosed)+"   Shared * "+str.tostring(shared)+(triChart ? "   ·   M1 flow "+str.tostring(flowBars)+" bars":"")
-    table.cell(tb,0,row,coverage,text_color=dim,text_size=size.tiny,tooltip="Stats use loaded candles. Footprint plans require contiguous trades and warm-up. A missing trade archive cannot be reconstructed from candles.")
-    table.merge_cells(tb,0,row,10,row)
-    row += 1
-    if cacheStats and str.contains(syminfo.ticker,"XAUUSD_CFD") and ok
-        table.cell(tb,0,row,"Gold Plans · Cache history",text_color=ink,text_size=size.tiny,text_halign=text.align_left,bgcolor=header)
-        table.merge_cells(tb,0,row,10,row)
-        row += 1
     if n > 0
         int last = n-1
         int latestTime = array.get(tm,last)
@@ -531,27 +531,6 @@ if info and barstate.islast
         table.merge_cells(tb,0,row,10,row)
         table.cell_set_link(tb,0,row,latestTime,linkKey)
         row += 1
-    // one summary line per engine, as in Gold Signals: the name on the left, its record on the right
-    for id = 0 to 8
-        if activePlan(id) and (id<4 or triChart)
-            bool allowed = goldChart and ok and (id>=3 ? triChart : id==0 ? tf==5 : id==1 ? tf<=5 : true)
-            int full = array.get(won,id)
-            int slCount = array.get(lost,id)
-            int timeout = array.get(expiredN,id)
-            int total = full+slCount+timeout
-            int levels = id>=3 ? rr(id) : legs(modeFor(id))
-            float sumR = array.get(totals,id)
-            string reach = ""
-            for k = 1 to math.min(levels,4)
-                reach := reach+(k==1?"   ·   ":" ")+"TP"+str.tostring(k)+" "+str.tostring(array.get(reachTotals,id*4+k-1))
-            string record = not allowed ? "switch to M5" : (id>=3 and flowBars==0) or (id==0 and not hasFlow and array.get(starts,id)==0) ? "waiting for Footprint history" : total==0 ? "none closed yet" : str.tostring(total)+" trades · TP "+str.tostring(full)+" / SL "+str.tostring(slCount)+" / Time "+str.tostring(timeout)+" · "+str.tostring(array.get(positive,id)*100.0/total,"#")+"% win · "+(sumR>0?"+":"")+px(sumR)+"R"+reach
-            if array.get(placed,id)!=0
-                record := record+"   ·   pending limit "+px(array.get(pendingPrice,id))
-            table.cell(tb,0,row,nameOf(id),text_color=dim,text_size=size.tiny,text_halign=text.align_left,bgcolor=header,tooltip=id>=3 ? "Single exit at TP"+str.tostring(levels) : modeFor(id)+" · "+stopFor(id))
-            table.merge_cells(tb,0,row,1,row)
-            table.cell(tb,2,row,record,text_color=total==0 ? dim : sumR<0 ? down : ink,text_size=size.tiny,text_halign=text.align_left,bgcolor=header,tooltip="Closed trades on this chart. TP = TP1 touched before the exit, SL = stopped before TP1, Time = closed by time before TP1. TP1-4 = levels touched before the exit; reference levels close no size. Individual plans include shared entries.")
-            table.merge_cells(tb,2,row,10,row)
-            row += 1
     if row > 1
         table.set_collapse(tb,1,row-1)
     hd = array.from("AGE","Plan","Side","Entry","SL","TP1","TP2","TP3","TP4","Net",showReach?"Best":"")
@@ -575,7 +554,7 @@ if info and barstate.islast
                     color bg = row%2==0 ? color.rgb(27,33,45) : color.rgb(19,23,32)
                     table.cell(tb,0,row,ageText(time-stamp),text_color=dim,text_size=size.tiny,bgcolor=bg,tooltip=stampText(stamp)+" UTC")
                     table.cell(tb,1,row,nameOf(id)+(array.get(repeats,i)>0?" *":"")+"  "+recText(id),text_color=pass==0?ink:dim,text_size=size.tiny,bgcolor=bg)
-                    table.cell(tb,2,row,buy?"BUY":"SELL",text_color=buy?up:down,text_size=size.tiny,bgcolor=bg)
+                    table.cell(tb,2,row,buy?"BUY":"SELL",text_color=pass==1 and array.get(pnl,i)<0 and str.contains(array.get(results,i),"SL ") ? dim : buy?up:down,text_size=size.tiny,bgcolor=bg)
                     table.cell(tb,3,row,px(array.get(prices,i)),text_color=ink,text_size=size.tiny,bgcolor=bg)
                     int filled = array.get(fills,i)
                     int steps = legs(modeFor(id))
@@ -616,4 +595,49 @@ if info and barstate.islast
     string liveWick = triChart ? "ref = level only · ✓ touched" : shortOn and tf==5 ? "Live wick L "+(na(fp_lower_delta)?"—":px(fp_lower_delta*100)+"%")+"  H "+(na(fp_upper_delta)?"—":px(fp_upper_delta*100)+"%") : "Target ≥ 1R net"
     table.cell(tb,0,row,liveWick+" · $"+px(cost)+"/oz"+(showReach ? (reachBE ? " · Best* study BE" : " · Best* study SL") : ""),text_color=dim,text_size=size.tiny)
     table.merge_cells(tb,0,row,10,row)
-
+    // one line per plan: its record on this chart, then the one on all cached history
+    table.clear(st,0,0,9,19)
+    if goldChart and ok
+        color head = color.rgb(27,33,45)
+        bool cached = cacheStats and str.contains(syminfo.ticker,"XAUUSD_CFD")
+        statCell(0,0,"◆ PLANS",ink,text.align_left,header)
+        statCell(1,0,"THIS CHART  ·  since "+stampText(sinceBar)+" UTC",ink,text.align_center,header)
+        table.merge_cells(st,1,0,4,0)
+        statCell(5,0,cached ? "Gold Plans · Cache history" : "",ink,text.align_center,header)
+        table.merge_cells(st,5,0,9,0)
+        names = array.from("Plan","Trades","TP / SL / Time","Win","Net","        Trades","TP / SL / Time","Win","Net","TP1 / 2 / 3 / 4")
+        for j = 0 to 9
+            statCell(j,1,j>4 and not cached ? "" : array.get(names,j),dim,j==0 ? text.align_left : text.align_right,header)
+        for id = 0 to 8
+            int at = 2+id
+            color bg = id%2==0 ? head : color.rgb(19,23,32)
+            bool active = activePlan(id) and (id<4 or triChart)
+            bool allowed = id>=3 ? triChart : id==0 ? tf==5 : id==1 ? tf<=5 : true
+            int full = array.get(won,id)
+            int slCount = array.get(lost,id)
+            int timeout = array.get(expiredN,id)
+            int total = full+slCount+timeout
+            float sumR = array.get(totals,id)
+            bool waiting = array.get(placed,id)!=0
+            statCell(0,at,nameOf(id)+(waiting ? "  limit "+px(array.get(pendingPrice,id)) : ""),waiting ? color.orange : active ? ink : dim,text.align_left,bg)
+            string note = not active ? "off" : not allowed ? (id==0 ? "switch to M5" : id==1 ? "switch to M1 or M5" : "switch to M1") : (id>=3 and flowBars==0) or (id==0 and not hasFlow and array.get(starts,id)==0) ? "waiting for Footprint" : total==0 ? "none closed yet" : ""
+            if note!=""
+                statCell(1,at,note,dim,text.align_center,bg)
+                table.merge_cells(st,1,at,4,at)
+            else
+                statCell(1,at,str.tostring(total),ink,text.align_right,bg)
+                statCell(2,at,str.tostring(full)+" / "+str.tostring(slCount)+" / "+str.tostring(timeout),ink,text.align_right,bg)
+                statCell(3,at,str.tostring(full*100.0/total,"#")+"%",ink,text.align_right,bg)
+                statCell(4,at,(sumR>0?"+":"")+px(sumR)+"R",sumR<0 ? down : up,text.align_right,bg)
+            for j = 5 to 9
+                statCell(j,at,"",dim,text.align_right,bg)
+        statCell(0,11,"All, once each",ink,text.align_left,header)
+        statCell(1,11,str.tostring(uniqClosed),ink,text.align_right,header)
+        statCell(2,11,str.tostring(uniqTP)+" / "+str.tostring(uniqStop)+" / "+str.tostring(uniqTime),ink,text.align_right,header)
+        statCell(3,11,uniqClosed>0 ? str.tostring(100.0*uniqWin/uniqClosed,"#")+"%" : "—",ink,text.align_right,header)
+        statCell(4,11,(distinctNet>0?"+":"")+px(distinctNet)+"R",distinctNet<0 ? down : up,text.align_right,header)
+        for j = 5 to 9
+            statCell(j,11,"",dim,text.align_right,header)
+        statCell(0,12,"TP, Win = TP1 touched  ·  Net = the paper exit: a 2R / 4R plan holds to its last TP, stopped after TP1 is -1R",dim,text.align_left,header)
+        table.merge_cells(st,0,12,9,12)
+        table.set_collapse(st,1,14)

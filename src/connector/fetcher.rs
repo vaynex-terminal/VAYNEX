@@ -1543,6 +1543,31 @@ async fn archive_day(info: TickerInfo, day: u64) -> Option<TradeArchive> {
     .clone()
 }
 
+/// Keeps the trades of a past UTC day this PC lacks, from Binance's file of it: how many were
+/// added, or None without a (whole) file.
+pub(crate) async fn fill_day(info: TickerInfo, day: u64) -> Option<usize> {
+    use crate::trade_recorder::agg;
+    let source = exchange::adapter::aggtrades::source_info(info).ticker;
+    let archive = archive_day(info, day).await?;
+    tokio::task::spawn_blocking(move || {
+        let held: rustc_hash::FxHashSet<u64> = agg::load(&source, day, day + DAY_MS)
+            .iter()
+            .map(|trade| trade.id)
+            .collect();
+        let new: Vec<_> = archive
+            .iter()
+            .filter(|trade| !held.contains(&trade.id))
+            .copied()
+            .collect();
+        let count = new.len();
+        agg::keep(&source, new);
+        agg::flush();
+        count
+    })
+    .await
+    .ok()
+}
+
 /// Fill replay windows outside the recorder with the same trades used by live Footprint.
 #[derive(Debug, Default)]
 pub(crate) struct ReplayTrades {

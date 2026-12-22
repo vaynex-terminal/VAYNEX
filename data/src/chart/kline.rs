@@ -24,6 +24,7 @@ use composition::{
     PanelValuePrecision as DomainPanelValuePrecision,
 };
 pub use fetch_plan::{FetchBatch, FetchPlanInput, FetchRange, visible_window};
+pub use footprint::VenueBars;
 pub use indicators::{
     BaseSeriesSource, CatalogInstallError, IndicatorAuthor, IndicatorCatalog, IndicatorColorSpec,
     IndicatorConfigError, IndicatorDefinition, IndicatorDefinitionError, IndicatorFillGeometry,

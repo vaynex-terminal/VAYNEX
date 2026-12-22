@@ -3,7 +3,8 @@
 //!
 //! Bybit publishes one file per UTC day (about 01:15 UTC the day after), OKX one per day of
 //! 16:00-16:00 UTC, with its newer trades on REST; Gate (180 days) and Bitget (90 days) answer
-//! for any span. Hyperliquid's and PAXG's trades are recorded live only.
+//! for any span. Hyperliquid's and PAXG's trades are recorded live only; XYZ100's come from the
+//! trade recorder (`trade_recorder`: the watchlist's markets) where it ran.
 //!
 //! Each trade is put on Binance XAUUSDT's level by the median gap of the minutes around it
 //! (Binance's minute close minus the venue's last trade of that minute).
@@ -13,7 +14,7 @@
 //! One quiet thread per venue works from the newest missing hour back and stops at the oldest
 //! bar a chart asked for.
 
-use crate::gold_venues::{self, DAY_MS, RECORD, VENUES};
+use crate::gold_venues::{self, DAY_MS, Market, RECORD, VENUES};
 use exchange::adapter::extra_venues::ExtraVenue;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -38,13 +39,13 @@ pub fn has_history(index: usize) -> bool {
     matches!(
         VENUES[index].venue,
         ExtraVenue::GatePerp | ExtraVenue::BitgetPerp | ExtraVenue::OkxPerp | ExtraVenue::BybitPerp
-    )
+    ) || VENUES[index].market == Market::Us100
 }
 
 // ---- what is wanted -------------------------------------------------------------------------
 
-/// The oldest time a chart shows (0 = none asked).
-static WANTED_FROM: AtomicU64 = AtomicU64::new(0);
+/// The oldest time each market's charts show (0 = none asked).
+static WANTED_FROM: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 /// Since when each venue has been recorded without a break (0 = not now).
 static LIVE_SINCE: [AtomicU64; VENUES.len()] = [const { AtomicU64::new(0) }; VENUES.len()];
 
@@ -58,13 +59,14 @@ pub fn set_live_since(index: usize, time: u64) {
 }
 
 /// Has the trades since `from` fetched (called while charts load; cheap).
-pub fn want(from: u64) {
+pub fn want(market: Market, from: u64) {
     let oldest =
         exchange::clock::now_ms().saturating_sub(data::chart::venue_span::HISTORY_DAYS * DAY_MS);
     let from = from.max(oldest);
-    let old = WANTED_FROM.load(Ordering::Relaxed);
+    let wanted = &WANTED_FROM[market as usize];
+    let old = wanted.load(Ordering::Relaxed);
     if old == 0 || from < old {
-        WANTED_FROM.store(from, Ordering::Relaxed);
+        wanted.store(from, Ordering::Relaxed);
     }
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
@@ -215,7 +217,7 @@ pub fn held(root: &Path, index: usize, day: u64) -> Vec<Span> {
 pub fn held_days(root: &Path) -> Vec<(usize, u64)> {
     let today = exchange::clock::now_ms() / DAY_MS;
     let mut held = Vec::new();
-    for index in gold_venues::wanted() {
+    for index in gold_venues::wanted(Market::Gold) {
         for day in today.saturating_sub(gold_venues::KEEP_DAYS)..today {
             let whole = (day * DAY_MS, (day + 1) * DAY_MS - 1);
             if uncovered(whole, &coverage(root, index, day).0).is_empty() {
@@ -245,7 +247,7 @@ fn prune(root: &Path, index: usize) {
 
 /// The newest span still missing, at most the day it is in.
 fn missing(root: &Path, index: usize, absent: &HashMap<u64, Instant>) -> Option<Span> {
-    let from = WANTED_FROM.load(Ordering::Relaxed);
+    let from = WANTED_FROM[VENUES[index].market as usize].load(Ordering::Relaxed);
     if from == 0 {
         return None;
     }
@@ -403,15 +405,24 @@ async fn fetch(
             (hour, gate(client, hour, contract).await?)
         }
         ExtraVenue::BitgetPerp => (hour, bitget(client, hour).await?),
+        ExtraVenue::HyperliquidPerp if VENUES[index].market == Market::Us100 => {
+            (span, recorded(root, index, span))
+        }
         _ => return Ok(None),
     };
     raw.retain(|t| (got.0..=got.1).contains(&t.0) && t.1 > 0.0 && t.2 > 0.0);
     raw.sort_by_key(|t| t.0);
-    let minutes =
-        binance_minutes(client, got.0.saturating_sub(2 * HOUR_MS), got.1 + MINUTE_MS).await?;
+    let market = VENUES[index].market;
+    let minutes = binance_minutes(
+        client,
+        market,
+        got.0.saturating_sub(2 * HOUR_MS),
+        got.1 + MINUTE_MS,
+    )
+    .await?;
     let rows = on_binance_level(&raw, &minutes);
     store(root, index, got, &rows).map_err(|e| e.to_string())?;
-    gold_venues::arrived(got);
+    gold_venues::arrived(market, got);
     if std::env::var_os("VAYNEX_DEBUG_GOLD_VENUES").is_some() {
         let oz: f64 = raw.iter().map(|t| t.2).sum();
         log::info!(
@@ -423,6 +434,39 @@ async fn fetch(
         );
     }
     Ok(Some(rows.len()))
+}
+
+/// XYZ100's trades of the span as this PC recorded them: by the trade recorder, and in minutes
+/// it was not listening by the live recording of the charts.
+fn recorded(root: &Path, index: usize, span: Span) -> Vec<Raw> {
+    use exchange::{Ticker, UnixMs, adapter::Exchange};
+    let quote = exchange::unit::qty::volume_size_unit() == exchange::SizeUnit::Quote;
+    let ticker = Ticker::new("xyz:XYZ100", Exchange::HyperliquidLinear);
+    let mut out: Vec<Raw> = crate::trade_recorder::days_newest_first(
+        &ticker,
+        UnixMs::new(span.0),
+        UnixMs::new(span.1 + 1),
+    )
+    .into_iter()
+    .flatten()
+    .map(|t| {
+        let (time, price) = (t.time.as_u64(), t.price.to_f64());
+        let coin = t.qty.to_f64() / if quote { price } else { 1.0 };
+        let (price, coin) = gold_venues::in_reference_units(index, price, coin, time);
+        (time, price, coin, t.is_sell)
+    })
+    .collect();
+    let held: std::collections::HashSet<u64> = out.iter().map(|t| t.0 / MINUTE_MS).collect();
+    for day in span.0 / DAY_MS..=span.1 / DAY_MS {
+        let path = gold_venues::venue_dir(root, index).join(gold_venues::day_name(day));
+        for row in std::fs::read(path).unwrap_or_default().chunks_exact(RECORD) {
+            let (time, price, _, coin, sell) = gold_venues::unrow(row);
+            if !held.contains(&(time / MINUTE_MS)) {
+                out.push((time, price, coin, sell));
+            }
+        }
+    }
+    out
 }
 
 async fn contract(venue: ExtraVenue) -> Result<f64, String> {
@@ -672,14 +716,22 @@ fn date(day: u64) -> String {
 
 // ---- level ----------------------------------------------------------------------------------
 
-/// Binance XAUUSDT's minute (low, high, close) by its open time.
+/// Binance's minute (low, high, close) by its open time.
 type Minutes = BTreeMap<u64, (f64, f64, f64)>;
 
 /// Closed minutes of `from..=to`, asked for once.
-async fn binance_minutes(client: &reqwest::Client, from: u64, to: u64) -> Result<Minutes, String> {
-    static HELD: tokio::sync::Mutex<(Minutes, Vec<Span>)> =
-        tokio::sync::Mutex::const_new((BTreeMap::new(), Vec::new()));
-    let mut held = HELD.lock().await;
+async fn binance_minutes(
+    client: &reqwest::Client,
+    market: Market,
+    from: u64,
+    to: u64,
+) -> Result<Minutes, String> {
+    type Held = tokio::sync::Mutex<(Minutes, Vec<Span>)>;
+    static HELD: [Held; 2] = [
+        Held::const_new((BTreeMap::new(), Vec::new())),
+        Held::const_new((BTreeMap::new(), Vec::new())),
+    ];
+    let mut held = HELD[market as usize].lock().await;
     let closed = exchange::clock::now_ms() / MINUTE_MS * MINUTE_MS;
     let from = from / MINUTE_MS * MINUTE_MS;
     let to = to.min(closed.saturating_sub(1));
@@ -690,7 +742,8 @@ async fn binance_minutes(client: &reqwest::Client, from: u64, to: u64) -> Result
         let v = json(
             client,
             &format!(
-                "https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=1m&startTime={start}&endTime={end}&limit=1500"
+                "https://fapi.binance.com/fapi/v1/klines?symbol={}USDT&interval=1m&startTime={start}&endTime={end}&limit=1500",
+                market.binance()
             ),
         )
         .await?;

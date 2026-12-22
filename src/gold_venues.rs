@@ -12,10 +12,15 @@
 //! Every live trade is recorded (`market cache/gold_venues/<venue>/<day>.bin`, 60 days); past
 //! trades come from the venues themselves (`gold_venue_archive`), up to 14 days back.
 //!
+//! The US100 CFD does the same with Hyperliquid's XYZ100 perpetual (`Market::Us100`) on Binance
+//! QQQUSDT's level: its price is divided by the CFD's ratio first, its size is in QQQ shares.
+//! Measured on 2026-12-22 (median of 14 days, $ per day): QQQUSDT 437 M, XYZ100 446 M.
+//!
 //! Volumes measured on 2026-12-22 (median of 14 days, $ per day): Binance XAUUSDT 1,950 M,
 //! Gate 335 M, Bitget 272 M, OKX 254 M, Bybit 181 M, Binance PAXG perp 49 M, Hyperliquid
 //! xyz:GOLD 37 M; CME GC about 46,000 M. All of crypto together is some 7% of CME.
 
+use exchange::adapter::Venue;
 use exchange::adapter::extra_venues::{self, ExtraEvent, ExtraTrade, ExtraVenue};
 use exchange::unit::{Price, Qty};
 use exchange::{Trade, UnixMs};
@@ -24,51 +29,120 @@ use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// The CFD whose charts take a venue's trades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Market {
+    Gold,
+    Us100,
+}
+
+impl Market {
+    /// The market of a chart that merges other venues' trades.
+    pub fn of(ticker: &exchange::Ticker) -> Option<Self> {
+        use exchange::adapter::{convert, convert_us100};
+        if convert::is_gold(ticker) {
+            Some(Self::Gold)
+        } else {
+            convert_us100::is_convert(ticker).then_some(Self::Us100)
+        }
+    }
+
+    /// Its reference on Binance USD-M.
+    pub fn binance(self) -> &'static str {
+        match self {
+            Self::Gold => "XAU",
+            Self::Us100 => "QQQ",
+        }
+    }
+
+    /// How `extra_venues` calls it.
+    fn asset(self) -> &'static str {
+        match self {
+            Self::Gold => "GOLD",
+            Self::Us100 => "US100",
+        }
+    }
+}
+
 pub struct VenueDef {
+    pub market: Market,
     pub key: &'static str,
     pub name: &'static str,
+    /// Its logo in the icon font, for the tape (None: not in it).
+    pub logo: Option<Venue>,
     pub venue: ExtraVenue,
     pub default_on: bool,
 }
 
-pub const VENUES: [VenueDef; 6] = [
+pub const VENUES: [VenueDef; 7] = [
     VenueDef {
+        market: Market::Gold,
         key: "gate",
         name: "Gate XAU perp",
+        logo: None,
         venue: ExtraVenue::GatePerp,
         default_on: true,
     },
     VenueDef {
+        market: Market::Gold,
         key: "bitget",
         name: "Bitget XAU perp",
+        logo: None,
         venue: ExtraVenue::BitgetPerp,
         default_on: true,
     },
     VenueDef {
+        market: Market::Gold,
         key: "okx",
         name: "OKX XAU perp",
+        logo: Some(Venue::Okex),
         venue: ExtraVenue::OkxPerp,
         default_on: true,
     },
     VenueDef {
+        market: Market::Gold,
         key: "bybit",
         name: "Bybit XAU perp",
+        logo: Some(Venue::Bybit),
         venue: ExtraVenue::BybitPerp,
         default_on: true,
     },
     VenueDef {
+        market: Market::Gold,
         key: "hyperliquid",
         name: "Hyperliquid GOLD",
+        logo: Some(Venue::Hyperliquid),
         venue: ExtraVenue::HyperliquidPerp,
         default_on: false,
     },
     VenueDef {
+        market: Market::Gold,
         key: "binance_paxg",
         name: "Binance PAXG perp",
+        logo: Some(Venue::Binance),
         venue: ExtraVenue::BinancePerp,
         default_on: false,
     },
+    VenueDef {
+        market: Market::Us100,
+        key: "xyz100",
+        name: "Hyperliquid XYZ100",
+        logo: Some(Venue::Hyperliquid),
+        venue: ExtraVenue::HyperliquidPerp,
+        default_on: true,
+    },
 ];
+
+/// A venue's trade in the reference's units: XYZ100 is quoted in index points, QQQUSDT in QQQ.
+pub fn in_reference_units(index: usize, price: f64, coin: f64, time: u64) -> (f64, f64) {
+    match VENUES[index].market {
+        Market::Gold => (price, coin),
+        Market::Us100 => {
+            let ratio = exchange::adapter::convert_us100::ratio_at(time);
+            (price / ratio, coin * ratio)
+        }
+    }
+}
 
 /// Over this long the venue - Binance gap is averaged.
 const GAP_TAU_MS: f64 = 30_000.0;
@@ -119,20 +193,20 @@ pub fn changed() {
 }
 
 /// The spans past trades came in for, in order.
-static ARRIVALS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static ARRIVALS: Mutex<Vec<(Market, u64, u64)>> = Mutex::new(Vec::new());
 
 /// Past trades of this span were stored.
-pub fn arrived(span: (u64, u64)) {
+pub fn arrived(market: Market, span: (u64, u64)) {
     if let Ok(mut all) = ARRIVALS.lock() {
-        all.push(span);
+        all.push((market, span.0, span.1));
     }
 }
 
-/// The spans stored since `seen` arrivals, and how many there are now.
-pub fn arrivals(seen: u64) -> (Vec<(u64, u64)>, u64) {
+/// The market's spans stored since `seen` arrivals of it, and how many there are now.
+pub fn arrivals(market: Market, seen: u64) -> (Vec<(u64, u64)>, u64) {
     ARRIVALS.lock().map_or((Vec::new(), seen), |all| {
-        let new = all.get(seen as usize..).unwrap_or_default().to_vec();
-        (new, all.len() as u64)
+        let own = || all.iter().filter(|a| a.0 == market).map(|a| (a.1, a.2));
+        (own().skip(seen as usize).collect(), own().count() as u64)
     })
 }
 
@@ -179,9 +253,11 @@ fn save(all: &[bool; VENUES.len()]) {
     }
 }
 
-/// The venues to listen to now.
-pub fn wanted() -> Vec<usize> {
-    (0..VENUES.len()).filter(|&i| is_on(i)).collect()
+/// The market's venues to listen to now.
+pub fn wanted(market: Market) -> Vec<usize> {
+    (0..VENUES.len())
+        .filter(|&i| VENUES[i].market == market && is_on(i))
+        .collect()
 }
 
 // ---- status -----------------------------------------------------------------------------
@@ -214,22 +290,22 @@ pub fn status(index: usize) -> String {
 
 // ---- Binance reference ------------------------------------------------------------------
 
-/// Binance XAUUSDT's last trade: (exchange time, price, when received).
-static REFERENCE: Mutex<Option<(u64, f64, Instant)>> = Mutex::new(None);
+/// Binance's last trade of each market: (exchange time, price, when received).
+static REFERENCE: [Mutex<Option<(u64, f64, Instant)>>; 2] = [Mutex::new(None), Mutex::new(None)];
 
-fn start_reference() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        tokio::spawn(async {
+fn start_reference(market: Market) {
+    static STARTED: [std::sync::Once; 2] = [std::sync::Once::new(), std::sync::Once::new()];
+    STARTED[market as usize].call_once(|| {
+        tokio::spawn(async move {
             use iced::futures::StreamExt;
             let mut events = Box::pin(extra_venues::trades(
                 ExtraVenue::BinancePerp,
-                "XAU".to_owned(),
+                market.binance().to_owned(),
             ));
             while let Some(event) = events.next().await {
                 if let ExtraEvent::Trades(trades) = event
                     && let Some(last) = trades.iter().max_by_key(|t| t.time)
-                    && let Ok(mut r) = REFERENCE.lock()
+                    && let Ok(mut r) = REFERENCE[market as usize].lock()
                 {
                     *r = Some((last.time, last.price, Instant::now()));
                 }
@@ -239,8 +315,8 @@ fn start_reference() {
 }
 
 /// Binance's price at about `time`, if its feed is live.
-fn reference_at(time: u64) -> Option<f64> {
-    let (at, price, received) = (*REFERENCE.lock().ok()?)?;
+fn reference_at(market: Market, time: u64) -> Option<f64> {
+    let (at, price, received) = (*REFERENCE[market as usize].lock().ok()?)?;
     (received.elapsed() < Duration::from_millis(REF_FRESH_MS) && at.abs_diff(time) <= REF_FRESH_MS)
         .then_some(price)
 }
@@ -394,11 +470,19 @@ pub fn row(time: u64, price: f64, level: Option<f64>, oz: f64, is_sell: bool) ->
     row
 }
 
+/// A stored trade: time, price, level (NaN: not known), size, sold.
+pub fn unrow(row: &[u8]) -> (u64, f64, f64, f64, bool) {
+    let f8 = |a: usize| f64::from_le_bytes(row[a..a + 8].try_into().unwrap_or_default());
+    let time = u64::from_le_bytes(row[0..8].try_into().unwrap_or_default());
+    let coin = f32::from_le_bytes(row[24..28].try_into().unwrap_or_default());
+    (time, f8(8), f8(16), f64::from(coin), row[28] != 0)
+}
+
 /// The stored trades of the venues turned on, in [from, to] (Binance's level). Before
 /// `detail_from` one buy and one sell per minute stand for all of it (enough for a bar's
 /// volume, a hundredth of the trades).
-pub fn load(from: u64, to: u64, detail_from: u64) -> Vec<Trade> {
-    load_in(&root(), &wanted(), from, to, detail_from)
+pub fn load(market: Market, from: u64, to: u64, detail_from: u64) -> Vec<Trade> {
+    load_in(&root(), &wanted(market), from, to, detail_from)
 }
 
 pub fn load_in(
@@ -426,13 +510,7 @@ pub fn load_in(
             }
             for (rows, live) in [(&history, false), (&recorded, true)] {
                 for row in rows.chunks_exact(RECORD) {
-                    let f8 =
-                        |a: usize| f64::from_le_bytes(row[a..a + 8].try_into().unwrap_or_default());
-                    let time = u64::from_le_bytes(row[0..8].try_into().unwrap_or_default());
-                    let level = f8(16);
-                    let coin = f64::from(f32::from_le_bytes(
-                        row[24..28].try_into().unwrap_or_default(),
-                    ));
+                    let (time, _, level, coin, is_sell) = unrow(row);
                     if time < from || time > to || !level.is_finite() || coin <= 0.0 {
                         continue;
                     }
@@ -440,7 +518,6 @@ pub fn load_in(
                     if live && held.iter().any(|(a, b)| (a..=b).contains(&&time)) {
                         continue;
                     }
-                    let is_sell = row[28] != 0;
                     if time < detail_from {
                         let sum = sums.entry((time / MINUTE_MS, is_sell)).or_default();
                         sum.0 += coin;
@@ -457,6 +534,59 @@ pub fn load_in(
     }));
     out.sort_by_key(|t| t.time);
     out
+}
+
+/// How a candle chart wants a load: by its bars (`VenueBars`).
+#[derive(Debug, Clone, Copy)]
+pub struct Shape {
+    pub ticker: exchange::TickerInfo,
+    pub timeframe: exchange::Timeframe,
+    pub step: exchange::unit::PriceStep,
+}
+
+/// A load for a chart: on Binance's level, or grouped by the chart's bars on the CFD's.
+#[derive(Clone)]
+pub enum Load {
+    Trades(Vec<Trade>),
+    Bars(data::chart::kline::VenueBars),
+}
+
+impl Load {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Trades(trades) => trades.is_empty(),
+            Self::Bars(bars) => bars.is_empty(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Load {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Trades(trades) => write!(f, "{} trades", trades.len()),
+            Self::Bars(bars) => bars.fmt(f),
+        }
+    }
+}
+
+/// `load`, made ready for the chart: grouping up to a million trades a day would hold up the
+/// window. Runs in the background. With how many trades it was.
+pub fn load_for(
+    market: Market,
+    from: u64,
+    to: u64,
+    detail_from: u64,
+    shape: Option<Shape>,
+) -> (usize, Load) {
+    let trades = load(market, from, to, detail_from);
+    let count = trades.len();
+    let Some(shape) = shape else {
+        return (count, Load::Trades(trades));
+    };
+    let trades = on_cfd_level(&shape.ticker, &trades);
+    let day = shape.ticker.exchange().trading_day();
+    let bars = data::chart::kline::VenueBars::gather(&trades, shape.timeframe, day, shape.step);
+    (count, Load::Bars(bars))
 }
 
 /// Trades on Binance's level moved to the CFD's, on its tick grid.
@@ -479,10 +609,13 @@ pub fn stream(index: usize) -> impl iced::futures::Stream<Item = Vec<Trade>> {
             let Some(def) = VENUES.get(index) else {
                 return;
             };
-            start_reference();
+            start_reference(def.market);
             set_status(index, "connecting…");
             let mut recorder = Recorder::new(root(), index);
-            let mut events = Box::pin(extra_venues::trades(def.venue, "GOLD".to_owned()));
+            let mut events = Box::pin(extra_venues::trades(
+                def.venue,
+                def.market.asset().to_owned(),
+            ));
             let mut gap = Gap::default();
             let mut connected_at = 0u64;
             // since when every trade was recorded with its level (0 = not now)
@@ -512,7 +645,9 @@ pub fn stream(index: usize) -> impl iced::futures::Stream<Item = Vec<Trade>> {
                             if t.time + 2_000 < connected_at || t.coin <= 0.0 || t.price <= 0.0 {
                                 continue;
                             }
-                            let binance = reference_at(t.time);
+                            let (price, coin) = in_reference_units(index, t.price, t.coin, t.time);
+                            let t = &ExtraTrade { price, coin, ..*t };
+                            let binance = reference_at(def.market, t.time);
                             if let Some(binance) = binance {
                                 gap.observe(t.time, binance - t.price, t.price);
                             }
@@ -544,7 +679,7 @@ pub fn stream(index: usize) -> impl iced::futures::Stream<Item = Vec<Trade>> {
                         }
                         if logged.elapsed() >= Duration::from_secs(600) {
                             log::info!(
-                                "gold venues: {} {volume:.1} oz in 10 min, gap {:+.2}",
+                                "gold venues: {} {volume:.1} in 10 min, gap {:+.2}",
                                 def.name,
                                 gap.value
                             );

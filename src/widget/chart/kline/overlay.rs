@@ -241,7 +241,6 @@ impl OverlayView<'_> {
         self.fill_primary_series_end_labels(frame, scene, palette, generated_accents);
         self.fill_unavailable_indicator_messages(frame, scene, palette);
         self.fill_pine_tables(frame, scene, palette, generated_accents, pixels);
-        self.fill_pine_tooltip(frame, scene, palette, generated_accents, pixels);
     }
 
     /// A Pine label's `tooltip` while the mouse is over the label.
@@ -289,7 +288,7 @@ impl OverlayView<'_> {
         }
     }
 
-    fn fill_pine_tooltip(
+    pub(super) fn fill_pine_tooltip(
         &self,
         frame: &mut PaintInputs,
         scene: &Scene,
@@ -357,19 +356,17 @@ impl OverlayView<'_> {
                 continue;
             }
             seen.push(output.instance_id);
-            if let Some(text) = marks.pine_label_tooltip_at(
+            if let Some((text, label)) = marks.pine_label_tooltip_at(
                 output.instance_id,
                 |value| scene.map_primary_plot_with_anchor(value, anchor),
                 at,
             ) {
                 let region = scene.layout.regions.plot;
-                // its own layer: iced draws a layer's text after its shapes, so table text
-                // painted earlier in this layer would print through the tooltip
                 frame.with_clip(region, |frame| {
                     painting::pine::draw_pine_tooltip(
                         frame,
                         &text,
-                        Point::new(region.x + cursor.x_plot, region.y + cursor.y_plot),
+                        label + iced::Vector::new(region.x, region.y),
                         region,
                     );
                 });

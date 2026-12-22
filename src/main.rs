@@ -70,7 +70,14 @@ mod gold_archive;
 mod gold_history;
 mod gold_venue_archive;
 mod gold_venues;
+mod gold_watch;
 mod gold_zone_volume;
+
+/// When the program started, for the log.
+fn started() -> std::time::Instant {
+    static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(std::time::Instant::now)
+}
 
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--gold-history-build")) {
@@ -94,6 +101,11 @@ fn main() {
     }
     #[cfg(windows)]
     let fast_renderer = renderer_startup::enable_fast_renderer();
+    let _ = started(); // first use sets it
+    // reading the system's fonts takes ~0.4 s: done while the graphics start, not after them
+    std::thread::spawn(|| {
+        iced::advanced::graphics::text::font_system();
+    });
     logger::install_panic_hook();
     // a restore picked in Settings > Data is applied before anything reads the files
     backup::apply_pending_restore();
@@ -186,6 +198,10 @@ struct Flowsurface {
     dock: Option<docking::Drag>,
     /// Native handles of our windows, to tell which one the cursor is over during a drag.
     window_handles: HashMap<window::Id, u64>,
+    /// New windows not on the screen yet, with the paints seen so far.
+    unpainted_windows: HashMap<window::Id, u8>,
+    /// The main window opens maximized.
+    start_maximized: bool,
     sidebar: screen::sidebar::Sidebar,
     layout_manager: LayoutManager,
     tab_settings_copy: Option<TabSettingsCopy>,
@@ -208,6 +224,9 @@ struct Flowsurface {
     updater: updater::State,
     /// The chart history download (public build, first start) was started.
     history_started: bool,
+    /// Loads of other venues' trades that came in and wait for a frame (pane, epoch).
+    venue_loads:
+        std::collections::VecDeque<(uuid::Uuid, uuid::Uuid, std::sync::Arc<gold_venues::Load>)>,
     alert_dialog: Option<screen::alert_dialog::State>,
     /// Streams that dropped and have not come back yet (their debug form).
     dropped_streams: HashSet<exchange::adapter::StreamKind>,
@@ -263,9 +282,9 @@ enum Message {
     /// Market Delta's streams got trades (the charts redraw).
     MarketFlow,
     /// Other exchanges' gold trades for the XAUUSD CFD footprint (`gold_venues`).
-    GoldVenueTrades(Vec<exchange::Trade>),
+    GoldVenueTrades(usize, Vec<exchange::Trade>),
     /// Recorded gold venue trades a chart asked for: pane, its trade sequence, trades.
-    GoldVenueHistory(uuid::Uuid, uuid::Uuid, std::sync::Arc<Vec<exchange::Trade>>),
+    GoldVenueHistory(uuid::Uuid, uuid::Uuid, std::sync::Arc<gold_venues::Load>),
     /// Test hook: the symbol search opened with this query (VAYNEX_DEBUG_OPEN=search:US100).
     DebugSearch(String),
     DebugCaptureBookmap(bool),
@@ -282,6 +301,8 @@ enum Message {
     DockReleased,
     /// A window's native handle (drop targets across windows).
     WindowHandle(window::Id, u64),
+    /// A window that is not on the screen yet paints.
+    WindowPaints(window::Id),
     /// The tab into its own window (a second screen), without leaving a copy.
     TabPopout(uuid::Uuid),
     TabCopyOpen(uuid::Uuid),
@@ -338,6 +359,8 @@ impl Flowsurface {
             window_geometry: HashMap::from([(main_window_id, saved_geometry.unwrap_or_default())]),
             dock: None,
             window_handles: HashMap::new(),
+            unpainted_windows: HashMap::new(),
+            start_maximized,
             layout_manager: saved_state.layout_manager,
             tab_settings_copy: None,
             theme_editor: ThemeEditor::new(saved_state.custom_theme),
@@ -356,6 +379,7 @@ impl Flowsurface {
             templates_menu: None,
             updater: updater::State::default(),
             history_started: false,
+            venue_loads: Default::default(),
             alert_dialog: None,
             dropped_streams: Default::default(),
         };
@@ -397,17 +421,12 @@ impl Flowsurface {
             });
 
         let open_main_window = open_main_window.then(move |window_id| {
-            let maximize = if start_maximized {
-                iced::window::maximize(window_id, true)
-            } else {
-                Task::none()
-            };
-            maximize.chain(window::scale_factor(window_id, |window, scale_factor| {
+            window::scale_factor(window_id, |window, scale_factor| {
                 Message::WindowScaleFactorUpdated {
                     window,
                     scale_factor,
                 }
-            }))
+            })
         });
 
         // Test hook: VAYNEX_DEBUG_OPEN=indicators|layouts|settings|footprint|heatmap opens that view
@@ -870,6 +889,7 @@ impl Flowsurface {
             }
             Message::Tick(now) => {
                 self.sidebar.tickers_table.flush_last_trades(now);
+                self.take_venue_loads();
                 if let Some(task) = self.gold_venue_history(now) {
                     return task;
                 }
@@ -973,6 +993,12 @@ impl Flowsurface {
             Message::WindowHandle(window, handle) => {
                 self.window_handles.insert(window, handle);
                 window::recover_window_position(handle);
+                window::cloak(handle);
+                self.unpainted_windows.insert(window, 0);
+                let show = iced::window::set_mode(window, iced::window::Mode::Windowed);
+                if window == self.main_window.id && self.start_maximized {
+                    return show.chain(iced::window::maximize(window, true));
+                }
                 if let Some(spec) = self
                     .active_dashboard()
                     .popout
@@ -984,7 +1010,24 @@ impl Flowsurface {
                     // The raw handle is now known, so resize events can distinguish
                     // the maximized dimensions from the saved restore rectangle.
                     self.window_geometry.insert(window, spec);
-                    return iced::window::maximize(window, true);
+                    return show.chain(iced::window::maximize(window, true));
+                }
+                return show;
+            }
+            Message::WindowPaints(window) => {
+                // the third paint begins: two frames are on the window
+                if let Some(paints) = self.unpainted_windows.get_mut(&window) {
+                    *paints += 1;
+                    if *paints >= 3 {
+                        self.unpainted_windows.remove(&window);
+                        if let Some(&handle) = self.window_handles.get(&window) {
+                            window::uncloak(handle);
+                            log::info!(
+                                "perf: window on the screen {} ms after the start",
+                                started().elapsed().as_millis()
+                            );
+                        }
+                    }
                 }
             }
             Message::TabPopout(id) => return self.tab_popout(id),
@@ -1384,19 +1427,17 @@ impl Flowsurface {
                 }
             }
             Message::MarketFlow => {}
-            Message::GoldVenueTrades(trades) => {
-                let main = self.main_window.id;
-                for layout in self.layout_manager.layouts.iter_mut() {
-                    layout.dashboard.ingest_gold_venue_trades(&trades, main);
-                }
-            }
-            Message::GoldVenueHistory(pane, sequence, trades) => {
+            Message::GoldVenueTrades(venue, trades) => {
+                let market = gold_venues::VENUES[venue].market;
                 let main = self.main_window.id;
                 for layout in self.layout_manager.layouts.iter_mut() {
                     layout
                         .dashboard
-                        .ingest_gold_venue_history(pane, sequence, &trades, main);
+                        .ingest_gold_venue_trades(market, venue, &trades, main);
                 }
+            }
+            Message::GoldVenueHistory(pane, sequence, load) => {
+                self.venue_loads.push_back((pane, sequence, load));
             }
             Message::VenueBook(book) => {
                 let main = self.main_window.id;
@@ -1538,6 +1579,7 @@ impl Flowsurface {
                     }
                     updater::Effect::Exit => {
                         // the installer is running: leave so it can replace the program
+                        self.hide_windows();
                         self.save_window_state();
                         iced::exit()
                     }
@@ -2590,6 +2632,11 @@ impl Flowsurface {
         let exchange_streams = self.market_subscriptions().map(Message::MarketWsEvent);
 
         let tick = iced::window::frames().map(Message::Tick);
+        let paints = if self.unpainted_windows.is_empty() {
+            Subscription::none()
+        } else {
+            window::redraws().map(Message::WindowPaints)
+        };
 
         let hotkeys = keyboard::listen().filter_map(|event| {
             let keyboard::Event::KeyPressed { key, .. } = event else {
@@ -2615,6 +2662,15 @@ impl Flowsurface {
                 .iter()
                 .copied()
                 .collect();
+            // the Gold Plans' live record needs XAUUSDT's trades, watched or not
+            if gold_watch::active() {
+                use exchange::adapter::convert;
+                let watched =
+                    |t: &exchange::Ticker| convert::is_gold(t) || convert::is_gold_source(t);
+                if !favorites.iter().any(watched) {
+                    favorites.push(convert::source_ticker());
+                }
+            }
             favorites.sort_by_key(|t| t.to_full_symbol_and_type().0);
             for ticker in favorites {
                 // Binance USD-M (and the gold CFD made from it) is listened to as well: its
@@ -2730,19 +2786,24 @@ impl Flowsurface {
                 }),
         );
 
-        let gold_venues = if self
-            .layout_manager
-            .layouts
-            .iter()
-            .any(|layout| layout.dashboard.wants_gold_venues(self.main_window.id))
-        {
-            Subscription::batch(gold_venues::wanted().into_iter().map(|index| {
-                Subscription::run_with(index, |index| gold_venues::stream(*index))
-                    .map(Message::GoldVenueTrades)
-            }))
-        } else {
-            Subscription::none()
-        };
+        let mut venues = gold_watch::wanted_venues();
+        for market in [gold_venues::Market::Gold, gold_venues::Market::Us100] {
+            let shown = self
+                .layout_manager
+                .layouts
+                .iter()
+                .any(|layout| layout.dashboard.wants_venues(market, self.main_window.id));
+            if shown {
+                venues.extend(gold_venues::wanted(market));
+            }
+        }
+        venues.sort_unstable();
+        venues.dedup();
+        let gold_venues = Subscription::batch(venues.into_iter().map(|index| {
+            Subscription::run_with(index, |index| gold_venues::stream(*index))
+                .with(index)
+                .map(|(index, trades)| Message::GoldVenueTrades(index, trades))
+        }));
 
         let market_flows = Subscription::batch(
             self.active_dashboard()
@@ -2767,9 +2828,27 @@ impl Flowsurface {
             sidebar,
             window_events,
             tick,
+            paints,
             hotkeys,
             dock,
         ])
+    }
+
+    /// The loads that came in, a few ms of them a frame: a chart reads two weeks, day by day.
+    fn take_venue_loads(&mut self) {
+        let started = std::time::Instant::now();
+        let main = self.main_window.id;
+        while let Some((pane, sequence, load)) = self.venue_loads.pop_front() {
+            let mut load = Some(std::sync::Arc::unwrap_or_clone(load));
+            for layout in self.layout_manager.layouts.iter_mut() {
+                layout
+                    .dashboard
+                    .ingest_gold_venue_history(pane, sequence, &mut load, main);
+            }
+            if started.elapsed() >= std::time::Duration::from_millis(4) {
+                break;
+            }
+        }
     }
 
     /// Every 2 s: the recorded gold venue trades the XAUUSD CFD charts still need, read in the
@@ -2783,6 +2862,7 @@ impl Flowsurface {
             }
             *last = Some(now);
         }
+        gold_watch::keep_running(&self.data_sources.exchange);
         let main = self.main_window.id;
         let wants: Vec<_> = self
             .layout_manager
@@ -2794,23 +2874,22 @@ impl Flowsurface {
             return None;
         }
         Some(Task::batch(wants.into_iter().map(
-            |(pane, sequence, from, to, detail_from)| {
+            |(market, pane, sequence, from, to, detail_from, shape)| {
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            gold_venues::load(from, to, detail_from)
+                            gold_venues::load_for(market, from, to, detail_from, shape)
                         })
                         .await
-                        .unwrap_or_default()
+                        .unwrap_or_else(|_| (0, gold_venues::Load::Trades(Vec::new())))
                     },
-                    move |trades| {
-                        if !trades.is_empty() {
+                    move |(count, load)| {
+                        if count > 0 {
                             log::info!(
-                                "gold venues: {} stored trades for a chart ({from}..{to})",
-                                trades.len()
+                                "gold venues: {count} stored trades for a chart ({from}..{to})"
                             );
                         }
-                        Message::GoldVenueHistory(pane, sequence, std::sync::Arc::new(trades))
+                        Message::GoldVenueHistory(pane, sequence, std::sync::Arc::new(load))
                     },
                 )
             },
@@ -3363,6 +3442,7 @@ impl Flowsurface {
             window::Event::Closed(window_id) => {
                 self.window_geometry.remove(&window_id);
                 self.window_handles.remove(&window_id);
+                self.unpainted_windows.remove(&window_id);
                 Task::none()
             }
             window::Event::Rescaled(window_id, scale_factor) => {
@@ -3383,9 +3463,17 @@ impl Flowsurface {
 
                 // A closing or already-disposed pop-out may never answer a native
                 // geometry query. Save observed geometry and complete shutdown now.
+                self.hide_windows();
                 self.save_window_state();
                 iced::exit()
             }
+        }
+    }
+
+    /// Before the last work of the program: a window that no longer paints turns white.
+    fn hide_windows(&self) {
+        for handle in self.window_handles.values() {
+            window::hide(*handle);
         }
     }
 

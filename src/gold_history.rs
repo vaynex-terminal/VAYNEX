@@ -140,7 +140,7 @@ fn fingerprint() -> String {
             }
         }
     }
-    crate::gold_venues::wanted().hash(&mut h);
+    crate::gold_venues::wanted(crate::gold_venues::Market::Gold).hash(&mut h);
     crate::gold_venue_archive::held_days(&crate::gold_venues::root()).hash(&mut h);
     for (_, tf) in FRAMES {
         if let Ok(m) = fs::metadata(candle_path(tf)) {
@@ -279,6 +279,12 @@ struct Stats {
     win: usize,
     net: f64,
     touch: [usize; 4],
+    /// The highest net so far, and the deepest fall from one.
+    peak: f64,
+    drawdown: f64,
+    /// Losses in a row: now and at most.
+    losses: usize,
+    most_losses: usize,
 }
 struct Event {
     start: i64,
@@ -296,6 +302,10 @@ impl Stats {
         self.sl += usize::from(e.touch == 0 && e.reason == "SL");
         self.win += usize::from(e.touch > 0);
         self.net += e.net;
+        self.peak = self.peak.max(self.net);
+        self.drawdown = self.drawdown.max(self.peak - self.net);
+        self.losses = if e.net < 0. { self.losses + 1 } else { 0 };
+        self.most_losses = self.most_losses.max(self.losses);
         for n in self.touch.iter_mut().take(e.touch) {
             *n += 1
         }
@@ -305,14 +315,16 @@ impl Stats {
             return "No closed trades".into();
         }
         format!(
-            "{}  ·  TP {} / SL {} / Time {}  ·  Win {} ({:.1}%)  ·  {:+.2}R",
+            "{}  ·  TP {} / SL {} / Time {}  ·  Win {} ({:.1}%)  ·  {:+.2}R  ·  DD {:.1}R / {}",
             self.n,
             self.tp,
             self.sl,
             self.n - self.tp - self.sl,
             self.win,
             100. * self.win as f64 / self.n as f64,
-            self.net
+            self.net,
+            self.drawdown,
+            self.most_losses
         )
     }
 }
@@ -368,8 +380,11 @@ type Venues<'a> = &'a dyn Fn(u64) -> Vec<AggTrade>;
 const DAY: u64 = 86_400_000;
 /// What the app holds of them: about the last two weeks, the days before are Binance's alone.
 fn stored(day: u64) -> Vec<AggTrade> {
+    stored_in(day * DAY, (day + 1) * DAY - 1)
+}
+fn stored_in(from: u64, to: u64) -> Vec<AggTrade> {
     let quote = exchange::unit::qty::volume_size_unit() == exchange::SizeUnit::Quote;
-    crate::gold_venues::load(day * DAY, (day + 1) * DAY - 1, 0)
+    crate::gold_venues::load(crate::gold_venues::Market::Gold, from, to, 0)
         .into_iter()
         .map(|t| {
             let price = t.price.to_f64();
@@ -383,6 +398,224 @@ fn stored(day: u64) -> Vec<AggTrade> {
         })
         .collect()
 }
+/// The other venues' trades in `[from, to)`, as `stored`.
+pub fn other_venues(from: u64, to: u64) -> Vec<AggTrade> {
+    let mut trades = Vec::new();
+    for day in from / DAY..=(to - 1) / DAY {
+        trades.extend(stored_in(from.max(day * DAY), to.min((day + 1) * DAY) - 1));
+    }
+    trades
+}
+
+/// A closed minute of the market's own trades with the other venues' (all of `others` or more):
+/// its candle, its footprint and its sums. None: a hole nobody's trades stand in for.
+fn read_minute(
+    ticks: &[AggTrade],
+    others: &[AggTrade],
+    cached: &Bars,
+) -> Option<(HtfBar, KlineTrades, TradeAggregate)> {
+    let step = PriceStep {
+        units: Price::from_f64(0.01).units,
+    };
+    let (first, last) = (ticks.first()?, ticks.last()?);
+    let time = first.time / MIN * MIN;
+    let whole = last.id - first.id + 1 == ticks.len() as u64;
+    let others = &others[others.partition_point(|t| t.time < time)
+        ..others.partition_point(|t| t.time < time + MIN)];
+    // a hole in Binance's trades: the other venues' flow stands in
+    if !whole && others.is_empty() {
+        return None;
+    }
+    let off = convert::offset_at(time + MIN - 1);
+    let mut fp = KlineTrades::new();
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut tr = TradeAggregate::default();
+    for x in ticks {
+        let px = cents(x.price + off);
+        lo = lo.min(px);
+        hi = hi.max(px);
+        if x.is_sell {
+            tr.sell_qty += x.qty;
+            tr.sell_count += 1
+        } else {
+            tr.buy_qty += x.qty;
+            tr.buy_count += 1
+        }
+        fp.add_exact_trade_in(
+            &Trade {
+                aggregate_id: x.id,
+                time: UnixMs(x.time),
+                is_sell: x.is_sell,
+                price: Price::from_f64(px),
+                qty: Qty::from_f64(x.qty),
+            },
+            false,
+        )
+    }
+    let mut bar = HtfBar {
+        time: time as i64,
+        open: cents(first.price + off),
+        high: hi,
+        low: lo,
+        close: cents(last.price + off),
+        volume: tr.buy_qty + tr.sell_qty,
+    };
+    if !whole {
+        // the candle as cached, or as far as every venue's trades reach
+        bar = cached.get(&bar.time).copied().unwrap_or_else(|| {
+            let prices = || others.iter().map(|x| cents(x.price + off));
+            HtfBar {
+                high: prices().fold(bar.high, f64::max),
+                low: prices().fold(bar.low, f64::min),
+                ..bar
+            }
+        });
+    }
+    for x in others {
+        let px = cents(x.price + off).clamp(bar.low, bar.high);
+        fp.add_venue_trade(
+            &Trade {
+                aggregate_id: 0,
+                time: UnixMs(x.time),
+                is_sell: x.is_sell,
+                price: Price::from_f64(px),
+                qty: Qty::from_f64(x.qty),
+            },
+            step,
+        )
+    }
+    tr.wick = fp.wick_flow();
+    Some((bar, fp, tr))
+}
+/// The minute as the plans are given it.
+fn minute_frame(bar: HtfBar, fp: &KlineTrades, trade: TradeAggregate) -> IndicatorFrame {
+    let mut f = frame(bar, Some(trade));
+    f.gold_levels = Some(fp.gold_levels());
+    f.gold_flow = fp.gold_flow(corners(&bar), true);
+    f
+}
+/// The flow of five minutes from their merged footprint and candles.
+fn five_wick(five: &KlineTrades, mut bars: impl Iterator<Item = HtfBar>) -> [Option<f64>; 12] {
+    bars.next()
+        .and_then(|first| {
+            let bar = bars.fold(first, |a, b| HtfBar {
+                high: a.high.max(b.high),
+                low: a.low.min(b.low),
+                close: b.close,
+                ..a
+            });
+            five.gold_flow(corners(&bar), false)
+        })
+        .map_or_else(|| five.wick_flow(), |flow| flow.trade.wick)
+}
+fn five_frame(start: i64, trade: TradeAggregate) -> IndicatorFrame {
+    let blank = HtfBar {
+        time: start,
+        open: 0.,
+        high: 0.,
+        low: 0.,
+        close: 0.,
+        volume: 0.,
+    };
+    frame(blank, Some(trade))
+}
+
+/// "2026-12-09" of a day since 1970.
+fn day_name(day: u64) -> String {
+    chrono::DateTime::from_timestamp_millis((day * DAY) as i64)
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// Whether the plans have been on a chart of this PC.
+pub fn is_used() -> bool {
+    static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    if !USED.load(Relaxed) && (setups_file().exists() || folder().join("live").exists()) {
+        USED.store(true, Relaxed);
+    }
+    USED.load(Relaxed)
+}
+
+/// Follows the plans' flow minute by minute, for the live record (`gold_watch`).
+#[derive(Default)]
+pub struct Follower {
+    native: GoldHistoryState,
+    five: Option<(u64, KlineTrades, Vec<HtfBar>, TradeAggregate)>,
+    minutes: u32,
+}
+
+impl Follower {
+    pub fn minutes(&self) -> u32 {
+        self.minutes
+    }
+
+    pub fn is_cold(&self) -> bool {
+        self.native.is_cold()
+    }
+
+    /// A past day (days since 1970) from the files.
+    pub fn read_day(&mut self, day: u64) -> Result<(), String> {
+        if let Some(files) = days().get(&day_name(day)) {
+            self.read(&read_day(files)?, &stored(day));
+        }
+        Ok(())
+    }
+
+    /// Whole minutes, ascending; their other venues' trades with them.
+    pub fn read(&mut self, trades: &[AggTrade], others: &[AggTrade]) {
+        self.feed(trades, others, false);
+    }
+
+    /// A minute that has just closed: written down where no chart did so. How many bars were.
+    pub fn note(&mut self, trades: &[AggTrade], others: &[AggTrade]) -> u32 {
+        self.feed(trades, others, true)
+    }
+
+    fn feed(&mut self, trades: &[AggTrade], others: &[AggTrade], live: bool) -> u32 {
+        let none = Bars::new();
+        let mut kept = 0;
+        for ticks in trades.chunk_by(|a, b| a.time / MIN == b.time / MIN) {
+            let time = ticks[0].time / MIN * MIN;
+            if convert::cfd_closed(time) {
+                continue;
+            }
+            let Some((bar, fp, trade)) = read_minute(ticks, others, &none) else {
+                continue;
+            };
+            let mut f = minute_frame(bar, &fp, trade);
+            self.native.feed(&mut f);
+            self.minutes += 1;
+            if live {
+                kept += u32::from(gold_live::note(&f, MIN));
+            }
+            let start = time / (5 * MIN) * (5 * MIN);
+            if self.five.as_ref().is_none_or(|five| five.0 != start) {
+                self.five = Some((start, KlineTrades::new(), vec![], TradeAggregate::default()));
+            }
+            let Some((_, five, bars, sums)) = self.five.as_mut() else {
+                continue;
+            };
+            five.merge_exact_trades(&fp);
+            bars.push(bar);
+            if let Some(minute) = f.chart.trade {
+                sums.buy_qty += minute.buy_qty;
+                sums.sell_qty += minute.sell_qty;
+                sums.buy_count += minute.buy_count;
+                sums.sell_count += minute.sell_count;
+            }
+            if live && bars.len() == 5 {
+                let trade = TradeAggregate {
+                    wick: five_wick(five, bars.iter().copied()),
+                    ..*sums
+                };
+                kept += u32::from(gold_live::note(&five_frame(start as i64, trade), 5 * MIN));
+            }
+        }
+        kept
+    }
+}
 fn calculate(venues: Venues) -> Result<Vec<String>, String> {
     let now = UnixMs::now().as_u64();
     let mut minute = Bars::new();
@@ -391,9 +624,6 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
         .map(|a| (a.time, a))
         .collect();
     let mut merged_from: Option<u64> = None;
-    let step = PriceStep {
-        units: Price::from_f64(0.01).units,
-    };
     let mut setups = BTreeMap::new();
     let mut wicks = BTreeMap::new();
     let mut native = GoldHistoryState::default();
@@ -407,88 +637,17 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
         for group in tape.chunk_by(|a, b| a.time / (5 * MIN) == b.time / (5 * MIN)) {
             let mut five = KlineTrades::new();
             for ticks in group.chunk_by(|a, b| a.time / MIN == b.time / MIN) {
-                let first = ticks[0];
-                let last = ticks[ticks.len() - 1];
-                let time = first.time / MIN * MIN;
+                let time = ticks[0].time / MIN * MIN;
                 if time + MIN > now || convert::cfd_closed(time) {
                     continue;
                 }
-                let whole = last.id - first.id + 1 == ticks.len() as u64;
-                let range = others.partition_point(|t| t.time < time)
-                    ..others.partition_point(|t| t.time < time + MIN);
-                // a hole in Binance's trades: the other venues' flow stands in
-                if !whole && range.is_empty() {
+                let Some((bar, fp, tr)) = read_minute(ticks, &others, &cached) else {
                     missing += 1;
                     continue;
-                }
-                let off = convert::offset_at(time + MIN - 1);
-                let mut fp = KlineTrades::new();
-                let mut lo = f64::INFINITY;
-                let mut hi = f64::NEG_INFINITY;
-                for x in ticks {
-                    let px = cents(x.price + off);
-                    lo = lo.min(px);
-                    hi = hi.max(px);
-                }
-                let mut tr = TradeAggregate::default();
-                for x in ticks {
-                    let px = cents(x.price + off);
-                    if x.is_sell {
-                        tr.sell_qty += x.qty;
-                        tr.sell_count += 1
-                    } else {
-                        tr.buy_qty += x.qty;
-                        tr.buy_count += 1
-                    }
-                    fp.add_exact_trade_in(
-                        &Trade {
-                            aggregate_id: x.id,
-                            time: UnixMs(x.time),
-                            is_sell: x.is_sell,
-                            price: Price::from_f64(px),
-                            qty: Qty::from_f64(x.qty),
-                        },
-                        false,
-                    )
-                }
-                let mut bar = HtfBar {
-                    time: time as i64,
-                    open: cents(first.price + off),
-                    high: hi,
-                    low: lo,
-                    close: cents(last.price + off),
-                    volume: tr.buy_qty + tr.sell_qty,
                 };
-                if !whole {
-                    // the candle as cached, or as far as every venue's trades reach
-                    bar = cached.get(&bar.time).copied().unwrap_or_else(|| {
-                        let prices = || others[range.clone()].iter().map(|x| cents(x.price + off));
-                        HtfBar {
-                            high: prices().fold(bar.high, f64::max),
-                            low: prices().fold(bar.low, f64::min),
-                            ..bar
-                        }
-                    });
-                }
-                for x in &others[range] {
-                    let px = cents(x.price + off).clamp(bar.low, bar.high);
-                    fp.add_venue_trade(
-                        &Trade {
-                            aggregate_id: 0,
-                            time: UnixMs(x.time),
-                            is_sell: x.is_sell,
-                            price: Price::from_f64(px),
-                            qty: Qty::from_f64(x.qty),
-                        },
-                        step,
-                    )
-                }
                 minute.insert(bar.time, bar);
-                tr.wick = fp.wick_flow();
                 five.merge_exact_trades(&fp);
-                let mut f = frame(bar, Some(tr));
-                f.gold_levels = Some(fp.gold_levels());
-                f.gold_flow = fp.gold_flow(corners(&bar), true).map(Arc::new);
+                let mut f = minute_frame(bar, &fp, tr);
                 native.feed(&mut f);
                 gold_live::recall(&mut f, MIN);
                 if let Some(tr) = f.chart.trade {
@@ -496,35 +655,16 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
                 }
             }
             let start = (group[0].time / (5 * MIN) * (5 * MIN)) as i64;
-            let mut bars = minute
+            let bars = minute
                 .range(start..start + 5 * MIN as i64)
                 .map(|(_, bar)| *bar);
-            let wick = bars
-                .next()
-                .and_then(|first| {
-                    let bar = bars.fold(first, |a, b| HtfBar {
-                        high: a.high.max(b.high),
-                        low: a.low.min(b.low),
-                        close: b.close,
-                        ..a
-                    });
-                    five.gold_flow(corners(&bar), false)
-                })
-                .map_or_else(|| five.wick_flow(), |flow| flow.trade.wick);
-            let blank = HtfBar {
-                time: start,
-                open: 0.,
-                high: 0.,
-                low: 0.,
-                close: 0.,
-                volume: 0.,
-            };
-            let mut f = frame(
-                blank,
-                Some(TradeAggregate {
+            let wick = five_wick(&five, bars);
+            let mut f = five_frame(
+                start,
+                TradeAggregate {
                     wick,
                     ..Default::default()
-                }),
+                },
             );
             gold_live::recall(&mut f, 5 * MIN);
             let wick = f.chart.trade.map_or(wick, |t| t.wick);
@@ -639,6 +779,7 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
     let mut stats: [Stats; 9] = Default::default();
     let mut all = Stats::default();
     let mut live = Stats::default();
+    let mut nets = vec![0.];
     let seen_live = |start: i64| {
         [MIN, 5 * MIN]
             .into_iter()
@@ -657,6 +798,7 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
         );
         if unique {
             all.add(e);
+            nets.push(all.net);
             if seen_live(e.start) {
                 live.add(e)
             }
@@ -707,8 +849,75 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
         || "LIVE  ·  recorded from the next closed bar on".into(),
         |t| format!("LIVE as seen since {}  ·  {}", date(&t), live.display()),
     ));
+    lines.push(Curve::of(&nets).to_line());
     Ok(lines)
 }
+/// Lines of a finished report; the last one is the equity curve.
+const LINES: usize = 14;
+const CURVE_POINTS: usize = 240;
+
+/// Net R after each trade of all plans, once each, in the order they were opened.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Curve {
+    /// (trade, net R).
+    pub points: Vec<(usize, f64)>,
+    /// Trades at the top and the bottom of the deepest fall.
+    pub fall: (usize, usize),
+}
+
+impl Curve {
+    fn of(nets: &[f64]) -> Self {
+        let (mut top, mut deepest, mut fall) = (0, 0., (0, 0));
+        for (at, net) in nets.iter().enumerate() {
+            if *net > nets[top] {
+                top = at;
+            }
+            if nets[top] - net > deepest {
+                deepest = nets[top] - net;
+                fall = (top, at);
+            }
+        }
+        let last = nets.len().saturating_sub(1);
+        let step = nets.len().div_ceil(CURVE_POINTS).max(1);
+        let points = nets
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(at, _)| at % step == 0 || *at == last || *at == fall.0 || *at == fall.1)
+            .collect();
+        Self { points, fall }
+    }
+
+    fn to_line(&self) -> String {
+        let points: Vec<_> = self
+            .points
+            .iter()
+            .map(|(at, net)| format!("{at}:{net:.2}"))
+            .collect();
+        format!("CURVE|{}|{}|{}", self.fall.0, self.fall.1, points.join(";"))
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.strip_prefix("CURVE|")?.split('|');
+        let fall = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        let points = parts
+            .next()?
+            .split(';')
+            .map(|point| {
+                let (at, net) = point.split_once(':')?;
+                Some((at.parse().ok()?, net.parse().ok()?))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (points.len() > 2).then_some(Self { points, fall })
+    }
+}
+
+/// The cached history's equity curve, once it is counted.
+pub fn curve() -> Option<Curve> {
+    let report = REPORT.get()?.lock().ok()?;
+    Curve::parse(report.0.get(LINES - 1)?)
+}
+
 static REPORT: OnceLock<Mutex<(Vec<String>, Option<Instant>, bool)>> = OnceLock::new();
 fn publish(lines: Vec<String>) {
     if let Some(r) = REPORT.get()
@@ -723,7 +932,7 @@ fn update(force: bool) -> Result<(), String> {
         let mut it = s.lines();
         let key = it.next();
         let lines: Vec<_> = it.map(str::to_owned).collect();
-        if lines.len() == 13 {
+        if lines.len() == LINES {
             publish_setups();
             if key == Some(&fingerprint) {
                 publish(lines);
@@ -800,47 +1009,143 @@ fn report() -> Vec<String> {
 pub fn keep_ready() {
     report();
 }
-pub fn decorate(table: &DrawTable) -> Option<DrawTable> {
-    let base = table
+/// The text the script leaves where the cached history's title goes.
+const HISTORY_MARK: &str = "Gold Plans · Cache history";
+/// First plan row of the record table (`gold-plans-flow.ind`), and the one of all plans.
+const PLAN_ROW: usize = 2;
+const ALL_ROW: usize = PLAN_ROW + NAMES.len();
+/// Text of the cell the equity curve is drawn in: its lines give it its height.
+pub const CURVE_CELL: &str = "\u{200b}\n\n\n\n\n";
+/// Columns of the script's record table; the drawdown's comes after them.
+const COLUMNS: usize = 10;
+
+fn starts_with(table: &DrawTable, title: &str) -> bool {
+    table
         .cells
         .iter()
-        .find(|x| x.text == "Gold Plans · Cache history" && x.columns == 11)?;
-    let rows = report();
-    let extra = rows.len().checked_sub(1)?;
+        .any(|cell| cell.row == 0 && cell.column == 0 && cell.text.starts_with(title))
+}
+
+/// The signal log of Gold Plans.
+pub fn is_log(table: &DrawTable) -> bool {
+    starts_with(table, "◆ GOLD PLANS")
+}
+
+/// The record of its plans, which is drawn beside the log.
+pub fn is_record(table: &DrawTable) -> bool {
+    table.columns == COLUMNS && starts_with(table, "◆ PLANS")
+}
+
+/// Trades, TP / SL / Time, win rate, net, touched targets and drawdown of a stats line.
+fn stat_columns(line: &str) -> Option<[String; 6]> {
+    let mut parts = line.split('·').map(str::trim);
+    let trades = parts.next()?.to_owned();
+    let (counts, win, net) = (parts.next()?, parts.next()?, parts.next()?);
+    let counts = counts
+        .replace("TP ", "")
+        .replace("SL ", "")
+        .replace("Time ", "");
+    let win = win.split(['(', ')']).nth(1)?.to_owned();
+    let drawdown = parts.next()?.strip_prefix("DD ")?.to_owned();
+    let touched = parts
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter(|word| !word.starts_with("TP"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    Some([trades, counts, win, net.to_owned(), touched, drawdown])
+}
+
+/// The record table with the cached history's columns filled in.
+pub fn decorate(table: &DrawTable) -> Option<DrawTable> {
+    if !is_record(table) || !table.cells.iter().any(|cell| cell.text == HISTORY_MARK) {
+        return None;
+    }
+    Some(with_history(table, &report()))
+}
+
+fn with_history(table: &DrawTable, rows: &[String]) -> DrawTable {
     let mut t = table.clone();
-    let shift = |r: usize| if r > base.row { r + extra } else { r };
-    t.rows += extra;
-    t.scroll = t.scroll.map(|(a, b, n)| (shift(a), shift(b), n));
-    for (a, b) in &mut t.collapse {
-        *a = shift(*a);
-        if *b >= base.row {
-            *b += extra
+    t.columns = COLUMNS + 1;
+    for cell in &mut t.cells {
+        if cell.columns > 1 && cell.column + cell.columns == COLUMNS {
+            cell.columns += 1;
         }
     }
-    t.cells.retain(|c| c.row != base.row);
-    for c in &mut t.cells {
-        c.row = shift(c.row)
+    let beside: Vec<_> = t
+        .cells
+        .iter()
+        .filter(|cell| cell.column == COLUMNS - 1 && cell.columns == 1 && cell.row <= ALL_ROW)
+        .cloned()
+        .collect();
+    for mut cell in beside {
+        cell.column = COLUMNS;
+        if cell.row == 1 {
+            cell.text = "Max DD / losses in a row".into();
+        }
+        t.cells.push(cell);
     }
-    for (i, text) in rows.into_iter().enumerate() {
-        let mut cell = base.clone();
-        cell.row += i;
-        cell.text = text;
-        if (2..11).contains(&i) {
-            let mut name = cell.clone();
-            name.columns = 2;
-            name.text = NAMES[i - 2].to_owned();
-            t.cells.push(name);
-            cell.column = 2;
-            cell.columns = 9;
-            if cell.text.contains("·  -") {
-                cell.text_color = Some(indicator_engine::Color(0xffff8188))
-            } else if cell.text.contains("·  +") {
-                cell.text_color = Some(indicator_engine::Color(0xff4cd3bb))
+    let title = rows.first().map_or("", String::as_str);
+    let mut heading = title.split("  ·  ").skip(1);
+    let range = heading.next();
+    let complete = rows.len() > ALL_ROW;
+    let mut fill = |row: usize, line: &str| {
+        let line = line.strip_prefix("Unique  ").unwrap_or(line);
+        let columns = stat_columns(line);
+        for cell in t.cells.iter_mut().filter(|c| c.row == row && c.column >= 5) {
+            cell.text = match &columns {
+                Some(columns) => columns[cell.column - 5].clone(),
+                None if cell.column == 5 => "0".into(),
+                None => "—".into(),
+            };
+            let color = match (&columns, cell.column) {
+                (None, _) => 0xff8c95a7,
+                (Some(columns), 8) if columns[3].starts_with('-') => 0xffff8188,
+                (Some(_), 8) => 0xff4cd3bb,
+                (Some(_), COLUMNS) => 0xffe8b06a,
+                _ => 0xffdfe4ee,
+            };
+            cell.text_color = Some(indicator_engine::Color(color));
+        }
+    };
+    if complete {
+        for id in 0..NAMES.len() {
+            fill(PLAN_ROW + id, &rows[2 + id]);
+        }
+        // all plans' touched targets are not counted
+        fill(ALL_ROW, rows[1].split("  ·  shared").next().unwrap_or(""));
+    }
+    for cell in &mut t.cells {
+        if cell.text == HISTORY_MARK {
+            cell.text = match range.filter(|_| complete) {
+                Some(range) => format!("ALL HISTORY  ·  {range}"),
+                None => title.to_owned(),
+            };
+        }
+    }
+    if complete && let Some(base) = t.cells.iter().find(|c| c.row == ALL_ROW + 1).cloned() {
+        let flow = heading.collect::<Vec<_>>().join("  ·  ");
+        let curve = rows
+            .get(LINES - 1)
+            .and_then(|line| Curve::parse(line))
+            .map(|_| CURVE_CELL.to_owned());
+        for (n, text) in [Some(flow), rows.get(LINES - 2).cloned(), curve]
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let mut cell = base.clone();
+            cell.row += n + 1;
+            cell.text = text;
+            for (_, end) in &mut t.collapse {
+                *end = (*end).max(cell.row);
             }
+            t.rows = t.rows.max(cell.row + 1);
+            t.cells.push(cell);
         }
-        t.cells.push(cell)
     }
-    Some(t)
+    t
 }
 #[cfg(test)]
 mod tests {
@@ -859,6 +1164,44 @@ mod tests {
         assert_eq!((s.win, s.sl, s.tp), (2, 0, 2));
         assert!(s.display().contains("66.7%"));
         assert!(parse("9|0|1|SL|-1|0").is_none())
+    }
+    #[test]
+    fn drawdown_is_the_deepest_fall_from_a_top() {
+        let mut stats = Stats::default();
+        let mut nets = vec![0.];
+        for (n, net) in [2., -1., 3., -1., -1., 0.5, -1., 4.]
+            .into_iter()
+            .enumerate()
+        {
+            let message = format!("6|{}|1|X|{net}|0", n * 60_000);
+            stats.add(&parse(&message).unwrap());
+            nets.push(stats.net);
+        }
+        assert_eq!((stats.drawdown, stats.most_losses), (2.5, 2));
+        let curve = Curve::of(&nets);
+        assert_eq!(curve.fall, (3, 7));
+        assert_eq!(Curve::parse(&curve.to_line()), Some(curve));
+        // a long record keeps its top and bottom
+        let long: Vec<f64> = (0..5000).map(|n| f64::from(n % 997)).collect();
+        let curve = Curve::of(&long);
+        assert!(curve.points.len() < CURVE_POINTS + 4);
+        assert!(curve.points.iter().any(|(at, _)| *at == curve.fall.1));
+    }
+    #[test]
+    fn a_stats_line_fills_the_record_columns() {
+        let line = "324  ·  TP 158 / SL 144 / Time 22  ·  Win 158 (48.8%)  ·  +46.14R  ·  DD 12.0R / 7   ·   TP1 158 TP2 89 ";
+        assert_eq!(
+            stat_columns(line).unwrap(),
+            [
+                "324",
+                "158 / 144 / 22",
+                "48.8%",
+                "+46.14R",
+                "158 / 89",
+                "12.0R / 7"
+            ]
+        );
+        assert!(stat_columns("No closed trades").is_none());
     }
     /// Gold Plans on Binance's flow against the merged flow (Gate, Bitget, OKX, Bybit) and
     /// against the same merged volume with every other-venue side drawn at random, over the

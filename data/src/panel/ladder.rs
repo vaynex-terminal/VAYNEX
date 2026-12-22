@@ -21,6 +21,13 @@ pub struct Config {
     #[serde(deserialize_with = "ok_or_default", default)]
     pub show_chase_tracker: bool,
     pub trade_retention: Duration,
+    /// XAUUSD CFD / US100 CFD: the other exchanges' orders and trades too.
+    #[serde(default = "default_venues")]
+    pub venues: bool,
+}
+
+fn default_venues() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -29,6 +36,7 @@ impl Default for Config {
             show_spread: false,
             show_chase_tracker: true,
             trade_retention: Duration::from_millis(TRADE_RETENTION_MS),
+            venues: true,
         }
     }
 }

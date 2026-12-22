@@ -542,19 +542,17 @@ impl<'a> Widget<Message, Theme, Renderer> for HeatmapShaderWidget<'a> {
             use iced_wgpu::graphics::geometry::Renderer as _;
 
             // 2) Overlay canvas on top of shader (same bounds)
-            renderer.with_layer(plot_bounds, |renderer| {
-                renderer.with_translation(Vector::new(plot_bounds.x, plot_bounds.y), |renderer| {
-                    for layer in self.overlay.draw(
-                        &state.overlay_state,
-                        renderer,
-                        theme,
-                        plot_bounds,
-                        cursor,
-                    ) {
-                        renderer.draw_geometry(layer);
-                    }
+            // Texts are drawn after the shapes of their layer: one layer each, or the labels
+            // below would show through the pointer's box.
+            for part in
+                self.overlay
+                    .draw(&state.overlay_state, renderer, theme, plot_bounds, cursor)
+            {
+                renderer.with_layer(plot_bounds, |renderer| {
+                    let origin = Vector::new(plot_bounds.x, plot_bounds.y);
+                    renderer.with_translation(origin, |renderer| renderer.draw_geometry(part));
                 });
-            });
+            }
 
             // 3) Axes canvases
             renderer.with_translation(Vector::new(x_axis_bounds.x, x_axis_bounds.y), |renderer| {

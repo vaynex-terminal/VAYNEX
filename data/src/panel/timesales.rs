@@ -23,6 +23,13 @@ pub struct Config {
     pub trade_retention: Duration,
     #[serde(deserialize_with = "ok_or_default", default)]
     pub stacked_bar: Option<StackedBar>,
+    /// XAUUSD CFD / US100 CFD: the other exchanges' trades too.
+    #[serde(default = "default_venues")]
+    pub venues: bool,
+}
+
+fn default_venues() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -34,6 +41,7 @@ impl Default for Config {
             big_trade_highlight: BigTradeHighlight::default(),
             trade_retention: Duration::from_millis(TRADE_RETENTION_MS),
             stacked_bar: StackedBar::Compact(StackedBarRatio::default()).into(),
+            venues: true,
         }
     }
 }
@@ -254,6 +262,8 @@ pub struct TapeTrade {
     trade: Trade,
     ticker_info: TickerInfo,
     notional: Qty,
+    /// Another exchange's trade (its number in the app's list); None: the market's own.
+    pub venue: Option<usize>,
 }
 
 impl std::ops::Deref for TapeTrade {
@@ -275,6 +285,7 @@ impl TapeTrade {
             trade,
             ticker_info,
             notional,
+            venue: None,
         }
     }
 

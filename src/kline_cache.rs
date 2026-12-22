@@ -205,6 +205,15 @@ pub fn claim_background_prefetch(
     now: Instant,
 ) -> Option<(Timeframe, exchange::UnixMs, Arc<()>)> {
     static REQUESTS: OnceLock<Mutex<SharedPrefetch>> = OnceLock::new();
+    /// Claims whose start is known by now: reading it from disk takes up to 0.7 s.
+    static READY: Mutex<Vec<(TickerInfo, Timeframe, exchange::UnixMs, Arc<()>)>> =
+        Mutex::new(Vec::new());
+    if let Ok(mut ready) = READY.lock()
+        && let Some(at) = ready.iter().position(|claim| claim.0 == info)
+    {
+        let (_, timeframe, from, lease) = ready.swap_remove(at);
+        return (timeframe != current).then_some((timeframe, from, lease));
+    }
     let mut requests = REQUESTS.get_or_init(Default::default).lock().ok()?;
     if requests.markets.len() >= 64 && !requests.markets.contains_key(&info) {
         requests.markets.retain(|_, market| {
@@ -242,13 +251,25 @@ pub fn claim_background_prefetch(
         .lock()
         .ok()
         .and_then(|cache| cache.get(&file).map(|(_, _, newest)| *newest));
-    let latest =
-        latest_in_memory.or_else(|| load_saved(&info, timeframe).last().map(|bar| bar.time));
-    let from = latest.map_or_else(
-        || opening.offset_by_timeframe(timeframe, -data::chart::kline::series::PREFETCH_BARS),
-        |newest| newest.offset_by_timeframe(timeframe, -1),
-    );
-    Some((timeframe, from, lease))
+    let start = move |latest: Option<exchange::UnixMs>| {
+        latest.map_or_else(
+            || opening.offset_by_timeframe(timeframe, -data::chart::kline::series::PREFETCH_BARS),
+            |newest| newest.offset_by_timeframe(timeframe, -1),
+        )
+    };
+    if latest_in_memory.is_some() {
+        return Some((timeframe, start(latest_in_memory), lease));
+    }
+    // the window waits for nothing here: asked again once it is read
+    let _ = std::thread::Builder::new()
+        .name("vaynex-prefetch-start".into())
+        .spawn(move || {
+            let from = start(load_saved(&info, timeframe).last().map(|bar| bar.time));
+            if let Ok(mut ready) = READY.lock() {
+                ready.push((info, timeframe, from, lease));
+            }
+        });
+    None
 }
 
 pub fn persist_prefetch(info: &TickerInfo, timeframe: Timeframe) {

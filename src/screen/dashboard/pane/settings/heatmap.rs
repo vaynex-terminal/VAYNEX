@@ -411,6 +411,22 @@ pub fn heatmap_shader_cfg_view<'a>(
             config: VisualConfig::Heatmap(heatmap::Config { book_meters: value, ..cfg }),
             sync_all: false,
         }),
+        tooltip(
+            checkbox(cfg.venue_books).label("Other exchanges' order books (gold, US100)").on_toggle(move |value| Message::VisualConfigChanged {
+                config: VisualConfig::Heatmap(heatmap::Config { venue_books: value, ..cfg }),
+                sync_all: false,
+            }),
+            Some("XAUUSD CFD: OKX and Bybit gold added to Binance's book. US100 CFD: Hyperliquid XYZ100. Recorded with it while VAYNEX is open; older recordings are Binance's alone."),
+            TooltipPosition::Top,
+        ),
+        tooltip(
+            checkbox(cfg.icebergs).label("Iceberg marks (estimated)").on_toggle(move |value| Message::VisualConfigChanged {
+                config: VisualConfig::Heatmap(heatmap::Config { icebergs: value, ..cfg }),
+                sync_all: false,
+            }),
+            Some("Marks a price where much more traded than its orders ever showed. An estimate from Binance's level totals: many traders refilling one price look the same."),
+            TooltipPosition::Top,
+        ),
     ]
     .spacing(8);
 

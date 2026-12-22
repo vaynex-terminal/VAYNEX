@@ -60,7 +60,7 @@ pub fn want(key: u64) {
     };
     let new = (
         step,
-        gold_venues::arrivals(u64::MAX).1,
+        gold_venues::arrivals(gold_venues::Market::Gold, u64::MAX).1,
         gold_venues::generation(),
         state.keys.len(),
     );
@@ -95,7 +95,10 @@ pub fn want(key: u64) {
 
 fn gold_venue_want(now: u64) {
     if gold_venues::in_volume() {
-        crate::gold_venue_archive::want(now.saturating_sub(HISTORY_DAYS * DAY_MS));
+        crate::gold_venue_archive::want(
+            gold_venues::Market::Gold,
+            now.saturating_sub(HISTORY_DAYS * DAY_MS),
+        );
     }
 }
 
@@ -113,7 +116,7 @@ fn read(now: u64) -> Vec<VenueVolume> {
     let days = days.get_or_insert_with(Days::default);
     days.retain(|(_, day), _| *day >= first);
     let mut out = Vec::new();
-    for index in gold_venues::wanted() {
+    for index in gold_venues::wanted(gold_venues::Market::Gold) {
         let live_since = crate::gold_venue_archive::live_since(index);
         let mut volume = Vec::with_capacity(STEPS_A_DAY * (HISTORY_DAYS as usize + 1));
         for day in first..=today {

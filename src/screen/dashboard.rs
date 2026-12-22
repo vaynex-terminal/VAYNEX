@@ -57,6 +57,17 @@ pub enum Message {
     RequestPalette,
 }
 
+/// A span of stored venue trades a chart asks for (`Dashboard::gold_venue_history_wants`).
+pub type VenueWant = (
+    crate::gold_venues::Market,
+    uuid::Uuid,
+    uuid::Uuid,
+    u64,
+    u64,
+    u64,
+    Option<crate::gold_venues::Shape>,
+);
+
 pub struct Dashboard {
     pub panes: pane_grid::State<pane::State>,
     pub focus: Option<(window::Id, pane_grid::Pane)>,
@@ -1658,38 +1669,50 @@ impl Dashboard {
         bases
     }
 
-    /// Whether a chart here takes the merged gold footprint.
-    pub fn wants_gold_venues(&self, main_window: window::Id) -> bool {
+    /// Whether a chart here merges the market's other venues.
+    pub fn wants_venues(
+        &self,
+        market: crate::gold_venues::Market,
+        main_window: window::Id,
+    ) -> bool {
         self.iter_all_panes(main_window)
-            .any(|(_, _, pane_state)| pane_state.content.takes_gold_venues())
+            .any(|(_, _, pane_state)| pane_state.content.venue_market() == Some(market))
     }
 
-    /// Live trades of the other gold venues (Binance's level) for every XAUUSD CFD chart and
-    /// Bookmap.
+    /// Live trades of the market's other venues (Binance's level) for its charts and Bookmaps.
     pub fn ingest_gold_venue_trades(
         &mut self,
+        market: crate::gold_venues::Market,
+        venue: usize,
         trades: &[exchange::Trade],
         main_window: window::Id,
     ) {
         self.iter_all_panes_mut(main_window)
-            .for_each(|(_, _, pane_state)| pane_state.content.insert_gold_venue_trades(trades));
+            .filter(|(_, _, pane_state)| pane_state.content.venue_market() == Some(market))
+            .for_each(|(_, _, pane_state)| {
+                pane_state.content.insert_gold_venue_trades(venue, trades)
+            });
     }
 
-    /// Spans of stored gold venue trades the charts still need: (pane, epoch, from, to, from
+    /// Spans of stored venue trades the charts still need: (market, pane, epoch, from, to, from
     /// where single trades are needed, not sums per minute).
     /// Each is noted as asked for.
-    pub fn gold_venue_history_wants(
-        &mut self,
-        main_window: window::Id,
-    ) -> Vec<(uuid::Uuid, uuid::Uuid, u64, u64, u64)> {
+    pub fn gold_venue_history_wants(&mut self, main_window: window::Id) -> Vec<VenueWant> {
         self.iter_all_panes_mut(main_window)
-            .flat_map(|(_, _, pane_state)| {
+            .filter_map(|(_, _, pane_state)| {
+                let market = pane_state.content.venue_market()?;
+                Some((market, pane_state))
+            })
+            .flat_map(|(market, pane_state)| {
                 let pane = pane_state.unique_id();
+                let shape = pane_state.content.venue_shape();
                 pane_state
                     .content
                     .gold_venue_history_wants()
                     .into_iter()
-                    .map(move |(epoch, from, to, detail)| (pane, epoch, from, to, detail))
+                    .map(move |(epoch, from, to, detail)| {
+                        (market, pane, epoch, from, to, detail, shape)
+                    })
             })
             .collect()
     }
@@ -1698,14 +1721,16 @@ impl Dashboard {
         &mut self,
         pane: uuid::Uuid,
         epoch: uuid::Uuid,
-        trades: &[exchange::Trade],
+        load: &mut Option<crate::gold_venues::Load>,
         main_window: window::Id,
     ) {
-        self.iter_all_panes_mut(main_window)
-            .filter(|(_, _, pane_state)| pane_state.unique_id() == pane)
-            .for_each(|(_, _, pane_state)| {
-                pane_state.content.insert_gold_venue_history(epoch, trades);
-            });
+        if let Some((_, _, state)) = self
+            .iter_all_panes_mut(main_window)
+            .find(|(_, _, pane_state)| pane_state.unique_id() == pane)
+            && let Some(load) = load.take()
+        {
+            state.content.insert_gold_venue_history(epoch, load);
+        }
     }
 
     pub fn ingest_venue_book(

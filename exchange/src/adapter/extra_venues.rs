@@ -117,7 +117,12 @@ impl ExtraVenue {
             ExtraVenue::OkxPerp => format!("{}-USDT-SWAP", if gold { "XAU" } else { b }),
             ExtraVenue::BybitPerp => format!("{}USDT", if gold { "XAU" } else { b }),
             // HIP-3 gold of trade.xyz (the XYZ100 deployer)
-            ExtraVenue::HyperliquidPerp => (if gold { "xyz:GOLD" } else { b }).to_owned(),
+            ExtraVenue::HyperliquidPerp => match b {
+                "GOLD" => "xyz:GOLD",
+                "US100" => "xyz:XYZ100",
+                _ => b,
+            }
+            .to_owned(),
             // the gold token's perpetual (XAUUSDT itself is the chart's own)
             ExtraVenue::BinancePerp => format!("{}USDT", if gold { "PAXG" } else { b }),
         })

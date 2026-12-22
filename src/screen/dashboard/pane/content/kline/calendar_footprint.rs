@@ -2,7 +2,7 @@ use crate::trade_recorder::agg;
 use data::chart::kline::footprint::KlineTrades;
 use exchange::adapter::{aggtrades, convert};
 use exchange::{TickerInfo, UnixMs, adapter::aggtrades::AggTrade};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Instant, SystemTime};
 
@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub bucket: UnixMs,
     pub footprint: KlineTrades,
     pub coverage: Coverage,
+    /// Past days whose trades are not all held (start, ms).
+    pub missing: Vec<u64>,
     #[cfg(test)]
     count: usize,
     #[cfg(test)]
@@ -57,6 +59,63 @@ pub struct Snapshot {
 pub struct State {
     pub pending: Option<(uuid::Uuid, UnixMs)>,
     pub coverage: FxHashMap<UnixMs, (Coverage, Instant)>,
+    /// Past days each candle lacks.
+    pub missing: FxHashMap<UnixMs, Vec<u64>>,
+    pub fill: Option<Fill>,
+    /// How many days Binance had no file for in the last fill.
+    pub not_published: usize,
+    /// Days asked for already: one that stays incomplete is not fetched over and over.
+    pub tried: FxHashSet<u64>,
+    /// Stop was pressed: nothing more is fetched on its own.
+    pub stopped: bool,
+}
+
+/// Most days fetched on their own for a chart; the rest is for the button (a day of BTC is
+/// tens of MB).
+pub const AUTO_DAYS: usize = 14;
+
+/// Days being fetched from Binance's archive, one at a time.
+pub struct Fill {
+    /// The one under way.
+    pub id: uuid::Uuid,
+    pub running: bool,
+    /// Still to do, the newest first, with the candle each is in.
+    pub days: std::collections::VecDeque<(UnixMs, u64)>,
+    pub total: usize,
+}
+
+impl Fill {
+    pub fn new(days: Vec<(UnixMs, u64)>) -> Option<Self> {
+        (!days.is_empty()).then(|| Self {
+            id: uuid::Uuid::new_v4(),
+            running: false,
+            total: days.len(),
+            days: days.into(),
+        })
+    }
+}
+
+impl State {
+    /// Of the days `missing`, those to fetch without being asked.
+    pub fn fill_unasked(&self, mut missing: Vec<(UnixMs, u64)>) -> Option<Fill> {
+        if self.stopped {
+            return None;
+        }
+        missing.retain(|(_, day)| !self.tried.contains(day));
+        missing.truncate(AUTO_DAYS.saturating_sub(self.tried.len()));
+        Fill::new(missing)
+    }
+
+    /// The days the candles shown lack, the newest first.
+    pub fn missing_in(&self, buckets: impl Iterator<Item = UnixMs>) -> Vec<(UnixMs, u64)> {
+        let mut days: Vec<_> = buckets
+            .filter_map(|bucket| Some((bucket, self.missing.get(&bucket)?)))
+            .flat_map(|(bucket, days)| days.iter().map(move |day| (bucket, *day)))
+            .collect();
+        days.sort_unstable_by_key(|(_, day)| std::cmp::Reverse(*day));
+        days.dedup_by_key(|(_, day)| *day);
+        days
+    }
 }
 
 #[derive(Default)]
@@ -87,7 +146,13 @@ fn trading_between(cfd: bool, start: u64, end: u64) -> bool {
 }
 
 fn missing_between(cfd: bool, left: (u64, u64), right: (u64, u64)) -> bool {
-    right.1 > left.1.saturating_add(1) && trading_between(cfd, left.0, right.0.saturating_add(1))
+    // held from the open on: the first trade comes some seconds after it
+    let end = if cfd && convert::cfd_closed(left.0) {
+        right.0.saturating_sub(60_000)
+    } else {
+        right.0.saturating_add(1)
+    };
+    right.1 > left.1.saturating_add(1) && trading_between(cfd, left.0, end)
 }
 
 impl Slice {
@@ -119,6 +184,18 @@ impl Slice {
                 self.count += 1;
             }
         }
+    }
+
+    /// Whether some of the trades in `[from, to)` are not held.
+    fn lacks(&self, cfd: bool, from: u64, to: u64) -> bool {
+        self.missing
+            || match (self.first, self.last) {
+                (Some((first, _)), Some((last, _))) => {
+                    trading_between(cfd, from, first.saturating_sub(60_000))
+                        || trading_between(cfd, last.saturating_add(60_000), to)
+                }
+                _ => trading_between(cfd, from, to),
+            }
     }
 
     fn merge(&mut self, day: &Self, cfd: bool) {
@@ -235,8 +312,50 @@ mod tests {
             assert_eq!(bins(&first.footprint), bins(&reference));
         }
         assert_eq!(first.count, 3);
+        // a day with trades from 03:00 on lacks its first hours; from then on nothing
+        let day = open - open % DAY_MS;
+        assert!(first.lacks(true, day, day + DAY_MS));
+        assert!(!first.lacks(true, open, open + DAY_MS + 60_000));
+        assert!(Slice::default().lacks(true, day, day + DAY_MS));
+        let state = State {
+            missing: [(UnixMs::new(day), vec![day, day + DAY_MS])]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            state.missing_in([UnixMs::new(day)].into_iter()),
+            [(UnixMs::new(day), day + DAY_MS), (UnixMs::new(day), day)]
+        );
+        let days: Vec<_> = (0..20)
+            .map(|n| (UnixMs::new(day), day + n * DAY_MS))
+            .collect();
+        let mut state = State::default();
+        assert_eq!(state.fill_unasked(days.clone()).unwrap().total, AUTO_DAYS);
+        state.tried.extend([day, day + DAY_MS]);
+        let fill = state.fill_unasked(days.clone()).unwrap();
+        assert_eq!((fill.total, fill.days[0].1), (12, day + 2 * DAY_MS));
+        state.tried.extend(fill.days.iter().map(|(_, day)| *day));
+        assert!(state.fill_unasked(days.clone()).is_none());
+        state = State {
+            stopped: true,
+            ..Default::default()
+        };
+        assert!(state.fill_unasked(days).is_none());
         assert!(!first.missing);
         assert!(missing_between(true, (open, 7), (open + 1, 10)));
+        // Friday after the close to Sunday's open, with the weekend's trades not held
+        let hours = |from: u64, closed: bool| {
+            (from..)
+                .step_by(HOUR_MS as usize)
+                .find(|t| convert::cfd_closed(*t) == closed)
+                .unwrap()
+        };
+        let friday = 1_794_614_400_000; // 2026-11-14 00:00 UTC, closed
+        assert!(convert::cfd_closed(friday));
+        let sunday = hours(friday, false);
+        assert!(!missing_between(true, (friday, 7), (sunday + 5_000, 90)));
+        assert!(missing_between(true, (friday, 7), (sunday + 120_000, 90)));
     }
 
     #[test]
@@ -351,9 +470,13 @@ pub fn load(market: Market, bucket: UnixMs, from: u64, to: u64) -> Snapshot {
     let mut cursor = from;
     let mut total = Slice::default();
     let mut cached_days = 0;
+    let mut missing = Vec::new();
     while cursor < to {
         let next = (cursor - cursor % DAY_MS + DAY_MS).min(to);
         let (day, cached) = day_slice(market, cursor, next);
+        if day.lacks(cfd, cursor, next) {
+            missing.push(cursor - cursor % DAY_MS);
+        }
         total.merge(&day, cfd);
         cached_days += usize::from(cached);
         cursor = next;
@@ -384,6 +507,11 @@ pub fn load(market: Market, bucket: UnixMs, from: u64, to: u64) -> Snapshot {
         bucket,
         footprint: total.footprint,
         coverage,
+        missing: if coverage == Coverage::Complete {
+            Vec::new()
+        } else {
+            missing
+        },
         #[cfg(test)]
         count: total.count,
         #[cfg(test)]

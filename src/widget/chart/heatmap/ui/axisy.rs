@@ -15,7 +15,12 @@ pub struct AxisYLabelCanvas<'a> {
     pub plot_bounds: Option<Rectangle>,
     pub is_paused: bool,
     pub camera: &'a Camera,
+    /// The price of the row at world y = 0.
     pub base_price: Option<Price>,
+    /// The live price, marked on the axis.
+    pub live_price: Option<Price>,
+    /// Whether the last trade was a sale: colours the live price.
+    pub last_sold: Option<bool>,
     /// Units the shown prices lie above the rows' (`SteadyLevel::drift`).
     pub drift: i64,
     pub step: PriceStep,
@@ -227,7 +232,9 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
             };
 
             // Base price label (secondary priority)
-            let base_step: i64 = 0;
+            let base_step: i64 = self.live_price.map_or(0, |live| {
+                live.saturating_sub(base_price).units.div_euclid(step.units)
+            });
             let y_world_base = super::world_y_for_step_center(base_step, row_h);
             let y_px_base = self.world_to_px_y(y_world_base, bounds);
 
@@ -304,8 +311,15 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
                 .map(|c| ranges_overlap(base_clip_range, c))
                 .unwrap_or(false);
             if base_y_in_view && !overlaps_cursor {
-                let mut bg = palette.secondary.strong.color;
-                bg = iced::Color { a: 1.0, ..bg };
+                let pair = match self.last_sold {
+                    Some(true) => palette.danger.base,
+                    Some(false) => palette.success.base,
+                    None => palette.secondary.strong,
+                };
+                let bg = iced::Color {
+                    a: 1.0,
+                    ..pair.color
+                };
 
                 frame.fill_rectangle(
                     iced::Point::new(0.0, y_px_base - 0.5 * size_cursor_label.height),
@@ -317,7 +331,11 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
                     frame.fill_text(canvas::Text {
                         content: label.clone(),
                         position: iced::Point::new(x, y_px_base),
-                        color: palette.primary.strong.text,
+                        color: if self.last_sold.is_some() {
+                            pair.text
+                        } else {
+                            palette.primary.strong.text
+                        },
                         size: AXIS_TEXT_SIZE.into(),
                         font: crate::style::MONO,
                         align_x: iced::Alignment::Start.into(),

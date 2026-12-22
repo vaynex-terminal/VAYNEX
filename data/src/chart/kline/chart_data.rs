@@ -334,17 +334,58 @@ impl KlineData {
         let Some(base_series) = self.base_series() else {
             return Arc::from([]);
         };
-        let frames = base_series
+        let points = base_series
             .committed_points()
-            .map(|point| self.indicator_frame(point.index, point.kline.time, trade_data_enabled))
-            .collect::<Vec<_>>();
-        frames.into()
+            .map(|point| (point.index, point.kline.time))
+            .collect();
+        self.indicator_frames(points, trade_data_enabled).into()
+    }
+
+    /// The frames of these bars. Many bars are shared out over threads: after a load of trades
+    /// each works out its footprint's flow again.
+    fn indicator_frames(
+        &self,
+        points: Vec<(usize, exchange::UnixMs)>,
+        trade_data_enabled: bool,
+    ) -> Vec<IndicatorFrame> {
+        const PER_THREAD: usize = 500;
+        let Some(series) = self.base_series() else {
+            return Vec::new();
+        };
+        let shared = series.frame_shared();
+        let open_interest = series.open_interest();
+        let frames = |points: &[(usize, exchange::UnixMs)]| -> Vec<IndicatorFrame> {
+            points
+                .iter()
+                .map(|&(index, time)| {
+                    let oi = open_interest.and_then(|oi| oi.latest_at_or_before(time));
+                    series.indicator_frame(&shared, index, time, oi, trade_data_enabled)
+                })
+                .collect()
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().min(8))
+            .min(points.len() / PER_THREAD);
+        if threads < 2 {
+            return frames(&points);
+        }
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = points
+                .chunks(points.len().div_ceil(threads))
+                .map(|part| scope.spawn(|| frames(part)))
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|part| part.join().expect("indicator frames"))
+                .collect()
+        })
     }
 
     pub fn latest_indicator_frame(&self, trade_data_enabled: bool) -> Option<IndicatorFrame> {
         let base_series = self.base_series()?;
         let point = base_series.latest_point()?;
-        Some(self.indicator_frame(point.index, point.kline.time, trade_data_enabled))
+        let shared = base_series.frame_shared();
+        Some(self.indicator_frame(&shared, point.index, point.kline.time, trade_data_enabled))
     }
 
     pub fn indicator_input_coverage_for_frames(
@@ -391,7 +432,9 @@ impl KlineData {
             .next_back()
             .filter(|point| point.kline.time == time)?;
 
-        let frame = self.indicator_frame(point.index, point.kline.time, trade_data_enabled);
+        let shared = base_series.frame_shared();
+        let frame =
+            self.indicator_frame(&shared, point.index, point.kline.time, trade_data_enabled);
 
         self.indicator_host
             .evaluate_closed_selected(indicator_ids, &frame);
@@ -414,9 +457,12 @@ impl KlineData {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let Some(shared) = self.base_series().map(KlineSeries::frame_shared) else {
+            return Vec::new();
+        };
         let mut frames = Vec::with_capacity(points.len());
         for (index, time) in points {
-            let frame = self.indicator_frame(index, time, trade_data_enabled);
+            let frame = self.indicator_frame(&shared, index, time, trade_data_enabled);
             self.indicator_host
                 .evaluate_closed_selected(indicator_ids, &frame);
             frames.push(frame);
@@ -426,6 +472,7 @@ impl KlineData {
 
     fn indicator_frame(
         &self,
+        shared: &super::series::FrameShared,
         index: usize,
         time: exchange::UnixMs,
         trade_data_enabled: bool,
@@ -437,7 +484,7 @@ impl KlineData {
         let open_interest = base_series
             .open_interest()
             .and_then(|series| series.latest_at_or_before(time));
-        base_series.indicator_frame(index, time, open_interest, trade_data_enabled)
+        base_series.indicator_frame(shared, index, time, open_interest, trade_data_enabled)
     }
 
     fn closed_trade_correction_start(
@@ -484,13 +531,12 @@ impl KlineData {
     ) -> Vec<IndicatorFrame> {
         self.base_series()
             .map(|series| {
-                series
+                let points = series
                     .committed_points()
                     .skip(start)
-                    .map(|point| {
-                        self.indicator_frame(point.index, point.kline.time, trade_data_enabled)
-                    })
-                    .collect()
+                    .map(|point| (point.index, point.kline.time))
+                    .collect();
+                self.indicator_frames(points, trade_data_enabled)
             })
             .unwrap_or_default()
     }

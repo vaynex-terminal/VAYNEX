@@ -1,3 +1,4 @@
+use crate::gold_venues::Market;
 use crate::style;
 use data::config::theme::{darken, lighten};
 use data::config::timezone::TimeLabelKind;
@@ -215,6 +216,8 @@ pub struct TimeAndSales {
     flow_since: Option<u64>,
     max_filtered_notional: Qty,
     multiple_tickers: bool,
+    /// The CFD whose other exchanges' trades join its own.
+    merged: Option<TickerInfo>,
     pub config: Config,
     pub(in crate::screen::dashboard::pane) size_filter_input: String,
     cache: canvas::Cache,
@@ -236,6 +239,7 @@ impl TimeAndSales {
             config,
             max_filtered_notional: Qty::ZERO,
             multiple_tickers: ticker_count > 1,
+            merged: None,
             cache: canvas::Cache::default(),
             last_tick: Instant::now(),
             scroll_offset: 0.0,
@@ -243,9 +247,36 @@ impl TimeAndSales {
     }
 
     pub fn insert_buffer(&mut self, ticker_info: TickerInfo, trades_buffer: &[Trade]) {
-        let incoming: Vec<_> = trades_buffer
+        if Market::of(&ticker_info.ticker).is_some() {
+            self.merged = Some(ticker_info);
+        }
+        self.insert(ticker_info, trades_buffer, None);
+    }
+
+    /// The market whose other exchanges' trades this tape shows.
+    pub fn venue_market(&self) -> Option<Market> {
+        self.merged
+            .filter(|_| self.config.venues)
+            .and_then(|info| Market::of(&info.ticker))
+    }
+
+    /// Trades of exchange `venue` (`gold_venues::VENUES`), on Binance's level.
+    pub fn insert_venue_trades(&mut self, venue: usize, trades: &[Trade]) {
+        let Some(info) = self.merged.filter(|_| self.config.venues) else {
+            return;
+        };
+        let trades = crate::gold_venues::on_cfd_level(&info, trades);
+        self.insert(info, &trades, Some(venue));
+    }
+
+    fn insert(&mut self, ticker_info: TickerInfo, trades: &[Trade], venue: Option<usize>) {
+        let incoming: Vec<_> = trades
             .iter()
-            .map(|trade| TapeTrade::new(ticker_info, *trade, volume_size_unit()))
+            .map(|trade| {
+                let mut entry = TapeTrade::new(ticker_info, *trade, volume_size_unit());
+                entry.venue = venue;
+                entry
+            })
             .collect();
         self.flow_since
             .get_or_insert_with(|| UnixMs::now().as_u64());
@@ -332,6 +363,10 @@ impl TimeAndSales {
 
     pub fn set_sources(&mut self, tickers: &[TickerInfo]) {
         self.multiple_tickers = tickers.len() > 1;
+        self.merged = tickers
+            .iter()
+            .find(|info| Market::of(&info.ticker).is_some())
+            .copied();
         self.flow.clear();
         self.flow_since = None;
         self.recent_trades.retain(|entry| {
@@ -350,6 +385,14 @@ impl TimeAndSales {
 
     pub fn set_config(&mut self, config: Config) {
         let filter_changed = self.config.trade_size_filter != config.trade_size_filter;
+        if self.config.venues && !config.venues {
+            self.recent_trades.retain(|entry| entry.venue.is_none());
+            self.paused_trades_buffer
+                .retain(|entry| entry.venue.is_none());
+            self.flow.clear();
+            self.flow_since = None;
+            self.rebuild_metrics();
+        }
         let previous_height = self.stacked_bar_height();
         self.config = config;
         let height_changed = self.stacked_bar_height() != previous_height;
@@ -700,26 +743,39 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                         tint.scale_alpha(strength),
                     );
                 }
-                draw_cell(
-                    frame,
-                    Text {
-                        content: char::from(style::venue_icon(
-                            entry.ticker_info().exchange().venue(),
-                        ))
-                        .to_string(),
-                        position: Point {
-                            x: (icon_column.0 + icon_column.1) / 2.0,
-                            y: y_position + row_height / 2.0,
-                        },
-                        size: TEXT_SIZE,
-                        font: style::ICONS_FONT,
-                        color: side,
-                        align_x: Alignment::Center.into(),
-                        align_y: Alignment::Center.into(),
-                        ..Default::default()
-                    },
-                    icon_column,
+                let def = entry
+                    .venue
+                    .and_then(|index| crate::gold_venues::VENUES.get(index));
+                let own = entry.ticker_info().exchange().venue();
+                // on a strongly shaded row the side's own colour would vanish
+                let mark_ink = if strength >= 0.34 {
+                    highlight_ink
+                } else {
+                    side
+                };
+                let logo = def.map_or(Some(own), |def| def.logo);
+                let mark_at = Point::new(
+                    (icon_column.0 + icon_column.1) / 2.0,
+                    y_position + row_height / 2.0,
                 );
+                if let Some(venue) = logo {
+                    draw_cell(
+                        frame,
+                        Text {
+                            content: char::from(style::venue_icon(venue)).to_string(),
+                            position: mark_at,
+                            size: TEXT_SIZE,
+                            font: style::ICONS_FONT,
+                            color: mark_ink,
+                            align_x: Alignment::Center.into(),
+                            align_y: Alignment::Center.into(),
+                            ..Default::default()
+                        },
+                        icon_column,
+                    );
+                } else if let Some(def) = def {
+                    draw_venue_mark(frame, def.venue, mark_at, mark_ink);
+                }
                 if show_ticker {
                     let (mut label, market) = entry.ticker_info().ticker.display_symbol_and_type();
                     label.push_str(market_suffix(market));
@@ -753,7 +809,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                             position: Point::new(ticker_column.0, y_position + row_height / 2.0),
                             size: 9.0.into(),
                             font: style::MONO,
-                            color: side,
+                            color: mark_ink,
                             align_y: Alignment::Center.into(),
                             ..Default::default()
                         },
@@ -918,6 +974,40 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
         }
 
         mouse::Interaction::default()
+    }
+}
+
+/// The marks of the exchanges that the icon font lacks: Gate's open ring with its square,
+/// Bitget's two arrows.
+fn draw_venue_mark(
+    frame: &mut canvas::Frame,
+    venue: exchange::adapter::extra_venues::ExtraVenue,
+    at: Point,
+    ink: iced::Color,
+) {
+    use exchange::adapter::extra_venues::ExtraVenue;
+    let stroke = canvas::Stroke::default().with_width(1.8).with_color(ink);
+    if venue == ExtraVenue::GatePerp {
+        let ring = canvas::Path::new(|path| {
+            path.arc(canvas::path::Arc {
+                center: at,
+                radius: 4.2,
+                start_angle: iced::Radians(0.0),
+                end_angle: iced::Radians(std::f32::consts::PI * 1.5),
+            });
+        });
+        frame.stroke(&ring, stroke);
+        frame.fill_rectangle(Point::new(at.x, at.y - 3.6), Size::new(3.6, 3.6), ink);
+    } else {
+        // up and to the right, then down and to the left
+        for (x, y, turn) in [(-2.0, -1.6, 1.0), (2.0, 1.6, -1.0)] {
+            let arrow = canvas::Path::new(|path| {
+                path.move_to(Point::new(at.x + x - 1.6 * turn, at.y + y - 3.2 * turn));
+                path.line_to(Point::new(at.x + x + 1.6 * turn, at.y + y));
+                path.line_to(Point::new(at.x + x - 1.6 * turn, at.y + y + 3.2 * turn));
+            });
+            frame.stroke(&arrow, stroke.with_width(1.5));
+        }
     }
 }
 

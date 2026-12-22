@@ -35,7 +35,13 @@ pub struct Config {
     pub quote_guides: bool,
     #[serde(default = "default_true")]
     pub book_meters: bool,
-    /// Fit a new view to the recent Order Book until the standard window is ready.
+    /// The XAUUSD and US100 CFDs: other exchanges' order books laid over Binance's.
+    #[serde(default = "default_true")]
+    pub venue_books: bool,
+    /// Marks where far more traded at a price than was shown there.
+    #[serde(default = "default_true")]
+    pub icebergs: bool,
+    /// Fit a new view to the recent Order Book once, when it opens.
     #[serde(default = "default_true")]
     pub fit_recent_book: bool,
     /// Bookmap's lower cutoff: resting sizes under this share (%) of the full-colour level stay
@@ -211,6 +217,8 @@ impl Default for Config {
             price_path: true,
             quote_guides: true,
             book_meters: true,
+            venue_books: true,
+            icebergs: true,
             fit_recent_book: true,
             lower_cutoff_pct: DEFAULT_LOWER_CUTOFF_PCT,
             contrast: DEFAULT_CONTRAST,
@@ -266,16 +274,37 @@ impl std::fmt::Display for ColorScale {
     }
 }
 
-/// Value at percentile `pct` (0..=100) of `values`, nearest-rank. Reorders `values`.
-pub fn percentile_nearest_rank(values: &mut [Qty], pct: f32) -> Qty {
-    if values.is_empty() {
-        return Qty::ZERO;
+/// Nearest-rank percentile of `sizes`, each counted `weight` times, by a histogram with 64 steps
+/// per doubling: the largest size in the step the rank falls in, so at most 1.1 % over the exact one.
+pub fn weighted_percentile(sizes: impl Iterator<Item = (Qty, u64)>, pct: f32) -> Qty {
+    const STEPS_PER_DOUBLING: f64 = 64.0;
+    const STEPS: usize = 64 * 64;
+    // sizes from 2^-24 up
+    let step_of = |qty: Qty| {
+        (((qty.to_f64().max(f64::MIN_POSITIVE).log2() + 24.0) * STEPS_PER_DOUBLING).max(0.0)
+            as usize)
+            .min(STEPS - 1)
+    };
+    let mut steps = vec![(0_u64, Qty::ZERO); STEPS];
+    let mut total = 0_u64;
+    for (qty, weight) in sizes {
+        if weight == 0 {
+            continue;
+        }
+        let step = &mut steps[step_of(qty)];
+        step.0 += weight;
+        step.1 = step.1.max(qty);
+        total += weight;
     }
-    let pct = pct.clamp(0.0, 100.0) as f64;
-    let rank = ((pct / 100.0) * values.len() as f64).ceil() as usize;
-    let idx = rank.clamp(1, values.len()) - 1;
-    let (_, nth, _) = values.select_nth_unstable(idx);
-    *nth
+    let rank = ((f64::from(pct.clamp(0.0, 100.0)) / 100.0 * total as f64).ceil() as u64).max(1);
+    let mut below = 0;
+    for (weight, largest) in steps {
+        below += weight;
+        if below >= rank {
+            return largest;
+        }
+    }
+    Qty::ZERO
 }
 
 #[derive(Debug, Clone)]
@@ -712,6 +741,69 @@ mod saved_tests {
     }
 
     #[test]
+    fn a_fuller_recording_replaces_its_stretch_only() {
+        let t = |ms| UnixMs::new(1_800_000_000_000 + ms);
+        let basis = Basis::Time(Timeframe::MS1000);
+        let step = PriceStep {
+            units: Price::from_f64(1.0).units,
+        };
+        let history = |times: std::ops::Range<u64>, qty: f64, extra: bool| {
+            let mut history = HistoricalDepth::new(MinQtySize::from(0.001), step, basis);
+            for i in times {
+                let mut depth = Depth::default();
+                depth.bids.insert(Price::from_f64(99.0), Qty::from_f64(qty));
+                depth
+                    .asks
+                    .insert(Price::from_f64(101.0), Qty::from_f64(qty));
+                if extra {
+                    depth.bids.insert(Price::from_f64(95.0), Qty::from_f64(7.0));
+                } else {
+                    depth.bids.insert(Price::from_f64(98.0), Qty::from_f64(1.0));
+                }
+                history.insert_latest_depth(&depth, t(i * 1_000));
+            }
+            history
+        };
+        let mut own = history(0..40, 1.0, false);
+        let fuller = history(10..20, 5.0, true);
+        let at = |h: &HistoricalDepth, price: f64, second: u64| -> f64 {
+            let time = t(second * 1_000);
+            h.price_levels
+                .get(&Price::from_f64(price))
+                .and_then(|runs| {
+                    runs.iter()
+                        .find(|run| run.start_time <= time && time < run.until_time)
+                })
+                .map_or(0.0, |run| run.qty.to_f64())
+        };
+        assert_eq!(
+            own.overlay_book(&fuller, UnixMs::ZERO, UnixMs::new(u64::MAX)),
+            1
+        );
+        for (second, wall, own_level, theirs) in [
+            (9, 1.0, 1.0, 0.0),
+            (10, 5.0, 0.0, 7.0),
+            (19, 5.0, 0.0, 7.0),
+            (21, 1.0, 1.0, 0.0),
+        ] {
+            assert_eq!(at(&own, 99.0, second), wall, "at {second} s");
+            assert_eq!(at(&own, 98.0, second), own_level, "at {second} s");
+            assert_eq!(at(&own, 95.0, second), theirs, "at {second} s");
+        }
+        assert_eq!(own.latest_time(), Some(t(39_000)));
+        // a recording that goes on longer carries the end with it
+        let mut own = history(0..10, 1.0, false);
+        own.overlay_book(
+            &history(5..30, 5.0, true),
+            UnixMs::ZERO,
+            UnixMs::new(u64::MAX),
+        );
+        assert_eq!(own.latest_time(), Some(t(29_000)));
+        assert_eq!((at(&own, 98.0, 4), at(&own, 98.0, 5)), (1.0, 0.0));
+        assert_eq!(at(&own, 95.0, 29), 7.0);
+    }
+
+    #[test]
     fn depth_snapshot_keeps_its_original_runs_when_the_live_book_moves() {
         let tick = PriceStep {
             units: 1_000_000_000,
@@ -843,11 +935,39 @@ impl HistoricalDepth {
             self.best_quotes.remove(&bucket);
         }
 
+        let same_column = self
+            .last_snapshot_time
+            .is_some_and(|last| last.floor_to(self.aggr_time) == bucket);
         self.process_side(&depth.bids, bucket, true);
         self.process_side(&depth.asks, bucket, false);
+        if same_column {
+            self.end_absent_levels(depth, bucket);
+        }
         self.last_snapshot_time = Some(time);
 
         DepthSnapshotUpdate::Continuous
+    }
+
+    /// A column shows the last book in it: levels an earlier update of the same column still had
+    /// and this one lacks end before it.
+    fn end_absent_levels(&mut self, depth: &Depth, bucket: UnixMs) {
+        let step = self.tick_size;
+        let present: rustc_hash::FxHashSet<Price> = [(&depth.bids, true), (&depth.asks, false)]
+            .into_iter()
+            .flat_map(|(side, is_bid)| {
+                side.keys()
+                    .map(move |price| price.round_to_side_step(is_bid, step))
+            })
+            .collect();
+        let end = bucket.saturating_add(self.aggr_time_ms());
+        for (price, runs) in &mut self.price_levels {
+            if runs.last().is_some_and(|run| run.until_time == end)
+                && !present.contains(price)
+                && let Some(run) = Arc::make_mut(runs).last_mut()
+            {
+                run.until_time = bucket;
+            }
+        }
     }
 
     /// A book stands until the next update: some markets send theirs every 110-350 ms, which
@@ -1227,6 +1347,53 @@ impl HistoricalDepth {
         restored
     }
 
+    /// Takes over what `recorded` holds in `from..until`: a fuller recording of the same market
+    /// (other exchanges' books in it) replaces what is here. Where it has a gap, this stays.
+    /// How many stretches were taken.
+    pub fn overlay_book(&mut self, recorded: &Self, from: UnixMs, until: UnixMs) -> usize {
+        if from >= until || self.aggr_time != recorded.aggr_time {
+            return 0;
+        }
+        let interval = self.aggr_time_ms();
+        let hold = BOOK_HOLD_MS.max(interval * 3);
+        let mut ranges: Vec<(UnixMs, UnixMs)> = Vec::new();
+        for (&time, _) in recorded.best_quotes.range(from..until) {
+            let end = time.saturating_add(interval);
+            match ranges.last_mut() {
+                Some((_, last)) if time.saturating_diff(*last) <= hold => *last = end,
+                _ => ranges.push((time, end)),
+            }
+        }
+        for &(from, until) in &ranges {
+            for runs in self.price_levels.values_mut() {
+                let first = runs.partition_point(|run| run.until_time <= from);
+                let last = first + runs[first..].partition_point(|run| run.start_time < until);
+                if first == last {
+                    continue;
+                }
+                let left = Some(runs[first])
+                    .filter(|run| run.start_time < from)
+                    .map(|run| OrderRun {
+                        until_time: from,
+                        ..run
+                    });
+                let right = Some(runs[last - 1])
+                    .filter(|run| run.until_time > until)
+                    .map(|run| OrderRun {
+                        start_time: until,
+                        ..run
+                    });
+                Arc::make_mut(runs).splice(first..last, left.into_iter().chain(right));
+            }
+            self.bridge_book(recorded, from, until);
+        }
+        self.price_levels.retain(|_, runs| !runs.is_empty());
+        if until > recorded.latest_time().unwrap_or(UnixMs::ZERO) {
+            self.last_snapshot_time = self.last_snapshot_time.max(recorded.last_snapshot_time);
+        }
+        ranges.len()
+    }
+
     /// Fill the short handoff gap with real snapshots from the recorder, leaving live runs in place.
     pub fn bridge_book(&mut self, recorded: &Self, from: UnixMs, until: UnixMs) -> bool {
         let quotes = recorded.best_quotes.range(from..until);
@@ -1477,23 +1644,17 @@ impl HistoricalDepth {
         highest: Price,
         lowest: Price,
     ) -> Qty {
-        let mut max_qty = Qty::ZERO;
-
-        for (_price, runs) in self.price_levels.range(lowest..=highest) {
-            for run in runs.iter() {
-                if run.until_time < earliest || run.start_time > latest {
-                    continue;
-                }
-                max_qty = max_qty.max(run.qty);
-            }
-        }
-
-        max_qty
+        self.iter_time_filtered(earliest, latest, highest, lowest)
+            .flat_map(|(_, runs)| runs)
+            .map(|run| run.qty)
+            .fold(Qty::ZERO, Qty::max)
     }
 
-    /// Upper colour cutoff for the visible window: the `pct` percentile of every resting
-    /// order run that overlaps it (runs at or under `order_size_filter`, in quote or base
-    /// value as the user chose, are left out, exactly as the renderer leaves them out).
+    /// Upper colour cutoff for the visible window: the `pct` percentile of the liquidity as it is
+    /// drawn, each resting order counted for as long as it stood there (runs at or under
+    /// `order_size_filter`, in quote or base value as the user chose, are left out, exactly as the
+    /// renderer leaves them out). Counting every change of a level once instead let the few
+    /// restless levels at the touch decide the colour of the whole map.
     pub fn depth_qty_percentile_in_range(
         &self,
         earliest: UnixMs,
@@ -1505,25 +1666,25 @@ impl HistoricalDepth {
         pct: f32,
     ) -> Qty {
         let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
-        let mut sizes: Vec<Qty> = Vec::new();
+        let sizes = self
+            .iter_time_filtered(earliest, latest, highest, lowest)
+            .flat_map(|(price, runs)| runs.iter().map(move |run| (price, run)))
+            .filter(|(price, run)| {
+                run.qty > Qty::ZERO
+                    && (order_size_filter <= 0.0
+                        || market_type.qty_in_quote_value(run.qty, **price, size_in_quote_ccy)
+                            as f32
+                            > order_size_filter)
+            })
+            .map(|(_, run)| {
+                let shown = run
+                    .until_time
+                    .min(latest)
+                    .saturating_diff(run.start_time.max(earliest));
+                (run.qty, shown)
+            });
 
-        for (price, runs) in self.price_levels.range(lowest..=highest) {
-            for run in runs.iter() {
-                if run.until_time < earliest || run.start_time > latest || run.qty <= Qty::ZERO {
-                    continue;
-                }
-                if order_size_filter > 0.0 {
-                    let order_size =
-                        market_type.qty_in_quote_value(run.qty, *price, size_in_quote_ccy);
-                    if order_size as f32 <= order_size_filter {
-                        continue;
-                    }
-                }
-                sizes.push(run.qty);
-            }
-        }
-
-        percentile_nearest_rank(&mut sizes, pct)
+        weighted_percentile(sizes, pct)
     }
 
     pub fn max_depth_qty_in_range(
@@ -1535,24 +1696,15 @@ impl HistoricalDepth {
         market_type: MarketKind,
         order_size_filter: f32,
     ) -> Qty {
-        let mut max_depth_qty = Qty::ZERO;
         let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
-
-        for (price, runs) in self.price_levels.range(lowest..=highest) {
-            for run in runs.iter() {
-                if run.until_time < earliest || run.start_time > latest {
-                    continue;
-                }
-
-                let order_size = market_type.qty_in_quote_value(run.qty, *price, size_in_quote_ccy);
-
-                if order_size as f32 > order_size_filter {
-                    max_depth_qty = max_depth_qty.max(run.qty);
-                }
-            }
-        }
-
-        max_depth_qty
+        self.iter_time_filtered(earliest, latest, highest, lowest)
+            .flat_map(|(price, runs)| runs.iter().map(move |run| (price, run)))
+            .filter(|(price, run)| {
+                market_type.qty_in_quote_value(run.qty, **price, size_in_quote_ccy) as f32
+                    > order_size_filter
+            })
+            .map(|(_, run)| run.qty)
+            .fold(Qty::ZERO, Qty::max)
     }
 }
 
@@ -1754,35 +1906,37 @@ mod color_cutoff_tests {
         );
     }
 
-    #[test]
-    fn percentile_of_empty_is_zero() {
-        assert_eq!(percentile_nearest_rank(&mut [], 97.0), Qty::ZERO);
+    fn percentile(values: impl IntoIterator<Item = f64>, pct: f32) -> Qty {
+        weighted_percentile(values.into_iter().map(|v| (q(v), 1)), pct)
     }
 
     #[test]
-    fn percentile_100_is_max_and_0_is_min() {
-        let mut v = vec![q(5.0), q(1.0), q(9.0), q(3.0)];
-        assert_eq!(percentile_nearest_rank(&mut v, 100.0), q(9.0));
-        assert_eq!(percentile_nearest_rank(&mut v, 0.0), q(1.0));
+    fn percentiles_follow_the_nearest_rank() {
+        assert_eq!(percentile([], 97.0), Qty::ZERO);
+        assert_eq!(percentile([5.0, 1.0, 9.0], 100.0), q(9.0));
+        assert_eq!(percentile([5.0, 1.0, 9.0], 0.0), q(1.0));
+        // n = 20, p = 50 -> 10th smallest, p = 51 -> 11th
+        assert_eq!(percentile((1..=20).map(f64::from), 50.0), q(10.0));
+        assert_eq!(percentile((1..=20).map(f64::from), 51.0), q(11.0));
+        // one wall does not set the scale
+        let sizes = (1..=99).map(f64::from).chain([10_000.0]);
+        let cut = percentile(sizes, 97.0).to_f64();
+        assert!((97.0..98.1).contains(&cut), "{cut}");
     }
 
     #[test]
-    fn one_wall_does_not_set_the_scale() {
-        // 99 ordinary levels of 1..=99 and one 10_000 wall: the 97th percentile stays with the
-        // ordinary book, so the wall saturates instead of washing everything else out.
-        let mut v: Vec<Qty> = (1..=99).map(|i| q(i as f64)).collect();
-        v.push(q(10_000.0));
-        assert_eq!(percentile_nearest_rank(&mut v, 97.0), q(97.0));
-        assert_eq!(percentile_nearest_rank(&mut v, 100.0), q(10_000.0));
-    }
-
-    #[test]
-    fn nearest_rank_matches_definition() {
-        // n = 20, p = 50 -> rank ceil(10) = 10 -> 10th smallest
-        let mut v: Vec<Qty> = (1..=20).rev().map(|i| q(i as f64)).collect();
-        assert_eq!(percentile_nearest_rank(&mut v, 50.0), q(10.0));
-        // p = 51 -> rank ceil(10.2) = 11
-        assert_eq!(percentile_nearest_rank(&mut v, 51.0), q(11.0));
+    fn a_standing_wall_outweighs_a_restless_level() {
+        // 100 changes of 1 ms each against one level that stood for 10 s
+        let restless = (0..100).map(|_| (q(1.0), 1));
+        assert_eq!(
+            weighted_percentile(restless.chain([(q(50.0), 10_000)]), 50.0),
+            q(50.0)
+        );
+        // sizes replaced within their own column were never drawn
+        assert_eq!(
+            weighted_percentile([(q(900.0), 0), (q(2.0), 100)].into_iter(), 100.0),
+            q(2.0)
+        );
     }
 
     #[test]

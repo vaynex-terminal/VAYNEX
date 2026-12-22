@@ -995,7 +995,15 @@ impl<'a> KlineWidget<'a> {
                 }
                 CanvasLayer::SelectionMarquee => {
                     // mouse-overs above everything: text painted in the Overlay layer (level
-                    // labels) would print through them there, text being drawn after shapes
+                    // labels, Pine tables) would print through them there, text being drawn
+                    // after shapes
+                    self.overlay_view(scene).fill_pine_tooltip(
+                        &mut inputs,
+                        scene,
+                        palette,
+                        accents,
+                        root_pixels,
+                    );
                     if self.trade_data_enabled
                         && self.footprint.visible
                         && (state.footprint_pin.is_some()

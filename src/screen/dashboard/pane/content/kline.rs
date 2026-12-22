@@ -115,6 +115,13 @@ pub enum Message {
         ticker: TickerInfo,
         snapshot: Option<std::sync::Arc<calendar_footprint::Snapshot>>,
     },
+    /// Fetch the days the weekly / monthly footprints shown lack.
+    FillCalendarFootprint,
+    CancelCalendarFill,
+    CalendarDayFilled {
+        id: uuid::Uuid,
+        added: Option<usize>,
+    },
     SelectDataGapTimeframe(exchange::Timeframe),
     JumpDataGap(exchange::Timeframe, data_status::Gap),
     ExportVisibleCsv,
@@ -721,6 +728,9 @@ impl KlineChart {
                     self.calendar_footprint
                         .coverage
                         .insert(snapshot.bucket, (snapshot.coverage, Instant::now()));
+                    self.calendar_footprint
+                        .missing
+                        .insert(snapshot.bucket, snapshot.missing);
                     if snapshot.coverage != calendar_footprint::Coverage::Empty
                         && self
                             .data
@@ -732,6 +742,41 @@ impl KlineChart {
                             IndicatorRebuildReason::InputFetch,
                         );
                     }
+                }
+                self.render_invalidation.invalidate();
+            }
+            Message::FillCalendarFootprint => {
+                let days = self.calendar_missing_days();
+                self.calendar_footprint.not_published = 0;
+                self.calendar_footprint.stopped = false;
+                self.calendar_footprint.fill = calendar_footprint::Fill::new(days);
+                self.render_invalidation.invalidate();
+            }
+            Message::CancelCalendarFill => {
+                self.calendar_footprint.fill = None;
+                self.calendar_footprint.stopped = true;
+                // what has come in shows
+                self.calendar_footprint.coverage.clear();
+            }
+            Message::CalendarDayFilled { id, added } => {
+                let state = &mut self.calendar_footprint;
+                let Some(fill) = state.fill.as_mut().filter(|fill| fill.id == id) else {
+                    return None;
+                };
+                fill.running = false;
+                if let Some((bucket, day)) = fill.days.pop_front() {
+                    state.tried.insert(day);
+                    // read again, with its new days, once the last of them is in
+                    if fill.days.front().is_none_or(|(next, _)| *next != bucket) {
+                        state.coverage.remove(&bucket);
+                    }
+                    if added.is_none() {
+                        state.not_published += 1;
+                        log::info!("calendar Footprint: no day file for {}", day);
+                    }
+                }
+                if state.fill.as_ref().is_some_and(|fill| fill.days.is_empty()) {
+                    state.fill = None;
                 }
                 self.render_invalidation.invalidate();
             }
@@ -2050,6 +2095,9 @@ impl KlineChart {
                 if let Some(status) = trade_status {
                     lines = lines.push(iced::widget::text(status).size(11));
                 }
+                if let Some(fill) = self.calendar_fill_view() {
+                    lines = lines.push(fill);
+                }
                 if let Some(limit) = opening_limit {
                     let from = settings::trade_history_stamp(limit.candle_start);
                     let covered = settings::trade_history_stamp(limit.covered_from);
@@ -2511,6 +2559,7 @@ impl KlineChart {
         let archive = self.replay_archive_task(exchange);
         let restore = self.restore_cache_task();
         let calendar = self.calendar_footprint_task();
+        let fill = self.calendar_fill_task();
         let indicators = if self.cache_restore.is_none() || self.replay.is_some() {
             self.rebuild_indicator_task()
         } else {
@@ -2522,10 +2571,12 @@ impl KlineChart {
             .pending_csv
             .take()
             .map(|snapshot| iced::Task::perform(snapshot.save(), Message::VisibleCsvSaved));
-        let tasks: Vec<_> = [restore, archive, calendar, indicators, status, depth, csv]
-            .into_iter()
-            .flatten()
-            .collect();
+        let tasks: Vec<_> = [
+            restore, archive, calendar, fill, indicators, status, depth, csv,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         (!tasks.is_empty()).then(|| iced::Task::batch(tasks))
     }
 
@@ -2584,6 +2635,98 @@ impl KlineChart {
             (false, true) => Some("No recorded Footprint history for this view"),
             _ => None,
         }
+    }
+
+    /// Past days the weekly / monthly footprints shown lack, the newest first.
+    fn calendar_missing_days(&self) -> Vec<(UnixMs, u64)> {
+        let (Some(series), Some(shown)) =
+            (self.data.base_series(), self.calendar_visible_buckets())
+        else {
+            return Vec::new();
+        };
+        let oldest = crate::trade_recorder::agg::oldest_kept_day(UnixMs::now().as_u64());
+        let mut days = self
+            .calendar_footprint
+            .missing_in(shown.filter_map(|index| Some(series.point_at(index)?.kline.time)));
+        // older days would not be kept
+        days.retain(|(_, day)| *day >= oldest);
+        days
+    }
+
+    /// The line under the footprint's status that fetches what is missing.
+    fn calendar_fill_view(&self) -> Option<iced::Element<'_, Message>> {
+        let Basis::Time(timeframe) = self.basis else {
+            return None;
+        };
+        if !timeframe.is_calendar() || !self.footprint_visible() {
+            return None;
+        }
+        let action = |label: &'static str, message: Message| {
+            iced::widget::button(iced::widget::text(label).size(11))
+                .style(iced::widget::button::secondary)
+                .padding([2, 6])
+                .on_press(message)
+        };
+        let row = if let Some(fill) = &self.calendar_footprint.fill {
+            let done = fill.total - fill.days.len();
+            let day = fill
+                .days
+                .front()
+                .and_then(|(_, day)| UnixMs::new(*day).format_utc("%-d %b"))
+                .unwrap_or_default();
+            iced::widget::row![
+                iced::widget::text(format!(
+                    "Getting {day} from Binance · {} of {} days",
+                    done + 1,
+                    fill.total
+                ))
+                .size(11),
+                action("Stop", Message::CancelCalendarFill),
+            ]
+        } else {
+            let days = self.calendar_missing_days().len();
+            if days == 0 || !crate::connector::fetcher::is_trade_fetch_enabled() {
+                return None;
+            }
+            let label = match self.calendar_footprint.not_published {
+                0 => format!("{days} days not complete here"),
+                none => format!("{days} days not complete here · {none} not on Binance (yet)"),
+            };
+            iced::widget::row![
+                iced::widget::text(label).size(11),
+                action("Get them from Binance", Message::FillCalendarFootprint),
+            ]
+        };
+        Some(row.spacing(6).align_y(iced::Alignment::Center).into())
+    }
+
+    fn calendar_fill_task(&mut self) -> Option<iced::Task<Message>> {
+        let ticker = self.data.base_ticker();
+        let calendar = &self.calendar_footprint;
+        // on its own once every candle shown has been read
+        if calendar.fill.is_none()
+            && !calendar.stopped
+            && calendar.pending.is_none()
+            && !calendar.missing.is_empty()
+            && calendar.tried.len() < calendar_footprint::AUTO_DAYS
+            && self.replay.is_none()
+            && self.footprint_visible()
+            && matches!(self.basis, Basis::Time(timeframe) if timeframe.is_calendar())
+            && crate::connector::fetcher::is_trade_fetch_enabled()
+        {
+            self.calendar_footprint.fill = calendar.fill_unasked(self.calendar_missing_days());
+        }
+        let fill = self.calendar_footprint.fill.as_mut()?;
+        if fill.running {
+            return None;
+        }
+        let (_, day) = *fill.days.front()?;
+        fill.running = true;
+        let id = fill.id;
+        Some(iced::Task::perform(
+            crate::connector::fetcher::fill_day(ticker, day),
+            move |added| Message::CalendarDayFilled { id, added },
+        ))
     }
 
     fn calendar_footprint_task(&mut self) -> Option<iced::Task<Message>> {
@@ -7560,12 +7703,15 @@ impl KlineChart {
         self.redraw_data_if_due(Instant::now());
     }
 
-    /// Whether this chart takes the merged gold footprint (`crate::gold_venues`): the XAUUSD
-    /// CFD on a time basis, not in Bar Replay.
-    pub fn takes_gold_venues(&self) -> bool {
-        self.replay.is_none()
-            && self.basis.is_time()
-            && exchange::adapter::convert::is_gold(&self.data.base_ticker().ticker)
+    /// The market whose other venues this chart merges (`crate::gold_venues`): the XAUUSD or
+    /// US100 CFD's on a time basis, not in Bar Replay.
+    pub fn venue_market(&self) -> Option<crate::gold_venues::Market> {
+        crate::gold_venues::Market::of(&self.data.base_ticker().ticker)
+            .filter(|_| self.replay.is_none() && self.basis.is_time())
+    }
+
+    fn takes_gold(&self) -> bool {
+        self.venue_market() == Some(crate::gold_venues::Market::Gold)
     }
 
     /// Whether an indicator that counts the other venues' trades is on this chart.
@@ -7622,14 +7768,16 @@ impl KlineChart {
     /// single trades are needed): sums per minute for the bars' volume, single trades where the
     /// chart has its own (the footprint).
     pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
-        if !self.takes_gold_venues() {
+        let Some(market) = self.venue_market() else {
             return Vec::new();
-        }
-        if self.shows_zones() {
+        };
+        if self.takes_gold() && self.shows_zones() {
             crate::gold_zone_volume::want(data::htf_key(&self.data.base_ticker()));
         }
-        let wants = self.venue_wants();
-        self.tend_gold_plans();
+        let wants = self.venue_wants(market);
+        if self.takes_gold() {
+            self.tend_gold_plans();
+        }
         wants
     }
 
@@ -7709,12 +7857,16 @@ impl KlineChart {
         };
         let day = self.data.base_ticker().exchange().trading_day();
         std::thread::spawn(move || {
-            let stored: f64 =
-                crate::gold_venues::load(first.as_u64(), end.as_u64().saturating_sub(1), 0)
-                    .iter()
-                    .filter(|t| bars.contains(&t.time.floor_to_in(timeframe, day)))
-                    .map(|t| t.qty.to_f64())
-                    .sum();
+            let stored: f64 = crate::gold_venues::load(
+                crate::gold_venues::Market::Gold,
+                first.as_u64(),
+                end.as_u64().saturating_sub(1),
+                0,
+            )
+            .iter()
+            .filter(|t| bars.contains(&t.time.floor_to_in(timeframe, day)))
+            .map(|t| t.qty.to_f64())
+            .sum();
             log::info!(
                 "gold venues: {} bars hold {chart:.0}, the store {stored:.0} ({:+.4}%)",
                 bars.len(),
@@ -7733,7 +7885,10 @@ impl KlineChart {
         })
     }
 
-    fn venue_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
+    fn venue_wants(
+        &mut self,
+        market: crate::gold_venues::Market,
+    ) -> Vec<(uuid::Uuid, u64, u64, u64)> {
         use data::chart::venue_span;
         let Basis::Time(timeframe) = self.basis else {
             return Vec::new();
@@ -7778,9 +7933,9 @@ impl KlineChart {
             }
             return Vec::new();
         }
-        crate::gold_venue_archive::want(from);
+        crate::gold_venue_archive::want(market, from);
         let span = &mut series.venue_span;
-        let (new, seen) = crate::gold_venues::arrivals(span.seen);
+        let (new, seen) = crate::gold_venues::arrivals(market, span.seen);
         span.seen = seen;
         if span.generation != generation {
             span.restart();
@@ -7817,15 +7972,45 @@ impl KlineChart {
         wants
     }
 
+    pub fn venue_shape(&self) -> Option<crate::gold_venues::Shape> {
+        let (Basis::Time(timeframe), Some(series)) = (self.basis, self.data.base_series()) else {
+            return None;
+        };
+        Some(crate::gold_venues::Shape {
+            ticker: self.data.base_ticker(),
+            timeframe,
+            step: series.tick_size(),
+        })
+    }
+
+    fn insert_venue_load(&mut self, load: crate::gold_venues::Load) {
+        let bars = match load {
+            crate::gold_venues::Load::Trades(trades) => {
+                self.insert_venue_trades(&trades, false);
+                return;
+            }
+            crate::gold_venues::Load::Bars(bars) => bars,
+        };
+        if self.venue_market().is_none() {
+            return;
+        }
+        let Some(series) = self.data.base_series_mut() else {
+            return;
+        };
+        let started = Instant::now();
+        let (added, closed) = series.insert_venue_bars(bars);
+        self.venue_trades_in(added, closed, false, started);
+    }
+
     /// Stored other-venue trades asked for by `gold_venue_history_wants`.
-    pub fn insert_venue_history(&mut self, epoch: uuid::Uuid, trades: &[exchange::Trade]) {
+    pub fn insert_venue_history(&mut self, epoch: uuid::Uuid, load: crate::gold_venues::Load) {
         let Some(series) = self.data.base_series_mut() else {
             return;
         };
         if let Some((refresh, held)) = series.venue_span.refreshed(epoch) {
             series.venue_span.plans_stale = true;
             series.clear_venue_trades_in(refresh.from, refresh.to);
-            self.insert_venue_trades(trades, false);
+            self.insert_venue_load(load);
             // on the CFD's level already
             self.add_venue_trades(held, true);
             return;
@@ -7834,11 +8019,11 @@ impl KlineChart {
             return;
         }
         let held = series.venue_span.replaced();
-        series.venue_span.plans_stale |= held.is_some() || !trades.is_empty();
+        series.venue_span.plans_stale |= held.is_some() || !load.is_empty();
         if held.is_some() {
             series.clear_venue_trades();
         }
-        self.insert_venue_trades(trades, false);
+        self.insert_venue_load(load);
         if let Some(held) = held {
             // on the CFD's level already
             self.add_venue_trades(held, true);
@@ -7847,11 +8032,11 @@ impl KlineChart {
         }
     }
 
-    /// Other venues' gold trades (on Binance XAUUSDT's level): volume added to the footprint as
+    /// Other venues' trades (on Binance's level): volume added to the footprint as
     /// shown, to the volume / CVD indicators and to the Gold Plans. Candles and the other
     /// indicators keep Binance's trades alone.
     pub fn insert_venue_trades(&mut self, trades: &[exchange::Trade], live: bool) {
-        if !self.takes_gold_venues() {
+        if self.venue_market().is_none() {
             return;
         }
         let trades = crate::gold_venues::on_cfd_level(&self.data.base_ticker(), trades);
@@ -7867,10 +8052,20 @@ impl KlineChart {
         }
         let started = Instant::now();
         let (added, closed) = series.insert_venue_trades(&trades);
+        self.venue_trades_in(added, closed, live, started);
+    }
+
+    /// `added` trades of other venues came in, `closed` = the first closed bar among them.
+    fn venue_trades_in(
+        &mut self,
+        added: usize,
+        closed: Option<usize>,
+        live: bool,
+        started: Instant,
+    ) {
         if std::env::var_os("VAYNEX_DEBUG_GOLD_VENUES").is_some() {
             log::info!(
-                "gold venues: chart took {added} of {} trades in {:.1} ms, live {live}",
-                trades.len(),
+                "gold venues: chart took {added} trades in {:.1} ms, live {live}",
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }

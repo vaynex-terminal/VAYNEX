@@ -28,7 +28,8 @@ const SMOOTHING: f64 = 1.0 / 15.0;
 pub const LISTED_MS: u64 = 1_775_433_600_000; // 2026-04-06 00:00 UTC
 const LIVE_MAX_AGE_MS: u64 = 60_000;
 const LOG_EVERY_MS: u64 = 5 * 60_000;
-const LOG_MOVE: f64 = 0.0005;
+/// About two index points.
+const LOG_MOVE: f64 = 0.00007;
 /// XYZ100 trades this many points under ^NDX on average in cash hours (seeding old days).
 const XYZ_UNDER_INDEX: f64 = 12.0;
 
@@ -117,13 +118,19 @@ fn append(entries: &[(u64, f64)]) {
     }
 }
 
+/// Noted every few minutes, sooner after a move: past prices are read back with the ratio they
+/// were shown on, so one that is noted late moves them.
+fn is_due(last: Option<(u64, f64)>, time: u64, value: f64) -> bool {
+    last.is_none_or(|(t, v)| {
+        time > t && (time - t >= LOG_EVERY_MS || (value - v).abs() / v >= LOG_MOVE)
+    })
+}
+
 fn record(time: u64, value: f64) {
     let Ok(mut l) = log().write() else {
         return;
     };
-    if let Some(&(t, v)) = l.last()
-        && (time.saturating_sub(t) < LOG_EVERY_MS || (value - v).abs() / v < LOG_MOVE)
-    {
+    if !is_due(l.last().copied(), time, value) {
         return;
     }
     l.push((time, value));
@@ -177,6 +184,45 @@ pub fn scale_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> V
         })
         .collect()
 }
+/// Trades as they arrive, on the same ratio as the book.
+pub fn scale_trades_now(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> Vec<Trade> {
+    let r = ratio();
+    trades
+        .filter(|t| !super::convert::cfd_closed(t.time.as_u64()))
+        .map(|mut t| {
+            t.price = scale(t.price, r, info);
+            t
+        })
+        .collect()
+}
+
+/// A CFD price scaled by `from`, as it is by `to`: through the source market's own price, so the
+/// same order lands on the same price whatever the ratio was when it arrived.
+pub fn relevel(p: Price, from: f64, to: f64, info: &TickerInfo) -> Price {
+    // the CFD keeps its source's tick, far finer than one source tick times the ratio
+    scale(scale(p, 1.0 / from, info), to, info)
+}
+
+/// `relevel` for a whole book (`Depth::ratio`).
+pub fn relevel_depth(
+    depth: &crate::depth::Depth,
+    to: f64,
+    info: &TickerInfo,
+) -> crate::depth::Depth {
+    let at = |p: Price| relevel(p, depth.ratio, to, info);
+    crate::depth::Depth {
+        bids: depth.bids.iter().map(|(p, q)| (at(*p), *q)).collect(),
+        asks: depth.asks.iter().map(|(p, q)| (at(*p), *q)).collect(),
+        complete: depth
+            .complete
+            .iter()
+            .map(|&(lo, hi)| (at(lo), at(hi)))
+            .collect(),
+        shift: depth.shift,
+        ratio: to,
+    }
+}
+
 pub fn scale_depth(depth: &crate::depth::Depth, info: &TickerInfo) -> crate::depth::Depth {
     let r = ratio();
     crate::depth::Depth {
@@ -196,6 +242,7 @@ pub fn scale_depth(depth: &crate::depth::Depth, info: &TickerInfo) -> crate::dep
             .map(|&(lo, hi)| (scale(lo, r, info), scale(hi, r, info)))
             .collect(),
         shift: 0,
+        ratio: r,
     }
 }
 
@@ -312,8 +359,12 @@ pub fn start() {
                     .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) VAYNEX")
                     .build()
                     .unwrap_or_default();
+                // opened again shortly after: goes on from the ratio it had (one sample is several
+                // points off)
+                let last = log().read().ok().and_then(|l| Some(l.last()?.0));
+                let mut take_direct =
+                    !super::convert::is_recent_level(last, crate::clock::now_ms());
                 runtime.block_on(seed(&client));
-                let mut take_direct = true;
                 loop {
                     let now = crate::clock::now_ms();
                     if super::convert::cfd_closed(now) {
@@ -336,8 +387,7 @@ pub fn start() {
                     {
                         let sample = index / mid;
                         if (sample - DEFAULT_RATIO).abs() < RATIO_BAND * DEFAULT_RATIO {
-                            let previous = (RATIO_BITS.load(Ordering::Relaxed) != 0 && !take_direct)
-                                .then(ratio);
+                            let previous = (!take_direct).then(ratio);
                             let next = next_ratio(previous, sample);
                             if RATIO_BITS.load(Ordering::Relaxed) == 0 {
                                 log::info!(
@@ -365,6 +415,13 @@ mod tests {
         assert_eq!(l, vec![(1000, 41.0), (3000, 41.02)]);
         assert_eq!(next_ratio(None, 41.1), 41.1);
         assert!((next_ratio(Some(41.0), 41.15) - 41.01).abs() < 1e-9);
+    }
+    #[test]
+    fn a_ratio_is_noted_when_due_or_moved() {
+        assert!(is_due(None, 1_000, 41.0));
+        assert!(!is_due(Some((1_000, 41.0)), 61_000, 41.001));
+        assert!(is_due(Some((1_000, 41.0)), 61_000, 41.004));
+        assert!(is_due(Some((1_000, 41.0)), 301_000, 41.0));
     }
     #[test]
     fn oracle_reply() {

@@ -71,7 +71,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let steps_at_y = i32(floor((-world.y) / max(row_h, 1e-12)));
-    let y_bin_rel = steps_at_y / steps_per_i;
+    // floor division: `/` rounds towards zero and would make the bin at the base price twice as high
+    let y_bin_rel = i32(floor(f32(steps_at_y) / f32(steps_per_i)));
     let y_start_bin = i32(params.heatmap_map.y);
     let yi = y_bin_rel - y_start_bin;
     if (yi < 0 || u32(yi) >= tex_h_u) {

@@ -1,14 +1,9 @@
 use super::{camera::CameraUniform, pipeline::rectangle::BAR_GAP_FRACTION};
-use crate::widget::chart::heatmap::view::ViewWindow;
 use bytemuck::{Pod, Zeroable};
 use iced::wgpu::{self, util::DeviceExt};
 
-// Shift volume-strip rects left by half a bucket to align with circle centers
-const VOLUME_X_SHIFT_BUCKET: f32 = -0.5;
-
-const PROFILE_FADE_START_MULT: f32 = 1.5;
-const PROFILE_FADE_ALPHA_MIN: f32 = 0.15;
-const PROFILE_FADE_ALPHA_MAX: f32 = 1.0;
+// A volume bar stands in its own time column, as the heatmap's cells and the bubbles
+const VOLUME_X_SHIFT_BUCKET: f32 = 0.0;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -114,16 +109,6 @@ impl ParamsUniform {
     /// 0 = bid/ask colours, 1 = thermal, 2 = ember (see `data::chart::heatmap::ColorScale`).
     pub fn set_color_scale(&mut self, mode: f32) {
         self.depth[3] = mode;
-    }
-
-    pub fn set_trade_fade(&mut self, view_window: &ViewWindow) {
-        let fade_start = view_window.volume_profile_max_width * PROFILE_FADE_START_MULT;
-        let fade_end = view_window.left_edge_world;
-
-        let alpha_min = PROFILE_FADE_ALPHA_MIN;
-        let alpha_max = PROFILE_FADE_ALPHA_MAX;
-
-        self.fade = [fade_end, fade_start, alpha_min, alpha_max];
     }
 
     pub fn heatmap_start_bin(&self) -> i64 {

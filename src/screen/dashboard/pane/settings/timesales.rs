@@ -273,7 +273,21 @@ pub fn timesales_cfg_view<'a>(
             .push(text(detail).size(11).style(style::text_color::muted));
     }
 
+    let venues = tooltip(
+        checkbox(cfg.venues)
+            .label("Other exchanges' trades (gold, US100)")
+            .on_toggle(move |venues| Message::VisualConfigChanged {
+                config: VisualConfig::TimeAndSales(timesales::Config { venues, ..cfg }),
+                sync_all: false,
+            }),
+        Some(
+            "XAUUSD CFD and US100 CFD: every trade with its exchange. Which exchanges: Settings > Data.",
+        ),
+        TooltipPosition::Top,
+    );
+
     let mut content = InspectorContent::new(vec![
+        InspectorSection::titled("Exchanges", venues).with_modal_container(),
         InspectorSection::titled("Size filter", size_filter).with_modal_container(),
         InspectorSection::titled("Big trades", big_trades).with_modal_container(),
         InspectorSection::titled("Stacked bar", stacked_bar).with_modal_container(),

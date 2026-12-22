@@ -8,7 +8,9 @@ use data::chart::kline::LineStrokeStyle;
 use data::chart::kline::series::KlineSeries;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, Size};
-use indicator_engine::{DrawAlign, DrawDash, DrawLabel, DrawTable, DrawX, LabelAnchor, LabelStyle};
+use indicator_engine::{
+    DrawAlign, DrawCell, DrawDash, DrawLabel, DrawTable, DrawX, LabelAnchor, LabelStyle,
+};
 
 /// Pine `label/box/line.set_group` (VAYNEX): boxes and lines with a group show only while a
 /// label of the same group is opened by a click. One open group per indicator.
@@ -67,8 +69,9 @@ pub fn table_link_at(at: Point) -> bool {
 /// Collapsed Pine tables (`table.set_collapse`), by indicator and table position.
 static TABLE_COLLAPSED: std::sync::Mutex<Vec<(PanelValueId, u8)>> =
     std::sync::Mutex::new(Vec::new());
-/// The title rows of collapsible tables (frame coordinates): a click toggles the table.
-static TABLE_TOGGLES: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8)>> =
+/// The title rows of collapsible tables (frame coordinates): a click toggles the table. True: it
+/// is folded to clear the chart for an open group, which the click closes.
+static TABLE_TOGGLES: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8, bool)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn table_collapsed(value_id: PanelValueId, position: u8) -> bool {
@@ -79,13 +82,19 @@ fn table_collapsed(value_id: PanelValueId, position: u8) -> bool {
 
 /// A left click on a collapsible table's title row: hides or shows the rows below its kept ones.
 pub fn click_table_toggle(at: Point) -> bool {
-    let Some((_, id, pos)) = TABLE_TOGGLES
+    let Some((_, id, pos, folded)) = TABLE_TOGGLES
         .lock()
         .ok()
         .and_then(|v| v.iter().rev().find(|(r, ..)| r.contains(at)).copied())
     else {
         return false;
     };
+    if folded {
+        if let Ok(mut open) = OPEN_GROUPS.lock() {
+            open.retain(|(v, _)| *v != id);
+        }
+        return true;
+    }
     if let Ok(mut v) = TABLE_COLLAPSED.lock() {
         if let Some(i) = v.iter().position(|e| *e == (id, pos)) {
             v.remove(i);
@@ -287,14 +296,14 @@ impl<'a> MarkRenderer<'a> {
         }
     }
 
-    /// The tooltip of the Pine label under `cursor` (primary plot coordinates); the label drawn
-    /// last (on top) wins.
+    /// The tooltip of the Pine label under `cursor` and the label's place (primary plot
+    /// coordinates); the label drawn last (on top) wins.
     pub fn pine_label_tooltip_at(
         &self,
         value_id: PanelValueId,
         map_y: impl Fn(f64) -> Option<f32>,
         cursor: Point,
-    ) -> Option<String> {
+    ) -> Option<(String, Rectangle)> {
         let (set, shift) = self.indicators.indicator_drawings(value_id)?;
         let series = self.indicators.series.first()?;
         let xmap = self.pine_xmap(series, shift);
@@ -304,9 +313,8 @@ impl<'a> MarkRenderer<'a> {
                 return None;
             }
             let (_, at) = at?;
-            label_rect(label, at)
-                .contains(cursor)
-                .then(|| label.tooltip.clone())
+            let rect = label_rect(label, at);
+            rect.contains(cursor).then(|| (label.tooltip.clone(), rect))
         })
     }
 
@@ -592,8 +600,17 @@ impl<'a> MarkRenderer<'a> {
             t.retain(|(_, id, ..)| *id != value_id);
         }
         let mut links = Vec::new();
-        for table in &set.tables {
-            let collapsed = !table.collapse.is_empty() && table_collapsed(value_id, table.position);
+        // Gold Plans' record goes beside its log, which is placed first
+        let mut log_at = None;
+        let (records, tables): (Vec<_>, Vec<_>) = set
+            .tables
+            .iter()
+            .partition(|table| crate::gold_history::is_record(table));
+        for table in tables.into_iter().chain(records) {
+            // an opened trade's boxes would lie under the record: only its title stays
+            let folded = crate::gold_history::is_record(table) && open_group(value_id).is_some();
+            let collapsed =
+                folded || (!table.collapse.is_empty() && table_collapsed(value_id, table.position));
             // collapsed: the scrolling rows show from their top
             let offset = if collapsed {
                 0
@@ -601,6 +618,8 @@ impl<'a> MarkRenderer<'a> {
                 table_offset(value_id, table.position)
             };
             let mut toggle = None;
+            let mut outline = None;
+            let beside = log_at.filter(|_| crate::gold_history::is_record(table));
             let drawn = draw_table(
                 frame,
                 table,
@@ -609,11 +628,16 @@ impl<'a> MarkRenderer<'a> {
                 collapsed,
                 &mut links,
                 &mut toggle,
+                &mut outline,
+                beside,
             );
+            if crate::gold_history::is_log(table) {
+                log_at = outline;
+            }
             if let Some(rect) = toggle
                 && let Ok(mut t) = TABLE_TOGGLES.lock()
             {
-                t.push((rect, value_id, table.position));
+                t.push((rect, value_id, table.position, folded));
             }
             if let Some((rect, max)) = drawn
                 && !collapsed
@@ -908,7 +932,6 @@ fn label_rect(label: &DrawLabel, at: Point) -> Rectangle {
     Rectangle::new(Point::new(x, y), Size::new(w, h))
 }
 
-/// A label's tooltip next to the mouse (`cursor` in the frame's coordinates), kept inside `bounds`.
 /// Long tooltip lines wrapped at word boundaries (taller rather than wider).
 fn wrap_tooltip(text: &str, max_chars: usize) -> String {
     let mut out = Vec::new();
@@ -938,23 +961,32 @@ fn wrap_tooltip(text: &str, max_chars: usize) -> String {
     )
 }
 
-pub fn draw_pine_tooltip(frame: &mut PaintInputs, text: &str, cursor: Point, bounds: Rectangle) {
+fn tooltip_at(label: Rectangle, size: Size, bounds: Rectangle) -> Point {
+    // clear of the label's pointer
+    let gap = 10.0;
+    let x = (label.center_x() - size.width / 2.0)
+        .min(bounds.x + bounds.width - size.width)
+        .max(bounds.x);
+    let below = label.y + label.height + gap;
+    let y = if below + size.height <= bounds.y + bounds.height {
+        below
+    } else {
+        (label.y - gap - size.height).max(bounds.y)
+    };
+    Point::new(x, y)
+}
+
+/// A label's tooltip, centred below the label (`label` in the frame's coordinates; above it at
+/// the bottom of the chart), kept inside `bounds`.
+pub fn draw_pine_tooltip(frame: &mut PaintInputs, text: &str, label: Rectangle, bounds: Rectangle) {
     let size = 12.0;
     let pad = 8.0;
     let max_chars = (((bounds.width * 0.4) / (size * 0.7)) as usize).clamp(34, 58);
     let wrapped = wrap_tooltip(text, max_chars);
     let text = wrapped.as_str();
-    let w =
-        text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * size * 0.7 + 2.0 * pad;
+    let w = text_width(text, size, false) + 2.0 * pad;
     let h = text.lines().count().max(1) as f32 * size * 1.4 + 2.0 * pad - size * 0.15;
-    let mut x = cursor.x + 14.0;
-    if x + w > bounds.x + bounds.width {
-        x = (cursor.x - 14.0 - w).max(bounds.x);
-    }
-    let mut y = cursor.y + 14.0;
-    if y + h > bounds.y + bounds.height {
-        y = (cursor.y - 14.0 - h).max(bounds.y);
-    }
+    let Point { x, y } = tooltip_at(label, Size::new(w, h), bounds);
     let rect = canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), 5.0.into());
     frame.fill(&rect, iced::Color::from_rgba8(24, 28, 38, 1.0));
     frame.stroke(
@@ -983,6 +1015,36 @@ pub fn draw_pine_tooltip(frame: &mut PaintInputs, text: &str, cursor: Point, bou
     }
 }
 
+/// Where a table of `size` goes beside `other`: to its right, else to its left, level with its
+/// bottom (`top`: its top); in a narrow chart above it (`top`: below). None without room.
+fn place_beside(other: Rectangle, size: Size, plot: Rectangle, top: bool) -> Option<Point> {
+    let gap = 8.0;
+    let level = if top {
+        other.y
+    } else {
+        other.y + other.height - size.height
+    };
+    let fits_down = |y: f32| y >= plot.y && y + size.height <= plot.y + plot.height;
+    let right = other.x + other.width + gap;
+    let left = other.x - gap - size.width;
+    if fits_down(level) && right + size.width + gap <= plot.x + plot.width {
+        return Some(Point::new(right, level));
+    }
+    if fits_down(level) && left >= plot.x + gap {
+        return Some(Point::new(left, level));
+    }
+    let y = if top {
+        other.y + other.height + gap
+    } else {
+        other.y - gap - size.height
+    };
+    let x = other
+        .x
+        .min(plot.x + plot.width - size.width - gap)
+        .max(plot.x);
+    fits_down(y).then_some(Point::new(x, y))
+}
+
 /// Paints a Pine table; for a scrollable one returns its outline and the largest scroll offset.
 fn draw_table(
     frame: &mut PaintInputs,
@@ -992,13 +1054,16 @@ fn draw_table(
     collapsed: bool,
     links: &mut Vec<(Rectangle, i64, String)>,
     toggle: &mut Option<Rectangle>,
+    outline_at: &mut Option<Rectangle>,
+    beside: Option<Rectangle>,
 ) -> Option<(Rectangle, usize)> {
     if table.cells.is_empty() {
         return None;
     }
-    let mut archive = crate::gold_history::decorate(table);
-    // Leave the chart legend alone. Fit the extra cached section by reducing the
-    // visible log window, never the retained rows or the user's saved preference.
+    // Leave the chart legend alone. Fit a short pane by reducing the visible log window,
+    // never the retained rows or the user's saved preference.
+    let mut archive = crate::gold_history::decorate(table)
+        .or_else(|| crate::gold_history::is_log(table).then(|| table.clone()));
     let mut plot = plot;
     if let Some(t) = archive.as_mut() {
         if t.position % 3 == 0 && plot.height > 180.0 {
@@ -1012,6 +1077,15 @@ fn draw_table(
                 heights[cell.row] = heights[cell.row].max(text_height(&cell.text, size) + 7.0);
             }
             let budget = (plot.height - 20.0).max(0.0);
+            // the equity curve is the first to go in a short pane
+            let is_curve = |cell: &DrawCell| cell.text == crate::gold_history::CURVE_CELL;
+            if heights.iter().sum::<f32>() > budget
+                && let Some(row) = t.cells.iter().find(|cell| is_curve(cell)).map(|c| c.row)
+            {
+                heights[row] = 0.0;
+                t.cells.retain(|cell| !is_curve(cell));
+            }
+            let fits = t.scroll.is_none() && heights.iter().sum::<f32>() <= budget;
             let last = heights.iter().rposition(|h| *h > 0.0).unwrap_or(0);
             let (first, end, visible) = t.scroll.unwrap_or((1, last, last));
             let fixed: f32 = heights
@@ -1022,7 +1096,9 @@ fn draw_table(
                 .sum();
             let line = heights.iter().copied().fold(1f32, f32::max);
             let room = ((budget - fixed) / line).floor() as usize;
-            if last > 0 && room < 3 {
+            if fits {
+                // all of it shows
+            } else if last > 0 && room < 3 {
                 // Short split panes: scroll the summaries and trades together.
                 let fit = ((budget - heights[0]) / line).floor() as usize;
                 t.scroll = Some((1, last, fit.max(1)));
@@ -1109,6 +1185,26 @@ fn draw_table(
         1 => plot.y + (plot.height - total_h) / 2.0,
         _ => plot.y + plot.height - total_h - margin,
     };
+    let (x0, y0) = match beside {
+        Some(other) => {
+            let size = Size::new(total_w, total_h);
+            match place_beside(other, size, plot, table.position / 3 == 0) {
+                Some(at) => (at.x, at.y),
+                // no room for all of it: its title above the other table opens nothing
+                None if !collapsed => {
+                    return draw_table(
+                        frame, table, plot, 0, true, links, toggle, outline_at, beside,
+                    );
+                }
+                None => (other.x, (other.y - margin - total_h).max(plot.y)),
+            }
+        }
+        None => (x0, y0),
+    };
+    *outline_at = Some(Rectangle::new(
+        Point::new(x0, y0),
+        Size::new(total_w, total_h),
+    ));
     let outline = canvas::Path::rounded_rectangle(
         Point::new(x0, y0),
         Size::new(total_w, total_h),
@@ -1155,6 +1251,13 @@ fn draw_table(
             );
         }
         if cell.text.is_empty() {
+            continue;
+        }
+        if cell.text == crate::gold_history::CURVE_CELL {
+            if let Some(curve) = crate::gold_history::curve() {
+                let area = Rectangle::new(Point::new(x, y), Size::new(w, h));
+                draw_equity(frame, &curve, area);
+            }
             continue;
         }
         let size = if cell.size > 0.0 { cell.size } else { 12.0 };
@@ -1238,4 +1341,140 @@ fn draw_table(
         },
         max,
     ))
+}
+
+/// Gold Plans' net R trade by trade, its deepest fall in red.
+fn draw_equity(frame: &mut PaintInputs, curve: &crate::gold_history::Curve, area: Rectangle) {
+    const TEXT_PX: f32 = 10.0;
+    let nets = || curve.points.iter().map(|(_, net)| *net);
+    let (low, high) = nets().fold((0.0_f64, 0.0_f64), |(l, h), v| (l.min(v), h.max(v)));
+    let last = curve.points.last().map_or(1, |(at, _)| *at).max(1);
+    let plot = Rectangle::new(
+        Point::new(area.x + 8.0, area.y + TEXT_PX + 8.0),
+        Size::new(area.width - 64.0, area.height - TEXT_PX - 14.0),
+    );
+    if plot.width < 40.0 || plot.height < 12.0 || high <= low {
+        return;
+    }
+    let at = |(trade, net): (usize, f64)| {
+        Point::new(
+            plot.x + plot.width * (trade as f64 / last as f64) as f32,
+            plot.y + plot.height * ((high - net) / (high - low)) as f32,
+        )
+    };
+    let line = |points: &mut dyn Iterator<Item = (usize, f64)>| {
+        canvas::Path::new(|path| {
+            for (n, point) in points.enumerate() {
+                if n == 0 {
+                    path.move_to(at(point));
+                } else {
+                    path.line_to(at(point));
+                }
+            }
+        })
+    };
+    let dim = iced::Color::from_rgb8(140, 149, 167);
+    let red = iced::Color::from_rgb8(255, 129, 136);
+    frame.stroke(
+        &line(&mut [(0, 0.0), (last, 0.0)].into_iter()),
+        indicator_line_stroke(1.0, LineStrokeStyle::Solid, dim.scale_alpha(0.35)),
+    );
+    frame.stroke(
+        &line(&mut curve.points.iter().copied()),
+        indicator_line_stroke(
+            1.5,
+            LineStrokeStyle::Solid,
+            iced::Color::from_rgb8(76, 211, 187),
+        ),
+    );
+    let (top, bottom) = curve.fall;
+    frame.stroke(
+        &line(
+            &mut curve
+                .points
+                .iter()
+                .copied()
+                .filter(|(trade, _)| (top..=bottom).contains(trade)),
+        ),
+        indicator_line_stroke(1.5, LineStrokeStyle::Solid, red),
+    );
+    let mut text = |content: String, position: Point, color, align_y: iced::Alignment| {
+        frame.fill_text(canvas::Text {
+            content,
+            position,
+            color,
+            size: TEXT_PX.into(),
+            font: style::UI,
+            align_y: align_y.into(),
+            ..Default::default()
+        });
+    };
+    text(
+        "Net R of all plans, trade by trade  ·  deepest fall in red".to_owned(),
+        Point::new(area.x + 8.0, area.y + 4.0),
+        dim,
+        iced::Alignment::Start,
+    );
+    if let Some(&end) = curve.points.last() {
+        text(
+            format!("{:+.1}R", end.1),
+            Point::new(plot.x + plot.width + 6.0, at(end).y),
+            iced::Color::from_rgb8(223, 228, 238),
+            iced::Alignment::Center,
+        );
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    const PLOT: Rectangle = Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: 1500.0,
+        height: 900.0,
+    };
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
+        Rectangle::new(Point::new(x, y), Size::new(width, height))
+    }
+
+    #[test]
+    fn the_record_stands_beside_the_log_and_above_it_in_a_narrow_chart() {
+        let size = Size::new(600.0, 250.0);
+        let left = rect(8.0, 552.0, 640.0, 340.0);
+        assert_eq!(
+            place_beside(left, size, PLOT, false),
+            Some(Point::new(656.0, 642.0))
+        );
+        let right = rect(852.0, 552.0, 640.0, 340.0);
+        assert_eq!(
+            place_beside(right, size, PLOT, false),
+            Some(Point::new(244.0, 642.0))
+        );
+        let narrow = Rectangle {
+            width: 800.0,
+            ..PLOT
+        };
+        assert_eq!(
+            place_beside(left, size, narrow, false),
+            Some(Point::new(8.0, 294.0))
+        );
+        let low = rect(8.0, 100.0, 640.0, 340.0);
+        assert_eq!(place_beside(low, size, narrow, false), None);
+    }
+
+    #[test]
+    fn a_tooltip_is_centred_below_its_label() {
+        let size = Size::new(200.0, 80.0);
+        let at = |label| tooltip_at(label, size, PLOT);
+        assert_eq!(
+            at(rect(700.0, 400.0, 100.0, 30.0)),
+            Point::new(650.0, 440.0)
+        );
+        // at the edges it stays inside, at the bottom it goes above
+        assert_eq!(at(rect(10.0, 400.0, 100.0, 30.0)).x, 0.0);
+        assert_eq!(at(rect(700.0, 850.0, 100.0, 30.0)).y, 760.0);
+    }
 }

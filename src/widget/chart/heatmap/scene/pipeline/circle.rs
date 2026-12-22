@@ -33,20 +33,15 @@ impl CircleInstance {
         bucket: i64,
         columns: i64,
         ref_bucket: i64,
-        price: Price,
+        y_world: f32,
         buy: f64,
         sell: f64,
-        base_price: Price,
-        step: PriceStep,
-        y_anchor: Option<Price>,
-        w: &ViewWindow,
         palette: &HeatmapPalette,
         max_qty: f64,
         trade_size_scale: Option<i32>,
     ) -> Self {
         let x_bin_rel = (bucket - ref_bucket).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        let x_frac = (columns.max(1) - 1) as f32 * 0.5;
-        let y_world = w.y_center_for_price_texture_aligned(price, base_price, step, y_anchor);
+        let x_frac = columns.max(1) as f32 * 0.5;
         let total = buy + sell;
         let t = (total / max_qty.max(f64::MIN_POSITIVE))
             .clamp(0.0, 1.0)
@@ -84,7 +79,7 @@ impl CircleInstance {
         fallback_radius_px: f32,
     ) -> Self {
         let x_bin_rel = (bucket - ref_bucket).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        let x_frac = 0.0;
+        let x_frac = 0.5;
 
         let y_world = w.y_center_for_price_texture_aligned(trade.price, base_price, step, y_anchor);
 

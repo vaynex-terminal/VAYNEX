@@ -1,3 +1,4 @@
+use super::heatmap::venues::VenueBooks;
 use crate::style;
 use data::panel::ladder::{ChaseTracker, Config, GroupedDepth, Side, TradeStore};
 use exchange::Trade;
@@ -76,11 +77,15 @@ impl Ladder {
             return center(text("Waiting for data...").size(crate::style::text_size::TITLE)).into();
         }
 
-        container(
+        container(iced::widget::stack![
             Canvas::new(self)
                 .width(iced::Length::Fill)
                 .height(iced::Length::Fill),
-        )
+            // a layer of its own: the table's texts stay under the box
+            Canvas::new(RowSplit(self))
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill),
+        ])
         .padding(padding::left(1).right(1).bottom(1))
         .into()
     }
@@ -100,6 +105,7 @@ pub struct Ladder {
     raw_price_spread: Option<Price>,
     /// (time, is_sell) of the trades seen in the last 5 minutes, for the speed of tape.
     tape: VecDeque<(u64, bool)>,
+    venue_books: VenueBooks,
 }
 
 /// The speed of tape: trades per second now (last 10 s) and its 5-minute average.
@@ -124,13 +130,59 @@ impl Ladder {
             raw_price_spread: None,
             pending_tick_size: None,
             tape: VecDeque::new(),
+            venue_books: VenueBooks::default(),
+        }
+    }
+
+    /// The market whose other exchanges this book adds up: the XAUUSD or US100 CFD's.
+    pub fn venue_market(&self) -> Option<crate::gold_venues::Market> {
+        crate::gold_venues::Market::of(&self.ticker_info.ticker).filter(|_| self.config.venues)
+    }
+
+    pub fn venue_book_base(&self) -> Option<String> {
+        self.venue_market()
+            .and_then(|_| exchange::adapter::venue_books::base_of(self.ticker_info))
+    }
+
+    pub fn insert_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
+        use exchange::adapter::venue_books::Venue;
+        if matches!(book.venue, Venue::Okx | Venue::Bybit | Venue::Hyperliquid)
+            && self.venue_book_base().as_ref() == Some(&book.base)
+        {
+            self.venue_books.on_book(book, self.step);
+        }
+    }
+
+    /// Other exchanges' trades, on Binance's level.
+    pub fn insert_venue_trades(&mut self, trades: &[Trade]) {
+        if self.venue_market().is_some() {
+            let trades = crate::gold_venues::on_cfd_level(&self.ticker_info, trades);
+            self.insert_trades(&trades);
+        }
+    }
+
+    /// Exchanges in the book now.
+    fn venues(&self) -> usize {
+        if self.config.venues {
+            1 + self.venue_books.live(exchange::clock::now_ms())
+        } else {
+            1
         }
     }
 
     pub fn insert_trades(&mut self, buffer: &[Trade]) {
         self.trades.insert_trades(buffer, self.step);
         for trade in buffer {
-            self.tape.push_back((trade.time.as_u64(), trade.is_sell));
+            // the exchanges' trades come in a few tenths of a second apart
+            let time = trade.time.as_u64();
+            let at = self.tape.len()
+                - self
+                    .tape
+                    .iter()
+                    .rev()
+                    .take_while(|(t, _)| *t > time)
+                    .count();
+            self.tape.insert(at, (time, trade.is_sell));
         }
         if let Some(&(newest, _)) = self.tape.back() {
             while self
@@ -218,7 +270,15 @@ impl Ladder {
             self.invalidate(Some(Instant::now()));
         }
 
-        self.regroup_from_depth(depth);
+        let merged = if self.venue_market().is_some() {
+            self.venue_books.follow_level(depth);
+            self.venue_books
+                .lay_over(depth, self.step, exchange::clock::now_ms())
+        } else {
+            self.venue_books.clear();
+            None
+        };
+        self.regroup_from_depth(merged.as_ref().unwrap_or(depth));
         self.last_exchange_ts_ms = Some(update_t);
     }
 
@@ -503,12 +563,11 @@ impl canvas::Program<Message> for Ladder {
                     palette.background.weak.color,
                 );
                 frame.fill_text(Text {
-                    content: if bounds.width >= 220.0 {
-                        "Depth of market"
-                    } else {
-                        "Order book"
-                    }
-                    .to_owned(),
+                    content: match self.venues() {
+                        venues @ 2.. if bounds.width >= 220.0 => format!("DOM · {venues} venues"),
+                        _ if bounds.width >= 220.0 => "Depth of market".to_owned(),
+                        _ => "Order book".to_owned(),
+                    },
                     position: Point::new(8.0, 10.0),
                     color: palette.background.weak.text,
                     size: 12.0.into(),
@@ -692,6 +751,61 @@ impl canvas::Program<Message> for Ladder {
     }
 }
 
+/// The size per exchange at the row under the pointer.
+struct RowSplit<'a>(&'a Ladder);
+
+impl canvas::Program<Message> for RowSplit<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: iced_core::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let ladder = self.0;
+        let Some(at) = cursor
+            .position_in(bounds)
+            .filter(|at| at.y >= HEADER_HEIGHT && ladder.venue_market().is_some())
+        else {
+            return Vec::new();
+        };
+        let Some(grid) = ladder.build_price_grid() else {
+            return Vec::new();
+        };
+        let (rows, _) = ladder.visible_rows(bounds, &grid);
+        let Some(price) = rows
+            .iter()
+            .find(|row| (row.y..row.y + ROW_HEIGHT).contains(&at.y))
+            .and_then(|row| match row.row {
+                DomRow::Ask { price, .. } | DomRow::Bid { price, .. } => Some(price),
+                _ => None,
+            })
+        else {
+            return Vec::new();
+        };
+        let own = super::heatmap::own_name(ladder.ticker_info);
+        let now = exchange::clock::now_ms();
+        let split = ladder.venue_books.at_row(own, price, 1, ladder.step, now);
+        if !split.iter().any(|(_, bid, ask)| bid + ask > 0.0) {
+            return Vec::new();
+        }
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        crate::widget::chart::heatmap::ui::overlay::draw_book_split(
+            &mut frame,
+            theme,
+            bounds,
+            at,
+            ladder.format_price(price),
+            &split,
+            |size| ladder.format_quantity(Qty::from_f64(size), price),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
 #[derive(Default)]
 struct Maxima {
     vis_max_order_qty: f32,
@@ -825,6 +939,11 @@ impl Ladder {
         cols: &ColumnRanges,
     ) {
         let order_qty_f32 = order_qty.to_f32_lossy();
+        let order_text = if order_qty_f32 > 0.0 {
+            self.format_quantity(order_qty, price)
+        } else {
+            String::new()
+        };
         let trade_buy_qty_f32 = trade_buy_qty.to_f32_lossy();
         let trade_sell_qty_f32 = trade_sell_qty.to_f32_lossy();
 
@@ -840,7 +959,7 @@ impl Ladder {
                 true,
                 0.20,
             );
-            let qty_txt = self.format_quantity(order_qty, price);
+            let qty_txt = order_text;
             let x_text = cols.bid_order.0 + 6.0;
             Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::Start);
         } else {
@@ -855,7 +974,7 @@ impl Ladder {
                 false,
                 0.20,
             );
-            let qty_txt = self.format_quantity(order_qty, price);
+            let qty_txt = order_text;
             let x_text = cols.ask_order.1 - 6.0;
             Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::End);
         }

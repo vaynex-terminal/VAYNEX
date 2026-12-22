@@ -36,8 +36,22 @@ pub fn ladder_cfg_view<'a>(cfg: ladder::Config) -> InspectorContent<'a, Message>
                 sync_all: false,
             });
 
+        let venues = tooltip(
+            checkbox(cfg.venues)
+                .label("Other exchanges (gold, US100)")
+                .on_toggle(move |venues| Message::VisualConfigChanged {
+                    config: VisualConfig::Ladder(ladder::Config { venues, ..cfg }),
+                    sync_all: false,
+                }),
+            Some(
+                "XAUUSD CFD: OKX and Bybit orders, US100 CFD: Hyperliquid's; trades of the exchanges in Settings > Data. Point at a row for the size per exchange.",
+            ),
+            TooltipPosition::Top,
+        );
+
         column![
             column![
+                venues,
                 spread,
                 row![
                     chase_tracker,

@@ -66,6 +66,8 @@ pub struct Depth {
     pub complete: Vec<(Price, Price)>,
     /// Units added to the source market's prices (the gold CFD's offset; 0: none).
     pub shift: i64,
+    /// The source market's prices were multiplied by this (the US100 CFD's ratio; 0: not).
+    pub ratio: f64,
 }
 
 /// Most separate complete ranges kept (the oldest go first).

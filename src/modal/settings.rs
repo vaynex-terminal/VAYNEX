@@ -567,7 +567,7 @@ impl Settings {
                     .into(),
                 ),
                 section(
-                    "Gold footprint and Bookmap: other exchanges",
+                    "Gold and US100 footprint and Bookmap: other exchanges",
                     {
                         let mut venues = column![].spacing(2);
                         for (index, def) in crate::gold_venues::VENUES.iter().enumerate() {
@@ -590,7 +590,7 @@ impl Settings {
                             checkbox(crate::gold_venues::in_volume())
                                 .label("Count them in Volume, RVOL, CVD (candles up to 1h, Bookmap) and the zones too")
                                 .on_toggle(Message::SetGoldVenueVolume),
-                            text("XAUUSD CFD's footprint and Bookmap (trade bubbles, volume) add the trades of these gold perpetuals to Binance's. Gold Plans read the merged flow too: where one exchange has a gap, the others stand in. Absorption, HVN and Confluence zones count the merged volume; for what is not held (more than 14 days back), Binance's volume times the venue's usual share stands in. Candles, the order book and every other indicator stay Binance's. Each price is put on Binance's level by the gap between the two. Past trades of Gate, Bitget, OKX and Bybit load from the exchanges, up to 14 days back (Bybit's appear the day after); Hyperliquid and PAXG count from when a gold chart is open. Volume per day (Dec 2026): Binance 1.95 bn USD, Gate 0.33, Bitget 0.27, OKX 0.25, Bybit 0.18 (the four: +53%), Hyperliquid 0.04, Binance PAXG 0.05. CME gold futures trade some 46 bn a day: all of crypto is about 7% of it, so the footprint shows crypto traders' flow, not CME's.")
+                            text("XAUUSD CFD's footprint and Bookmap (trade bubbles, volume) add the trades of these gold perpetuals to Binance's. Gold Plans read the merged flow too: where one exchange has a gap, the others stand in. Absorption, HVN and Confluence zones count the merged volume; for what is not held (more than 14 days back), Binance's volume times the venue's usual share stands in. Candles, the order book and every other indicator stay Binance's. Each price is put on Binance's level by the gap between the two. Past trades of Gate, Bitget, OKX and Bybit load from the exchanges, up to 14 days back (Bybit's appear the day after); Hyperliquid and PAXG count from when a gold chart is open. Volume per day (Dec 2026): Binance 1.95 bn USD, Gate 0.33, Bitget 0.27, OKX 0.25, Bybit 0.18 (the four: +53%), Hyperliquid 0.04, Binance PAXG 0.05. CME gold futures trade some 46 bn a day: all of crypto is about 7% of it, so the footprint shows crypto traders' flow, not CME's. US100 CFD adds Hyperliquid's XYZ100 to Binance QQQUSDT in the same way (Dec 2026: 0.44 bn USD a day each); its past trades are those this PC recorded with XYZ100 on the watchlist.")
                                 .size(11.5)
                                 .style(style::secondary_text),
                         ]

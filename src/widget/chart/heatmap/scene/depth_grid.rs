@@ -377,8 +377,8 @@ impl GridRing {
             price.saturating_sub(anchor).units.div_euclid(step_units)
         };
 
-        let steps_per_y_bin = self.steps_per_y_bin.max(1);
-        delta_steps / steps_per_y_bin
+        // floor, as the shader: a plain division would fold two bins into the one at the anchor
+        delta_steps.div_euclid(self.steps_per_y_bin.max(1))
     }
 
     fn texture_y_index(half_h: i64, delta_bins: i64, tex_h: u32) -> Option<u32> {
@@ -906,5 +906,151 @@ mod upload_tests {
         assert_eq!(bands[1].texels[15], [u32::MAX, 0]);
         assert_eq!(grid.extract_column(255)[31], [u32::MAX, 0]);
         assert_eq!(grid.extract_column(1)[31], [0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use data::chart::Basis;
+    use std::collections::BTreeMap;
+
+    const AGGR: u64 = 100;
+
+    fn step() -> PriceStep {
+        PriceStep {
+            units: Price::from_f64(0.05).units,
+        }
+    }
+
+    /// A book around 100.00 on a 0.01 tick whose levels come, go and change, moving a little.
+    fn book(seed: &mut u64, moved: i64) -> Depth {
+        let mut random = |n: u64| {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            *seed % n
+        };
+        let mut depth = Depth::default();
+        for i in 1..150_i64 {
+            for bid in [true, false] {
+                if random(4) == 0 {
+                    continue;
+                }
+                let cents = 10_000 + moved + if bid { -i } else { i };
+                let price = Price::from_f64(cents as f64 / 100.0);
+                let qty = Qty::from_f64(1.0 + random(4000) as f64 / 10.0);
+                let side = if bid {
+                    &mut depth.bids
+                } else {
+                    &mut depth.asks
+                };
+                side.insert(price, qty);
+            }
+        }
+        depth
+    }
+
+    /// What a column must show: rows summed over the ticks in them, bins the largest row.
+    fn expected(depth: &Depth, anchor: Price, bin: i64) -> BTreeMap<(i64, bool), u32> {
+        let mut rows: BTreeMap<(i64, bool), f64> = BTreeMap::new();
+        for (side, is_bid) in [(&depth.bids, true), (&depth.asks, false)] {
+            for (price, qty) in side {
+                let at = price.units as f64 / step().units as f64;
+                let row = if is_bid { at.floor() } else { at.ceil() } as i64;
+                *rows.entry((row, is_bid)).or_default() += qty.to_f64();
+            }
+        }
+        let anchor_row = anchor.units.div_euclid(step().units);
+        let mut bins = BTreeMap::new();
+        for ((row, is_bid), qty) in rows {
+            let bin = (row - anchor_row).div_euclid(bin);
+            let qty = (qty * 1000.0).round() as u32;
+            let cell = bins.entry((bin, is_bid)).or_insert(0_u32);
+            *cell = (*cell).max(qty);
+        }
+        bins
+    }
+
+    fn column(grid: &GridRing, bucket: i64) -> BTreeMap<(i64, bool), u32> {
+        let half = i64::from(grid.tex_h) / 2;
+        grid.extract_column(grid.ring_x_for_bucket(bucket))
+            .into_iter()
+            .enumerate()
+            .flat_map(|(y, [bid, ask])| {
+                [
+                    ((y as i64 - half, true), bid),
+                    ((y as i64 - half, false), ask),
+                ]
+            })
+            .filter(|(_, qty)| *qty > 0)
+            .collect()
+    }
+
+    #[test]
+    fn every_cell_is_the_order_book_live_and_rebuilt() {
+        for bin in [1, 3] {
+            let anchor = Price::from_f64(100.0);
+            let market = MarketKind::LinearPerps;
+            let mut seed = 88_172_645_463_325_252_u64;
+            let mut history = HistoricalDepth::new(
+                exchange::unit::MinQtySize::from(0.001_f32),
+                step(),
+                Basis::Time(exchange::Timeframe::MS100),
+            );
+            let mut live = GridRing::new();
+            live.ensure_layout(AGGR);
+            let mut truth = BTreeMap::new();
+            // two or three updates in some columns, as they arrive
+            for i in 0..240_u64 {
+                let time = 1_000_000 + i * 70;
+                let depth = book(&mut seed, (i as i64 / 20) - 6);
+                history.insert_latest_depth(&depth, UnixMs::new(time));
+                live.ingest_snapshot(
+                    &depth,
+                    time / AGGR * AGGR,
+                    step(),
+                    1000.0,
+                    anchor,
+                    bin,
+                    &market,
+                    false,
+                    0.0,
+                );
+                truth.insert((time / AGGR) as i64, expected(&depth, anchor, bin));
+            }
+            let mut rebuilt = GridRing::new();
+            rebuilt.ensure_layout(AGGR);
+            let (high, low) = rebuilt.rebuild_price_bounds(anchor, step(), bin);
+            let last = *truth.keys().next_back().expect("columns") as u64 * AGGR;
+            rebuilt.rebuild_from_historical(
+                &history,
+                1_000_000,
+                last,
+                anchor,
+                step(),
+                bin,
+                1000.0,
+                high,
+                low,
+                &market,
+                false,
+                0.0,
+            );
+            for (bucket, want) in truth {
+                // the quantities pass through f32: a thousandth more or less
+                for (name, grid) in [("live", &live), ("rebuilt", &rebuilt)] {
+                    let got = column(grid, bucket);
+                    assert_eq!(
+                        got.keys().collect::<Vec<_>>(),
+                        want.keys().collect::<Vec<_>>(),
+                        "{name} column {bucket}, bins of {bin}"
+                    );
+                    for (cell, qty) in &want {
+                        assert!(got[cell].abs_diff(*qty) <= 1, "{name} {bucket} {cell:?}");
+                    }
+                }
+            }
+        }
     }
 }

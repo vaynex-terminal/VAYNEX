@@ -1,4 +1,4 @@
-pub(super) mod heatmap;
+pub(crate) mod heatmap;
 pub mod kline;
 pub(super) mod ladder;
 pub(super) mod timesales;
@@ -389,7 +389,7 @@ impl Content {
             Self::ShaderHeatmap(HeatmapContent::Active(chart))
                 if chart.basis == basis && chart.tick_size() == step =>
             {
-                chart.seed_history(history.depth, history.trades)
+                chart.take_recorded(history)
             }
             _ => false,
         }
@@ -410,6 +410,8 @@ impl Content {
             Self::Kline {
                 chart: Some(chart), ..
             } => chart.venue_book_base(),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.venue_book_base(),
+            Self::Ladder(Some(panel)) => panel.venue_book_base(),
             _ => None,
         }
     }
@@ -423,20 +425,23 @@ impl Content {
         }
     }
 
-    /// Whether this is an XAUUSD CFD chart or Bookmap that shows the other gold venues'
-    /// trades (`crate::gold_venues`).
-    pub fn takes_gold_venues(&self) -> bool {
+    /// The market whose other venues' trades this chart or Bookmap shows (`crate::gold_venues`).
+    pub fn venue_market(&self) -> Option<crate::gold_venues::Market> {
         match self {
             Self::Kline {
                 chart: Some(chart), ..
-            } => chart.takes_gold_venues(),
-            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.takes_gold_venues(),
-            _ => false,
+            } => chart.venue_market(),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.venue_market(),
+            Self::TimeAndSales(Some(panel)) => panel.venue_market(),
+            Self::Ladder(Some(panel)) => panel.venue_market(),
+            _ => None,
         }
     }
 
-    pub fn insert_gold_venue_trades(&mut self, trades: &[Trade]) {
+    pub fn insert_gold_venue_trades(&mut self, venue: usize, trades: &[Trade]) {
         match self {
+            Self::TimeAndSales(Some(panel)) => panel.insert_venue_trades(venue, trades),
+            Self::Ladder(Some(panel)) => panel.insert_venue_trades(trades),
             Self::Kline {
                 chart: Some(chart), ..
             } => chart.insert_venue_trades(trades, true),
@@ -457,24 +462,38 @@ impl Content {
         }
     }
 
-    pub fn insert_gold_venue_history(&mut self, epoch: uuid::Uuid, trades: &[Trade]) {
+    /// How a candle chart wants its loads put together; None: as single trades.
+    pub fn venue_shape(&self) -> Option<crate::gold_venues::Shape> {
         match self {
             Self::Kline {
                 chart: Some(chart), ..
-            } => chart.insert_venue_history(epoch, trades),
+            } => chart.venue_shape(),
+            _ => None,
+        }
+    }
+
+    pub fn insert_gold_venue_history(&mut self, epoch: uuid::Uuid, load: crate::gold_venues::Load) {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.insert_venue_history(epoch, load),
             Self::ShaderHeatmap(HeatmapContent::Active(chart)) => {
-                chart.insert_venue_history(epoch, trades);
+                if let crate::gold_venues::Load::Trades(trades) = load {
+                    chart.insert_venue_history(epoch, &trades);
+                }
             }
             _ => {}
         }
     }
 
     pub fn ingest_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
-        if let Self::Kline {
-            chart: Some(chart), ..
-        } = self
-        {
-            chart.insert_venue_book(book);
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.insert_venue_book(book),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.insert_venue_book(book),
+            Self::Ladder(Some(panel)) => panel.insert_venue_book(book),
+            _ => {}
         }
     }
 

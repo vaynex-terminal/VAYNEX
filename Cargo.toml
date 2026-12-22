@@ -10,7 +10,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [workspace.package]
-version = "0.12.108"
+version = "0.12.109"
 edition = "2024"
 repository = "https://github.com/vaynex-terminal/VAYNEX"
 homepage = "https://github.com/vaynex-terminal/VAYNEX"
@@ -33,9 +33,9 @@ enum-map = { version = "2.7.3", features = ["serde"] }
 url = "2.5.8"
 rand = "0.10.1"
 uuid = { version = "1.23.1", features = ["serde", "v4"] }
-data = { version = "0.12.108", path = "data", package = "flowsurface-data" }
-exchange = { version = "0.12.108", path = "exchange", package = "flowsurface-exchange" }
-indicator_engine = { version = "0.12.108", path = "indicator-engine", package = "flowsurface-indicator-engine" }
+data = { version = "0.12.109", path = "data", package = "flowsurface-data" }
+exchange = { version = "0.12.109", path = "exchange", package = "flowsurface-exchange" }
+indicator_engine = { version = "0.12.109", path = "indicator-engine", package = "flowsurface-indicator-engine" }
 arrow-ipc = { version = "59.1", default-features = false }
 arrow-array = { version = "59.1", default-features = false }
 arrow-schema = { version = "59.1", default-features = false }
@@ -107,3 +107,8 @@ embed-resource = "3.0.2"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# iced_wgpu 0.14.0 as published, except that an SVG icon no longer loads every system font
+# (`src/image/vector.rs`)
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }

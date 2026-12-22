@@ -3,7 +3,7 @@
 //! A signal is worth recording as it happened: later loads (a late trade, a repaired hole, other
 //! venues turned on) would otherwise move it. While a chart is live and all its data is in, the
 //! flow and setups of each M1 and M5 bar are written down as the bar closes
-//! (`gold-plans/live/<day>.bin`); every later run over that bar takes them from here.
+//! (`gold-plans/live/<day>.bin`; without a chart `gold_watch` in the app does it); every later run over that bar takes them from here.
 //!
 //! The replay of the stored history (`gold_history` in the app) also leaves its setups here, for
 //! the first days of a chart, which lack the days before them.
@@ -96,13 +96,20 @@ fn row_of(frame: &IndicatorFrame) -> Option<Row> {
 }
 
 fn apply(row: &Row, frame: &mut IndicatorFrame) {
-    let mut trade = frame.chart.trade.unwrap_or_default();
+    // a bar written down without a chart is in ounces, a chart may count dollars: the bar's own
+    // quantities stay where it has any
+    let mut trade = frame
+        .chart
+        .trade
+        .unwrap_or(indicator_engine::TradeAggregate {
+            buy_qty: row[10],
+            sell_qty: row[11],
+            ..Default::default()
+        });
     // the numbers that show an unbroken run stay this run's own
     for (value, from) in trade.wick[..10].iter_mut().zip(row) {
         *value = from.is_finite().then_some(*from);
     }
-    trade.buy_qty = row[10];
-    trade.sell_qty = row[11];
     trade.buy_count = row[12] as u64;
     trade.sell_count = row[13] as u64;
     frame.chart.trade = Some(trade);
@@ -142,16 +149,26 @@ pub(super) fn keep(frame: &mut IndicatorFrame, interval: u64) {
         return;
     }
     let settled = frame.context.as_ref().and_then(|c| c.settled_since);
+    write_down(frame, interval, settled);
+}
+
+/// A bar that closed just now, read on complete data without a chart: written down unless a
+/// chart has done so. Whether it was.
+pub fn note(frame: &IndicatorFrame, interval: u64) -> bool {
+    write_down(frame, interval, Some(frame.time))
+}
+
+fn write_down(frame: &IndicatorFrame, interval: u64, settled: Option<i64>) -> bool {
     let now = exchange::clock::now_ms() as i64;
     if !closes_live(frame.time, interval as i64, settled, now) {
-        return;
+        return false;
     }
     let (Some(row), Ok(mut rows)) = (row_of(frame), kept().write()) else {
-        return;
+        return false;
     };
     let key = (interval as u32, frame.time);
     if rows.contains_key(&key) {
-        return;
+        return false;
     }
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(folder())?;
@@ -165,6 +182,7 @@ pub(super) fn keep(frame: &mut IndicatorFrame, interval: u64) {
         log::warn!("Gold Plans live record: {e}");
     }
     rows.insert(key, row);
+    true
 }
 
 // ---- the replay's setups ------------------------------------------------------------------------
@@ -246,9 +264,12 @@ mod tests {
         later.chart.trade = Some(other);
         apply(&back, &mut later);
         let got = later.chart.trade.unwrap();
-        assert_eq!((got.buy_qty, got.wick[8]), (5.5, Some(0.4)));
+        assert_eq!((got.buy_qty, got.wick[8]), (9.0, Some(0.4)));
         assert_eq!((got.wick[0], got.wick[10]), (None, Some(40.0)));
         assert_eq!(later.gold_setup, frame.gold_setup);
+        later.chart.trade = None;
+        apply(&back, &mut later);
+        assert_eq!(later.chart.trade.unwrap().buy_qty, 5.5);
     }
 
     #[test]

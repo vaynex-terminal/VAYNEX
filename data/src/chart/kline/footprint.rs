@@ -101,7 +101,20 @@ pub struct KlineTrades {
     pub poc: Option<PointOfControl>,
     /// The big trades of the bar (Flow Marks): their value summed per side and size tier.
     pub big: BigFlow,
+    derived: Derived,
 }
+
+/// What the indicators read from the exact trades, kept until a trade changes them: every
+/// check of a running calculation asks for it for each bar of the chart.
+#[derive(Debug, Clone, Default)]
+struct Derived {
+    wick: std::sync::OnceLock<Box<[Option<f64>; 12]>>,
+    levels: std::sync::OnceLock<std::sync::Arc<[(f64, f64)]>>,
+    /// With the candle it was worked out for, and whether that is a minute.
+    flow: std::sync::OnceLock<Box<FlowOf>>,
+}
+
+type FlowOf = ([Price; 4], bool, Option<std::sync::Arc<GoldFlow>>);
 
 /// See `KlineTrades::gold_flow`.
 pub use indicator_engine::GoldFlow;
@@ -171,7 +184,163 @@ pub struct TradeSummary {
     pub sell_qty: Qty,
 }
 
+/// Other venues' trades of one bar, put together before the chart takes them.
+#[derive(Clone)]
+struct VenueBar {
+    time: UnixMs,
+    low: Price,
+    high: Price,
+    count: usize,
+    buy: Qty,
+    sell: Qty,
+    minutes: u8,
+    /// At their exact prices, and in the chart's rows.
+    trades: FxHashMap<Price, GroupedTrades>,
+    rows: FxHashMap<Price, GroupedTrades>,
+}
+
+/// A load of other venues' trades by the chart's bars. A day has up to a million of them:
+/// grouping them is the work, done off the window's thread (`gather`).
+#[derive(Clone, Default)]
+pub struct VenueBars {
+    interval: Option<exchange::Timeframe>,
+    step: PriceStep,
+    bars: Vec<VenueBar>,
+}
+
+impl std::fmt::Debug for VenueBars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "VenueBars({} bars)", self.bars.len())
+    }
+}
+
+impl VenueBars {
+    /// `trades` ascending in time.
+    pub fn gather(
+        trades: &[Trade],
+        interval: exchange::Timeframe,
+        day: exchange::TradingDay,
+        step: PriceStep,
+    ) -> Self {
+        let mut bars: Vec<VenueBar> = Vec::new();
+        let mut end = 0;
+        for trade in trades.iter().filter(|trade| trade.qty > Qty::ZERO) {
+            let time = trade.time.as_u64();
+            let known = bars
+                .last()
+                .is_some_and(|bar| time >= bar.time.as_u64() && time < end);
+            if !known {
+                let start = trade.time.floor_to_in(interval, day);
+                end = start.offset_by_timeframe(interval, 1).as_u64();
+                bars.push(VenueBar {
+                    time: start,
+                    low: trade.price,
+                    high: trade.price,
+                    count: 0,
+                    buy: Qty::ZERO,
+                    sell: Qty::ZERO,
+                    minutes: 0,
+                    trades: FxHashMap::default(),
+                    rows: FxHashMap::default(),
+                });
+            }
+            let bar = bars.last_mut().expect("a bar was just added");
+            bar.low = bar.low.min(trade.price);
+            bar.high = bar.high.max(trade.price);
+            bar.count += 1;
+            bar.minutes |= venue_minute(trade);
+            if trade.is_sell {
+                bar.sell += trade.qty;
+            } else {
+                bar.buy += trade.qty;
+            }
+            bar.trades
+                .entry(trade.price)
+                .and_modify(|group| group.add_trade(trade))
+                .or_insert_with(|| GroupedTrades::new(trade));
+        }
+        for bar in &mut bars {
+            for (price, group) in &bar.trades {
+                merge_into(&mut bar.rows, price.round_to_step(step), group);
+            }
+        }
+        Self {
+            interval: Some(interval),
+            step,
+            bars,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bars.is_empty()
+    }
+
+    /// The bars, if they were put together for this time frame: each to `take` with its start.
+    pub(super) fn into_bars(
+        self,
+        interval: exchange::Timeframe,
+    ) -> impl Iterator<Item = (UnixMs, usize, VenueBarLoad)> {
+        let step = self.step;
+        let fits = self.interval == Some(interval);
+        self.bars
+            .into_iter()
+            .filter(move |_| fits)
+            .map(move |bar| (bar.time, bar.count, VenueBarLoad { bar, step }))
+    }
+}
+
+pub(super) struct VenueBarLoad {
+    bar: VenueBar,
+    step: PriceStep,
+}
+
+fn venue_minute(trade: &Trade) -> u8 {
+    1 << ((trade.time.as_u64() / 60000) % 5)
+}
+
+fn merge_into(rows: &mut FxHashMap<Price, GroupedTrades>, price: Price, group: &GroupedTrades) {
+    rows.entry(price)
+        .and_modify(|current| current.merge(group))
+        .or_insert_with(|| group.clone());
+}
+
 impl KlineTrades {
+    /// As `add_venue_trade` for each trade of the bar, their prices held inside `low..=high`.
+    pub(super) fn add_venue_bar(
+        &mut self,
+        load: VenueBarLoad,
+        low: Price,
+        high: Price,
+        step: PriceStep,
+    ) {
+        let VenueBarLoad { bar, step: rows_of } = load;
+        self.derived = Derived::default();
+        if self.merged.is_empty() {
+            self.merged = self.trades.clone();
+        }
+        self.venue_minutes |= bar.minutes;
+        self.venue_buy += bar.buy;
+        self.venue_sell += bar.sell;
+        let inside = bar.low >= low && bar.high <= high;
+        if inside && rows_of == step {
+            for (&price, group) in &bar.rows {
+                merge_into(&mut self.merged, price, group);
+            }
+        } else {
+            for (price, group) in &bar.trades {
+                let row = (*price).max(low).min(high).round_to_step(step);
+                merge_into(&mut self.merged, row, group);
+            }
+        }
+        if inside && self.venue_trades.is_empty() {
+            self.venue_trades = bar.trades;
+        } else {
+            for (price, group) in &bar.trades {
+                merge_into(&mut self.venue_trades, (*price).max(low).min(high), group);
+            }
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             trades: FxHashMap::default(),
@@ -187,6 +356,7 @@ impl KlineTrades {
             id_sum: 0,
             poc: None,
             big: BigFlow::default(),
+            derived: Derived::default(),
         }
     }
 
@@ -202,10 +372,11 @@ impl KlineTrades {
 
     /// Adds another venue's trade to the shown rows only.
     pub fn add_venue_trade(&mut self, trade: &Trade, step: PriceStep) {
+        self.derived = Derived::default();
         if self.merged.is_empty() {
             self.merged = self.trades.clone();
         }
-        self.venue_minutes |= 1 << ((trade.time.as_u64() / 60000) % 5);
+        self.venue_minutes |= venue_minute(trade);
         if trade.is_sell {
             self.venue_sell += trade.qty;
         } else {
@@ -228,6 +399,7 @@ impl KlineTrades {
 
     /// Drops the other venues' trades; whether there were any.
     pub fn clear_venue_trades(&mut self) -> bool {
+        self.derived = Derived::default();
         self.merged.clear();
         self.venue_buy = Qty::ZERO;
         self.venue_sell = Qty::ZERO;
@@ -331,6 +503,7 @@ impl KlineTrades {
     }
 
     pub fn add_exact_trade_in(&mut self, trade: &Trade, quote_size: bool) {
+        self.derived = Derived::default();
         let t = trade.time.as_u64();
         self.minute_mask |= 1 << ((t / 60000) % 5);
         self.id_sum = self.id_sum.wrapping_add(trade.aggregate_id);
@@ -354,6 +527,13 @@ impl KlineTrades {
     }
 
     pub fn gold_levels(&self) -> std::sync::Arc<[(f64, f64)]> {
+        self.derived
+            .levels
+            .get_or_init(|| self.work_out_levels())
+            .clone()
+    }
+
+    fn work_out_levels(&self) -> std::sync::Arc<[(f64, f64)]> {
         self.exact_trades
             .iter()
             .map(|(price, group)| {
@@ -364,7 +544,15 @@ impl KlineTrades {
             })
             .collect()
     }
+
     pub fn wick_flow(&self) -> [Option<f64>; 12] {
+        **self
+            .derived
+            .wick
+            .get_or_init(|| Box::new(self.work_out_wicks()))
+    }
+
+    fn work_out_wicks(&self) -> [Option<f64>; 12] {
         let mut out = [None; 12];
         let Some([a, b]) = self.edges else { return out };
         let (mut lo, mut hi) = (a.2, b.2);
@@ -424,7 +612,20 @@ impl KlineTrades {
     /// they stand in for a hole in the market's own trades: what is missing at one venue is
     /// read from the others. `candle` = open, high, low, close. None without other venues'
     /// trades (the bar's own flow is all there is), or on a longer bar without its own.
-    pub fn gold_flow(&self, candle: [Price; 4], minute: bool) -> Option<GoldFlow> {
+    pub fn gold_flow(&self, candle: [Price; 4], minute: bool) -> Option<std::sync::Arc<GoldFlow>> {
+        let work_out = || self.work_out_flow(candle, minute).map(std::sync::Arc::new);
+        let known = self
+            .derived
+            .flow
+            .get_or_init(|| Box::new((candle, minute, work_out())));
+        if (known.0, known.1) == (candle, minute) {
+            known.2.clone()
+        } else {
+            work_out()
+        }
+    }
+
+    fn work_out_flow(&self, candle: [Price; 4], minute: bool) -> Option<GoldFlow> {
         if self.venue_trades.is_empty() || (self.edges.is_none() && !minute) {
             return None;
         }
@@ -508,6 +709,7 @@ impl KlineTrades {
     }
 
     pub fn merge_exact_trades(&mut self, source: &Self) {
+        self.derived = Derived::default();
         if let Some(edges) = source.edges {
             for p in edges {
                 self.record_edge(p);
@@ -543,6 +745,7 @@ impl KlineTrades {
 
     /// Apply a constant display-price offset before binning quote-volume history.
     pub fn shift_exact_quote_prices(&mut self, units: i64) {
+        self.derived = Derived::default();
         if units != 0 {
             if let Some(edges) = &mut self.edges {
                 for p in edges {
@@ -581,6 +784,8 @@ impl KlineTrades {
 
     /// Takes over the other venues' trades of the footprint this one replaces.
     pub fn keep_venue_trades(&mut self, replaced: &mut Self) {
+        self.derived = Derived::default();
+        replaced.derived = Derived::default();
         self.venue_trades = std::mem::take(&mut replaced.venue_trades);
         self.venue_buy = replaced.venue_buy;
         self.venue_sell = replaced.venue_sell;
@@ -656,6 +861,7 @@ impl KlineTrades {
     }
 
     pub fn clear(&mut self) {
+        self.derived = Derived::default();
         self.trades.clear();
         self.edges = None;
         self.minute_mask = 0;
@@ -790,9 +996,13 @@ fn wick_flow_exact_levels_and_gaps() {
     f.merge_exact_trades(&tail);
     let expected = [-0.5, 1., 2., 1., 2., 4., 1., 1.].map(Some);
     assert_eq!(f.wick_flow()[..8], expected);
+    let before = f.gold_levels();
     f.shift_exact_quote_prices(100);
     assert_eq!(f.wick_flow()[..8], expected);
+    assert_eq!(f.gold_levels().len(), before.len());
+    assert_ne!(f.gold_levels(), before);
     f.clear();
+    assert!(f.gold_levels().is_empty());
     assert_eq!(f.wick_flow(), [None; 12]);
 }
 

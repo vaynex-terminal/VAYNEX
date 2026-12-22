@@ -497,6 +497,10 @@ async fn watch(
     );
     let mut depth = handles.depth_stream(&depth_config);
     let mut trades = handles.trade_stream(&trades_config);
+    // the other exchanges' books, recorded laid over the market's own
+    let mut books = recorder
+        .venue_base()
+        .map(exchange::adapter::venue_books::stream);
     let mut depth_open = true;
     let mut trades_open = true;
     let is_cfd = exchange::adapter::convert::is_convert(&ticker.ticker);
@@ -517,6 +521,10 @@ async fn watch(
                 }
                 None => trades_open = false,
                 _ => {}
+            },
+            book = async { books.as_mut().expect("checked").next().await }, if books.is_some() => match book {
+                Some(book) => recorder.record_venue_book(&book),
+                None => books = None,
             }
         };
         // Any finished feed is recreated through the same supervisor.

@@ -2,7 +2,7 @@ use crate::widget::chart::heatmap::scene::depth_grid::HeatmapPalette;
 use crate::widget::chart::heatmap::scene::pipeline::circle::CircleInstance;
 use crate::widget::chart::heatmap::scene::pipeline::rectangle::RectInstance;
 use crate::widget::chart::heatmap::scene::pipeline::{DrawItem, DrawLayer, DrawOp};
-use crate::widget::chart::heatmap::view::ViewWindow;
+use crate::widget::chart::heatmap::view::{ViewWindow, ease_to};
 
 use data::aggr::time::TimeSeries;
 use data::chart::heatmap::{Config, HeatmapDataPoint, ProfileKind, TradeBubbles};
@@ -10,6 +10,8 @@ use exchange::SizeUnit;
 use exchange::UnixMs;
 use exchange::adapter::MarketKind;
 use exchange::unit::{Price, PriceStep, Qty};
+use iced::time::Instant;
+use rustc_hash::FxHashSet;
 
 #[derive(Debug, Clone)]
 pub struct OverlayBuild {
@@ -99,6 +101,64 @@ pub struct InstanceBuilder {
     pub volume_profile_poc_y: Option<f32>,
     /// The trade bubbles just built, for their value labels in the overlay.
     pub bubble_marks: Vec<BubbleMark>,
+    steady: SteadyBubbles,
+}
+
+/// What keeps the bubbles from flickering: the size filter and the size scale come from the trades
+/// on screen, which change with every update, so both follow them slowly.
+#[derive(Default)]
+struct SteadyBubbles {
+    /// What the state below belongs to: columns per bubble, share to show, size filter.
+    key: Option<(i64, u32, u32)>,
+    threshold: f64,
+    scale: f64,
+    /// First columns of the bubbles shown last.
+    shown: FxHashSet<i64>,
+    last: Option<Instant>,
+}
+
+impl SteadyBubbles {
+    /// The filter moves only when it is this far off.
+    const THRESHOLD_SLACK: f64 = 0.25;
+    /// A bubble once shown stays until it is this far under the filter.
+    const KEEP: f64 = 0.65;
+    /// Seconds the scale takes to follow a larger / a smaller largest trade.
+    const GROW_S: f32 = 1.2;
+    const SHRINK_S: f32 = 2.0;
+
+    /// Start over if the bubbles are made differently now. Returns the seconds since the last build.
+    fn begin(&mut self, key: (i64, u32, u32), now: Instant) -> Option<f32> {
+        let last = self.last.replace(now);
+        if self.key.replace(key) != Some(key) {
+            self.shown.clear();
+            return None;
+        }
+        last.map(|last| now.saturating_duration_since(last).as_secs_f32())
+    }
+
+    fn scale(&mut self, largest: f64, dt: Option<f32>) -> f64 {
+        self.scale = match dt {
+            Some(dt) if self.scale > 0.0 => {
+                let tau = if largest > self.scale {
+                    Self::GROW_S
+                } else {
+                    Self::SHRINK_S
+                };
+                let left = f64::from(ease_to(1.0, 0.0, dt, tau));
+                largest + (self.scale - largest) * left
+            }
+            _ => largest,
+        };
+        self.scale
+    }
+
+    fn threshold(&mut self, wanted: f64, dt: Option<f32>) -> f64 {
+        if dt.is_none() || (wanted - self.threshold).abs() > self.threshold * Self::THRESHOLD_SLACK
+        {
+            self.threshold = wanted;
+        }
+        self.threshold
+    }
 }
 
 /// A trade bubble as the overlay labels it.
@@ -348,7 +408,7 @@ impl InstanceBuilder {
     }
 
     fn build_circles(
-        &self,
+        &mut self,
         w: &ViewWindow,
         trades: &TimeSeries<HeatmapDataPoint>,
         base_price: Price,
@@ -362,16 +422,16 @@ impl InstanceBuilder {
         match config.trade_bubbles {
             TradeBubbles::Off => return (vec![], vec![]),
             TradeBubbles::Bookmap => {
-                return Self::build_bubbles(
+                return self.build_bubbles(
                     w,
                     trades,
                     base_price,
                     step,
-                    y_anchor,
                     ref_bucket,
                     palette,
                     config,
                     market_type,
+                    Instant::now(),
                 );
             }
             TradeBubbles::PerLevel => {}
@@ -381,6 +441,14 @@ impl InstanceBuilder {
         let mut max_qty = Qty::ZERO;
         let size_in_quote_ccy = exchange::unit::qty::volume_size_unit() == SizeUnit::Quote;
         let mut trade_size_filter = config.trade_size_filter.max(0.0);
+        let since = self.steady.begin(
+            (
+                0,
+                config.auto_trade_show_pct.to_bits(),
+                trade_size_filter.to_bits(),
+            ),
+            Instant::now(),
+        );
         if config.trade_filter_auto {
             let mut sizes: Vec<f64> = trades
                 .datapoints
@@ -389,10 +457,9 @@ impl InstanceBuilder {
                 .filter(|t| t.price >= w.lowest && t.price <= w.highest)
                 .map(|t| market_type.qty_in_quote_value(t.qty, t.price, size_in_quote_ccy) as f64)
                 .collect();
-            trade_size_filter = trade_size_filter.max(data::chart::heatmap::auto_trade_threshold(
-                &mut sizes,
-                config.auto_trade_show_pct,
-            ) as f32);
+            let wanted =
+                data::chart::heatmap::auto_trade_threshold(&mut sizes, config.auto_trade_show_pct);
+            trade_size_filter = trade_size_filter.max(self.steady.threshold(wanted, since) as f32);
         }
         let fallback_radius_px = (0.5 * w.row_h * w.cam_scale).max(CircleInstance::R_MIN_PX);
 
@@ -422,6 +489,7 @@ impl InstanceBuilder {
         if max_qty.is_zero() || visible.is_empty() {
             return (vec![], vec![]);
         }
+        let max_qty = Qty::from_f64(self.steady.scale(max_qty.to_f64(), since));
 
         let mut out = Vec::with_capacity(visible.len());
         let mut marks = Vec::with_capacity(visible.len());
@@ -453,115 +521,130 @@ impl InstanceBuilder {
 
     /// Bookmap-style trade bubbles: every run of `columns` time columns (wide enough on
     /// screen for a bubble) becomes one bubble at its volume-weighted price, sized by the
-    /// traded volume and split buy / sell. Runs are anchored to absolute bucket numbers so
-    /// bubbles do not jitter while the map scrolls.
+    /// traded volume and split buy / sell. Runs are anchored to absolute bucket numbers and take
+    /// all their trades, on screen or not, so a bubble keeps its place and size while the map
+    /// scrolls.
     #[allow(clippy::too_many_arguments)]
     fn build_bubbles(
+        &mut self,
         w: &ViewWindow,
         trades: &TimeSeries<HeatmapDataPoint>,
         base_price: Price,
         step: PriceStep,
-        y_anchor: Option<Price>,
         ref_bucket: i64,
         palette: &HeatmapPalette,
         config: &Config,
         market_type: &MarketKind,
+        now: Instant,
     ) -> (Vec<CircleInstance>, Vec<BubbleMark>) {
-        const MIN_BUBBLE_SPACING_PX: f32 = 6.0;
-        let size_in_quote_ccy = exchange::unit::qty::volume_size_unit() == SizeUnit::Quote;
-        let trade_size_filter = config.trade_size_filter.max(0.0);
-        let column_px = (w.column_width_world * w.cam_scale).max(1e-3);
-        let columns = ((MIN_BUBBLE_SPACING_PX / column_px).ceil() as i64).max(1);
+        #[derive(Clone, Copy)]
+        struct Run {
+            start: i64,
+            buy: f64,
+            sell: f64,
+            notional: f64,
+        }
+        impl Run {
+            fn total(&self) -> f64 {
+                self.buy + self.sell
+            }
+            fn price(&self) -> f64 {
+                self.notional / self.total()
+            }
+        }
 
-        // (first bucket, buy qty, sell qty, sum price*qty)
-        let mut runs: Vec<(i64, f64, f64, f64)> = Vec::new();
+        let size_in_quote_ccy = exchange::unit::qty::volume_size_unit() == SizeUnit::Quote;
+        let size_filter = config.trade_size_filter.max(0.0);
+        let columns = w.bubble_columns();
+        let first = ((w.earliest / w.aggr_time) as i64).div_euclid(columns) * columns;
+        let earliest = UnixMs::new(first.max(0) as u64 * w.aggr_time);
+
+        let mut runs: Vec<Run> = Vec::new();
         for (bucket_time, dp) in trades
             .datapoints
-            .range(UnixMs::new(w.earliest)..=UnixMs::new(w.latest_vis))
+            .range(earliest..=UnixMs::new(w.latest_vis))
         {
             let bucket = (bucket_time.as_u64() / w.aggr_time) as i64;
             let start = bucket.div_euclid(columns) * columns;
+            if runs.last().is_none_or(|run| run.start != start) {
+                runs.push(Run {
+                    start,
+                    buy: 0.0,
+                    sell: 0.0,
+                    notional: 0.0,
+                });
+            }
+            let Some(run) = runs.last_mut() else {
+                continue;
+            };
             for trade in dp.grouped_trades.iter() {
-                if trade.price < w.lowest || trade.price > w.highest {
-                    continue;
-                }
                 let qty = trade.qty.to_f64();
-                let price = trade.price.to_f64();
-                match runs.last_mut() {
-                    Some(run) if run.0 == start => {
-                        if trade.is_sell {
-                            run.2 += qty;
-                        } else {
-                            run.1 += qty;
-                        }
-                        run.3 += price * qty;
-                    }
-                    _ => {
-                        let (buy, sell) = if trade.is_sell {
-                            (0.0, qty)
-                        } else {
-                            (qty, 0.0)
-                        };
-                        runs.push((start, buy, sell, price * qty));
-                    }
+                if trade.is_sell {
+                    run.sell += qty;
+                } else {
+                    run.buy += qty;
                 }
+                run.notional += trade.price.to_f64() * qty;
             }
         }
+        let (lowest, highest) = (w.lowest.to_f64(), w.highest.to_f64());
+        runs.retain(|run| run.total() > 0.0 && (lowest..=highest).contains(&run.price()));
 
-        let max_qty = runs.iter().map(|run| run.1 + run.2).fold(0.0_f64, f64::max);
-        if max_qty <= 0.0 {
+        let since = self.steady.begin(
+            (
+                columns,
+                config.auto_trade_show_pct.to_bits(),
+                size_filter.to_bits(),
+            ),
+            now,
+        );
+        let largest = runs.iter().map(Run::total).fold(0.0_f64, f64::max);
+        if largest <= 0.0 {
+            self.steady.shown.clear();
             return (vec![], vec![]);
         }
+        let largest = self.steady.scale(largest, since);
 
         // the bubble's notional, as the filter reads it
-        let run_size = |run: &(i64, f64, f64, f64)| {
-            let total = run.1 + run.2;
-            if total <= 0.0 {
-                return 0.0;
-            }
-            let price = Price::from_f64(run.3 / total).round_to_step(step);
-            market_type.qty_in_quote_value(Qty::from_f64(total), price, size_in_quote_ccy) as f64
+        let size_of = |run: &Run| {
+            let price = Price::from_f64(run.price()).round_to_step(step);
+            market_type.qty_in_quote_value(Qty::from_f64(run.total()), price, size_in_quote_ccy)
+                as f64
         };
-        let trade_size_filter = if config.trade_filter_auto {
-            let mut sizes: Vec<f64> = runs.iter().map(run_size).collect();
-            trade_size_filter.max(data::chart::heatmap::auto_trade_threshold(
-                &mut sizes,
-                config.auto_trade_show_pct,
-            ) as f32)
-        } else {
-            trade_size_filter
-        };
+        let threshold = config.trade_filter_auto.then(|| {
+            let mut sizes: Vec<f64> = runs.iter().map(size_of).collect();
+            let wanted =
+                data::chart::heatmap::auto_trade_threshold(&mut sizes, config.auto_trade_show_pct);
+            self.steady.threshold(wanted, since)
+        });
+        let before = &self.steady.shown;
+        runs.retain(|run| {
+            let size = size_of(run);
+            let keep = if before.contains(&run.start) {
+                SteadyBubbles::KEEP
+            } else {
+                1.0
+            };
+            size > f64::from(size_filter) && threshold.is_none_or(|t| size > t * keep)
+        });
+        self.steady.shown = runs.iter().map(|run| run.start).collect();
 
         runs.into_iter()
-            .filter_map(|(start, buy, sell, notional)| {
-                let total = buy + sell;
-                if total <= 0.0 {
-                    return None;
-                }
-                let price = Price::from_f64(notional / total).round_to_step(step);
-                let size =
-                    market_type.qty_in_quote_value(Qty::from_f64(total), price, size_in_quote_ccy);
-                if size as f32 <= trade_size_filter {
-                    return None;
-                }
+            .map(|run| {
+                let price = run.price();
                 let circle = CircleInstance::bubble(
-                    start,
+                    run.start,
                     columns,
                     ref_bucket,
-                    price,
-                    buy,
-                    sell,
-                    base_price,
-                    step,
-                    y_anchor,
-                    w,
+                    w.y_for_average(price, base_price, step),
+                    run.buy,
+                    run.sell,
                     palette,
-                    max_qty,
+                    largest,
                     config.trade_size_scale,
                 );
-                let base =
-                    crate::widget::chart::kline::base_size(*market_type, total, price.to_f64());
-                Some((circle, BubbleMark::of(&circle, base, price.to_f64())))
+                let base = crate::widget::chart::kline::base_size(*market_type, run.total(), price);
+                (circle, BubbleMark::of(&circle, base, price))
             })
             .unzip()
     }
@@ -741,5 +824,147 @@ impl InstanceBuilder {
                 buy, sell, max_total, x0_bin, x1_bin, w, palette,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::chart::heatmap::scene::{camera::Camera, cell::Cell};
+    use crate::widget::chart::heatmap::view::{ViewConfig, ViewInputs};
+    use data::chart::Basis;
+    use exchange::Trade;
+    use std::time::Duration;
+
+    const AGGR: u64 = 100;
+
+    fn window(latest: u64, base: f64) -> ViewWindow {
+        let mut cell = Cell::default();
+        cell.set_width_world(0.04);
+        let config = ViewConfig {
+            depth_profile_col_width_px: 100.0,
+            volume_strip_height_pct: 0.1,
+            volume_profile_width_pct: 0.1,
+            max_steps_per_y_bin: 100,
+        };
+        let input = ViewInputs {
+            aggr_time: AGGR,
+            latest_time_data: latest,
+            latest_time_render: latest,
+            base_price: Price::from_f64(base),
+            step: step(),
+            cell,
+        };
+        ViewWindow::compute(
+            config,
+            &Camera::default(),
+            iced::Size::new(900.0, 600.0),
+            input,
+        )
+        .expect("a view")
+    }
+
+    fn step() -> PriceStep {
+        PriceStep {
+            units: Price::from_f64(0.05).units,
+        }
+    }
+
+    fn trades(until: u64) -> Vec<Trade> {
+        let mut seed = 88_172_645_463_325_252_u64;
+        let mut random = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        (0..until / 40)
+            .map(|i| Trade {
+                time: UnixMs::new(1_000_000 + i * 40),
+                aggregate_id: i,
+                is_sell: random(2) == 0,
+                price: Price::from_f64(100.0 + random(40) as f64 * 0.05),
+                // now and then one far larger than the rest
+                qty: Qty::from_f64(if random(120) == 0 {
+                    600.0
+                } else {
+                    1.0 + random(60) as f64
+                }),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bubbles_neither_blink_nor_jump_while_the_market_runs() {
+        let (blinks, jump) = watch(true);
+        assert_eq!(blinks, 0);
+        assert!(jump < 4.0, "a bubble's radius jumped {jump} px");
+        // each build on its own, as before: the filter and the scale of the moment
+        let (blinks, jump) = watch(false);
+        assert!(blinks > 0 && jump > 4.0, "{blinks} blinks, {jump} px");
+    }
+
+    /// Bubbles shown or hidden more than once, and the largest change of a finished one's radius.
+    fn watch(steady: bool) -> (usize, f32) {
+        let palette = HeatmapPalette::from_theme(&iced::Theme::Dark);
+        let config = Config::default();
+        let all = trades(60_000);
+        let start = Instant::now();
+        let mut builder = InstanceBuilder::default();
+        let mut series =
+            TimeSeries::<HeatmapDataPoint>::new(Basis::Time(exchange::Timeframe::MS100), step());
+        // first column -> (shown, times it changed between shown and hidden, radius, y)
+        let mut seen: std::collections::BTreeMap<i32, (bool, u32, f32, f32)> = Default::default();
+        let mut jump = 0.0_f32;
+        let mut left = 0;
+        for (n, chunk) in all.chunks(5).enumerate() {
+            series.ingest_timed_trades(chunk);
+            let latest = chunk[4].time.as_u64() / AGGR * AGGR;
+            let w = window(latest, 101.0);
+            if !steady {
+                builder = InstanceBuilder::default();
+            }
+            let (circles, _) = builder.build_bubbles(
+                &w,
+                &series,
+                Price::from_f64(101.0),
+                step(),
+                0,
+                &palette,
+                &config,
+                &MarketKind::LinearPerps,
+                start + Duration::from_millis(n as u64 * 200),
+            );
+            let forming = (latest / AGGR) as i32 - 2 * w.bubble_columns() as i32;
+            let shown: std::collections::BTreeMap<i32, _> =
+                circles.iter().map(|c| (c.x_bin_rel, c)).collect();
+            left = (w.earliest / AGGR) as i32 + 2 * w.bubble_columns() as i32;
+            for (x, state) in seen.range_mut(left..forming) {
+                match shown.get(x) {
+                    Some(circle) => {
+                        state.1 += u32::from(!state.0);
+                        if state.0 {
+                            jump = jump.max((circle.radius_px - state.2).abs());
+                            assert_eq!(circle.y_world, state.3);
+                        }
+                        *state = (true, state.1, circle.radius_px, circle.y_world);
+                    }
+                    None => {
+                        state.1 += u32::from(state.0);
+                        state.0 = false;
+                    }
+                }
+            }
+            for (x, c) in shown.range(..forming) {
+                seen.entry(*x).or_insert((true, 0, c.radius_px, c.y_world));
+            }
+        }
+        assert!(left > 0 && seen.len() > 50, "{} bubbles", seen.len());
+        let blinks = seen.values().filter(|s| s.1 > 1).count();
+        println!(
+            "steady {steady}: {} bubbles, {blinks} blink, {jump:.1} px",
+            seen.len()
+        );
+        (blinks, jump)
     }
 }

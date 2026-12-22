@@ -1505,6 +1505,7 @@ mod tests {
                 .collect(),
             complete: Vec::new(),
             shift: 0,
+            ratio: 0.0,
         })
     }
 

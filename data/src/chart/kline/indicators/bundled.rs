@@ -1,5 +1,6 @@
 use super::{IndicatorId, catalog, language};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy)]
 struct BundledSource {
@@ -28,13 +29,58 @@ pub(super) fn validate_bundled_catalog(expected_ids: &[IndicatorId]) -> Result<(
 
 pub(super) fn load_bundled_sources() -> language::IndicatorLoadReport {
     language::load_compiled_report(
-        BUNDLED_SOURCES.iter().map(|source| {
-            let path = PathBuf::from("indicators/sources").join(source.file_name);
-            let compiled = indicator_engine::compile(source.source, &path);
-            (path, compiled)
-        }),
+        compile_all()
+            .into_iter()
+            .zip(BUNDLED_SOURCES)
+            .map(|(compiled, source)| (path_of(source), compiled)),
         language::PackageOrigin::Bundled,
     )
+}
+
+type Compiled = Result<indicator_engine::CompiledIndicator, Vec<indicator_engine::Diagnostic>>;
+
+fn path_of(source: &BundledSource) -> PathBuf {
+    PathBuf::from("indicators/sources").join(source.file_name)
+}
+
+/// The sources compiled, in their order, several at a time: the first window waits for this.
+fn compile_all() -> Vec<Compiled> {
+    let compile =
+        |source: &BundledSource| indicator_engine::compile(source.source, path_of(source));
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(source) = BUNDLED_SOURCES.get(index) else {
+                return done;
+            };
+            done.push((index, compile(source)));
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let mut all: Vec<Option<Compiled>> = BUNDLED_SOURCES.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .stack_size(8 << 20)
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
+        let mine = work();
+        let others = helpers
+            .into_iter()
+            .flat_map(|helper| helper.join().unwrap_or_default());
+        for (index, compiled) in mine.into_iter().chain(others) {
+            all[index] = Some(compiled);
+        }
+    });
+    all.into_iter()
+        .zip(BUNDLED_SOURCES)
+        .map(|(compiled, source)| compiled.unwrap_or_else(|| compile(source)))
+        .collect()
 }
 
 #[cfg(test)]

@@ -374,8 +374,74 @@ pub fn settings() -> Settings {
             .expect("embedded Windows window icon must be valid"),
         ),
         min_size: Some(Size::new(800.0, 600.0)),
+        // shown once its first frame is painted (`cloak`): Windows paints an empty one white
+        visible: false,
         ..Default::default()
     }
+}
+
+/// A window with this set is shown for the program (it paints) but not yet on the screen.
+#[cfg(target_os = "windows")]
+fn set_cloaked(handle: u64, cloaked: bool) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32;
+    }
+    const DWMWA_CLOAK: u32 = 13;
+    let value = i32::from(cloaked);
+    // The handle is supplied by iced for one of our own windows; a closed one only fails.
+    unsafe {
+        DwmSetWindowAttribute(handle as isize, DWMWA_CLOAK, &value, 4);
+    }
+}
+
+/// Keeps a new window off the screen until `uncloak`, or for three seconds at most.
+#[cfg(target_os = "windows")]
+pub fn cloak(handle: u64) {
+    set_cloaked(handle, true);
+    let _ = std::thread::Builder::new()
+        .name("window-reveal".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            set_cloaked(handle, false);
+        });
+}
+
+#[cfg(target_os = "windows")]
+pub fn uncloak(handle: u64) {
+    set_cloaked(handle, false);
+}
+
+/// Takes a window off the screen at once: while the program saves and ends it paints no more.
+#[cfg(target_os = "windows")]
+pub fn hide(handle: u64) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(hwnd: isize, command: i32) -> i32;
+    }
+    const SW_HIDE: i32 = 0;
+    // The handle is supplied by iced for one of our own windows.
+    unsafe {
+        ShowWindow(handle as isize, SW_HIDE);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn cloak(_: u64) {}
+#[cfg(not(target_os = "windows"))]
+pub fn uncloak(_: u64) {}
+#[cfg(not(target_os = "windows"))]
+pub fn hide(_: u64) {}
+
+/// The windows whose content is about to be painted.
+pub fn redraws() -> Subscription<Id> {
+    iced::event::listen_raw(|event, _, window| {
+        matches!(
+            event,
+            iced::Event::Window(iced::window::Event::RedrawRequested(_))
+        )
+        .then_some(window)
+    })
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use exchange::Ticker;
 use exchange::adapter::Exchange;
 use exchange::adapter::aggtrades::AggTrade;
 use std::collections::HashMap;
-use std::io::{BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
@@ -219,14 +219,22 @@ pub(crate) fn load_bounded(
         if metadata.len() > 8 * 1024 * 1024 {
             // Busy days can be larger than the shared RAM cache. Decode one frame
             // at a time and keep only the requested time interval.
-            if !decode_day_range(
-                BufReader::new(file),
-                metadata.len(),
-                from,
-                to,
-                &mut out,
-                limit,
-            ) {
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            if file.take(metadata.len()).read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            let mut fits = true;
+            let damaged = walk(&bytes, Some(from..to), |frame| {
+                fits = out.len().saturating_add(frame.len()) <= limit;
+                if fits {
+                    out.extend_from_slice(frame);
+                }
+                fits
+            });
+            if damaged {
+                note_damage(&path);
+            }
+            if !fits {
                 return None;
             }
         } else if let Some(trades) = decoded_day(&path, file, &metadata) {
@@ -266,7 +274,7 @@ pub(crate) fn load_newest(ticker: &Ticker, from: u64, to: u64, keep: usize) -> V
             if let Ok(file) = std::fs::File::open(&path)
                 && let Ok(metadata) = file.metadata()
             {
-                files.push((file, metadata.len()));
+                files.push((path, file, metadata.len()));
             }
             day += DAY_MS;
         }
@@ -289,28 +297,20 @@ pub(crate) fn load_newest(ticker: &Ticker, from: u64, to: u64, keep: usize) -> V
             out.drain(..out.len() - keep);
         }
     };
-    let (mut header, mut payload, mut frame) = ([0u8; 4], Vec::new(), Vec::new());
-    for (file, len) in files {
-        let mut reader = BufReader::new(file);
-        let mut remaining = len;
-        while remaining >= 4 && reader.read_exact(&mut header).is_ok() {
-            remaining -= 4;
-            let size = u32::from_le_bytes(header);
-            if u64::from(size) > remaining {
-                break;
+    for (path, file, len) in files {
+        let mut bytes = Vec::with_capacity(len as usize);
+        if file.take(len).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let damaged = walk(&bytes, Some(from..to), |frame| {
+            out.extend_from_slice(frame);
+            if out.len() > keep + slack {
+                trim(&mut out);
             }
-            remaining -= u64::from(size);
-            payload.resize(size as usize, 0);
-            if reader.read_exact(&mut payload).is_err() {
-                break;
-            }
-            frame.clear();
-            if decode_frame_into(&payload, Some(from..to), &mut frame).is_some() {
-                out.extend_from_slice(&frame);
-                if out.len() > keep + slack {
-                    trim(&mut out);
-                }
-            }
+            true
+        });
+        if damaged {
+            note_damage(&path);
         }
     }
     out.extend(pending_trades);
@@ -343,7 +343,9 @@ fn decoded_day(
     let mut bytes = Vec::with_capacity(stamp.0 as usize);
     file.take(stamp.0).read_to_end(&mut bytes).ok()?;
     let mut trades = Vec::new();
-    decode_frames(&bytes, &mut trades);
+    if decode_frames(&bytes, &mut trades) {
+        note_damage(path);
+    }
     trades.sort_unstable_by_key(|trade| (trade.time, trade.id));
     let trades: Arc<[AggTrade]> = trades.into();
     if trades.len() <= MAX_HOT_TRADES
@@ -464,73 +466,188 @@ fn encode_frame(trades: &[AggTrade], out: &mut Vec<u8>) {
     out.extend_from_slice(&payload);
 }
 
-fn decode_frames(bytes: &[u8], out: &mut Vec<AggTrade>) {
-    let mut at = 0;
-    while at + 4 <= bytes.len() {
-        let len =
-            u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
-        at += 4;
-        let Some(payload) = bytes.get(at..at + len) else {
-            break; // cut off by a crash
-        };
-        at += len;
-        if decode_frame(payload, out).is_none() {
-            log::warn!("binance recorder: unreadable frame skipped");
-        }
-    }
+/// The whole frame at `at` (its trades of `interval` in `trades`), and where the next one starts.
+fn frame_at(
+    bytes: &[u8],
+    at: usize,
+    interval: Option<&std::ops::Range<u64>>,
+    trades: &mut Vec<AggTrade>,
+) -> Option<usize> {
+    let start = at + 4;
+    let len = u32::from_le_bytes(bytes.get(at..start)?.try_into().ok()?) as usize;
+    let end = start.checked_add(len)?;
+    trades.clear();
+    decode_frame_into(bytes.get(start..end)?, interval, trades)?;
+    Some(end)
 }
 
+/// Hands the trades of every frame to `take` until it says stop. Where the bytes are no frame
+/// (a PC that lost power while they were written leaves a stretch of zeros), goes on at the next
+/// whole one; whether that happened.
+fn walk(
+    bytes: &[u8],
+    interval: Option<std::ops::Range<u64>>,
+    mut take: impl FnMut(&[AggTrade]) -> bool,
+) -> bool {
+    let mut at = 0;
+    let mut damaged = false;
+    let mut trades = Vec::new();
+    while at + 4 < bytes.len() {
+        let next = frame_at(bytes, at, interval.as_ref(), &mut trades).or_else(|| {
+            // (nothing whole after it: the end was cut off, which is not worth a repair)
+            let next = (at + 1..bytes.len())
+                .find_map(|at| frame_at(bytes, at, interval.as_ref(), &mut trades))?;
+            damaged = true;
+            Some(next)
+        });
+        let Some(next) = next else {
+            break;
+        };
+        if !take(&trades) {
+            break;
+        }
+        at = next;
+    }
+    damaged
+}
+
+/// Adds every trade that can be read; whether some of the bytes could not be.
+fn decode_frames(bytes: &[u8], out: &mut Vec<AggTrade>) -> bool {
+    walk(bytes, None, |frame| {
+        out.extend_from_slice(frame);
+        true
+    })
+}
+
+/// The trades of a day file in `[from, to)`; false when there are more than `limit`.
 pub(crate) fn decode_day_range(
-    mut reader: impl Read,
-    mut remaining: u64,
+    reader: impl Read,
+    len: u64,
     from: u64,
     to: u64,
     out: &mut Vec<AggTrade>,
     limit: usize,
 ) -> bool {
-    let mut header = [0; 4];
-    let mut payload = Vec::new();
-    let mut frame = Vec::new();
-    while remaining >= 4 && reader.read_exact(&mut header).is_ok() {
-        remaining -= 4;
-        let len = u32::from_le_bytes(header);
-        if u64::from(len) > remaining {
-            break;
-        }
-        remaining -= u64::from(len);
-        payload.resize(len as usize, 0);
-        if reader.read_exact(&mut payload).is_err() {
-            break;
-        }
-        frame.clear();
-        if decode_frame_into(&payload, Some(from..to), &mut frame).is_some() {
-            if out.len().saturating_add(frame.len()) > limit {
-                return false;
-            }
-            out.extend_from_slice(&frame);
-        } else {
-            log::warn!("binance recorder: unreadable frame skipped");
-        }
+    let mut bytes = Vec::with_capacity(len as usize);
+    if reader.take(len).read_to_end(&mut bytes).is_err() {
+        return true;
     }
-    true
+    let mut fits = true;
+    walk(&bytes, Some(from..to), |frame| {
+        fits = out.len().saturating_add(frame.len()) <= limit;
+        if fits {
+            out.extend_from_slice(frame);
+        }
+        fits
+    });
+    fits
 }
 
-fn decode_frame(p: &[u8], out: &mut Vec<AggTrade>) -> Option<()> {
+// ---- repair ---------------------------------------------------------------------------------
+
+/// A damaged day was read: its missing trades are fetched once, in the background, from
+/// Binance's file of that day (out some hours after the day ends).
+fn note_damage(path: &Path) {
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    let new = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .is_ok_and(|mut seen| seen.insert(path.to_owned()));
+    if !new {
+        return;
+    }
+    log::warn!(
+        "binance recorder: part of {} cannot be read (power lost while it was written?); \
+         fetching that day again",
+        path.display()
+    );
+    let path = path.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("vaynex-trade-repair".into())
+        .spawn(move || {
+            // one download at a time
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock();
+            match repair(&path) {
+                Ok(added) => log::info!(
+                    "binance recorder: {} repaired, {added} trades added",
+                    path.display()
+                ),
+                Err(why) => log::warn!(
+                    "binance recorder: {} not repaired yet: {why}",
+                    path.display()
+                ),
+            }
+        });
+}
+
+/// `BinanceLinear_BTCUSDT/2026-12-09.agg` -> the market and the day.
+fn market_of(path: &Path) -> Option<(Ticker, u64)> {
+    let market = path.parent()?.file_name()?.to_str()?;
+    let symbol = market.strip_prefix(&format!("{:?}_", Exchange::BinanceLinear))?;
+    let day = chrono::NaiveDate::parse_from_str(path.file_stem()?.to_str()?, "%Y-%m-%d").ok()?;
+    let day = day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis();
+    Some((Ticker::new(symbol, Exchange::BinanceLinear), day as u64))
+}
+
+/// Writes a day file anew from what can be read of it and Binance's file of the day; the
+/// damaged one stays beside it (`.agg.damaged`). How many trades came from Binance.
+fn repair(path: &Path) -> Result<usize, String> {
+    let (ticker, day) = market_of(path).ok_or("unknown market")?;
+    if exchange::clock::now_ms() < day + DAY_MS {
+        return Err("the day is not over".into());
+    }
+    // only the market's name is read of it
+    let info = exchange::TickerInfo::new(ticker, 0.01, 0.001, None);
+    let archive = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(exchange::adapter::aggtrades::fetch_day_archive(info, day))
+        .map_err(|e| e.to_string())?
+        .ok_or("Binance has no file of the day")?;
+    replace_day(path, &archive).map_err(|e| e.to_string())
+}
+
+fn replace_day(path: &Path, archive: &[AggTrade]) -> std::io::Result<usize> {
+    let _moving = MOVING
+        .lock()
+        .map_err(|_| std::io::Error::other("the recorder stopped"))?;
     let mut trades = Vec::new();
-    decode_frame_into(p, None, &mut trades)?;
-    out.extend(trades);
-    Some(())
+    decode_frames(&std::fs::read(path)?, &mut trades);
+    let had: std::collections::HashSet<u64> = trades.iter().map(|t| t.id).collect();
+    let before = trades.len();
+    trades.extend(archive.iter().filter(|t| !had.contains(&t.id)));
+    let added = trades.len() - before;
+    trades.sort_unstable_by_key(|t| t.id);
+    trades.dedup_by_key(|t| t.id);
+    let part = path.with_extension("agg.part");
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(&encode_day(&trades))?;
+    file.sync_all()?;
+    drop(file);
+    let kept = path.with_extension("agg.damaged");
+    if kept.exists() {
+        std::fs::remove_file(path)?;
+    } else {
+        std::fs::rename(path, kept)?;
+    }
+    std::fs::rename(part, path)?;
+    Ok(added)
 }
 
 fn decode_frame_into(
     p: &[u8],
-    interval: Option<std::ops::Range<u64>>,
+    interval: Option<&std::ops::Range<u64>>,
     trades: &mut Vec<AggTrade>,
 ) -> Option<()> {
     if *p.first()? != VERSION {
         return None;
     }
     let (pd, qd) = (*p.get(1)?, *p.get(2)?);
+    if (pd > 10 || qd > 10) && (pd, qd) != (RAW, RAW) {
+        return None;
+    }
     let mut at = 3;
     let count = read_varint(p, &mut at)?;
     let (ps, qs) = (10f64.powi(i32::from(pd)), 10f64.powi(i32::from(qd)));
@@ -540,8 +657,10 @@ fn decode_frame_into(
             id = read_varint(p, &mut at)?;
             time = read_varint(p, &mut at)? as i64;
         } else {
-            id += read_varint(p, &mut at)?;
-            time += unzigzag(read_varint(p, &mut at)?);
+            // (ids only go up: zeros after half a frame would read as trades)
+            let step = read_varint(p, &mut at)?;
+            id = id.checked_add(step).filter(|_| step > 0)?;
+            time = time.checked_add(unzigzag(read_varint(p, &mut at)?))?;
         }
         let (price_f, qty_f, is_sell) = if pd == RAW {
             let pr = f64::from_le_bytes(p.get(at..at + 8)?.try_into().ok()?);
@@ -550,7 +669,7 @@ fn decode_frame_into(
             at += 17;
             (pr, q, s)
         } else {
-            price += unzigzag(read_varint(p, &mut at)?);
+            price = price.checked_add(unzigzag(read_varint(p, &mut at)?))?;
             let q_side = read_varint(p, &mut at)?;
             (
                 price as f64 / ps,
@@ -559,10 +678,7 @@ fn decode_frame_into(
             )
         };
         let time = time as u64;
-        if interval
-            .as_ref()
-            .is_none_or(|interval| interval.contains(&time))
-        {
+        if interval.is_none_or(|interval| interval.contains(&time)) {
             trades.push(AggTrade {
                 id,
                 time,
@@ -572,7 +688,8 @@ fn decode_frame_into(
             });
         }
     }
-    Some(())
+    // bytes left over: not a frame
+    (count > 0 && at == p.len()).then_some(())
 }
 
 /// Expired days go first; then, while the folder is over SIZE_CAP, the oldest days of
@@ -586,6 +703,7 @@ fn prune_at(root: &Path, now: u64, size_cap: u64) {
     let today = day_name(now - now % DAY_MS);
     let oldest_kept = day_name(oldest_kept_day(now));
     let suffix = format!(".{EXT}");
+    let damaged = format!(".{EXT}.damaged");
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
     for market in std::fs::read_dir(root).into_iter().flatten().flatten() {
         for day in std::fs::read_dir(market.path())
@@ -598,7 +716,7 @@ fn prune_at(root: &Path, now: u64, size_cap: u64) {
                 continue;
             };
             let size = day.metadata().map_or(0, |m| m.len());
-            if name.ends_with(&suffix) {
+            if name.ends_with(&suffix) || name.ends_with(&damaged) {
                 if stem < oldest_kept.as_str() {
                     let _ = std::fs::remove_file(day.path());
                     continue;
@@ -719,6 +837,80 @@ mod tests {
         assert_eq!(back.len(), 5);
         assert_eq!(&back[..4], &trades[..]);
         assert!(bytes.len() < 4 * 25, "{} bytes", bytes.len());
+    }
+
+    #[test]
+    fn a_stretch_of_zeros_costs_only_its_own_trades() {
+        let trades: Vec<_> = (0..300u64)
+            .map(|i| {
+                t(
+                    1_000 + i,
+                    1_790_000_000_000 + i * 50,
+                    4123.0,
+                    0.5,
+                    i % 2 == 0,
+                )
+            })
+            .collect();
+        for zeros in [4096usize, 4097, 4098, 4099] {
+            let mut bytes = Vec::new();
+            encode_frame(&trades[..100], &mut bytes);
+            // half a frame was written, the rest reads as zeros
+            let mut lost = Vec::new();
+            encode_frame(&trades[100..200], &mut lost);
+            bytes.extend_from_slice(&lost[..lost.len() / 2]);
+            bytes.resize(bytes.len() + zeros, 0);
+            encode_frame(&trades[200..], &mut bytes);
+            let mut back = Vec::new();
+            assert!(decode_frames(&bytes, &mut back));
+            assert_eq!(back.len(), 200, "{zeros}");
+            assert_eq!((back[99].id, back[100].id), (1_099, 1_200));
+
+            let dir = std::env::temp_dir().join(format!("vaynex-repair-{}", uuid::Uuid::new_v4()));
+            let path = dir.join("BinanceLinear_BTCUSDT").join("2026-12-09.agg");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(market_of(&path).unwrap().1, 1_796_774_400_000);
+            assert_eq!(replace_day(&path, &trades[50..250]).unwrap(), 100);
+            back.clear();
+            assert!(!decode_frames(&std::fs::read(&path).unwrap(), &mut back));
+            assert_eq!(back, trades);
+            assert_eq!(
+                std::fs::read(path.with_extension("agg.damaged")).unwrap(),
+                bytes
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Repairs the damaged files of one day under VAYNEX_REPAIR (a footprint_record folder).
+    #[test]
+    #[ignore = "downloads Binance's day files"]
+    fn repair_day() {
+        let root = PathBuf::from(std::env::var_os("VAYNEX_REPAIR").unwrap());
+        let day = std::env::var("VAYNEX_REPAIR_DAY").unwrap();
+        for market in std::fs::read_dir(root).unwrap().flatten() {
+            let path = market.path().join(format!("{day}.{EXT}"));
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let mut trades = Vec::new();
+            if !decode_frames(&bytes, &mut trades) {
+                continue;
+            }
+            let added = repair(&path);
+            let mut after = Vec::new();
+            let bad = decode_frames(&std::fs::read(&path).unwrap(), &mut after);
+            after.dedup_by_key(|t| t.id);
+            let holes = after.windows(2).filter(|w| w[1].id != w[0].id + 1).count();
+            println!(
+                "{}: readable {} -> {} trades, {added:?} from Binance, damaged {bad}, holes {holes}",
+                market.file_name().to_string_lossy(),
+                trades.len(),
+                after.len()
+            );
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
 
     #[test]

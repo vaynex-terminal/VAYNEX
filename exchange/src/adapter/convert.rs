@@ -517,7 +517,7 @@ pub fn start() {
 
 /// Whether the offset last noted at `last` still holds at `now` (it moves about 0.1 USD in this
 /// time).
-fn is_recent_level(last: Option<u64>, now: u64) -> bool {
+pub(super) fn is_recent_level(last: Option<u64>, now: u64) -> bool {
     last.is_some_and(|last| now.saturating_sub(last) <= 15 * 60_000)
 }
 
@@ -639,7 +639,7 @@ pub fn ticker() -> Ticker {
     Ticker::new_with_display(SYMBOL, Exchange::BinanceLinear, Some(DISPLAY))
 }
 
-fn source_ticker() -> Ticker {
+pub fn source_ticker() -> Ticker {
     Ticker::new(SOURCE, Exchange::BinanceLinear)
 }
 
@@ -1178,6 +1178,7 @@ pub fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth 
             .map(|&(low, high)| (shift(low, by), shift(high, by)))
             .collect(),
         shift: depth.shift.saturating_add(by),
+        ratio: depth.ratio,
     }
 }
 
@@ -1292,7 +1293,7 @@ fn map_events(
                     let info = kind.ticker_info();
                     let cfd = to_convert(info);
                     let shifted = if US::is_convert(&cfd.ticker) {
-                        US::scale_trades(&cfd, trades.iter().copied()).into()
+                        US::scale_trades_now(&cfd, trades.iter().copied()).into()
                     } else {
                         let by = offset_units(&info);
                         trades

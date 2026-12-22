@@ -281,16 +281,28 @@ impl PlotRenderer<'_> {
                                     scene.map_primary_plot_with_anchor(value, base_series_anchor)
                                 },
                             );
-                            marks.draw_pine_drawings(
-                                frame,
-                                output.instance_id,
-                                primary_plot,
-                                |value| {
-                                    scene.map_primary_plot_with_anchor(value, base_series_anchor)
-                                },
-                                false,
-                            );
                         }
+                    }
+                    // boxes and lines go with the labels: they need no plot of the script
+                    let mut drawn = FxHashSet::default();
+                    for layer in primary_panel.layers.iter().filter(|layer| layer.visible) {
+                        let Some(output) = layer.source.indicator_output() else {
+                            continue;
+                        };
+                        if self
+                            .indicators
+                            .indicator_is_unavailable(Some(output.instance_id))
+                            || !drawn.insert(output.instance_id)
+                        {
+                            continue;
+                        }
+                        marks.draw_pine_drawings(
+                            frame,
+                            output.instance_id,
+                            primary_plot,
+                            |value| scene.map_primary_plot_with_anchor(value, base_series_anchor),
+                            false,
+                        );
                     }
                 });
 

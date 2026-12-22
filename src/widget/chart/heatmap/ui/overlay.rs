@@ -1,3 +1,5 @@
+use crate::screen::dashboard::pane::content::heatmap::iceberg::Mark as IcebergMark;
+use crate::screen::dashboard::pane::content::heatmap::venues::VenueBooks;
 use crate::style;
 use crate::widget::chart::heatmap::Message;
 use crate::widget::chart::heatmap::scene::Scene;
@@ -11,6 +13,9 @@ use exchange::unit::{Price, PriceStep};
 
 use iced::widget::canvas::Path;
 use iced::{Alignment, Point, Rectangle, Renderer, Theme, mouse, widget::canvas};
+
+/// The traded price is held as a level this long over quiet seconds; a longer hole stays open.
+const TRADE_PRICE_HOLD_MS: u64 = 60_000;
 
 const TOOLTIP_WIDTH: f32 = 64.0;
 const TOOLTIP_HEIGHT: f32 = 20.0;
@@ -152,7 +157,17 @@ pub struct OverlayCanvas<'a> {
     pub depth_history: &'a data::chart::heatmap::HistoricalDepth,
     pub uses_cfd_session: bool,
     pub live_quotes: Option<(Price, Price)>,
+    /// Size of the last trade, and whether it was a sale.
+    pub last_trade: Option<(Qty, bool)>,
+    pub venue_books: &'a VenueBooks,
+    pub own_exchange: &'static str,
+    pub precision: exchange::unit::MinTicksize,
+    /// Units the shown prices lie above the rows'.
+    pub drift: i64,
     pub book_meters: bool,
+    /// Exchanges whose books the map adds up.
+    pub books: usize,
+    pub icebergs: &'a std::collections::VecDeque<IcebergMark>,
     pub time: view::TimeView<'a>,
     pub viewing_cache: bool,
     pub historical_trades:
@@ -307,6 +322,11 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                             .camera
                             .world_to_screen_x(profile_max_w_world, vw_px);
 
+                        let title = if self.books > 1 {
+                            format!("Depth · {} venues", self.books)
+                        } else {
+                            "Order depth".to_owned()
+                        };
                         // Only draw if visible.
                         let book_x = self.scene.camera.world_to_screen_x(0.0, vw_px);
                         if (0.0..=vw_px).contains(&book_x) && profile_end_px_x > book_x {
@@ -316,7 +336,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                                 book_x,
                                 profile_end_px_x,
                                 strip_top_y,
-                                "Order depth",
+                                &title,
                                 "Depth",
                                 self.book_size_text(f64::from(qty)),
                             );
@@ -408,6 +428,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
             let mut frame = canvas::Frame::new(renderer, bounds.size());
             self.draw_price_path(&mut frame, bounds);
             self.draw_bubble_values(&mut frame, theme, bounds);
+            self.draw_icebergs(&mut frame, theme, bounds);
             self.draw_quote_guides(&mut frame, theme, bounds);
             frame.into_geometry()
         };
@@ -449,13 +470,14 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                 return;
             }
 
-            let x_bin_rel = x_bin_rel_f.round();
-            let snapped_world_x = (x_bin_rel - origin0) * cell_width;
+            // a column spans its bucket's start to its end
+            let x_bin_rel = x_bin_rel_f.floor();
+            let snapped_world_x = (x_bin_rel + 0.5 - origin0) * cell_width;
 
             let steps_per_y_bin = self.scene.params.steps_per_y_bin();
             let base_rel_y_bin = {
                 let steps_at_y = super::step_floor_from_world_y(world_y, cell_height);
-                steps_at_y / steps_per_y_bin.max(1)
+                steps_at_y.div_euclid(steps_per_y_bin.max(1))
             };
 
             let snapped_world_y =
@@ -478,9 +500,39 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                 return;
             }
 
-            let base_bucket_abs = self
-                .scroll_ref_bucket
-                .saturating_add(x_bin_rel_f.round() as i64);
+            // over the live book's column: what each exchange rests at this price
+            if world_x > 0.0
+                && let Some(base) = self.base_price
+            {
+                let rows = steps_per_y_bin.max(1);
+                let units = self.step.units.max(1);
+                let low = base
+                    .units
+                    .saturating_add(base_rel_y_bin.saturating_mul(rows).saturating_mul(units));
+                let split = self.venue_books.at_row(
+                    self.own_exchange,
+                    Price::from_units(low),
+                    rows,
+                    self.step,
+                    exchange::clock::now_ms(),
+                );
+                if split.iter().any(|(_, bid, ask)| bid + ask > 0.0) {
+                    self.draw_full_crosshair(frame, theme, bounds, x, y);
+                    let price = Price::from_units(low.saturating_add(self.drift));
+                    draw_book_split(
+                        frame,
+                        theme,
+                        bounds,
+                        Point::new(local_x, y),
+                        price.to_string(self.precision),
+                        &split,
+                        |size| self.book_size_text(size),
+                    );
+                    return;
+                }
+            }
+
+            let base_bucket_abs = self.scroll_ref_bucket.saturating_add(x_bin_rel as i64);
 
             let bucket_time =
                 UnixMs::new((base_bucket_abs.max(0) as u64).saturating_mul(self.time.interval_ms));
@@ -603,7 +655,8 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
             }
         });
 
-        vec![trade_overlay, tooltip, scale_labels]
+        // each is its own layer (`HeatmapShaderWidget`): the box under the pointer covers the texts
+        vec![trade_overlay, scale_labels, tooltip]
     }
 
     fn mouse_interaction(
@@ -668,20 +721,70 @@ impl<'a> OverlayCanvas<'a> {
         let text = palette.background.base.text;
         let bid_y = self.price_y(base, bid, bounds);
         let ask_y = self.price_y(base, ask, bounds);
+        let side = self
+            .last_trade
+            .map_or(text, |(_, sold)| if sold { ask_color } else { bid_color });
+        let midpoint = (bid_y + ask_y) * 0.5;
         let guides = if bid_y - ask_y >= 5.0 {
-            [(bid_y, bid_color), (ask_y, ask_color)]
+            [Some((bid_y, bid_color)), Some((ask_y, ask_color))]
         } else {
-            let midpoint = (bid_y + ask_y) * 0.5;
-            [(midpoint, text), (midpoint, iced::Color::TRANSPARENT)]
+            [Some((midpoint, side)), None]
         };
-        for (y, color) in guides {
+        // from the live edge to the price axis, as Bookmap draws them
+        let line = |frame: &mut canvas::Frame, y: f32, color, width, segments: &'static [f32]| {
+            frame.stroke(
+                &Path::line(Point::new(x + 2.0, y), Point::new(bounds.width, y)),
+                canvas::Stroke {
+                    line_dash: canvas::LineDash {
+                        segments,
+                        offset: 0,
+                    },
+                    ..canvas::Stroke::default()
+                        .with_width(width)
+                        .with_color(color)
+                },
+            );
+        };
+        for (y, color) in guides.into_iter().flatten() {
             if (18.0..bounds.height).contains(&y) {
-                frame.stroke(
-                    &Path::line(Point::new(x + 2.0, y), Point::new(x + 24.0, y)),
-                    canvas::Stroke::default().with_width(2.0).with_color(color),
+                // readable over the book's bars
+                line(
+                    frame,
+                    y,
+                    palette.background.base.color.scale_alpha(0.85),
+                    3.5,
+                    &[],
                 );
+                line(frame, y, color, 1.5, &[7.0, 4.0]);
             }
         }
+        let Some((qty, _)) = self.last_trade else {
+            return;
+        };
+        if !(26.0..bounds.height - 8.0).contains(&midpoint) {
+            return;
+        }
+        let content = self.size_text(qty.to_f64());
+        let width = content.chars().count() as f32 * 6.7 + 8.0;
+        let left = bounds.width - width - 2.0;
+        if left < x + 40.0 {
+            return;
+        }
+        frame.fill_rectangle(
+            Point::new(left, midpoint - 8.0),
+            iced::Size::new(width, 16.0),
+            palette.background.base.color,
+        );
+        frame.fill_text(canvas::Text {
+            content,
+            position: Point::new(left + width * 0.5, midpoint),
+            size: iced::Pixels(11.0),
+            color: side,
+            font: style::MONO,
+            align_x: Alignment::Center.into(),
+            align_y: Alignment::Center.into(),
+            ..canvas::Text::default()
+        });
     }
 
     fn draw_price_path(&self, frame: &mut canvas::Frame, bounds: Rectangle) {
@@ -733,13 +836,40 @@ impl<'a> OverlayCanvas<'a> {
         let mut executions = canvas::path::Builder::new();
         let mut last_trade: Option<(UnixMs, Point)> = None;
         let mut historical_visible = false;
+        let quote_point = |(time, bid, ask): (UnixMs, Price, Price)| {
+            let y = (to_y(bid) + to_y(ask)) * 0.5;
+            (time, Point::new(self.time.screen_x(time, bounds.width), y))
+        };
+        // Quiet seconds have no trades: the price holds its level until the next one.
+        let mut join = |(start_time, start): (UnixMs, Point), (end_time, end): (UnixMs, Point)| {
+            let apart = end_time.saturating_diff(start_time);
+            if apart > (step * 3).max(TRADE_PRICE_HOLD_MS) {
+                return;
+            }
+            executions.move_to(start);
+            if apart > step * 3 {
+                executions.line_to(Point::new(end.x, start.y));
+            }
+            executions.line_to(end);
+            historical_visible = true;
+        };
         for (&time, point) in self.historical_trades.range(from..=to) {
             if self.trade_history_until.is_some_and(|until| time >= until) {
                 break;
             }
-            if history.best_quotes(time, time).next().is_some() {
+            if let Some(last) = last_trade
+                && let Some(quote) = history.best_quotes(last.0, time).next()
+            {
+                // the recorded book starts here: its own line goes on
+                join(last, quote_point(quote));
                 last_trade = None;
+            }
+            if history.best_quotes(time, time).next().is_some() {
                 continue;
+            }
+            if last_trade.is_none() {
+                let before = UnixMs::new(time.as_u64().saturating_sub(TRADE_PRICE_HOLD_MS));
+                last_trade = history.best_quotes(before, time).last().map(quote_point);
             }
             let (weighted, size) =
                 point
@@ -756,14 +886,15 @@ impl<'a> OverlayCanvas<'a> {
                 self.time.screen_x(time, bounds.width),
                 to_y(Price::from_f64(weighted / size)),
             );
-            if let Some((start_time, start)) = last_trade
-                && time.as_u64() - start_time.as_u64() <= step * 3
-            {
-                executions.move_to(start);
-                executions.line_to(end);
-                historical_visible = true;
+            if let Some(last) = last_trade {
+                join(last, (time, end));
             }
             last_trade = Some((time, end));
+        }
+        if let Some(last) = last_trade
+            && let Some(quote) = history.best_quotes(last.0, to).next()
+        {
+            join(last, quote_point(quote));
         }
         if historical_visible {
             let color = iced::Color::from_rgb8(139, 188, 255);
@@ -879,6 +1010,73 @@ impl<'a> OverlayCanvas<'a> {
                 color,
                 font: style::MONO,
                 align_x: Alignment::Start.into(),
+                align_y: Alignment::Center.into(),
+                ..canvas::Text::default()
+            });
+        }
+    }
+
+    /// Estimated icebergs: a bracket along the price from the first to the last hidden fill.
+    fn draw_icebergs(&self, frame: &mut canvas::Frame, theme: &Theme, bounds: Rectangle) {
+        const TEXT_PX: f32 = 10.0;
+        let Some(base) = self.base_price else {
+            return;
+        };
+        let palette = theme.extended_palette();
+        let live_x = self.scene.camera.world_to_screen_x(0.0, bounds.width);
+        let mut taken: Vec<Rectangle> = Vec::new();
+        for mark in self.icebergs.iter().rev() {
+            let y = self.price_y(base, mark.price, bounds);
+            let from = self.time.screen_x(mark.from, bounds.width);
+            let until = self.time.screen_x(mark.until, bounds.width).max(from + 8.0);
+            if until < 0.0 || from > live_x.min(bounds.width) || !(0.0..bounds.height).contains(&y)
+            {
+                continue;
+            }
+            let until = until.min(live_x.max(from));
+            // the resting side: bids under the price, asks over it
+            let (color, out) = if mark.is_bid {
+                (iced::Color::from_rgb8(94, 234, 212), 5.0)
+            } else {
+                (iced::Color::from_rgb8(251, 146, 190), -5.0)
+            };
+            let line = Path::new(|path| {
+                path.move_to(Point::new(from, y));
+                path.line_to(Point::new(from, y + out));
+                path.line_to(Point::new(until, y + out));
+                path.line_to(Point::new(until, y));
+            });
+            for (width, color) in [(3.6, iced::Color::from_rgba8(8, 12, 18, 0.8)), (1.6, color)] {
+                frame.stroke(
+                    &line,
+                    canvas::Stroke::default()
+                        .with_width(width)
+                        .with_color(color),
+                );
+            }
+            let content = format!("ICE~ {}", self.size_text(mark.hidden));
+            let size = iced::Size::new(content.len() as f32 * TEXT_PX * 0.62 + 6.0, TEXT_PX + 3.0);
+            let top = if mark.is_bid {
+                y + out + 2.0
+            } else {
+                y + out - 2.0 - size.height
+            };
+            let rect = Rectangle::new(Point::new(from.max(2.0), top), size);
+            if taken.iter().any(|t| t.intersects(&rect)) {
+                continue;
+            }
+            taken.push(rect);
+            frame.fill_rectangle(
+                rect.position(),
+                rect.size(),
+                palette.background.base.color.scale_alpha(0.82),
+            );
+            frame.fill_text(canvas::Text {
+                content,
+                position: Point::new(rect.x + 3.0, rect.center_y()),
+                size: iced::Pixels(TEXT_PX),
+                color,
+                font: style::MONO,
                 align_y: Alignment::Center.into(),
                 ..canvas::Text::default()
             });
@@ -1337,4 +1535,95 @@ impl<'a> OverlayCanvas<'a> {
             height: rect_h,
         })
     }
+}
+
+/// The live book's size at one price, exchange by exchange.
+pub fn draw_book_split(
+    frame: &mut canvas::Frame,
+    theme: &Theme,
+    bounds: Rectangle,
+    at: Point,
+    price: String,
+    split: &[(&'static str, f64, f64)],
+    size_text: impl Fn(f64) -> String,
+) {
+    const ROW: f32 = 16.0;
+    const WIDTH: f32 = 176.0;
+    let height = ROW * (split.len() + 2) as f32 + 10.0;
+    if bounds.width < WIDTH || bounds.height < height {
+        return;
+    }
+    let palette = theme.extended_palette();
+    let ink = palette.background.base.text;
+    let (bids, asks) = split
+        .iter()
+        .fold((0.0, 0.0), |(b, a), (_, bid, ask)| (b + bid, a + ask));
+    let total = bids + asks;
+    let (side, color) = if bids >= asks {
+        ("Bid", palette.success.base.color)
+    } else {
+        ("Ask", palette.danger.base.color)
+    };
+    // beside the pointer: the row it points at stays free
+    let right = at.x + 14.0;
+    let left = if right + WIDTH <= bounds.width {
+        right
+    } else {
+        (at.x - WIDTH - 14.0).max(0.0)
+    };
+    let top = (at.y - height * 0.5).clamp(0.0, bounds.height - height);
+    let area = Rectangle::new(Point::new(left, top), iced::Size::new(WIDTH, height));
+    frame.fill_rectangle(
+        area.position(),
+        area.size(),
+        palette.background.weakest.color,
+    );
+    frame.stroke_rectangle(
+        area.position(),
+        area.size(),
+        canvas::Stroke::default()
+            .with_width(1.0)
+            .with_color(palette.background.strong.color),
+    );
+    let mut line = |index: usize, name: String, value: String, name_ink, value_ink| {
+        let y = top + 5.0 + ROW * (index as f32 + 0.5);
+        for (content, x, color, align) in [
+            (name, left + 8.0, name_ink, Alignment::Start),
+            (value, left + WIDTH - 8.0, value_ink, Alignment::End),
+        ] {
+            frame.fill_text(canvas::Text {
+                content,
+                position: Point::new(x, y),
+                size: iced::Pixels(11.0),
+                color,
+                font: style::MONO,
+                align_x: align.into(),
+                align_y: Alignment::Center.into(),
+                ..canvas::Text::default()
+            });
+        }
+    };
+    line(0, price, side.to_owned(), ink, color);
+    for (index, (name, bid, ask)) in split.iter().enumerate() {
+        let size = bid + ask;
+        let value = if size > 0.0 {
+            format!("{} {:>3.0}%", size_text(size), size / total * 100.0)
+        } else {
+            "-".to_owned()
+        };
+        line(
+            index + 1,
+            (*name).to_owned(),
+            value,
+            ink.scale_alpha(0.8),
+            ink,
+        );
+    }
+    line(
+        split.len() + 1,
+        "Total".to_owned(),
+        size_text(total),
+        ink,
+        color,
+    );
 }

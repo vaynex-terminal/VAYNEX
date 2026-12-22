@@ -2421,9 +2421,13 @@ fn footprint_label(kind: ClusterKind, source: Option<&str>) -> String {
 pub fn footprint_source(ticker_info: &exchange::TickerInfo) -> &'static str {
     use exchange::adapter::Exchange;
     if exchange::adapter::convert_us100::is_convert(&ticker_info.ticker) {
-        "Binance QQQUSDT trades, scaled to US100"
+        if crate::gold_venues::wanted(crate::gold_venues::Market::Us100).is_empty() {
+            "Binance QQQUSDT trades, scaled to US100"
+        } else {
+            "Binance QQQUSDT + Hyperliquid XYZ100 trades, scaled to US100"
+        }
     } else if exchange::adapter::convert::is_convert(&ticker_info.ticker) {
-        if crate::gold_venues::wanted().is_empty() {
+        if crate::gold_venues::wanted(crate::gold_venues::Market::Gold).is_empty() {
             "Binance XAUUSDT trades, CFD-priced"
         } else {
             "Binance + other gold venues' trades, CFD-priced"

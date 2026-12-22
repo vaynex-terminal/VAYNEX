@@ -37,8 +37,83 @@ impl TimeView<'_> {
 
 use iced::time::Instant;
 
+/// `from` moved towards `to` for `dt` seconds with the time constant `tau`.
+pub fn ease_to(from: f32, to: f32, dt: f32, tau: f32) -> f32 {
+    to + (from - to) * (-dt.max(0.0) / tau.max(1e-3)).exp()
+}
+
+/// A distance in columns cut to whole screen pixels (`column_px`: pixels in a column). The heatmap
+/// can only move pixel by pixel; what is drawn over it moves with it, not ahead of it and back.
+pub fn whole_pixels(columns: f64, column_px: f64) -> f64 {
+    if column_px.is_finite() && column_px > 0.0 {
+        // a hair over, or a whole number of pixels may be cut to the one before
+        (columns * column_px + 1e-6).floor() / column_px
+    } else {
+        columns
+    }
+}
+
+/// Screen width a trade bubble gets at least; its trades come from as many columns as that takes.
+const MIN_BUBBLE_SPACING_PX: f32 = 6.0;
+
+/// The map stands still while the price moves over it (as in Bookmap) and is brought back to
+/// the middle only when the price nears the edge. World y = 0 is the base price's row.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PriceFollow {
+    gliding: bool,
+}
+
+impl PriceFollow {
+    /// Share of half the view the price may wander from its place before the map follows.
+    const WANDER: f64 = 0.6;
+    /// Part of the way to the view's edge that counts as near it.
+    const NEAR_EDGE: f64 = 0.85;
+    const GLIDE_S: f64 = 0.18;
+
+    /// Rows the base price moves now. `ahead`: rows from the base price up to the live one;
+    /// `half`: rows in half the view; `centre`: the row in the middle of the view, from the base
+    /// price; `bin`: rows drawn as one, the moves are whole bins.
+    pub fn rows(&mut self, ahead: i64, half: f64, centre: f64, bin: i64, dt: f64) -> i64 {
+        let bin = bin.max(1);
+        let whole = |rows: f64| (rows / bin as f64).round() as i64 * bin;
+        if ahead.abs() < bin {
+            self.gliding = false;
+            return 0;
+        }
+        let distance = ahead as f64;
+        if distance.abs() > half * 4.0 {
+            self.gliding = false;
+            return whole(distance);
+        }
+        let wander = half * Self::WANDER;
+        let limit = if centre.abs() < half * 0.9 {
+            // the price's place may have been dragged off the middle
+            let room = if ahead > 0 {
+                half + centre
+            } else {
+                half - centre
+            };
+            wander.min(room * Self::NEAR_EDGE)
+        } else {
+            wander
+        };
+        if !self.gliding && distance.abs() <= limit.max(bin as f64) {
+            return 0;
+        }
+        self.gliding = true;
+        let part = distance * (1.0 - (-dt.clamp(0.0, 0.25) / Self::GLIDE_S).exp());
+        match whole(part) {
+            0 => bin * ahead.signum(),
+            rows => rows,
+        }
+    }
+}
+
 /// Throttle depth denom recompute while interacting (keeps zoom smooth)
 const NORM_RECOMPUTE_THROTTLE_MS: u64 = 100;
+const NORM_LIVE_RECOMPUTE_MS: u64 = 500;
+/// How long the colours take to follow the book's sizes (time constant).
+const NORM_EASE_S: f32 = 2.0;
 const DEPTH_PROFILE_RIGHT_PAD_PX: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -266,23 +341,27 @@ impl Anchor {
         }
     }
 
-    /// Apply a new mid price update.
-    /// Keep live base price updated regardless of pause state.
-    pub fn apply_mid_price(&mut self, mid_rounded: Price, base_price: &mut Option<Price>) {
-        let _ = self;
-        *base_price = Some(mid_rounded);
-    }
-
     /// Ensure scroll_ref_bucket is initialized and compute origin.x (bucket delta + phase).
-    /// Returns (scroll_ref_bucket, origin_x).
-    pub fn sync_scroll_ref_and_origin_x(&mut self, render_bucket: i64) -> (i64, f32) {
+    /// Returns (scroll_ref_bucket, origin_x, phase as drawn): the last two move by whole pixels.
+    pub fn sync_scroll_ref_and_origin_x(
+        &mut self,
+        render_bucket: i64,
+        column_px: f64,
+    ) -> (i64, f32, f32) {
         self.set_scroll_ref_bucket_if_zero(render_bucket);
         let scroll_ref_bucket = self.scroll_ref_bucket();
 
         let delta_buckets: i64 = render_bucket - scroll_ref_bucket;
-        let origin_x: f32 = (delta_buckets as f32) + self.x_phase_bucket();
+        let origin_x = whole_pixels(
+            delta_buckets as f64 + f64::from(self.x_phase_bucket()),
+            column_px,
+        );
 
-        (scroll_ref_bucket, origin_x)
+        (
+            scroll_ref_bucket,
+            origin_x as f32,
+            (origin_x - delta_buckets as f64) as f32,
+        )
     }
 
     /// Computes "live" render timing from an exchange clock
@@ -741,7 +820,7 @@ impl ViewWindow {
         let delta_units = price.saturating_sub(anchor_price).units;
 
         let dy_steps: i64 = delta_units.div_euclid(step_units);
-        dy_steps / steps_per
+        dy_steps.div_euclid(steps_per)
     }
 
     /// Texture-aligned mapping: price -> y-bin in the same relative frame used by heatmap texture.
@@ -769,6 +848,18 @@ impl ViewWindow {
         }
 
         self.y_bin_for_price_against_anchor(price, base_price, step_units, steps_per)
+    }
+
+    /// Time columns one trade bubble covers.
+    pub fn bubble_columns(&self) -> i64 {
+        let column_px = (self.column_width_world * self.cam_scale).max(1e-3);
+        ((MIN_BUBBLE_SPACING_PX / column_px).ceil() as i64).max(1)
+    }
+
+    /// World y of a price that may lie between two rows (an average).
+    pub fn y_for_average(&self, price: f64, base_price: Price, step: PriceStep) -> f32 {
+        let step = Price::from_units(step.units.max(1)).to_f64();
+        -(((price - base_price.to_f64()) / step + 0.5) as f32) * self.row_h
     }
 
     /// Shader-consistent y-center for a y-bin (center of the bin).
@@ -806,6 +897,9 @@ pub struct DepthNormCache {
     value: f32,
     generation: u64,
     last_recompute: Option<Instant>,
+    /// The value the colours use: it follows `value` slowly, so they do not pulse with the book.
+    shown: f32,
+    last_eased: Option<Instant>,
 }
 
 impl DepthNormCache {
@@ -815,6 +909,8 @@ impl DepthNormCache {
             value: 1.0,
             generation: 0,
             last_recompute: None,
+            shown: 1.0,
+            last_eased: None,
         }
     }
 
@@ -863,12 +959,16 @@ impl DepthNormCache {
         is_interacting: bool,
     ) -> f32 {
         let key = self.make_key(w, latest_incl, step, order_size_filter, upper_cutoff_pct);
-        let key_changed = self.key != Some(key);
+        let settings_changed = self.key.is_none_or(|old| {
+            old.order_filter_bits != key.order_filter_bits || old.cutoff_bits != key.cutoff_bits
+        });
+        // zooming and panning take the new scale at once, the running market eases into it
+        let snap = settings_changed || is_interacting;
 
         let throttle_ms = if is_interacting {
             NORM_RECOMPUTE_THROTTLE_MS
         } else {
-            w.aggr_time.max(1)
+            NORM_LIVE_RECOMPUTE_MS.max(w.aggr_time)
         };
 
         let dt_ms = self
@@ -876,21 +976,32 @@ impl DepthNormCache {
             .map(|last| now.saturating_duration_since(last).as_millis() as u64)
             .unwrap_or(u64::MAX);
 
-        if !key_changed && dt_ms < throttle_ms {
-            return self.value.max(1e-6);
+        if settings_changed || dt_ms >= throttle_ms {
+            self.last_recompute = Some(now);
+            self.compute_with_key(
+                hist,
+                w,
+                latest_incl,
+                key,
+                market_type,
+                order_size_filter,
+                upper_cutoff_pct,
+                data_gen,
+            );
         }
+        self.ease(now, snap)
+    }
 
-        self.last_recompute = Some(now);
-        self.compute_with_key(
-            hist,
-            w,
-            latest_incl,
-            key,
-            market_type,
-            order_size_filter,
-            upper_cutoff_pct,
-            data_gen,
-        )
+    fn ease(&mut self, now: Instant, snap: bool) -> f32 {
+        let dt = self
+            .last_eased
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last).as_secs_f32());
+        self.shown = match dt {
+            Some(dt) if !snap => ease_to(self.shown, self.value, dt, NORM_EASE_S),
+            _ => self.value,
+        };
+        self.shown.max(1e-6)
     }
 
     fn compute_with_key(
@@ -952,4 +1063,76 @@ impl DepthNormCache {
 pub fn round_time_to_bucket(t_ms: u64, aggr_time: u64) -> u64 {
     let aggr_time = aggr_time.max(1);
     (t_ms / aggr_time) * aggr_time
+}
+
+/// `target` moved by less than a bin so that it lies whole bins from `base`: the texture's bins
+/// and the rows on the axis then share their edges.
+pub fn aligned_to_bins(base: Price, target: Price, step: PriceStep, bin: i64) -> Price {
+    let unit = step.units.max(1).saturating_mul(bin.max(1));
+    let bins = target.saturating_sub(base).units.div_euclid(unit);
+    Price::from_units(base.units.saturating_add(bins.saturating_mul(unit)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_map_moves_by_whole_pixels_and_never_back() {
+        for column_px in [1.0, 1.25, 3.7, 0.5] {
+            let mut last = 0.0;
+            for step in 0..5_000 {
+                let at = whole_pixels(f64::from(step) * 0.013, column_px) * column_px;
+                assert!((at - at.round()).abs() < 1e-6, "{at} at {column_px}");
+                assert!(at >= last - 1e-9);
+                last = at;
+            }
+        }
+    }
+
+    #[test]
+    fn the_map_stands_until_the_price_nears_the_edge_then_glides_to_it() {
+        let mut follow = PriceFollow::default();
+        for ahead in [-59, -20, 5, 40, 59] {
+            assert_eq!(follow.rows(ahead, 100.0, 0.0, 1, 0.016), 0);
+        }
+        let mut ahead = 61;
+        let mut frames = 0;
+        while ahead != 0 {
+            let rows = follow.rows(ahead, 100.0, 0.0, 1, 0.016);
+            assert!(rows > 0 && rows <= ahead);
+            ahead -= rows;
+            frames += 1;
+        }
+        assert!((10..90).contains(&frames), "{frames} frames");
+        assert_eq!(follow.rows(0, 100.0, 0.0, 1, 0.016), 0);
+        assert_eq!(follow.rows(30, 100.0, 0.0, 1, 0.016), 0);
+    }
+
+    #[test]
+    fn a_dragged_map_follows_before_the_price_leaves_the_view() {
+        // the view's middle is 70 rows under the price's place: 30 rows are left above it
+        let mut follow = PriceFollow::default();
+        assert_eq!(follow.rows(20, 100.0, -70.0, 1, 0.016), 0);
+        assert!(follow.rows(27, 100.0, -70.0, 1, 0.016) > 0);
+    }
+
+    #[test]
+    fn the_map_moves_whole_bins() {
+        let mut follow = PriceFollow::default();
+        let rows = follow.rows(701, 1000.0, 0.0, 4, 0.016);
+        assert!(rows > 0 && rows % 4 == 0);
+        assert_eq!(follow.rows(3, 1000.0, 0.0, 4, 0.016), 0);
+    }
+
+    #[test]
+    fn an_aligned_anchor_is_whole_bins_away() {
+        let step = PriceStep { units: 10 };
+        let base = Price::from_units(1_000);
+        for target in [1_000, 1_035, 965, 1_120] {
+            let at = aligned_to_bins(base, Price::from_units(target), step, 3);
+            assert_eq!((at.units - base.units) % 30, 0);
+            assert!((target - at.units).abs() < 30);
+        }
+    }
 }

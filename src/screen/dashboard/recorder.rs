@@ -2,6 +2,7 @@
 //! the background, so a heatmap opened for it starts with minutes of history (as Bookmap
 //! does) instead of an empty map that fills from the right edge.
 
+use super::pane::content::heatmap::venues::VenueBooks;
 use data::aggr::time::TimeSeries;
 use data::chart::Basis;
 use data::chart::heatmap::{DepthSnapshotUpdate, HeatmapDataPoint, HistoricalDepth};
@@ -94,6 +95,16 @@ pub struct DepthRecorder {
     cache: HistoryCache,
     last_archive_bucket: Option<u64>,
     pending_history: Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>>,
+    venues: Option<VenueRecord>,
+}
+
+/// The book with the other exchanges' levels laid over (gold, US100), kept in a file of its own
+/// next to the market's: a Bookmap that adds them opens with both, one that does not without.
+struct VenueRecord {
+    base: String,
+    books: VenueBooks,
+    depth: HistoricalDepth,
+    cache: HistoryCache,
 }
 
 /// What a heatmap needs to start with history.
@@ -102,11 +113,68 @@ pub struct RecordedHistory {
     pub trades: TimeSeries<HeatmapDataPoint>,
 }
 
+impl RecordedHistory {
+    /// `self`, the newer one, with what `older` has from before it and in its gaps.
+    fn joined(mut self, mut older: Self, market: &str) -> Self {
+        let boundary = self
+            .depth
+            .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
+            .next()
+            .map(|(time, _, _)| time);
+        let Some(boundary) = boundary else {
+            return older;
+        };
+        if let Some(latest) = self.depth.latest_time() {
+            // Prioritize the currently visible history and bound the merge for large files.
+            let from = boundary.max(latest.saturating_sub(5 * 60_000));
+            let restored = self.depth.merge_missing_book(&older.depth, from);
+            if restored > 0 {
+                log::info!("Bookmap restored {restored} cached depth buckets for {market}");
+            }
+        }
+        self.depth.prepend_before(older.depth, boundary);
+        drop(older.trades.datapoints.split_off(&boundary));
+        older.trades.datapoints.append(&mut self.trades.datapoints);
+        self.trades = older.trades;
+        self
+    }
+
+    /// `newer`'s book from its first quote inside the stretch on.
+    fn fill_from(&mut self, newer: &Self, from: UnixMs, until: UnixMs) {
+        if let Some((first, _, _)) = newer.depth.best_quotes(from, until).next()
+            && first < until
+        {
+            self.depth.bridge_book(&newer.depth, first, until);
+        }
+    }
+
+    /// The book of `fuller` where it has one, `self` elsewhere.
+    fn overlaid(mut self, fuller: Self) -> Self {
+        self.depth
+            .overlay_book(&fuller.depth, UnixMs::ZERO, UnixMs::new(u64::MAX));
+        for (time, column) in fuller.trades.datapoints {
+            self.trades.datapoints.entry(time).or_insert(column);
+        }
+        self
+    }
+}
+
 /// The live heatmap and the background recorder share one rolling file per market and resolution.
 pub(super) struct HistoryCache {
     path: PathBuf,
     last_save: Option<Instant>,
     worker: bool,
+    /// The file with the other exchanges' books laid over.
+    pub(super) venues: bool,
+}
+
+pub(super) enum LoadFrom {
+    /// The background recorder's file alone, once it reaches this time.
+    Worker(UnixMs),
+    /// What the recorders wrote since for the hole between the saved history and the live view.
+    Bridge(UnixMs, UnixMs),
+    /// All files, with what the candle chart's recorder held.
+    Saved(Option<Box<RecordedHistory>>),
 }
 
 impl HistoryCache {
@@ -128,7 +196,17 @@ impl HistoryCache {
             path: data::market_cache_path("heatmap").join(name),
             last_save: None,
             worker: false,
+            venues: false,
         }
+    }
+
+    pub(super) fn with_venues(mut self, venues: bool) -> Self {
+        if venues && !self.venues {
+            let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
+            self.path = self.path.with_file_name(format!("{name}_venues.bin"));
+            self.venues = true;
+        }
+        self
     }
 
     fn for_worker(ticker: TickerInfo, basis: Basis, step: PriceStep) -> Self {
@@ -158,10 +236,48 @@ impl HistoryCache {
         basis: Basis,
         step: PriceStep,
     ) -> Option<RecordedHistory> {
+        self.load_with(ticker, basis, step, None)
+    }
+
+    /// The saved history, joined with what the candle chart's recorder held (`recorded`).
+    fn load_with(
+        &self,
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+        recorded: Option<RecordedHistory>,
+    ) -> Option<RecordedHistory> {
         if self.worker {
             return Self::load_path(&self.path, ticker, basis, step);
         }
+        let own = Self::new(ticker, basis, step).load_files(ticker, basis, step);
+        let own = match (recorded, own) {
+            (Some(a), Some(b)) => {
+                let (newer, older) = if a.depth.latest_time() >= b.depth.latest_time() {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                Some(newer.joined(older, &ticker.ticker.to_string()))
+            }
+            (a, b) => a.or(b),
+        };
+        if !self.venues {
+            return own;
+        }
+        match (own, self.load_files(ticker, basis, step)) {
+            (Some(own), Some(fuller)) => Some(own.overlaid(fuller)),
+            (own, fuller) => own.or(fuller),
+        }
+    }
 
+    /// The newer of the chart's and the background recorder's file, joined with the other.
+    fn load_files(
+        &self,
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+    ) -> Option<RecordedHistory> {
         let worker_path = self.worker_path();
         let local_stamp = Self::last_snapshot(&self.path);
         let worker_stamp = Self::last_snapshot(&worker_path);
@@ -173,32 +289,8 @@ impl HistoryCache {
         let Some(mut history) = Self::load_path(newer, ticker, basis, step) else {
             return Self::load_path(older, ticker, basis, step);
         };
-        let boundary = history
-            .depth
-            .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
-            .next()
-            .map(|(time, _, _)| time);
-        if let Some(boundary) = boundary
-            && let Some(mut previous) = Self::load_path(older, ticker, basis, step)
-        {
-            if let Some(latest) = history.depth.latest_time() {
-                // Prioritize the currently visible history and bound the merge for large files.
-                let from = boundary.max(latest.saturating_sub(5 * 60_000));
-                let restored = history.depth.merge_missing_book(&previous.depth, from);
-                if restored > 0 {
-                    log::info!(
-                        "Bookmap restored {restored} cached depth buckets for {}",
-                        ticker.ticker
-                    );
-                }
-            }
-            history.depth.prepend_before(previous.depth, boundary);
-            drop(previous.trades.datapoints.split_off(&boundary));
-            previous
-                .trades
-                .datapoints
-                .append(&mut history.trades.datapoints);
-            history.trades = previous.trades;
+        if let Some(previous) = Self::load_path(older, ticker, basis, step) {
+            history = history.joined(previous, &ticker.ticker.to_string());
         }
         if worker_stamp.is_some() {
             log::info!(
@@ -213,25 +305,70 @@ impl HistoryCache {
         ticker: TickerInfo,
         basis: Basis,
         step: PriceStep,
-        worker_until: Option<UnixMs>,
+        venues: bool,
+        source: LoadFrom,
     ) -> Option<std::sync::mpsc::Receiver<Option<RecordedHistory>>> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("vaynex-bookmap-load".into())
             .spawn(move || {
-                let cache = Self::new(ticker, basis, step);
-                let history = if let Some(until) = worker_until {
-                    let path = cache.worker_path();
-                    Self::last_snapshot(&path)
-                        .filter(|snapshot| *snapshot >= until)
-                        .and_then(|_| Self::load_path(&path, ticker, basis, step))
-                } else {
-                    cache.load(ticker, basis, step)
+                let cache = Self::new(ticker, basis, step).with_venues(venues);
+                let history = match source {
+                    LoadFrom::Worker(until) => {
+                        let path = cache.worker_path();
+                        Self::last_snapshot(&path)
+                            .filter(|snapshot| *snapshot >= until)
+                            .and_then(|_| Self::load_path(&path, ticker, basis, step))
+                    }
+                    LoadFrom::Bridge(from, until) => {
+                        cache.load_bridge(ticker, basis, step, from, until)
+                    }
+                    LoadFrom::Saved(recorded) => {
+                        cache.load_with(ticker, basis, step, recorded.map(|r| *r))
+                    }
                 };
                 let _ = send.send(history);
             })
             .ok()?;
         Some(receive)
+    }
+
+    /// The background recorder starts with the app, so the first seconds of the hole are only in
+    /// the independent recorder's file (when there is one); its next write is waited for.
+    fn load_bridge(
+        &self,
+        ticker: TickerInfo,
+        basis: Basis,
+        step: PriceStep,
+        from: UnixMs,
+        until: UnixMs,
+    ) -> Option<RecordedHistory> {
+        let worker = |until: UnixMs| {
+            let path = self.worker_path();
+            Self::last_snapshot(&path)
+                .filter(|snapshot| *snapshot >= until)
+                .and_then(|_| Self::load_path(&path, ticker, basis, step))
+        };
+        let shared = shared_recorder_root().and_then(|root| {
+            let own = Self::new(ticker, basis, step);
+            let path = shared_history_folder(&root).join(own.path.file_name()?);
+            let snapshot = Self::last_snapshot(&path)?;
+            // one that stopped long ago is not waited for
+            (snapshot >= from.saturating_sub(60_000)).then_some((path, snapshot))
+        });
+        let Some((path, snapshot)) = shared else {
+            return worker(until);
+        };
+        if snapshot < until {
+            return None;
+        }
+        let Some(mut history) = Self::load_shared_path(&path, ticker, basis, step) else {
+            return worker(until);
+        };
+        if let Some(worker) = worker(from) {
+            history.fill_from(&worker, from, until);
+        }
+        Some(history)
     }
 
     /// Optional independent recorder. Keep this read off the local-cache worker so
@@ -625,8 +762,13 @@ impl DepthRecorder {
             cache,
             KEEP_BUCKETS * interval.to_milliseconds(),
         );
-        recorder.pending_history =
-            HistoryCache::load_background(ticker_info, basis, recorder.step, None);
+        recorder.pending_history = HistoryCache::load_background(
+            ticker_info,
+            basis,
+            recorder.step,
+            false,
+            LoadFrom::Saved(None),
+        );
         Some(recorder)
     }
 
@@ -650,7 +792,23 @@ impl DepthRecorder {
             Some(TickMultiplier(multiplier)),
         );
         let cache = HistoryCache::for_worker(ticker, basis, step);
-        Some(Self::from_setup(setup, basis, cache, 15 * 60_000))
+        let mut recorder = Self::from_setup(setup, basis, cache, 15 * 60_000);
+        recorder.venues = crate::gold_venues::Market::of(&ticker.ticker)
+            .and_then(|_| exchange::adapter::venue_books::base_of(ticker))
+            .map(|base| {
+                let cache = HistoryCache::for_worker(ticker, basis, step).with_venues(true);
+                let depth = cache.load(ticker, basis, step).map_or_else(
+                    || HistoricalDepth::new(ticker.min_qty, step, basis),
+                    |history| history.depth,
+                );
+                VenueRecord {
+                    base,
+                    books: VenueBooks::default(),
+                    depth,
+                    cache,
+                }
+            });
+        Some(recorder)
     }
 
     fn from_setup(setup: PaneSetup, basis: Basis, cache: HistoryCache, keep_ms: u64) -> Self {
@@ -682,6 +840,18 @@ impl DepthRecorder {
             cache,
             last_archive_bucket: None,
             pending_history: None,
+            venues: None,
+        }
+    }
+
+    /// The asset whose books on other exchanges are recorded too.
+    pub(super) fn venue_base(&self) -> Option<String> {
+        self.venues.as_ref().map(|venues| venues.base.clone())
+    }
+
+    pub(super) fn record_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
+        if let Some(venues) = self.venues.as_mut() {
+            venues.books.on_book(book, self.step);
         }
     }
 
@@ -765,6 +935,14 @@ impl DepthRecorder {
         ) {
             return;
         }
+        // only while another book is in: the market's own file has the rest
+        if let Some(venues) = self.venues.as_mut()
+            && let Some(merged) = venues
+                .books
+                .lay_over(depth, self.step, exchange::clock::now_ms())
+        {
+            venues.depth.insert_latest_depth(&merged, update_t);
+        }
         self.first_update.get_or_insert(update_t);
         self.updates = self.updates.wrapping_add(1);
         if self.updates == 1 || self.updates % 64 == 0 {
@@ -779,6 +957,9 @@ impl DepthRecorder {
         );
         if self.pending_history.is_none() {
             self.cache.save(&self.depth, &self.trades, false);
+            if let Some(venues) = self.venues.as_mut() {
+                venues.cache.save(&venues.depth, &self.trades, false);
+            }
         }
     }
 
@@ -807,6 +988,9 @@ impl DepthRecorder {
             .floor_to(self.depth.aggr_time);
         self.trades.datapoints = self.trades.datapoints.split_off(&cutoff);
         self.depth.cleanup_old_price_levels(cutoff);
+        if let Some(venues) = self.venues.as_mut() {
+            venues.depth.cleanup_old_price_levels(cutoff);
+        }
     }
 
     /// Seconds of book history held.
@@ -834,6 +1018,11 @@ impl DepthRecorder {
         if self.updates > 0 {
             self.cache
                 .save_with_policy(&self.depth, &self.trades, true, true);
+            if let Some(venues) = self.venues.as_mut() {
+                venues
+                    .cache
+                    .save_with_policy(&venues.depth, &self.trades, true, true);
+            }
         }
     }
 

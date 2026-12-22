@@ -614,14 +614,47 @@ struct DepthSyncMachine {
     connected_at: Option<std::time::Instant>,
     snapshot_fetches: u32,
     last_snapshot: Option<std::time::Instant>,
+    /// How far the last snapshot reached from the price, on its nearer side.
+    reach: i64,
 }
 
 /// How often a live book asks for a new snapshot, so the part sent in full follows the price
 /// and the book away from it keeps what was seen (spot snapshots weigh 250, perps 20).
 const REFRESH_PERP: std::time::Duration = std::time::Duration::from_secs(120);
 const REFRESH_SPOT: std::time::Duration = std::time::Duration::from_secs(300);
+/// ... and sooner when the price has used up this much of the part sent in full, on one side.
+const REFRESH_USED: f64 = 0.35;
+const REFRESH_MOVED_PERP: std::time::Duration = std::time::Duration::from_secs(10);
+const REFRESH_MOVED_SPOT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Most diffs kept while a refresh snapshot is on its way (~100 a second at most).
 const MAX_REFRESH_DIFFS: usize = 3000;
+
+/// How far a snapshot reaches from the price on its nearer side, in price units.
+fn snapshot_reach(snapshot: &DepthPayload) -> i64 {
+    let ends = |side: &[crate::depth::DeOrder]| {
+        let prices = side.iter().map(|o| crate::Price::from_f64(o.price).units);
+        prices.clone().min().zip(prices.max())
+    };
+    let (Some((low, bid)), Some((ask, high))) = (ends(&snapshot.bids), ends(&snapshot.asks)) else {
+        return 0;
+    };
+    (bid - low).min(high - ask).max(0)
+}
+
+/// Whether the price has run towards the end of the range the book is known in full.
+fn near_the_edge(depth: &crate::depth::Depth, reach: i64) -> bool {
+    let Some(mid) = depth.mid_price() else {
+        return false;
+    };
+    reach > 0
+        && depth
+            .complete
+            .iter()
+            .filter(|(low, high)| (*low..=*high).contains(&mid))
+            .map(|(low, high)| (mid.units - low.units).min(high.units - mid.units))
+            .max()
+            .is_none_or(|room| (room as f64) < reach as f64 * (1.0 - REFRESH_USED))
+}
 
 impl DepthSyncMachine {
     fn new(handle: BinanceHandle, ticker: Ticker) -> Self {
@@ -635,6 +668,7 @@ impl DepthSyncMachine {
             connected_at: None,
             snapshot_fetches: 0,
             last_snapshot: None,
+            reach: 0,
         }
     }
 
@@ -651,13 +685,17 @@ impl DepthSyncMachine {
 
     /// Live for long enough: ask for a snapshot to lay over the book.
     fn maybe_begin_refresh(&mut self, market: MarketKind) {
-        let every = if market == MarketKind::Spot {
-            REFRESH_SPOT
+        let (every, moved) = if market == MarketKind::Spot {
+            (REFRESH_SPOT, REFRESH_MOVED_SPOT)
         } else {
-            REFRESH_PERP
+            (REFRESH_PERP, REFRESH_MOVED_PERP)
         };
         if matches!(self.state, DepthSyncState::Live)
-            && self.last_snapshot.is_some_and(|t| t.elapsed() >= every)
+            && self.last_snapshot.is_some_and(|t| {
+                let passed = t.elapsed();
+                passed >= every
+                    || (passed >= moved && near_the_edge(&self.current.depth, self.reach))
+            })
         {
             // also stops a second request while this one is out
             self.last_snapshot = Some(std::time::Instant::now());
@@ -695,6 +733,7 @@ impl DepthSyncMachine {
         };
 
         self.last_snapshot = Some(std::time::Instant::now());
+        self.reach = snapshot_reach(&snapshot);
         self.current.update_with_qty_norm(
             DepthUpdate::MergeSnapshot(snapshot),
             ticker_info.min_ticksize,
@@ -783,6 +822,7 @@ impl DepthSyncMachine {
         if let DepthSyncState::Refreshing(snapshot_rx, applied) = &mut self.state {
             match snapshot_rx.try_recv() {
                 Ok(Ok(snapshot)) => {
+                    self.reach = snapshot_reach(&snapshot);
                     self.current.refresh_with_snapshot(
                         &snapshot,
                         applied.iter(),

@@ -1,3 +1,6 @@
+pub mod iceberg;
+pub(crate) mod venues;
+
 use crate::widget::chart::heatmap::{
     self as heatmap_widget, DEFAULT_Y_AXIS_GUTTER, HeatmapShaderWidget, InstanceBuilder,
     scene::{
@@ -14,7 +17,7 @@ use crate::widget::chart::heatmap::{
 use super::super::BackgroundJob;
 use crate::screen::dashboard::pane::ChartAction as Action;
 use crate::screen::dashboard::pane::settings::HeatmapIndicatorMessage;
-use crate::screen::dashboard::recorder::{HistoryCache, RecordedHistory};
+use crate::screen::dashboard::recorder::{HistoryCache, LoadFrom, RecordedHistory};
 use data::aggr::time::TimeSeries;
 use data::chart::heatmap::indicators::{
     DepthDistance, DepthReplayResult, DepthSource, HeatmapIndicator, HeatmapIndicatorConfig,
@@ -25,6 +28,7 @@ use data::chart::{
     heatmap::{DepthSnapshotUpdate, HeatmapDataPoint, HistoricalDepth},
 };
 use enum_map::EnumMap;
+use exchange::adapter::convert_us100;
 use exchange::depth::Depth;
 use exchange::unit::{Price, PriceStep};
 use exchange::{TickerInfo, Trade, UnixMs};
@@ -46,7 +50,7 @@ const VOLUME_PROFILE_WIDTH_PCT: f32 = 0.10;
 // Depth profile width in pixels fixed
 const DEPTH_PROFILE_WIDTH_PX: f32 = 160.0;
 const OPEN_BOOK_WINDOW_MS: u64 = 5 * 60_000;
-const MIN_OPEN_BOOK_WINDOW_MS: u64 = 8_000;
+const MIN_OPEN_BOOK_WINDOW_MS: u64 = 60_000;
 
 pub type Message = heatmap_widget::Message;
 
@@ -89,50 +93,123 @@ impl HeatmapContent {
     }
 }
 
-/// The gold CFD's offset to Binance is measured again every 20 s, which would move the whole book
-/// by a few cents (a step in every line at once). The rows keep the level of the first book
-/// instead and the shown prices follow the offset.
+/// The level a CFD's book is on: the gold CFD's offset, or the US100 CFD's ratio (0: none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BookLevel {
+    shift: i64,
+    ratio: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HeldLevel {
+    /// The level the rows are on, and since when.
+    rows: BookLevel,
+    since: UnixMs,
+    latest: BookLevel,
+    /// Units a price of now lies above its row's.
+    drift: i64,
+}
+
+/// The CFD's distance to Binance is measured again every 20 s, which would move the whole book
+/// a little (a step in every line at once). The rows keep the level of the first book instead
+/// and the shown prices follow.
 #[derive(Debug, Clone, Copy, Default)]
 struct SteadyLevel {
-    /// (Offset the rows are on, latest offset, since when), in price units.
-    held: Option<(i64, i64, UnixMs)>,
+    held: Option<HeldLevel>,
 }
 
 impl SteadyLevel {
     /// Past prices would be shown this far (USD) from the candles': the rows take the new level.
     const MAX_DRIFT: f64 = 0.25;
+    /// The same for the US100 CFD, in index points.
+    const MAX_DRIFT_US100: f64 = 2.0;
 
-    /// Notes the offset of a new book; whether the shown prices changed.
-    fn update(&mut self, shift: i64, time: UnixMs) -> bool {
-        let before = self.drift();
-        self.held = match self.held {
-            Some((rows, _, since))
-                if (shift - rows).abs() < Price::from_f64(Self::MAX_DRIFT).units =>
-            {
-                Some((rows, shift, since))
-            }
-            _ => Some((shift, shift, time)),
+    /// Notes the level of a new book; whether the shown prices changed.
+    fn update(&mut self, book: &Depth, time: UnixMs) -> bool {
+        let latest = BookLevel {
+            shift: book.shift,
+            ratio: book.ratio,
         };
+        if self.held.is_some_and(|held| held.latest == latest) {
+            return false;
+        }
+        let before = self.drift();
+        let kept = self.held.and_then(|held| {
+            let (drift, most) = if latest.ratio > 0.0 && held.rows.ratio > 0.0 {
+                let price = book.bids.keys().next_back()?.units as f64;
+                let drift = price * (1.0 - held.rows.ratio / latest.ratio);
+                (drift.round() as i64, Self::MAX_DRIFT_US100)
+            } else {
+                (latest.shift - held.rows.shift, Self::MAX_DRIFT)
+            };
+            (drift.abs() < Price::from_f64(most).units).then_some(HeldLevel {
+                latest,
+                drift,
+                ..held
+            })
+        });
+        self.held = Some(kept.unwrap_or(HeldLevel {
+            rows: latest,
+            since: time,
+            latest,
+            drift: 0,
+        }));
         self.drift() != before
     }
 
-    /// Units a price of now lies above its row's.
+    /// Units a price of now lies above its row's (the US100 CFD: around the market price).
     fn drift(&self) -> i64 {
-        self.held.map_or(0, |(rows, latest, _)| latest - rows)
+        self.held.map_or(0, |held| held.drift)
     }
 
-    fn shown(&self, price: Price) -> Price {
-        Price::from_units(price.units.saturating_add(self.drift()))
+    /// The level in use, when it is not the rows'.
+    fn moved(&self) -> Option<HeldLevel> {
+        self.held.filter(|held| held.latest != held.rows)
+    }
+
+    /// The price now of a row's.
+    fn shown(&self, price: Price, info: &TickerInfo) -> Price {
+        match self.moved() {
+            Some(held) if held.latest.ratio > 0.0 => {
+                convert_us100::relevel(price, held.rows.ratio, held.latest.ratio, info)
+            }
+            _ => Price::from_units(price.units.saturating_add(self.drift())),
+        }
+    }
+
+    /// The latest book on the rows' level; None when it is on it already.
+    fn book_to_rows(&self, book: &Depth, info: &TickerInfo) -> Option<Depth> {
+        let held = self.moved()?;
+        Some(if book.ratio > 0.0 {
+            convert_us100::relevel_depth(book, held.rows.ratio, info)
+        } else {
+            exchange::adapter::convert::shift_depth(book, -held.drift)
+        })
     }
 
     /// Trades since the level is held, moved to the rows' level.
-    fn trades_to_rows(&self, trades: &mut [Trade]) {
-        let Some((_, _, since)) = self.held.filter(|_| self.drift() != 0) else {
+    fn trades_to_rows(&self, trades: &mut [Trade], info: &TickerInfo) {
+        let Some(held) = self.moved() else {
             return;
         };
-        for trade in trades.iter_mut().filter(|trade| trade.time >= since) {
-            trade.price = Price::from_units(trade.price.units.saturating_sub(self.drift()));
+        for trade in trades.iter_mut().filter(|trade| trade.time >= held.since) {
+            trade.price = if held.latest.ratio > 0.0 {
+                convert_us100::relevel(trade.price, held.latest.ratio, held.rows.ratio, info)
+            } else {
+                Price::from_units(trade.price.units.saturating_sub(held.drift))
+            };
         }
+    }
+}
+
+/// The market's own exchange, for the sizes per exchange.
+pub fn own_name(info: TickerInfo) -> &'static str {
+    match info.exchange().venue() {
+        exchange::adapter::Venue::Binance => "Binance",
+        exchange::adapter::Venue::Bybit => "Bybit",
+        exchange::adapter::Venue::Okex => "OKX",
+        exchange::adapter::Venue::Hyperliquid => "Hyperliquid",
+        _ => "This market",
     }
 }
 
@@ -212,11 +289,22 @@ pub struct HeatmapShader {
     venue_trades: TimeSeries<HeatmapDataPoint>,
     venue_span: data::chart::venue_span::VenueSpan,
     level: SteadyLevel,
+    venue_books: venues::VenueBooks,
+    icebergs: iceberg::Icebergs,
     depth_history: HistoricalDepth,
     last_replay_book_bucket: Option<u64>,
 
+    /// The price of the row at world y = 0: it stands while the live price moves over the map.
     base_price: Option<Price>,
+    live_price: Option<Price>,
+    /// The last trade of all exchanges in the map: time, size, sold.
+    last_trade: Option<(UnixMs, exchange::unit::Qty, bool)>,
+    follow: view::PriceFollow,
+    last_follow: Option<Instant>,
     clock: view::ExchangeClock,
+    /// How far into the newest column the map is drawn, in whole pixels.
+    drawn_phase: f32,
+    pixel_ratio: std::cell::Cell<f32>,
     anchor: view::Anchor,
     y_axis_gutter: iced::Length,
 
@@ -239,6 +327,9 @@ pub struct HeatmapShader {
     fit_open_window: bool,
     last_open_window_fit_ms: Option<u64>,
     startup_book_gap: Option<StartupBookGap>,
+    /// The first seconds live, without the other exchanges' books: their gap to the price
+    /// settles first. The background recorder had them all along.
+    thin_opening: Option<StartupBookGap>,
     history_controls: bool,
     history_time: String,
     history_notice: Option<&'static str>,
@@ -269,6 +360,9 @@ impl HeatmapShader {
         };
 
         let depth_distance_input = indicators.distance.to_string();
+        let config = config.unwrap_or_default();
+        let venues =
+            config.venue_books && crate::gold_venues::Market::of(&ticker_info.ticker).is_some();
         let mut shader = Self {
             indicators: HeatmapIndicators::new(indicators, ticker_info.exchange().venue()),
             indicator_panels: EnumMap::default(),
@@ -289,8 +383,16 @@ impl HeatmapShader {
             venue_trades: TimeSeries::<HeatmapDataPoint>::new(basis, step),
             venue_span: Default::default(),
             level: SteadyLevel::default(),
+            venue_books: Default::default(),
+            icebergs: Default::default(),
             base_price: None,
+            live_price: None,
+            last_trade: None,
+            follow: view::PriceFollow::default(),
+            last_follow: None,
             clock: view::ExchangeClock::Uninit,
+            drawn_phase: 0.0,
+            pixel_ratio: std::cell::Cell::new(1.0),
             y_axis_gutter: DEFAULT_Y_AXIS_GUTTER,
             instances: InstanceBuilder::default(),
             canvas_caches: CanvasCaches::default(),
@@ -300,9 +402,15 @@ impl HeatmapShader {
             data_gen: 1,
             rebuild_policy: view::RebuildPolicy::Idle,
             anchor: view::Anchor::default(),
-            config: config.unwrap_or_default(),
-            cache: HistoryCache::new(ticker_info, basis, step),
-            pending_history: HistoryCache::load_background(ticker_info, basis, step, None),
+            config,
+            cache: HistoryCache::new(ticker_info, basis, step).with_venues(venues),
+            pending_history: HistoryCache::load_background(
+                ticker_info,
+                basis,
+                step,
+                venues,
+                LoadFrom::Saved(None),
+            ),
             pending_shared_history: HistoryCache::load_shared_background(ticker_info, basis, step),
             history_load_started: Instant::now(),
             backfill_until: None,
@@ -310,6 +418,7 @@ impl HeatmapShader {
             fit_open_window: true,
             last_open_window_fit_ms: None,
             startup_book_gap: None,
+            thin_opening: None,
             history_controls: false,
             history_time: String::new(),
             history_notice: None,
@@ -351,6 +460,10 @@ impl HeatmapShader {
     }
 
     fn restore_shared(&mut self) {
+        // under the saved history, which has the other exchanges' books
+        if self.cache.venues && self.pending_history.is_some() {
+            return;
+        }
         let Some(pending) = self.pending_shared_history.as_ref() else {
             return;
         };
@@ -374,11 +487,14 @@ impl HeatmapShader {
         self.pending_history = None;
         self.pending_shared_history = None;
         self.startup_book_gap = None;
+        self.thin_opening = None;
         self.backfill_until = None;
         self.backfill_queued = false;
         self.replay.cancel();
         self.replay_requested = None;
         self.base_price = None;
+        self.live_price = None;
+        self.last_trade = None;
         self.clock = view::ExchangeClock::Uninit;
         self.anchor = view::Anchor::default();
         self.depth_history = HistoricalDepth::new(self.ticker_info.min_qty, self.step, self.basis);
@@ -400,6 +516,79 @@ impl HeatmapShader {
             .rebuild_policy
             .request_rebuild_from_historical()
             .promote_to_immediate();
+    }
+
+    /// The live view from the saved history again.
+    fn reload_history(&mut self) {
+        self.reset_history_view();
+        self.history_view = false;
+        self.fit_open_window = true;
+        self.pending_history = HistoryCache::load_background(
+            self.ticker_info,
+            self.basis,
+            self.step,
+            self.cache.venues,
+            LoadFrom::Saved(None),
+        );
+        self.pending_shared_history =
+            HistoryCache::load_shared_background(self.ticker_info, self.basis, self.step);
+    }
+
+    /// The history the candle chart's recorder held when this map opened. It is the market's own
+    /// book alone: with other exchanges' books in the map it goes under the saved history.
+    pub fn take_recorded(&mut self, history: RecordedHistory) -> bool {
+        if !self.cache.venues {
+            return self.seed_history(history.depth, history.trades);
+        }
+        self.pending_history = HistoryCache::load_background(
+            self.ticker_info,
+            self.basis,
+            self.step,
+            true,
+            LoadFrom::Saved(Some(Box::new(history))),
+        );
+        true
+    }
+
+    /// Follows the first seconds live until the other exchanges' books are in the map.
+    fn watch_opening(&mut self, first: bool, bucket: UnixMs, now: u64) {
+        /// Longest the books are waited for.
+        const WAIT_MS: u64 = 15_000;
+        if !self.cache.venues {
+            return;
+        }
+        let at = Instant::now();
+        if first {
+            self.thin_opening = Some(StartupBookGap {
+                from: bucket,
+                until: UnixMs::new(u64::MAX),
+                next_check: at,
+                deadline: at,
+                pending: None,
+            });
+            return;
+        }
+        let Some(opening) = self
+            .thin_opening
+            .as_mut()
+            .filter(|opening| opening.until == UnixMs::new(u64::MAX))
+        else {
+            return;
+        };
+        let live = self.venue_books.live(now);
+        let all = match crate::gold_venues::Market::of(&self.ticker_info.ticker) {
+            Some(crate::gold_venues::Market::Gold) => 2,
+            _ => 1,
+        };
+        if live >= all || bucket.saturating_diff(opening.from) >= WAIT_MS {
+            if live == 0 {
+                self.thin_opening = None;
+                return;
+            }
+            opening.until = bucket;
+            opening.next_check = at + Duration::from_secs(1);
+            opening.deadline = at + Duration::from_secs(60);
+        }
     }
 
     fn restore_requested_history(&mut self) {
@@ -470,20 +659,7 @@ impl HeatmapShader {
             Message::ReturnToLive => {
                 self.requested_history = None;
                 if self.history_view {
-                    self.reset_history_view();
-                    self.history_view = false;
-                    self.fit_open_window = true;
-                    self.pending_history = HistoryCache::load_background(
-                        self.ticker_info,
-                        self.basis,
-                        self.step,
-                        None,
-                    );
-                    self.pending_shared_history = HistoryCache::load_shared_background(
-                        self.ticker_info,
-                        self.basis,
-                        self.step,
-                    );
+                    self.reload_history();
                 }
                 self.history_notice = None;
             }
@@ -520,6 +696,7 @@ impl HeatmapShader {
                 }
             }
             Message::PanDeltaPx(delta_px) => {
+                self.take_price_as_base();
                 let cam_scale = self.scene.camera.scale();
 
                 let dx_world = delta_px.x / cam_scale;
@@ -549,6 +726,7 @@ impl HeatmapShader {
                 };
 
                 let target_scale = desired_scale.clamp(min_scale, max_scale);
+                self.take_price_as_base();
 
                 self.scene.camera.zoom_at_cursor_to_scale(
                     target_scale,
@@ -572,6 +750,7 @@ impl HeatmapShader {
                 cursor_y,
                 viewport_h,
             } => {
+                self.take_price_as_base();
                 self.scene.zoom_row_h_at(factor, cursor_y, viewport_h);
                 self.canvas_invalidation.mark_axis_y_motion();
 
@@ -596,6 +775,7 @@ impl HeatmapShader {
                 }
             }
             Message::AxisYDoubleClicked => {
+                self.take_price_as_base();
                 self.scene.camera.offset[1] = 0.0;
                 self.canvas_invalidation.mark_axis_y_motion();
 
@@ -622,6 +802,7 @@ impl HeatmapShader {
                 }
             }
             Message::PauseBtnClicked => {
+                self.take_price_as_base();
                 if let Some(size) = self.viewport_size_px() {
                     self.scene.camera.reset_to_live_edge(size.width, true, true);
                     self.canvas_invalidation.mark_axis_x_motion();
@@ -647,6 +828,7 @@ impl HeatmapShader {
         timezone: data::UserTimezone,
         pixel_ratio: crate::window::PixelRatio,
     ) -> iced::Element<'_, Message> {
+        self.pixel_ratio.set(pixel_ratio.value());
         let live_clock = self.clock.estimate_now_ms(Instant::now());
         let now = live_clock.unwrap_or_else(exchange::clock::now_ms);
         let snapshot_age = self
@@ -660,7 +842,10 @@ impl HeatmapShader {
                 .next()
                 .map(|(_, bid, ask)| (bid, ask))
         });
-        let shown_quotes = quotes.map(|(bid, ask)| (self.level.shown(bid), self.level.shown(ask)));
+        let shown_quotes = quotes.map(|(bid, ask)| {
+            let shown = |price| self.level.shown(price, &self.ticker_info);
+            (shown(bid), shown(ask))
+        });
         let recent_book_ms = self.depth_history.recent_book_span_ms(OPEN_BOOK_WINDOW_MS);
         let has_gap = self
             .depth_history
@@ -749,7 +934,7 @@ impl HeatmapShader {
                 latest_bucket,
                 interval_ms: aggr_time,
                 column_world: self.scene.cell.width_world(),
-                phase: self.anchor.x_phase_bucket(),
+                phase: self.drawn_phase,
             },
             timezone,
             plot_bounds: self.viewport,
@@ -764,6 +949,11 @@ impl HeatmapShader {
             is_paused,
             camera: &self.scene.camera,
             base_price: render_base_price,
+            live_price: self.live_price,
+            last_sold: self
+                .last_trade
+                .filter(|_| self.config.quote_guides && is_live)
+                .map(|(_, _, sold)| sold),
             drift: self.level.drift(),
             step: self.step,
             row_h: self.scene.cell.height_world(),
@@ -788,6 +978,11 @@ impl HeatmapShader {
             } else {
                 None
             },
+            last_trade: self.last_trade.map(|(_, qty, sold)| (qty, sold)),
+            venue_books: &self.venue_books,
+            own_exchange: own_name(self.ticker_info),
+            precision: self.ticker_info.min_ticksize,
+            drift: self.level.drift(),
             book_meters: self.config.book_meters,
             time: x_axis.time,
             viewing_cache: matches!(self.clock, view::ExchangeClock::Uninit),
@@ -797,6 +992,8 @@ impl HeatmapShader {
             volume_strip_max_qty: self.instances.volume_strip_scale_max_qty,
             depth_profile_max_qty: self.instances.depth_profile_scale_max_qty,
             depth_profile_rows: &self.instances.depth_profile_rows,
+            books: 1 + self.venue_books.live(exchange::clock::now_ms()),
+            icebergs: self.icebergs.marks(),
             bubble_marks: &self.instances.bubble_marks,
             bubble_values: self.config.bubble_values.then_some((
                 self.config.bubble_value_min_px,
@@ -984,6 +1181,53 @@ impl HeatmapShader {
         }
     }
 
+    fn fill_opening(&mut self, now: Instant) {
+        let Some(gap) = self
+            .thin_opening
+            .as_mut()
+            .filter(|gap| gap.until < UnixMs::new(u64::MAX))
+        else {
+            return;
+        };
+        let Some(pending) = gap.pending.as_ref() else {
+            if now >= gap.deadline {
+                self.thin_opening = None;
+            } else if now >= gap.next_check {
+                gap.next_check = now + Duration::from_secs(2);
+                gap.pending = HistoryCache::load_background(
+                    self.ticker_info,
+                    self.basis,
+                    self.step,
+                    true,
+                    LoadFrom::Worker(gap.until),
+                );
+            }
+            return;
+        };
+        let result = pending.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        gap.pending = None;
+        let Ok(Some(history)) = result else {
+            return;
+        };
+        // and what the recorder had not written yet when the map opened (it does every 15 s)
+        let (from, until) = (gap.from.saturating_sub(60_000), gap.until);
+        self.thin_opening = None;
+        if self.depth_history.overlay_book(&history.depth, from, until) > 0 {
+            self.canvas_invalidation.mark_all();
+            self.rebuild_policy = self
+                .rebuild_policy
+                .request_rebuild_from_historical()
+                .promote_to_immediate();
+            log::info!(
+                "Bookmap: the opening of {} has the other exchanges' books now",
+                self.ticker_info.ticker
+            );
+        }
+    }
+
     fn bridge_startup_book(&mut self, now: Instant) {
         let Some(gap) = self.startup_book_gap.as_mut() else {
             return;
@@ -999,7 +1243,8 @@ impl HeatmapShader {
                     self.ticker_info,
                     self.basis,
                     self.step,
-                    Some(gap.until),
+                    self.cache.venues,
+                    LoadFrom::Bridge(gap.from, gap.until),
                 );
             }
             return;
@@ -1039,7 +1284,13 @@ impl HeatmapShader {
     }
 
     fn fit_recent_book(&mut self, width: f32) {
-        if !self.config.fit_recent_book || !self.fit_open_window || self.anchor.is_paused() {
+        // once per opening (and once more when stored history comes in): fitting again while the
+        // book grew pulled the whole map back every 10 s
+        if !self.config.fit_recent_book
+            || !self.fit_open_window
+            || self.last_open_window_fit_ms.is_some()
+            || self.anchor.is_paused()
+        {
             return;
         }
         let span = self
@@ -1051,13 +1302,6 @@ impl HeatmapShader {
         let window = span
             .saturating_add((span / 20).min(5_000))
             .clamp(MIN_OPEN_BOOK_WINDOW_MS, OPEN_BOOK_WINDOW_MS);
-        if self.last_open_window_fit_ms.is_some_and(|previous| {
-            previous == window
-                || (window != OPEN_BOOK_WINDOW_MS
-                    && window.abs_diff(previous) < (previous / 10).clamp(2_000, 10_000))
-        }) {
-            return;
-        }
         let camera = &self.scene.camera;
         let edge_x = camera.world_to_screen_x(0.0, width);
         if edge_x < 40.0 {
@@ -1119,6 +1363,7 @@ impl HeatmapShader {
         self.restore_requested_history();
         let viewport_size = self.viewport_size_px()?;
         self.bridge_startup_book(now_i);
+        self.fill_opening(now_i);
         self.fit_recent_book(viewport_size.width);
 
         if let Some(exchange_now_ms) = self.clock.estimate_now_ms(now_i) {
@@ -1140,6 +1385,7 @@ impl HeatmapShader {
             }
         }
 
+        self.follow_price(now_i, viewport_size.height);
         if let Some(w) = self.compute_view_window(viewport_size) {
             self.invalidate_with_view_window(now_i, self.depth_history.aggr_time_ms(), &w);
         }
@@ -1147,25 +1393,90 @@ impl HeatmapShader {
         None
     }
 
+    /// Move the map after the price when that nears the view's edge.
+    fn follow_price(&mut self, now: Instant, height: f32) {
+        let dt = self.last_follow.replace(now).map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f64()
+        });
+        let (Some(base), Some(live)) = (self.base_price, self.live_price) else {
+            return;
+        };
+        // not under the user's hand
+        if matches!(self.rebuild_policy, view::RebuildPolicy::Debounced { .. }) {
+            return;
+        }
+        let row_h = self.scene.cell.height_world().max(1e-6);
+        let rows = self.follow.rows(
+            live.saturating_sub(base).units / self.step.units.max(1),
+            f64::from(height / self.scene.camera.scale() / row_h) * 0.5,
+            f64::from(-self.scene.camera.offset[1] / row_h),
+            self.scene.params.steps_per_y_bin(),
+            dt,
+        );
+        if rows == 0 {
+            return;
+        }
+        self.base_price = base.checked_add_steps(rows, self.step).or(Some(live));
+        if !self.anchor.is_paused() {
+            self.refresh_y_axis_gutter();
+            self.canvas_invalidation.mark_axis_y_motion();
+            self.rebuild_policy = self.rebuild_policy.promote_to_immediate();
+        }
+    }
+
+    /// Make the live price's row the base without moving anything on screen: what the user drags or
+    /// zooms next is then the place the price returns to.
+    fn take_price_as_base(&mut self) {
+        let (Some(base), Some(live)) = (self.base_price, self.live_price) else {
+            return;
+        };
+        if self.anchor.is_paused() {
+            return;
+        }
+        let bin = self.scene.params.steps_per_y_bin();
+        let to = view::aligned_to_bins(base, live, self.step, bin);
+        let rows = to.saturating_sub(base).units / self.step.units.max(1);
+        if rows != 0 {
+            self.base_price = Some(to);
+            self.scene.camera.offset[1] += rows as f32 * self.scene.cell.height_world();
+            // bubbles and texture are placed from the base price
+            self.rebuild_all(None);
+        }
+    }
+
     pub fn insert_depth(&mut self, depth: &Depth, update_t: UnixMs) {
         if self.history_view {
             return;
         }
         let received = depth;
-        if self.level.update(received.shift, update_t) {
+        if self.level.update(received, update_t) {
             self.canvas_invalidation.mark_axis_y();
             if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
                 log::info!(
-                    "Bookmap level of {}: offset {:+.2}, rows held {:+.2} away",
+                    "Bookmap level of {}: offset {:+.2}, ratio {:.5}, rows held {:+.2} away",
                     self.ticker_info.ticker,
                     Price::from_units(received.shift).to_f64(),
+                    received.ratio,
                     Price::from_units(self.level.drift()).to_f64()
                 );
             }
         }
-        let on_rows = (self.level.drift() != 0)
-            .then(|| exchange::adapter::convert::shift_depth(received, -self.level.drift()));
-        let depth = on_rows.as_ref().unwrap_or(received);
+        let on_rows = self.level.book_to_rows(received, &self.ticker_info);
+        let own = on_rows.as_ref().unwrap_or(received);
+        if self.config.icebergs
+            && self.icebergs.on_book(received, update_t)
+            && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some()
+            && let Some(mark) = self.icebergs.marks().back()
+        {
+            log::info!("Bookmap iceberg on {}: {mark:?}", self.ticker_info.ticker);
+        }
+        let now = exchange::clock::now_ms();
+        let merged = self.venue_books.lay_over(own, self.step, now);
+        if merged.is_some() {
+            // the sizes per exchange under the pointer
+            self.canvas_invalidation.mark_overlay_tooltip();
+        }
+        let depth = merged.as_ref().unwrap_or(own);
         let last_cached = self.depth_history.latest_time();
         if matches!(
             self.depth_history.insert_latest_depth(depth, update_t),
@@ -1181,6 +1492,11 @@ impl HeatmapShader {
             received,
         );
         let was_cached = matches!(self.clock, view::ExchangeClock::Uninit);
+        self.watch_opening(
+            was_cached,
+            update_t.floor_to(self.depth_history.aggr_time),
+            now,
+        );
         if was_cached && self.backfill_until.is_none() {
             let until = update_t.floor_to(self.depth_history.aggr_time);
             self.backfill_until = Some(until);
@@ -1208,8 +1524,6 @@ impl HeatmapShader {
             self.step,
         );
         self.mark_needs_full_upload_if_stalled();
-        let prev_effective_base = self.anchor.effective_base_price(self.base_price);
-
         let paused = self.anchor.is_paused();
         let is_interacting = matches!(self.rebuild_policy, view::RebuildPolicy::Debounced { .. });
 
@@ -1221,8 +1535,13 @@ impl HeatmapShader {
 
         if let Some(mid) = depth.mid_price() {
             let mid_rounded = mid.round_to_step(self.step);
-            self.anchor
-                .apply_mid_price(mid_rounded, &mut self.base_price);
+            // the axis marks the live price; the map itself moves in `follow_price`
+            if self.live_price.replace(mid_rounded) != Some(mid_rounded) {
+                self.canvas_invalidation.mark_axis_y();
+            }
+            if self.base_price.is_none() {
+                self.base_price = Some(mid_rounded);
+            }
         }
 
         self.clock = self.clock.anchor_with_update(update_t_ms);
@@ -1256,10 +1575,6 @@ impl HeatmapShader {
             self.rebuild_policy = self.rebuild_policy.promote_to_immediate();
         }
 
-        if self.anchor.effective_base_price(self.base_price) != prev_effective_base {
-            self.refresh_y_axis_gutter();
-            self.canvas_invalidation.mark_axis_y();
-        }
         if self.pending_history.is_none() {
             self.cache.save(&self.depth_history, &self.trades, false);
         }
@@ -1319,8 +1634,7 @@ impl HeatmapShader {
         if self.base_price.is_none()
             && let Some(mid) = mid
         {
-            self.anchor
-                .apply_mid_price(mid.round_to_step(self.step), &mut self.base_price);
+            self.base_price = Some(mid.round_to_step(self.step));
         }
         if matches!(self.clock, view::ExchangeClock::Uninit) {
             self.anchor
@@ -1385,8 +1699,12 @@ impl HeatmapShader {
         }
 
         let mut on_rows = buffer.to_vec();
-        self.level.trades_to_rows(&mut on_rows);
+        self.level.trades_to_rows(&mut on_rows, &self.ticker_info);
+        if self.config.icebergs {
+            self.icebergs.on_trades(buffer, &on_rows);
+        }
         let buffer = on_rows.as_slice();
+        self.note_last_trade(buffer);
 
         let aggr_interval = self.depth_history.aggr_time;
         self.trades.ingest_timed_trades(buffer);
@@ -1397,9 +1715,46 @@ impl HeatmapShader {
         self.try_rebuild_instances();
     }
 
-    /// Whether this Bookmap shows the other gold venues' trades: the XAUUSD CFD's.
-    pub fn takes_gold_venues(&self) -> bool {
-        exchange::adapter::convert::is_gold(&self.ticker_info.ticker)
+    fn note_last_trade(&mut self, trades: &[Trade]) {
+        let Some(last) = trades.iter().max_by_key(|trade| trade.time) else {
+            return;
+        };
+        if self.last_trade.is_some_and(|(time, _, _)| time > last.time) {
+            return;
+        }
+        if self.last_trade.map(|(_, _, sold)| sold) != Some(last.is_sell) {
+            self.canvas_invalidation.mark_axis_y();
+        }
+        self.last_trade = Some((last.time, last.qty, last.is_sell));
+    }
+
+    /// The base asset whose books on other exchanges this Bookmap adds to its own.
+    pub fn venue_book_base(&self) -> Option<String> {
+        self.venue_market()
+            .filter(|_| self.config.venue_books && !self.history_view)
+            .and_then(|_| exchange::adapter::venue_books::base_of(self.ticker_info))
+    }
+
+    pub fn insert_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
+        use exchange::adapter::venue_books::Venue;
+        if !matches!(book.venue, Venue::Okx | Venue::Bybit | Venue::Hyperliquid)
+            || self.venue_book_base().as_ref() != Some(&book.base)
+        {
+            return;
+        }
+        if let Some(gap) = self.venue_books.on_book(book, self.step) {
+            log::info!(
+                "Bookmap: {} book laid over {}, prices {:+.2}",
+                book.venue.name(),
+                self.ticker_info.ticker,
+                Price::from_units(gap).to_f64()
+            );
+        }
+    }
+
+    /// The market whose other venues' trades this Bookmap shows: the XAUUSD or US100 CFD's.
+    pub fn venue_market(&self) -> Option<crate::gold_venues::Market> {
+        crate::gold_venues::Market::of(&self.ticker_info.ticker)
     }
 
     fn reset_venue_trades(&mut self) {
@@ -1410,7 +1765,7 @@ impl HeatmapShader {
     /// The CVD panel from the trades held, the other venues' included when they count.
     fn restore_cvd(&mut self) {
         self.indicators.restore_cvd(&self.trades);
-        if self.takes_gold_venues() && crate::gold_venues::in_volume() {
+        if self.venue_market().is_some() && crate::gold_venues::in_volume() {
             let flow: Vec<Trade> = self
                 .venue_trades
                 .datapoints
@@ -1435,10 +1790,10 @@ impl HeatmapShader {
     /// Spans of stored other-venue trades still needed (epoch, from, to, single trades from):
     /// the shown book's.
     pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
-        if !self.takes_gold_venues()
-            || self.pending_history.is_some()
-            || self.pending_shared_history.is_some()
-        {
+        let Some(market) = self.venue_market() else {
+            return Vec::new();
+        };
+        if self.pending_history.is_some() || self.pending_shared_history.is_some() {
             return Vec::new();
         }
         let first = self
@@ -1454,10 +1809,10 @@ impl HeatmapShader {
         if from.saturating_add(10_000) >= to.min(now) {
             return Vec::new();
         }
-        crate::gold_venue_archive::want(from);
+        crate::gold_venue_archive::want(market, from);
         let generation = crate::gold_venues::generation();
         // its range is short: any arrival in it and all is read again
-        let (new, seen) = crate::gold_venues::arrivals(self.venue_span.seen);
+        let (new, seen) = crate::gold_venues::arrivals(market, self.venue_span.seen);
         self.venue_span.seen = seen;
         let arrived = new.iter().any(|(a, b)| *a <= to && *b >= from);
         if self.venue_span.generation != generation || arrived {
@@ -1487,20 +1842,21 @@ impl HeatmapShader {
         }
     }
 
-    /// Other gold venues' trades (on Binance XAUUSDT's level) for the bubbles, the volume strip,
+    /// Other venues' trades (on Binance's level) for the bubbles, the volume strip,
     /// the volume profile and the CVD.
     pub fn insert_venue_trades(&mut self, trades: &[Trade], live: bool) {
-        if !self.takes_gold_venues() || (live && self.history_view) {
+        if self.venue_market().is_none() || (live && self.history_view) {
             return;
         }
         let mut trades = crate::gold_venues::on_cfd_level(&self.ticker_info, trades);
-        self.level.trades_to_rows(&mut trades);
+        self.level.trades_to_rows(&mut trades, &self.ticker_info);
         self.add_venue_trades(trades, live);
     }
 
     fn add_venue_trades(&mut self, mut trades: Vec<Trade>, live: bool) {
         if live {
             self.venue_span.take_live(&mut trades);
+            self.note_last_trade(&trades);
         }
         if trades.is_empty() {
             return;
@@ -1772,6 +2128,20 @@ impl HeatmapShader {
         self.canvas_invalidation.mark_overlay_tooltip();
         self.canvas_invalidation.mark_overlay_scale_labels();
 
+        if !self.config.venue_books {
+            self.venue_books.clear();
+        }
+        if self.config.venue_books != prev.venue_books && self.venue_market().is_some() {
+            // each way has its own saved history
+            self.cache = HistoryCache::new(self.ticker_info, self.basis, self.step)
+                .with_venues(self.config.venue_books);
+            if !self.history_view {
+                self.reload_history();
+            }
+        }
+        if !self.config.icebergs {
+            self.icebergs = Default::default();
+        }
         if trade_visual_changed || order_filter_changed {
             self.try_rebuild_instances();
         }
@@ -1876,10 +2246,6 @@ impl HeatmapShader {
             None => return,
         };
 
-        // Keep trade-profile fade params synchronized with the same window used for
-        // instance building so overlay labels anchor to current geometry immediately.
-        self.scene.params.set_trade_fade(w);
-
         // If we are interacting (debounced), keep overlays on the *same* y-binning
         let mut effective_window = *w;
         if matches!(self.rebuild_policy, view::RebuildPolicy::Debounced { .. }) {
@@ -1909,7 +2275,11 @@ impl HeatmapShader {
                 .saturating_sub((*columns as u64 + 1).saturating_mul(aggr)),
             _ => u64::MAX,
         };
-        let from = effective_window.earliest.min(profile) / aggr * aggr;
+        // a bubble takes all its columns, also those left of the view
+        let bubbles = effective_window
+            .earliest
+            .saturating_sub(effective_window.bubble_columns() as u64 * aggr);
+        let from = bubbles.min(profile) / aggr * aggr;
         let merged = merged_trades(
             &self.trades,
             &self.venue_trades,
@@ -1986,6 +2356,8 @@ impl HeatmapShader {
         let new_steps_per_y_bin: i64 = w.steps_per_y_bin.max(1);
 
         self.scene.params.set_steps_per_y_bin(new_steps_per_y_bin);
+        let recenter_target =
+            view::aligned_to_bins(base_price, recenter_target, self.step, new_steps_per_y_bin);
 
         // Consume one-shot rebuild directives.
         let force_from_policy = self.rebuild_policy.take_force_rebuild_from_historical();
@@ -2100,7 +2472,6 @@ impl HeatmapShader {
             None => return,
         };
 
-        self.scene.params.set_trade_fade(w);
         if let Some(recenter_target) = self.scene.price_at_center(base_price, self.step)
             && self.depth_grid.should_recenter(recenter_target, self.step)
         {
@@ -2116,7 +2487,12 @@ impl HeatmapShader {
         let render_latest_time_eff = self.anchor.effective_render_latest_time(latest_time);
         let render_bucket: i64 = (render_latest_time_eff / aggr_time) as i64;
 
-        let (scroll_ref_bucket, origin_x) = self.anchor.sync_scroll_ref_and_origin_x(render_bucket);
+        let column_px = f64::from(self.scene.cell.width_world() * self.scene.camera.scale())
+            * f64::from(self.pixel_ratio.get());
+        let (scroll_ref_bucket, origin_x, drawn_phase) = self
+            .anchor
+            .sync_scroll_ref_and_origin_x(render_bucket, column_px);
+        self.drawn_phase = drawn_phase;
 
         let latest_time_for_heatmap = if self.anchor.is_paused() {
             render_latest_time_eff
@@ -2241,6 +2617,8 @@ impl HeatmapShader {
                 .or_else(|| self.depth_grid.y_anchor_price())
                 .unwrap_or(base_price)
         };
+        let recenter_target =
+            view::aligned_to_bins(base_price, recenter_target, self.step, steps_per_y_bin);
 
         // If live ingest is about to recenter, schedule a forced rebuild-from-historical
         if self.depth_grid.should_recenter(recenter_target, self.step) {
@@ -2299,6 +2677,7 @@ mod venue_tests {
 
     #[test]
     fn the_rows_keep_their_level_while_the_cfd_offset_moves_a_little() {
+        let info = level_info();
         let units = |usd: f64| Price::from_f64(usd).units;
         let source = Price::from_f64(3596.13);
         let mut level = SteadyLevel::default();
@@ -2307,8 +2686,11 @@ mod venue_tests {
             book.bids.insert(source, exchange::unit::Qty::from_f64(1.0));
             // as it arrives from the converted stream
             let book = exchange::adapter::convert::shift_depth(&book, units(offset));
-            level.update(book.shift, UnixMs::new(time));
-            let row = *exchange::adapter::convert::shift_depth(&book, -level.drift())
+            level.update(&book, UnixMs::new(time));
+            let row = *level
+                .book_to_rows(&book, &info)
+                .as_ref()
+                .unwrap_or(&book)
                 .bids
                 .keys()
                 .next()
@@ -2320,9 +2702,9 @@ mod venue_tests {
                 price: *book.bids.keys().next().unwrap(),
                 qty: exchange::unit::Qty::from_f64(1.0),
             }];
-            level.trades_to_rows(&mut trade);
+            level.trades_to_rows(&mut trade, &info);
             assert_eq!(trade[0].price, row);
-            (row, level.shown(row))
+            (row, level.shown(row, &info))
         };
         let price = |usd: f64| Price::from_f64(usd);
         assert_eq!(rows(-6.50, 1_000), (price(3589.63), price(3589.63)));
@@ -2331,6 +2713,66 @@ mod venue_tests {
         assert_eq!(rows(-6.40, 41_000), (price(3589.63), price(3589.73)));
         // too far from the candles: a new level
         assert_eq!(rows(-6.80, 61_000), (price(3589.33), price(3589.33)));
+    }
+
+    fn level_info() -> TickerInfo {
+        TickerInfo::new(convert_us100::ticker(), 0.01, 0.01, None)
+    }
+
+    #[test]
+    fn the_us100_rows_keep_every_order_on_its_row_while_the_ratio_moves() {
+        let info = level_info();
+        let mut source = Depth::default();
+        for tick in 0..400 {
+            source.bids.insert(
+                Price::from_f64(668.90 - f64::from(tick) * 0.01),
+                exchange::unit::Qty::from_f64(1.0),
+            );
+        }
+        let on = |ratio: f64| {
+            let mut book = Depth {
+                ratio,
+                ..Depth::default()
+            };
+            for (price, qty) in &source.bids {
+                book.bids
+                    .insert(convert_us100::relevel(*price, 1.0, ratio, &info), *qty);
+            }
+            book
+        };
+        let first = on(41.08418);
+        assert_eq!(first.bids.len(), 400);
+        let mut level = SteadyLevel::default();
+        level.update(&first, UnixMs::new(1_000));
+        assert!(level.book_to_rows(&first, &info).is_none());
+        for (n, ratio) in [41.0846, 41.08393, 41.0862].into_iter().enumerate() {
+            let book = on(ratio);
+            assert!(level.update(&book, UnixMs::new(21_000 + n as u64)));
+            let rows = level.book_to_rows(&book, &info).unwrap();
+            assert!(rows.bids.keys().eq(first.bids.keys()), "ratio {ratio}");
+            // shown as the market is now
+            assert!(
+                rows.bids
+                    .keys()
+                    .map(|row| level.shown(*row, &info))
+                    .eq(book.bids.keys().copied())
+            );
+            let best = *book.bids.keys().next_back().unwrap();
+            let mut trade = [Trade {
+                aggregate_id: 0,
+                time: UnixMs::new(30_000),
+                is_sell: false,
+                price: best,
+                qty: exchange::unit::Qty::from_f64(1.0),
+            }];
+            level.trades_to_rows(&mut trade, &info);
+            assert_eq!(Some(&trade[0].price), first.bids.keys().next_back());
+        }
+        // more than two points: a new level
+        let far = on(41.0880);
+        level.update(&far, UnixMs::new(61_000));
+        assert_eq!(level.drift(), 0);
+        assert!(level.book_to_rows(&far, &info).is_none());
     }
 
     #[test]
