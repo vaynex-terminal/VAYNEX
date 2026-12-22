@@ -1,6 +1,6 @@
 //@version=5
 // @vaynex-id core.gold-plans-flow
-// @vaynex-description XAUUSD paper signals. One shared log. Split exits are simulated. M1 Convert CFD: IR H1 2R, TailStepShake 1R, Multi-HVN 4R, QuietDrive Tight 1R, TailStepSweep 1R. Three Bar M30 2R with exact M1 footprint and H1 range, Day and Extended. M5: Scalp, Day and Extended. M15 shows Extended only. Click labels to toggle risk boxes or a log row to locate a signal. OHLC simulation, Scalp requires M5 XAUUSD CFD and exact Binance flow. Research only, no orders.
+// @vaynex-description XAUUSD paper signals. One shared log. Split exits are simulated. M1 Convert CFD: IR H1 2R, TailStepShake 1R, Multi-HVN 4R, QuietDrive Tight 1R, TailStepSweep 1R. Three Bar M30 2R with exact M1 footprint and H1 range, Day and Extended. M5: Scalp, Day and Extended. M15 shows Extended only. Click labels to toggle risk boxes or a log row to locate a signal. OHLC simulation, Scalp requires M5 XAUUSD CFD and complete flow. Flow = Binance plus the other gold exchanges turned on in Settings > Data. Research only, no orders.
 indicator("Gold Plans | Flow Paper",shorttitle="Gold Plans Flow",overlay=true,max_labels_count=160,max_boxes_count=500)
 shortOn = input.bool(true,"Scalp M5",group="1 · Plans")
 dayOn = input.bool(false,"Day M5",group="1 · Plans")

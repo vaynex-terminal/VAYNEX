@@ -68,6 +68,8 @@ use std::sync::Arc;
 
 mod gold_archive;
 mod gold_history;
+mod gold_venue_archive;
+mod gold_venues;
 
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--gold-history-build")) {
@@ -258,6 +260,10 @@ enum Message {
     VenueBook(Box<exchange::adapter::venue_books::VenueBook>),
     /// Market Delta's streams got trades (the charts redraw).
     MarketFlow,
+    /// Other exchanges' gold trades for the XAUUSD CFD footprint (`gold_venues`).
+    GoldVenueTrades(Vec<exchange::Trade>),
+    /// Recorded gold venue trades a chart asked for: pane, its trade sequence, trades.
+    GoldVenueHistory(uuid::Uuid, uuid::Uuid, std::sync::Arc<Vec<exchange::Trade>>),
     /// Test hook: the symbol search opened with this query (VAYNEX_DEBUG_OPEN=search:US100).
     DebugSearch(String),
     DebugCaptureBookmap(bool),
@@ -414,7 +420,7 @@ impl Flowsurface {
                 let message = match what.as_str() {
                     "indicators" => Message::TopBar(Top::Indicators),
                     "layouts" => Message::TopBar(Top::Layouts),
-                    "settings" => Message::TopBar(Top::Settings),
+                    "settings" | "settingsdata" => Message::TopBar(Top::Settings),
                     "footprint" => Message::TopBar(Top::Chart(ChartKind::Footprint)),
                     "heatmap" => Message::TopBar(Top::Chart(ChartKind::Heatmap)),
                     "oizones" => Message::TopBar(Top::OiZones),
@@ -862,6 +868,9 @@ impl Flowsurface {
             }
             Message::Tick(now) => {
                 self.sidebar.tickers_table.flush_last_trades(now);
+                if let Some(task) = self.gold_venue_history(now) {
+                    return task;
+                }
                 if perf_timing() {
                     static LAST: std::sync::Mutex<Option<std::time::Instant>> =
                         std::sync::Mutex::new(None);
@@ -1373,6 +1382,20 @@ impl Flowsurface {
                 }
             }
             Message::MarketFlow => {}
+            Message::GoldVenueTrades(trades) => {
+                let main = self.main_window.id;
+                for layout in self.layout_manager.layouts.iter_mut() {
+                    layout.dashboard.ingest_gold_venue_trades(&trades, main);
+                }
+            }
+            Message::GoldVenueHistory(pane, sequence, trades) => {
+                let main = self.main_window.id;
+                for layout in self.layout_manager.layouts.iter_mut() {
+                    layout
+                        .dashboard
+                        .ingest_gold_venue_history(pane, sequence, &trades, main);
+                }
+            }
             Message::VenueBook(book) => {
                 let main = self.main_window.id;
                 self.active_dashboard_mut().ingest_venue_book(&book, main);
@@ -2705,6 +2728,20 @@ impl Flowsurface {
                 }),
         );
 
+        let gold_venues = if self
+            .layout_manager
+            .layouts
+            .iter()
+            .any(|layout| layout.dashboard.wants_gold_venues(self.main_window.id))
+        {
+            Subscription::batch(gold_venues::wanted().into_iter().map(|index| {
+                Subscription::run_with(index, |index| gold_venues::stream(*index))
+                    .map(Message::GoldVenueTrades)
+            }))
+        } else {
+            Subscription::none()
+        };
+
         let market_flows = Subscription::batch(
             self.active_dashboard()
                 .market_flow_wants(self.main_window.id)
@@ -2719,6 +2756,7 @@ impl Flowsurface {
         );
 
         Subscription::batch(vec![
+            gold_venues,
             market_flows,
             venue_books,
             spot_books,
@@ -2730,6 +2768,51 @@ impl Flowsurface {
             hotkeys,
             dock,
         ])
+    }
+
+    /// Every 2 s: the recorded gold venue trades the XAUUSD CFD charts still need, read in the
+    /// background.
+    fn gold_venue_history(&mut self, now: std::time::Instant) -> Option<Task<Message>> {
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        {
+            let mut last = LAST.lock().ok()?;
+            if last.is_some_and(|at| now.duration_since(at) < std::time::Duration::from_secs(2)) {
+                return None;
+            }
+            *last = Some(now);
+        }
+        let main = self.main_window.id;
+        let wants: Vec<_> = self
+            .layout_manager
+            .layouts
+            .iter_mut()
+            .flat_map(|layout| layout.dashboard.gold_venue_history_wants(main))
+            .collect();
+        if wants.is_empty() {
+            return None;
+        }
+        Some(Task::batch(wants.into_iter().map(
+            |(pane, sequence, from, to, detail_from)| {
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            gold_venues::load(from, to, detail_from)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    move |trades| {
+                        if !trades.is_empty() {
+                            log::info!(
+                                "gold venues: {} stored trades for a chart ({from}..{to})",
+                                trades.len()
+                            );
+                        }
+                        Message::GoldVenueHistory(pane, sequence, std::sync::Arc::new(trades))
+                    },
+                )
+            },
+        )))
     }
 
     /// The active tab's streams plus the candles and trades of every other tab, so a tab

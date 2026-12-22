@@ -570,8 +570,7 @@ impl TickersTable {
                     })
                     .filter_map(|row| {
                         let is_us100 = exchange::adapter::convert_us100::is_convert(&row.ticker);
-                        let is_convert =
-                            exchange::adapter::convert::is_gold(&row.ticker);
+                        let is_convert = exchange::adapter::convert::is_gold(&row.ticker);
                         let symbol = if is_convert {
                             "XAUUSDT".to_string()
                         } else if is_us100 {
@@ -585,7 +584,8 @@ impl TickersTable {
                         {
                             Some(close) => close,
                             None if is_us100 => {
-                                if exchange::adapter::convert::cfd_closed(exchange::clock::now_ms()) {
+                                if exchange::adapter::convert::cfd_closed(exchange::clock::now_ms())
+                                {
                                     return None;
                                 }
                                 prices.get(&symbol)? * exchange::adapter::convert_us100::ratio()

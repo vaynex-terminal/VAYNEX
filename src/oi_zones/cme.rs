@@ -2195,8 +2195,10 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_pdf_text() {
-        let (Ok(inp), Ok(out)) = (std::env::var("VAYNEX_PDF_TEXT"), std::env::var("VAYNEX_PDF_OUT"))
-        else {
+        let (Ok(inp), Ok(out)) = (
+            std::env::var("VAYNEX_PDF_TEXT"),
+            std::env::var("VAYNEX_PDF_OUT"),
+        ) else {
             return;
         };
         let pages = pdf::pages_text(&std::fs::read(inp).unwrap()).unwrap();

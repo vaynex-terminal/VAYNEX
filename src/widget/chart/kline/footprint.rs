@@ -161,7 +161,7 @@ fn grouped_footprint_rows(
     };
     // `trades` is a hash map: group through an ordered map
     let mut rows: BTreeMap<Price, (Qty, Qty)> = BTreeMap::new();
-    for (price, trades) in &footprint.trades {
+    for (price, trades) in footprint.rows() {
         let row = rows.entry(price.floor_to_step(group_step)).or_default();
         row.0 += trades.buy_qty;
         row.1 += trades.sell_qty;
@@ -339,6 +339,7 @@ mod footprint_summary_tests {
     fn hover_box_reads_volume_imbalance_and_poc() {
         let tick = exchange::unit::MinTicksize::new(-1);
         let row = |buy: f64, sell: f64, above_buy, below_sell, poc| FootprintInspectRow {
+            others: 0.0,
             busiest: false,
             low: Price::from_f64(100.0),
             high: Price::from_f64(100.0),
@@ -555,7 +556,7 @@ impl<'a> FootprintImbalance<'a> {
             .checked_add_steps(1, self.tick_size)
             .map(|price| {
                 self.footprint
-                    .trades
+                    .rows()
                     .get(&price)
                     .map_or(0.0, |group| group.buy_qty.to_f64())
             });
@@ -564,7 +565,7 @@ impl<'a> FootprintImbalance<'a> {
             .checked_add_steps(-1, self.tick_size)
             .map(|price| {
                 self.footprint
-                    .trades
+                    .rows()
                     .get(&price)
                     .map_or(0.0, |group| group.sell_qty.to_f64())
             });
@@ -1368,7 +1369,7 @@ fn shown(q: f64) -> f64 {
 fn set_footprint_percent_base(footprint: &KlineTrades) {
     PCT_BASE.set(Some(
         footprint
-            .trades
+            .rows()
             .values()
             .map(|group| group.total_qty().to_f64())
             .sum(),
@@ -1870,6 +1871,8 @@ impl FootprintPin {
 }
 
 struct FootprintInspectRow {
+    /// Of buy + sell, what other venues traded (merged gold footprint).
+    others: f64,
     low: Price,
     high: Price,
     buy: f64,
@@ -2028,7 +2031,7 @@ impl FootprintRenderer<'_> {
                 day = time / DAY_MS;
                 profile.clear();
             }
-            for (price, group) in &point.footprint.trades {
+            for (price, group) in point.footprint.rows() {
                 *profile.entry(*price).or_default() +=
                     group.buy_qty.to_f64() + group.sell_qty.to_f64();
             }
@@ -2122,7 +2125,7 @@ impl FootprintRenderer<'_> {
             return;
         }
         let mut rows: Vec<(Price, f64, f64)> = footprint
-            .trades
+            .rows()
             .iter()
             .map(|(price, g)| (*price, g.buy_qty.to_f64(), g.sell_qty.to_f64()))
             .collect();
@@ -2314,7 +2317,7 @@ impl FootprintRenderer<'_> {
             }
             let (buy, sell) = point
                 .footprint
-                .trades
+                .rows()
                 .values()
                 .fold((0.0, 0.0), |(b, s), g| {
                     (b + g.buy_qty.to_f64(), s + g.sell_qty.to_f64())
@@ -2435,7 +2438,7 @@ impl FootprintRenderer<'_> {
             let k = point.kline;
             let volume: f64 = point
                 .footprint
-                .trades
+                .rows()
                 .values()
                 .map(|g| g.buy_qty.to_f64() + g.sell_qty.to_f64())
                 .sum();
@@ -2568,7 +2571,7 @@ impl FootprintRenderer<'_> {
                     color,
                 );
 
-                let trades = &point.footprint.trades;
+                let trades = point.footprint.rows();
                 if trades.is_empty() {
                     return;
                 }
@@ -2836,7 +2839,7 @@ impl FootprintRenderer<'_> {
         if coalesce {
             scene.for_each_bar(self.series, |series_index, index, _, x_unit, point| {
                 if series_index != 0
-                    || point.footprint.trades.is_empty()
+                    || point.footprint.rows().is_empty()
                     || !in_visible_range(x_unit)
                 {
                     return;
@@ -2957,10 +2960,10 @@ impl FootprintRenderer<'_> {
                     let mut layout = FootprintColumnLayout::new(
                         x_center,
                         footprint_width,
-                        imbalance.is_some() && !footprint.trades.is_empty(),
+                        imbalance.is_some() && !footprint.rows().is_empty(),
                     );
                     layout.readability = self.text_readability;
-                    if slim_candle && draw_clusters && !footprint.trades.is_empty() {
+                    if slim_candle && draw_clusters && !footprint.rows().is_empty() {
                         layout = layout.with_candle_placement(candle_placement);
                     }
                     let kind = self.footprint.cluster_kind;
@@ -3022,7 +3025,7 @@ impl FootprintRenderer<'_> {
                             max_cluster_qty,
                             footprint.max_cluster_qty_all(self.footprint.cluster_kind),
                         );
-                        for (price, group) in &footprint.trades {
+                        for (price, group) in footprint.rows() {
                             let row_height =
                                 row_height(scene, *price, tick_size, anchor).max(min_row_height);
                             let y = scene
@@ -3074,7 +3077,7 @@ impl FootprintRenderer<'_> {
                         }
                     }
 
-                    if draw_clusters && !coalesce && !footprint.trades.is_empty() {
+                    if draw_clusters && !coalesce && !footprint.rows().is_empty() {
                         let row_h = row_height(scene, point.kline.close, tick_size, anchor)
                             .max(min_row_height);
                         self.fill_bar_marks(
@@ -3088,14 +3091,14 @@ impl FootprintRenderer<'_> {
                             cells_bottom,
                         );
                     }
-                    if read_rows && !footprint.trades.is_empty() {
+                    if read_rows && !footprint.rows().is_empty() {
                         let mut cells: Vec<(Price, f64, f64)> = match grouped_rows.get(&index) {
                             Some(rows) => rows
                                 .iter()
                                 .map(|&(price, buy, sell)| (price, buy.to_f64(), sell.to_f64()))
                                 .collect(),
                             None => footprint
-                                .trades
+                                .rows()
                                 .iter()
                                 .map(|(price, group)| {
                                     (*price, group.buy_qty.to_f64(), group.sell_qty.to_f64())
@@ -3125,7 +3128,7 @@ impl FootprintRenderer<'_> {
                         let edges = if grouped_rows.contains_key(&index) {
                             let step = tick_size.units.max(1);
                             let mut real: Vec<Row> = footprint
-                                .trades
+                                .rows()
                                 .iter()
                                 .map(|(price, group)| Row {
                                     level: price.units.div_euclid(step),
@@ -3234,7 +3237,7 @@ impl FootprintRenderer<'_> {
 
                     // ATAS: the bar's cluster framed in its candle colour, its volume and delta
                     // in a box above the high
-                    if draw_clusters && !footprint.trades.is_empty() {
+                    if draw_clusters && !footprint.rows().is_empty() {
                         let color = self.candlestick_color(
                             point.kline.close >= point.kline.open,
                             palette,
@@ -3255,7 +3258,7 @@ impl FootprintRenderer<'_> {
                             );
                         }
                         let (mut volume, mut delta) = (0.0_f64, 0.0_f64);
-                        for group in footprint.trades.values() {
+                        for group in footprint.rows().values() {
                             let (b, s) = (group.buy_qty.to_f64(), group.sell_qty.to_f64());
                             volume += b + s;
                             delta += b - s;
@@ -3355,7 +3358,7 @@ impl FootprintRenderer<'_> {
                                 generated_accents,
                             ),
                             {
-                                let has_cells = draw_clusters && !footprint.trades.is_empty();
+                                let has_cells = draw_clusters && !footprint.rows().is_empty();
                                 match self.footprint.display.candle_body {
                                     Body::Outline => 0.0,
                                     Body::Center | Body::Left | Body::Right => {
@@ -3417,7 +3420,7 @@ impl FootprintRenderer<'_> {
             let k = &point.kline;
             let in_steps = |p: exchange::unit::Price| p.units as f64 / step as f64;
             let (high, low) = (in_steps(k.high), in_steps(k.low));
-            let trades = &point.footprint.trades;
+            let trades = point.footprint.rows();
             let mut bar = footprint_reads::AbsBar {
                 high,
                 low,
@@ -3633,7 +3636,7 @@ impl FootprintRenderer<'_> {
                 // the smaller side at least `balance` of the larger (not a stray print), the row
                 // at least `row` of the bar's average row (the tails of any bar are thinner than
                 // its middle) and each side at least `min_volume` (the ATAS volume filter)
-                let trades = &point.footprint.trades;
+                let trades = point.footprint.rows();
                 let average_row = if trades.is_empty() {
                     0.0
                 } else {
@@ -3711,7 +3714,7 @@ impl FootprintRenderer<'_> {
                 .iter()
                 .filter_map(|(index, is_high)| {
                     let (_, point) = points.get(*index)?;
-                    let trades = &point.footprint.trades;
+                    let trades = point.footprint.rows();
                     let row = if *is_high {
                         trades.keys().max()?
                     } else {
@@ -3734,12 +3737,12 @@ impl FootprintRenderer<'_> {
             // and every bar's absorption / exhaustion on its real rows
             let reads: Vec<String> = points
                 .iter()
-                .filter(|(_, p)| !p.footprint.trades.is_empty())
+                .filter(|(_, p)| !p.footprint.rows().is_empty())
                 .filter_map(|(_, point)| {
                     let step = base_series.tick_size().units.max(1);
                     let mut rows: Vec<footprint_reads::Row> = point
                         .footprint
-                        .trades
+                        .rows()
                         .iter()
                         .map(|(price, g)| footprint_reads::Row {
                             level: price.units.div_euclid(step),
@@ -3789,7 +3792,7 @@ impl FootprintRenderer<'_> {
             };
             let filled = points
                 .iter()
-                .filter(|(_, p)| !p.footprint.trades.is_empty())
+                .filter(|(_, p)| !p.footprint.rows().is_empty())
                 .count();
             let text = format!(
                 "[{filled} bars with trades] {} || reads: {} || abs: {}",
@@ -3903,7 +3906,7 @@ impl FootprintRenderer<'_> {
             if series_index != 0 || !in_visible_range(x_unit) {
                 return;
             }
-            let Some(summary) = point.footprint.trade_summary() else {
+            let Some(summary) = point.footprint.shown_summary() else {
                 return;
             };
             let (buy, sell) = (summary.buy_qty.to_f64(), summary.sell_qty.to_f64());
@@ -3944,7 +3947,7 @@ impl FootprintRenderer<'_> {
                     day = time / DAY_MS;
                     running = 0.0;
                 }
-                if let Some(summary) = point.footprint.trade_summary() {
+                if let Some(summary) = point.footprint.shown_summary() {
                     let delta = summary.buy_qty.to_f64() - summary.sell_qty.to_f64();
                     running += delta;
                     total += delta;
@@ -4408,7 +4411,7 @@ impl FootprintRenderer<'_> {
         scene.for_each_bar(self.series, |series_index, _, _, x_unit, point| {
             if found
                 || series_index != 0
-                || point.footprint.trades.is_empty()
+                || point.footprint.rows().is_empty()
                 || (scene.map_x_plot(x_unit) - at.x).abs() >= spacing * 0.5
             {
                 return;
@@ -4450,7 +4453,15 @@ impl FootprintRenderer<'_> {
                         .as_ref()
                         .is_none_or(|other| (y - at.y).abs() < (other.y - at.y).abs())
                 {
+                    let own: f64 = point
+                        .footprint
+                        .trades
+                        .iter()
+                        .filter(|(price, _)| **price >= low && **price <= high)
+                        .map(|(_, group)| group.total_qty().to_f64())
+                        .sum();
                     hit = Some(FootprintInspectRow {
+                        others: (buy + sell - own).max(0.0),
                         low,
                         high,
                         buy,
@@ -4508,7 +4519,7 @@ impl FootprintRenderer<'_> {
             lines.push(("CANDLE".to_owned(), FP_INSPECT_MUTED));
             let mut rows: Vec<_> = point
                 .footprint
-                .trades
+                .rows()
                 .iter()
                 .map(|(&p, g)| (p, g.buy_qty.to_f64(), g.sell_qty.to_f64()))
                 .collect();
@@ -4748,6 +4759,16 @@ fn inspect_row_lines(
             delta_color(delta),
         ),
     ];
+    if row.others > volume * 1e-6 {
+        lines.push((
+            format!(
+                "Binance {}   other exchanges {}",
+                short_qty(volume - row.others),
+                short_qty(row.others)
+            ),
+            FP_INSPECT_MUTED,
+        ));
+    }
     // diagonal imbalance, as the footprint marks it: Ask against the Bid one row down,
     // Bid against the Ask one row up, past the footprint's threshold
     let ratio = |qty: f64, diagonal: f64| {

@@ -388,7 +388,11 @@ impl Yahoo {
 
     /// QQQ option OI as Nasdaq 100 zones (CBOE delayed quotes): strikes onto the US100 CFD's
     /// level with its live QQQ ratio, OI in index units (a contract is 100 shares).
-    pub async fn fetch_qqq(&self, client: &reqwest::Client, now_ms: f64) -> Result<Snapshot, String> {
+    pub async fn fetch_qqq(
+        &self,
+        client: &reqwest::Client,
+        now_ms: f64,
+    ) -> Result<Snapshot, String> {
         let ndx = Self::chart(client, "%5ENDX").await?;
         let vxn = Self::chart(client, "%5EVXN")
             .await

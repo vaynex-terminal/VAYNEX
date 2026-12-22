@@ -159,17 +159,71 @@ pub struct State {
     m: VecDeque<Bar>,
     tf: [Bucket; 5],
     last_id: u64,
+    link: Link,
     pending: Option<(i64, f64, f64, f64, [bool; 3])>,
+}
+/// Whether the flow runs on from the bar before, told to the plans as trade numbers without a
+/// gap. The market's own IDs prove it; where they have a hole, the other venues' trades stand in.
+#[derive(Default)]
+struct Link {
+    time: i64,
+    /// The own market's last ID, when its minute was whole.
+    own_last: Option<f64>,
+    merged: bool,
+    /// Bars in a row without trades of the own market.
+    without_own: u32,
+    seq: f64,
+}
+/// The other venues alone carry the plans this many minutes at most.
+const MAX_WITHOUT_OWN: u32 = 60;
+impl Link {
+    fn number(&mut self, f: &mut IndicatorFrame) {
+        let time = f.time / 60000;
+        let next = self.time + 1 == time;
+        let (merged, own) = f
+            .gold_flow
+            .as_ref()
+            .map_or((false, true), |flow| (true, flow.own));
+        let Some(trade) = f.chart.trade.as_mut() else {
+            self.time = 0;
+            return;
+        };
+        let (Some(first), Some(last)) = (trade.wick[10], trade.wick[11]) else {
+            self.time = 0;
+            return;
+        };
+        self.without_own = if own { 0 } else { self.without_own + 1 };
+        if !own && (!next || self.without_own > MAX_WITHOUT_OWN) {
+            f.chart.trade = None;
+            f.gold_levels = None;
+            self.time = 0;
+            return;
+        }
+        let whole = first > 0.0;
+        let linked = next && (merged || self.merged || self.own_last == Some(first - 1.0));
+        self.seq += if linked { 1.0 } else { 2.0 };
+        trade.wick[10] = Some(self.seq);
+        trade.wick[11] = Some(self.seq);
+        self.time = time;
+        self.own_last = whole.then_some(last);
+        self.merged = merged;
+    }
 }
 const TF: [i64; 5] = [5, 15, 60, 240, 1440];
 fn cents(x: f64) -> f64 {
     (x * 100. - 1e-7).ceil() / 100.
 }
 impl State {
-    pub fn step(&mut self, f: &IndicatorFrame) -> [f64; 6] {
+    /// Puts the merged flow and the setups of this closed M1 bar into `f`.
+    pub fn feed(&mut self, f: &mut IndicatorFrame) {
+        super::with_gold_flow(f);
+        self.link.number(f);
+        f.gold_setup = self.step(f);
+    }
+    fn step(&mut self, f: &IndicatorFrame) -> [f64; 6] {
         let c = &f.chart;
         let Some((tr, levels)) = c.trade.zip(f.gold_levels.as_deref()) else {
-            *self = Self::default();
+            self.restart();
             return [0.; 6];
         };
         let (Some(o), Some(h), Some(l), Some(close), Some(poc), Some(first), Some(last)) = (
@@ -181,7 +235,7 @@ impl State {
             tr.wick[10],
             tr.wick[11],
         ) else {
-            *self = Self::default();
+            self.restart();
             return [0.; 6];
         };
         let b = Bar {
@@ -200,10 +254,16 @@ impl State {
             && first as u64 != self.last_id + 1
             && self.m.front().is_some_and(|p| p.t + 1 == b.t)
         {
-            *self = Self::default();
+            self.restart();
         }
         self.last_id = last as u64;
         self.advance(b, levels)
+    }
+    fn restart(&mut self) {
+        *self = Self {
+            link: std::mem::take(&mut self.link),
+            ..Self::default()
+        };
     }
     fn advance(&mut self, b: Bar, levels: &[(f64, f64)]) -> [f64; 6] {
         let mut out = [0.; 6];
@@ -398,6 +458,40 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A hole in Binance's IDs breaks the run on Binance alone, not when other venues traded.
+    #[test]
+    fn other_venues_carry_the_flow_over_a_hole() {
+        let mut link = Link::default();
+        let mut number = |minute: i64, ids: Option<(f64, f64)>, merged: Option<bool>| {
+            let mut trade = indicator_engine::TradeAggregate::default();
+            if let Some((first, last)) = ids {
+                trade.wick[10] = Some(first);
+                trade.wick[11] = Some(last);
+            }
+            let mut f = crate::chart::kline::indicators::scripting::test_frame(minute * 60000);
+            f.chart.trade = Some(trade);
+            f.gold_flow = merged.map(|own| {
+                std::sync::Arc::new(indicator_engine::GoldFlow {
+                    trade,
+                    own,
+                    levels: std::sync::Arc::from([]),
+                })
+            });
+            link.number(&mut f);
+            f.chart.trade.and_then(|t| t.wick[10])
+        };
+        let a = number(1, Some((5., 9.)), None).unwrap();
+        assert_eq!(number(2, Some((10., 12.)), None), Some(a + 1.));
+        assert_eq!(number(3, Some((20., 22.)), None), Some(a + 3.));
+        assert_eq!(number(4, Some((0., 0.)), Some(true)), Some(a + 4.));
+        assert_eq!(number(5, Some((0., 0.)), Some(false)), Some(a + 5.));
+        assert_eq!(number(6, Some((40., 41.)), Some(true)), Some(a + 6.));
+        // a minute is missing altogether
+        assert_eq!(number(8, Some((42., 43.)), Some(true)), Some(a + 8.));
+        assert_eq!(number(9, None, None), None);
+        // the other venues alone never start the flow
+        assert_eq!(number(10, Some((0., 0.)), Some(false)), None);
+    }
     #[test]
     fn separated_nodes() {
         let map = (0..20)

@@ -35,6 +35,12 @@ pub enum ExtraVenue {
     Dydx,
     Lighter,
     Aster,
+    /// USDT perpetuals with a full VAYNEX connector, listened to here for the merged gold
+    /// footprint (`gold_venues`): OKX swap, Bybit linear, Hyperliquid, Binance USD-M.
+    OkxPerp,
+    BybitPerp,
+    HyperliquidPerp,
+    BinancePerp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,7 +65,7 @@ pub enum ExtraEvent {
 /// What a venue needs looked up before it subscribes.
 #[derive(Debug, Clone, Default)]
 struct Prep {
-    /// Coins per contract (Gate futures).
+    /// Coins per contract (Gate futures, OKX swaps).
     contract: f64,
     /// Market number (Lighter).
     market_id: Option<u64>,
@@ -108,6 +114,12 @@ impl ExtraVenue {
             ExtraVenue::Dydx => format!("{}-USD", if gold { "PAXG" } else { b }),
             ExtraVenue::Lighter => (if gold { "XAU" } else { b }).to_owned(),
             ExtraVenue::Aster => format!("{}USDT", if gold { "XAU" } else { b }),
+            ExtraVenue::OkxPerp => format!("{}-USDT-SWAP", if gold { "XAU" } else { b }),
+            ExtraVenue::BybitPerp => format!("{}USDT", if gold { "XAU" } else { b }),
+            // HIP-3 gold of trade.xyz (the XYZ100 deployer)
+            ExtraVenue::HyperliquidPerp => (if gold { "xyz:GOLD" } else { b }).to_owned(),
+            // the gold token's perpetual (XAUUSDT itself is the chart's own)
+            ExtraVenue::BinancePerp => format!("{}USDT", if gold { "PAXG" } else { b }),
         })
     }
 
@@ -134,6 +146,17 @@ impl ExtraVenue {
                 "fstream.asterdex.com",
                 format!(
                     "wss://fstream.asterdex.com/ws/{}@aggTrade",
+                    symbol.to_lowercase()
+                ),
+            ),
+            ExtraVenue::OkxPerp => fixed("ws.okx.com", "/ws/v5/public"),
+            ExtraVenue::BybitPerp => fixed("stream.bybit.com", "/v5/public/linear"),
+            ExtraVenue::HyperliquidPerp => fixed("api.hyperliquid.xyz", "/ws"),
+            ExtraVenue::BinancePerp => (
+                "fstream.binance.com",
+                // USD-M market data moved under /market (as the Binance connector)
+                format!(
+                    "wss://fstream.binance.com/market/stream?streams={}@aggTrade",
                     symbol.to_lowercase()
                 ),
             ),
@@ -184,7 +207,16 @@ impl ExtraVenue {
             ExtraVenue::Lighter => json!({
                 "type": "subscribe", "channel": format!("trade/{}", prep.market_id?),
             }),
-            ExtraVenue::Aster => return None,
+            ExtraVenue::Aster | ExtraVenue::BinancePerp => return None,
+            ExtraVenue::OkxPerp => json!({
+                "op": "subscribe", "args": [{"channel": "trades", "instId": symbol}],
+            }),
+            ExtraVenue::BybitPerp => {
+                json!({"op": "subscribe", "args": [format!("publicTrade.{symbol}")]})
+            }
+            ExtraVenue::HyperliquidPerp => json!({
+                "method": "subscribe", "subscription": {"type": "trades", "coin": symbol},
+            }),
         })
     }
 
@@ -207,6 +239,9 @@ impl ExtraVenue {
                 json!({"event": "ping", "cid": 1}).to_string()
             }
             ExtraVenue::Dydx | ExtraVenue::Lighter => json!({"type": "ping"}).to_string(),
+            ExtraVenue::OkxPerp => "ping".to_owned(),
+            ExtraVenue::BybitPerp => json!({"op": "ping"}).to_string(),
+            ExtraVenue::HyperliquidPerp => json!({"method": "ping"}).to_string(),
             _ => return None,
         })
     }
@@ -215,6 +250,11 @@ impl ExtraVenue {
     fn reply(self, json: &Value) -> Option<String> {
         (self == ExtraVenue::CryptoCom && json["method"].as_str() == Some("public/heartbeat"))
             .then(|| json!({"id": json["id"], "method": "public/respond-heartbeat"}).to_string())
+    }
+
+    /// Coins in one contract of the venue's perpetual, for venues that size trades in contracts.
+    pub async fn contract_size(self, coin: &str) -> Option<f64> {
+        Some(self.prepare(&self.symbol(coin)?).await.ok()?.contract)
     }
 
     /// Looks up what the venue needs (contract size, market number); Err(None) = not listed.
@@ -259,6 +299,20 @@ impl ExtraVenue {
                     .ok_or(None)?;
                 Ok(Prep {
                     market_id: Some(id),
+                    ..Prep::default()
+                })
+            }
+            ExtraVenue::OkxPerp => {
+                let v = get(format!(
+                    "{}/api/v5/public/instruments?instType=SWAP&instId={symbol}",
+                    super::hub::okex::okx_origin()
+                ))
+                .await?;
+                let contract = num(&v["data"][0]["ctVal"])
+                    .filter(|c| *c > 0.0)
+                    .ok_or(None)?;
+                Ok(Prep {
+                    contract,
                     ..Prep::default()
                 })
             }
@@ -488,7 +542,67 @@ fn parse(
             }));
             Ok(out)
         }
-        ExtraVenue::Aster => {
+        ExtraVenue::OkxPerp => {
+            if json["event"].as_str() == Some("error") {
+                return Err(None);
+            }
+            if json["arg"]["channel"].as_str() != Some("trades") {
+                return Ok(Vec::new());
+            }
+            // `sz` in contracts, `side` the taker's
+            Ok(rows(&json["data"], &|r| {
+                Some(ExtraTrade {
+                    time: num(&r["ts"])? as u64,
+                    price: num(&r["px"])?,
+                    coin: num(&r["sz"])? * prep.contract,
+                    is_sell: r["side"].as_str()? == "sell",
+                })
+            }))
+        }
+        ExtraVenue::BybitPerp => {
+            if json["op"].as_str() == Some("subscribe") && json["success"] == false {
+                return Err(None);
+            }
+            if !json["topic"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("publicTrade."))
+            {
+                return Ok(Vec::new());
+            }
+            // `S` the taker's side, `v` in the coin
+            Ok(rows(&json["data"], &|r| {
+                Some(ExtraTrade {
+                    time: r["T"].as_u64()?,
+                    price: num(&r["p"])?,
+                    coin: num(&r["v"])?,
+                    is_sell: r["S"].as_str()? == "Sell",
+                })
+            }))
+        }
+        ExtraVenue::HyperliquidPerp => {
+            if json["channel"].as_str() == Some("error") {
+                return Err(None);
+            }
+            if json["channel"].as_str() != Some("trades") {
+                return Ok(Vec::new());
+            }
+            // `side` the taker's: "A" = sold into the bids
+            Ok(rows(&json["data"], &|r| {
+                Some(ExtraTrade {
+                    time: r["time"].as_u64()?,
+                    price: num(&r["px"])?,
+                    coin: num(&r["sz"])?,
+                    is_sell: r["side"].as_str()? == "A",
+                })
+            }))
+        }
+        ExtraVenue::Aster | ExtraVenue::BinancePerp => {
+            // a combined stream wraps each event in {"stream", "data"}
+            let json = if json["data"].is_object() {
+                &json["data"]
+            } else {
+                &json
+            };
             if json["e"].as_str() != Some("aggTrade") {
                 return Ok(Vec::new());
             }
@@ -623,6 +737,35 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn gold_perps_of_full_connectors() {
+        let t = p(
+            ExtraVenue::OkxPerp,
+            r#"{"arg":{"channel":"trades","instId":"XAU-USDT-SWAP"},"data":[{"instId":"XAU-USDT-SWAP","tradeId":"1","px":"4401.2","sz":"30","side":"sell","ts":"1797900000000"}]}"#,
+        );
+        assert!(t[0].is_sell && (t[0].coin - 0.003).abs() < 1e-12 && t[0].price == 4401.2);
+        let t = p(
+            ExtraVenue::BybitPerp,
+            r#"{"topic":"publicTrade.XAUUSDT","type":"snapshot","ts":1,"data":[{"T":1797900000000,"s":"XAUUSDT","S":"Buy","v":"0.5","p":"4401.0"}]}"#,
+        );
+        assert!(!t[0].is_sell && t[0].coin == 0.5);
+        let t = p(
+            ExtraVenue::HyperliquidPerp,
+            r#"{"channel":"trades","data":[{"coin":"xyz:GOLD","side":"A","px":"4400.9","sz":"1.25","time":1797900000000,"tid":5}]}"#,
+        );
+        assert!(t[0].is_sell && t[0].coin == 1.25);
+        let t = p(
+            ExtraVenue::BinancePerp,
+            r#"{"e":"aggTrade","E":1,"s":"PAXGUSDT","a":1,"p":"4410.0","q":"2","T":1797900000000,"m":true}"#,
+        );
+        assert!(t[0].is_sell && t[0].coin == 2.0);
+        assert_eq!(
+            ExtraVenue::HyperliquidPerp.symbol("GOLD").unwrap(),
+            "xyz:GOLD"
+        );
+        assert_eq!(ExtraVenue::BinancePerp.symbol("XAU").unwrap(), "XAUUSDT");
     }
 
     #[test]

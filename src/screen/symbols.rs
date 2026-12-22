@@ -549,9 +549,9 @@ pub const MT5_DATA_NOTE: &str =
 /// "XAUUSD CFD": Binance's gold perpetual moved onto the broker CFD's price level.
 fn convert_info() -> SymbolInfo {
     let note = if exchange::adapter::convert::is_live() {
-        "Binance XAUUSDT trades + book (real), shifted to the CFD price (live gap to Swissquote's gold bid)"
+        "Binance XAUUSDT candles + book and the gold trades of Binance and other exchanges (Settings > Data), shifted to the CFD price (live gap to Swissquote's gold bid)"
     } else {
-        "Binance XAUUSDT trades + book (real), shifted to the CFD price (built-in gap until the live one)"
+        "Binance XAUUSDT candles + book and the gold trades of Binance and other exchanges (Settings > Data), shifted to the CFD price (built-in gap until the live one)"
     };
     SymbolInfo {
         symbol: "XAUUSD CFD".to_owned(),

@@ -7,8 +7,8 @@
 //! over about five minutes, and logged so past bars keep the ratio of their own time.
 //! Measured over 8 days (Dec 2026): scaled QQQUSDT within ±9 points of ^NDX (5th-95th
 //! percentile) during US cash hours, 5-minute returns correlating 0.988.
-use crate::{Kline, Price, Ticker, TickerInfo, Trade};
 use super::Exchange;
+use crate::{Kline, Price, Ticker, TickerInfo, Trade};
 use std::sync::{
     OnceLock, RwLock,
     atomic::{AtomicU64, Ordering},
@@ -106,7 +106,11 @@ fn append(entries: &[(u64, f64)]) {
         let _ = std::fs::create_dir_all(dir);
     }
     use std::io::Write;
-    if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+    if let Ok(mut out) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(f)
+    {
         for (t, v) in entries {
             let _ = writeln!(out, "{t},{v:.6}");
         }
@@ -176,8 +180,16 @@ pub fn scale_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> V
 pub fn scale_depth(depth: &crate::depth::Depth, info: &TickerInfo) -> crate::depth::Depth {
     let r = ratio();
     crate::depth::Depth {
-        bids: depth.bids.iter().map(|(p, q)| (scale(*p, r, info), *q)).collect(),
-        asks: depth.asks.iter().map(|(p, q)| (scale(*p, r, info), *q)).collect(),
+        bids: depth
+            .bids
+            .iter()
+            .map(|(p, q)| (scale(*p, r, info), *q))
+            .collect(),
+        asks: depth
+            .asks
+            .iter()
+            .map(|(p, q)| (scale(*p, r, info), *q))
+            .collect(),
         complete: depth
             .complete
             .iter()
@@ -195,7 +207,12 @@ fn next_ratio(previous: Option<f64>, sample: f64) -> f64 {
 
 async fn json(client: &reqwest::Client, req: reqwest::RequestBuilder) -> Option<serde_json::Value> {
     let _ = client;
-    req.send().await.ok()?.json::<serde_json::Value>().await.ok()
+    req.send()
+        .await
+        .ok()?
+        .json::<serde_json::Value>()
+        .await
+        .ok()
 }
 
 /// XYZ100 oracle price from Hyperliquid's xyz dex (the Nasdaq 100 cash index).
@@ -222,10 +239,10 @@ async fn seed(client: &reqwest::Client) {
         return;
     }
     let until = first.unwrap_or_else(crate::clock::now_ms);
-    let hl = client
-        .post("https://api.hyperliquid.xyz/info")
-        .json(&serde_json::json!({"type": "candleSnapshot", "req": {"coin": "xyz:XYZ100",
-            "interval": "1d", "startTime": LISTED_MS, "endTime": until}}));
+    let hl = client.post("https://api.hyperliquid.xyz/info").json(
+        &serde_json::json!({"type": "candleSnapshot", "req": {"coin": "xyz:XYZ100",
+            "interval": "1d", "startTime": LISTED_MS, "endTime": until}}),
+    );
     let bn = client.get(format!(
         "https://fapi.binance.com/fapi/v1/klines?symbol={SOURCE}&interval=1d&startTime={LISTED_MS}&limit=1000"
     ));
@@ -236,7 +253,9 @@ async fn seed(client: &reqwest::Client) {
     for c in hl.as_array().into_iter().flatten() {
         if let (Some(t), Some(close)) = (
             c.get("t").and_then(|v| v.as_u64()),
-            c.get("c").and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()),
+            c.get("c")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok()),
         ) {
             xyz.insert(t / 86_400_000, close);
         }
@@ -245,7 +264,9 @@ async fn seed(client: &reqwest::Client) {
     for k in bn.as_array().into_iter().flatten() {
         let (Some(t), Some(close)) = (
             k.get(0).and_then(|v| v.as_u64()),
-            k.get(4).and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()),
+            k.get(4)
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok()),
         ) else {
             continue;
         };

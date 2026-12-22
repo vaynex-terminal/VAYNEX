@@ -485,8 +485,10 @@ fn smoke_frame(index: usize) -> IndicatorFrame {
     let step = index as f64;
     let close = 100.0 + step * 0.25 + (index % 7) as f64;
     IndicatorFrame {
+        gold_flow: None,
         gold_levels: None,
         gold_setup: [0.; 6],
+        venue: [0.; 2],
         index,
         time: (index as i64).saturating_mul(60_000),
         basis: TimeOrTick::Time,
@@ -1122,7 +1124,9 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
     let mut strategy = None;
     for (index, r) in bars.iter().enumerate() {
         let frame = IndicatorFrame {
+            gold_flow: None,
             gold_levels: None,
+            venue: [0.; 2],
             gold_setup: std::array::from_fn(|i| {
                 r.get(i + 18)
                     .copied()

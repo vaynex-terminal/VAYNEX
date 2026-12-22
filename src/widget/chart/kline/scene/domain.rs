@@ -114,7 +114,7 @@ impl WindowDomains<'_> {
                 }
 
                 if series_index == 0 && include_footprint_range {
-                    for price in point.footprint.trades.keys() {
+                    for price in point.footprint.rows().keys() {
                         let price = price.to_f32_lossy();
                         emit_pct(price - footprint_half_tick);
                         emit_pct(price + footprint_half_tick);
@@ -267,7 +267,7 @@ impl WindowDomains<'_> {
                 }
 
                 if series_index == 0 && include_footprint_range {
-                    for price in point.footprint.trades.keys() {
+                    for price in point.footprint.rows().keys() {
                         has_footprint_rows = true;
                         primary_extrema.record_price(*price);
                     }

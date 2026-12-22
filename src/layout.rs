@@ -391,9 +391,14 @@ pub fn load_saved_state() -> SavedState {
                         .iter()
                         .position(|t| t.to_string().contains("XYZ100"))
                         .unwrap_or(table.favorited_tickers.len());
-                    for (i, ticker) in data::tickers_table::nasdaq_defaults().into_iter().enumerate() {
+                    for (i, ticker) in data::tickers_table::nasdaq_defaults()
+                        .into_iter()
+                        .enumerate()
+                    {
                         if !table.favorited_tickers.contains(&ticker) {
-                            table.favorited_tickers.insert((at + i).min(table.favorited_tickers.len()), ticker);
+                            table
+                                .favorited_tickers
+                                .insert((at + i).min(table.favorited_tickers.len()), ticker);
                         }
                     }
                 }

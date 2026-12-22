@@ -505,6 +505,8 @@ pub struct KlineSeries {
     big_trades_cache: Option<BigTradesCache>,
     /// VAYNEX: candles of recently left time frames, so switching back is instant.
     basis_cache: Vec<(Timeframe, PlotData<KlineDataPoint>)>,
+    /// VAYNEX: what this series took of other venues' trades (merged gold footprint).
+    pub venue_span: crate::chart::venue_span::VenueSpan,
 }
 
 /// How many other time frames a series keeps for an instant switch (left-behind ones and
@@ -645,6 +647,7 @@ impl KlineSeries {
             visible_profile_cache: None,
             big_trades_cache: None,
             basis_cache: Vec::new(),
+            venue_span: Default::default(),
         }
     }
 
@@ -883,6 +886,7 @@ impl KlineSeries {
         self.clear_profile_caches();
         self.trade_time_range = calculate_trade_time_range(&self.raw_trades);
         self.open_interest = None;
+        self.reset_venue_trades();
         self.rebuild_footprint_pocs();
     }
 
@@ -1102,9 +1106,25 @@ impl KlineSeries {
         } else {
             None
         };
+        let minute = context.interval_ms == 60_000;
+        let gold_flow = (trade_data_enabled
+            && (minute || context.interval_ms == 300_000)
+            && context.ticker.contains("XAUUSD_CFD"))
+        .then(|| match &self.data {
+            PlotData::TimeBased(series) => series.datapoints.get(&time).and_then(|p| {
+                let k = &p.kline;
+                p.footprint
+                    .gold_flow([k.open, k.high, k.low, k.close], minute)
+            }),
+            _ => None,
+        })
+        .flatten()
+        .map(std::sync::Arc::new);
         IndicatorFrame {
+            gold_flow,
             gold_levels,
             gold_setup: [0.; 6],
+            venue: self.venue_volume_at(time),
             index,
             time: time.as_u64() as i64,
             basis: self.indicator_frame_basis(),
@@ -1118,6 +1138,23 @@ impl KlineSeries {
             series_inputs: Vec::new().into(),
             context: Some(context),
         }
+    }
+
+    /// What other gold venues traded in the bar at `time`, for the volume and CVD indicators
+    /// (`venue_span::in_volume`).
+    fn venue_volume_at(&self, time: UnixMs) -> [f64; 2] {
+        let PlotData::TimeBased(series) = &self.data else {
+            return [0.0; 2];
+        };
+        if series.interval.to_milliseconds() > crate::chart::venue_span::MAX_VOLUME_FRAME_MS
+            || !crate::chart::venue_span::in_volume()
+        {
+            return [0.0; 2];
+        }
+        series
+            .datapoints
+            .get(&time)
+            .map_or([0.0; 2], |point| point.footprint.venue_volume())
     }
 
     /// Chart facts for Pine scripts (time frame, ticker, newest bar).
@@ -1465,6 +1502,81 @@ impl KlineSeries {
         self.insert_time_trade_batch(trades, true)
     }
 
+    /// VAYNEX: drops the other venues' trades (they are read again from the store).
+    pub fn reset_venue_trades(&mut self) {
+        self.venue_span.reset();
+        self.clear_venue_trades();
+    }
+
+    /// Drops the trades alone: a fresh load is about to replace them.
+    pub fn clear_venue_trades(&mut self) {
+        let mut had = false;
+        if let PlotData::TimeBased(series) = &mut self.data {
+            for point in series.datapoints.values_mut() {
+                if point.footprint.clear_venue_trades() {
+                    point.footprint.poc = None;
+                    point.footprint.calculate_poc();
+                    had = true;
+                }
+            }
+        }
+        if had {
+            self.rebuild_footprint_pocs();
+        }
+    }
+
+    /// VAYNEX: trades of other venues (the merged gold footprint), for the footprint's shown
+    /// rows, its POC and the volume / CVD indicators (`venue_volume_at`) only. Each goes to a candle that exists, its price held inside that
+    /// candle's low..high. Candles, raw trades, profiles and the other indicators keep the chart's
+    /// own market (the Gold Plans need Binance's unbroken trade IDs). How many were added, and the
+    /// index of the first closed bar among them.
+    pub fn insert_venue_trades(&mut self, trades: &[Trade]) -> (usize, Option<usize>) {
+        let PlotData::TimeBased(series) = &mut self.data else {
+            return (0, None);
+        };
+        let (interval, day, step) = (series.interval, series.trading_day, series.tick_size);
+        let mut added = 0;
+        let mut touched: BTreeMap<UnixMs, Option<PointOfControl>> = BTreeMap::new();
+        for trade in trades {
+            let bucket = trade.time.floor_to_in(interval, day);
+            let Some(point) = series.datapoints.get_mut(&bucket) else {
+                continue;
+            };
+            let (low, high) = (point.kline.low, point.kline.high);
+            if low > high || trade.qty <= Qty::ZERO {
+                continue;
+            }
+            touched.entry(bucket).or_insert(point.footprint.poc);
+            let price = trade.price.max(low).min(high);
+            point
+                .footprint
+                .add_venue_trade(&Trade { price, ..*trade }, step);
+            added += 1;
+        }
+        let first = touched.keys().next().copied();
+        let mut changed = BTreeMap::new();
+        for (time, previous) in touched {
+            let Some(point) = series.datapoints.get_mut(&time) else {
+                continue;
+            };
+            point.footprint.calculate_poc();
+            let price = previous.map(|poc| poc.price);
+            if price == point.footprint.poc_price() {
+                if let Some(previous) = previous {
+                    point.footprint.set_poc_status(previous.status);
+                }
+            } else {
+                changed.insert(time, price);
+            }
+        }
+        self.update_changed_footprint_pocs(&changed);
+        let closed = first.and_then(|time| {
+            let index = self.time_index.partition_point(|t| *t < time);
+            (index + 1 < self.time_index.len()).then_some(index)
+        });
+        (added, closed)
+    }
+
     pub(super) fn insert_historical_time_trades(&mut self, trades: &[Trade]) {
         self.insert_time_trade_batch(trades, false);
     }
@@ -1484,6 +1596,7 @@ impl KlineSeries {
             return false;
         };
         let previous = point.poc_price();
+        footprint.keep_venue_trades(&mut point.footprint);
         footprint.regroup(series.tick_size);
         point.footprint = footprint;
         self.visible_profile_cache = None;
@@ -1741,6 +1854,15 @@ impl KlineSeries {
     pub fn latest_trade_price(&self) -> Option<Price> {
         let index = self.raw_trades.len().checked_sub(1)?;
         self.raw_trades.get(index).map(|trade| trade.price)
+    }
+
+    /// Open times of the first and the last candle (time basis).
+    pub fn candle_span(&self) -> Option<(UnixMs, UnixMs)> {
+        let PlotData::TimeBased(series) = &self.data else {
+            return None;
+        };
+        let first = *series.datapoints.first_key_value()?.0;
+        Some((first, *series.datapoints.last_key_value()?.0))
     }
 
     pub fn trade_time_range(&self) -> Option<(UnixMs, UnixMs)> {
@@ -2194,5 +2316,168 @@ impl KlineWindows<'_> {
                 self.axis.output_unit(units.values()[local_index], offset),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod venue_trade_tests {
+    use super::*;
+    use exchange::adapter::Exchange;
+    use exchange::{Kline, Ticker, TickerInfo, Timeframe, Volume};
+
+    fn trade(time: u64, price: f64, qty: f64, is_sell: bool) -> Trade {
+        Trade {
+            aggregate_id: 0,
+            time: UnixMs::new(time),
+            is_sell,
+            price: Price::from_f64(price),
+            qty: Qty::from_f64(qty),
+        }
+    }
+
+    #[test]
+    fn venue_trades_add_volume_inside_the_candle_only() {
+        let info = TickerInfo::new(
+            Ticker::new("XAUUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let step = PriceStep {
+            units: Price::from_f64(0.1).units,
+        };
+        let basis = Basis::Time(Timeframe::M1);
+        let mut series = KlineSeries::new_with_basis(info, SeriesColor::default(), basis, step);
+        let t0 = 1_797_900_000_000 / 60_000 * 60_000;
+        let kline = |t: u64, o: f64, h: f64, l: f64, c: f64| Kline {
+            time: UnixMs::new(t),
+            open: Price::from_f64(o),
+            high: Price::from_f64(h),
+            low: Price::from_f64(l),
+            close: Price::from_f64(c),
+            volume: Volume::empty_buy_sell(),
+        };
+        series.insert_klines(
+            &[
+                kline(t0, 4400.0, 4402.0, 4399.0, 4401.0),
+                kline(t0 + 60_000, 4401.0, 4401.5, 4400.5, 4401.2),
+            ],
+            basis,
+        );
+        // Binance's own trades carry consecutive IDs
+        let own_trade = |id: u64, time: u64, qty: f64| Trade {
+            aggregate_id: id,
+            ..trade(time, 4401.2, qty, id == 9)
+        };
+        series.insert_time_trades(&[
+            trade(t0 + 500, 4401.0, 0.1, false),
+            own_trade(7, t0 + 60_500, 0.6),
+            own_trade(8, t0 + 60_600, 0.4),
+        ]);
+        let before: Vec<Kline> = series.points().map(|p| *p.kline).collect();
+
+        // the closed and the forming candle, stray prints held inside them; one without a candle
+        let summary = |s: &KlineSeries| -> Vec<_> {
+            s.points().map(|p| p.footprint.trade_summary()).collect()
+        };
+        // what the Gold Plans read: the flow needs an unbroken run of IDs
+        let flow = |s: &KlineSeries| s.points().nth(1).unwrap().footprint.wick_flow();
+        let own_flow = flow(&series);
+        assert_eq!(own_flow[10..], [Some(7.0), Some(8.0)]);
+        let (own, raw) = (summary(&series), series.raw_trades().len());
+        let added = series.insert_venue_trades(&[
+            trade(t0 + 1_000, 4390.0, 5.0, true),
+            trade(t0 + 61_000, 4410.0, 2.0, false),
+            trade(t0 + 999_000, 4400.0, 1.0, true),
+        ]);
+        assert_eq!(added, (2, Some(0)));
+        assert_eq!(
+            series.points().nth(1).unwrap().footprint.venue_volume(),
+            [2.0, 0.0]
+        );
+        // indicators and raw trades never see them
+        assert_eq!(summary(&series), own);
+        assert_eq!(flow(&series), own_flow);
+        // the Gold Plans' flow counts them
+        let merged = |s: &KlineSeries, i: usize| {
+            let p = s.points().nth(i).unwrap();
+            let k = p.kline;
+            p.footprint
+                .gold_flow([k.open, k.high, k.low, k.close], true)
+                .unwrap()
+        };
+        let whole = merged(&series, 1);
+        assert!((whole.trade.buy_qty - 3.0).abs() < 1e-9 && whole.own);
+        assert_eq!(whole.trade.wick[9], Some(4401.2));
+        assert_eq!(whole.trade.wick[10..], [Some(7.0), Some(8.0)]);
+        // the bar whose own IDs do not run through: the candle's range, no IDs
+        let holed = merged(&series, 0);
+        assert_eq!(holed.trade.wick[9], Some(4399.0));
+        assert_eq!(holed.trade.wick[10..], [Some(0.0), Some(0.0)]);
+        let shown = series
+            .points()
+            .nth(1)
+            .unwrap()
+            .footprint
+            .shown_summary()
+            .unwrap();
+        assert!((shown.buy_qty.to_f64() - 3.0).abs() < 1e-9);
+        assert_eq!(series.raw_trades().len(), raw);
+        let prices = |i: usize| -> Vec<Price> {
+            let mut rows: Vec<_> = series
+                .points()
+                .nth(i)
+                .unwrap()
+                .footprint
+                .rows()
+                .keys()
+                .copied()
+                .collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(
+            prices(0),
+            [Price::from_f64(4399.0), Price::from_f64(4401.0)]
+        );
+        assert_eq!(
+            prices(1),
+            [Price::from_f64(4401.2), Price::from_f64(4401.5)]
+        );
+        // an own trade after them shows too, and the POC is the merged rows'
+        series.insert_time_trades(&[own_trade(9, t0 + 62_000, 0.5)]);
+        assert_eq!(flow(&series)[10..], [Some(7.0), Some(9.0)]);
+        assert_eq!(
+            series.points().nth(1).unwrap().footprint.poc_price(),
+            Some(Price::from_f64(4401.5))
+        );
+
+        let after: Vec<Kline> = series.points().map(|p| *p.kline).collect();
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!(
+                (a.open, a.high, a.low, a.close),
+                (b.open, b.high, b.low, b.close)
+            );
+        }
+        // the price line stays the chart's own last trade
+        assert_eq!(series.latest_trade_price(), Some(Price::from_f64(4401.2)));
+        let total = |series: &KlineSeries, i: usize| -> f64 {
+            let p = series.points().nth(i).unwrap();
+            p.footprint
+                .rows()
+                .values()
+                .map(|g| g.buy_qty.to_f64() + g.sell_qty.to_f64())
+                .sum()
+        };
+        assert!((total(&series, 0) - 5.1).abs() < 1e-9);
+        assert!((total(&series, 1) - 3.5).abs() < 1e-9);
+        // other row sizes keep them, a reset drops them
+        series.set_tick_size(PriceStep {
+            units: Price::from_f64(1.0).units,
+        });
+        assert!((total(&series, 1) - 3.5).abs() < 1e-9);
+        series.reset_venue_trades();
+        assert!((total(&series, 0) - 0.1).abs() < 1e-9);
+        assert!((total(&series, 1) - 1.5).abs() < 1e-9);
     }
 }

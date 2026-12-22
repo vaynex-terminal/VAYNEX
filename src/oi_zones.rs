@@ -76,7 +76,11 @@ impl Asset {
             Some(Self::Gold)
         } else if s.contains("BTC") || s.contains("XBT") {
             Some(Self::Bitcoin)
-        } else if s.contains("US100") || s.contains("NAS100") || s.contains("XYZ100") || s.contains("NDX") {
+        } else if s.contains("US100")
+            || s.contains("NAS100")
+            || s.contains("XYZ100")
+            || s.contains("NDX")
+        {
             Some(Self::Nasdaq)
         } else {
             None
@@ -533,8 +537,7 @@ impl Walls {
     }
 
     pub fn is_cme(&self) -> bool {
-        self.venue == Some(OiVenue::Cme)
-            || self.sources.iter().any(|s| s.name == cme_nq::SOURCE)
+        self.venue == Some(OiVenue::Cme) || self.sources.iter().any(|s| s.name == cme_nq::SOURCE)
     }
 
     pub fn binance_gold(&self) -> bool {
@@ -1359,9 +1362,9 @@ pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     let view = view();
     let native = match asset {
         Asset::Gold if view.gold_source == GoldSource::Cme => Some(OiVenue::Cme),
-        Asset::Gold if view.gold_source == GoldSource::Binance => {
-            (convert::is_gold(ticker) || convert::is_gold_source(ticker)).then_some(OiVenue::Binance)
-        }
+        Asset::Gold if view.gold_source == GoldSource::Binance => (convert::is_gold(ticker)
+            || convert::is_gold_source(ticker))
+        .then_some(OiVenue::Binance),
         Asset::Bitcoin if view.btc_same_venue => OiVenue::for_btc_chart(ticker),
         _ => {
             return store()
@@ -1441,13 +1444,16 @@ fn publish_nasdaq(qqq: &Feed) {
     let now_s = now_ms() / 1000.0;
     // the CME file until it is too old (100 h: Friday's still counts on Monday evening)
     let cme = cme_nq::snapshot()
-        .filter(|snap| snap.updated_epoch_s.is_some_and(|t| now_s - t < 100.0 * 3600.0))
+        .filter(|snap| {
+            snap.updated_epoch_s
+                .is_some_and(|t| now_s - t < 100.0 * 3600.0)
+        })
         .map(|snap| Feed {
-        name: cme_nq::SOURCE,
-        proxy: false,
-        last: Some(snap),
-        error: None,
-    });
+            name: cme_nq::SOURCE,
+            proxy: false,
+            last: Some(snap),
+            error: None,
+        });
     for pick in ExpiryPick::ALL {
         let mut walls = match &cme {
             Some(feed) => merge(Asset::Nasdaq, &[feed], now_s, pick),
@@ -1655,7 +1661,8 @@ pub fn start() {
                     if NASDAQ_WANTED.load(std::sync::atomic::Ordering::Relaxed)
                         && tick % qqq_every == 0
                     {
-                        r.qqq.update(runtime.block_on(r.yahoo.fetch_qqq(&client, now)));
+                        r.qqq
+                            .update(runtime.block_on(r.yahoo.fetch_qqq(&client, now)));
                     }
                     r.publish();
                     tick += 1;

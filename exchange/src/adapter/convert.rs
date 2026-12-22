@@ -1184,7 +1184,9 @@ fn map_events(
                 {
                     let info = kind.ticker_info();
                     let us = US::is_source(&info.ticker);
-                    if (us && US::live_at(time.as_u64())) || (!us && bookmap_reference_live_at(time)) {
+                    if (us && US::live_at(time.as_u64()))
+                        || (!us && bookmap_reference_live_at(time))
+                    {
                         let shifted = Arc::new(if us {
                             US::scale_depth(&depth, &to_convert(info))
                         } else {

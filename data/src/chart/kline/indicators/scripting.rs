@@ -1476,6 +1476,78 @@ enum ScriptRuntimeState {
     Quarantined(String),
 }
 
+/// Indicators whose volume counts the other gold venues' trades too (`IndicatorFrame::venue`).
+/// The Gold Plans read them through `with_gold_flow`; the rest, such as the zones measured on
+/// Binance's flow, keep Binance's alone.
+pub const VENUE_VOLUME: [&str; 3] = [
+    "core.volume",
+    "core.cumulative-volume-delta",
+    "core.relative-volume",
+];
+
+#[cfg(test)]
+fn test_frame(time: i64) -> IndicatorFrame {
+    IndicatorFrame {
+        gold_flow: None,
+        gold_levels: None,
+        gold_setup: [0.; 6],
+        venue: [0.; 2],
+        index: 0,
+        time,
+        basis: indicator_engine::TimeOrTick::Time,
+        instrument: indicator_engine::InstrumentContext {
+            min_tick: None,
+            key: 0,
+            asset: 0,
+        },
+        chart: indicator_engine::ChartFrame {
+            open: Some(1.0),
+            high: Some(1.0),
+            low: Some(1.0),
+            close: Some(1.0),
+            volume: Some(1.0),
+            directional_volume_available: false,
+            buy_qty: 1.0,
+            sell_qty: 0.0,
+            trade: None,
+        },
+        open_interest: None,
+        series_inputs: Vec::new().into(),
+        context: None,
+    }
+}
+
+/// The indicator that reads the merged flow (`IndicatorFrame::gold_flow`).
+pub const GOLD_PLANS: &str = "core.gold-plans-flow";
+
+/// The bar's flow as the Gold Plans read it: merged where other venues traded.
+fn with_gold_flow(frame: &mut IndicatorFrame) {
+    if let Some(flow) = &frame.gold_flow {
+        frame.chart.trade = Some(flow.trade);
+        frame.gold_levels = Some(std::sync::Arc::clone(&flow.levels));
+    }
+}
+
+/// The bar with the other venues' volume added.
+fn with_venue_volume(frame: &mut IndicatorFrame) {
+    let [buy, sell] = frame.venue;
+    if buy + sell <= 0.0 {
+        return;
+    }
+    let chart = &mut frame.chart;
+    if let Some(volume) = chart.volume.as_mut() {
+        *volume += buy + sell;
+    }
+    if chart.directional_volume_available {
+        chart.buy_qty += buy;
+        chart.sell_qty += sell;
+    }
+    if let Some(trade) = chart.trade.as_mut() {
+        trade.buy_qty += buy;
+        trade.sell_qty += sell;
+    }
+}
+
 mod gold_native;
 pub use gold_native::State as GoldHistoryState;
 pub(crate) struct ScriptIndicatorRuntime {
@@ -1545,13 +1617,21 @@ impl ScriptIndicatorRuntime {
             return;
         };
         let mut feed = frame.clone();
-        if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow"
-            && frame
+        if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
+            if frame
                 .context
                 .as_ref()
                 .is_some_and(|c| c.interval_ms == 60000 && c.ticker.contains("XAUUSD_CFD"))
-        {
-            feed.gold_setup = self.gold.get_or_insert_with(Default::default).step(frame);
+            {
+                self.gold
+                    .get_or_insert_with(Default::default)
+                    .feed(&mut feed);
+            } else {
+                with_gold_flow(&mut feed);
+            }
+        }
+        if VENUE_VOLUME.contains(&self.compiled.descriptor.id.as_str()) {
+            with_venue_volume(&mut feed);
         }
         let result = instance.evaluate_closed(feed).and_then(|output| {
             if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
@@ -1568,7 +1648,14 @@ impl ScriptIndicatorRuntime {
         let ScriptRuntimeState::Active(instance) = &mut self.state else {
             return;
         };
-        let result = instance.preview_open(frame.clone()).and_then(|output| {
+        let mut feed = frame.clone();
+        if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
+            with_gold_flow(&mut feed);
+        }
+        if VENUE_VOLUME.contains(&self.compiled.descriptor.id.as_str()) {
+            with_venue_volume(&mut feed);
+        }
+        let result = instance.preview_open(feed).and_then(|output| {
             if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
                 gold_paper::observe(&output);
             }
@@ -1741,32 +1828,9 @@ mod tests {
     }
 
     fn input_coverage(directional_volume: bool) -> IndicatorInputCoverage {
-        IndicatorInputCoverage::from_frames(&[IndicatorFrame {
-            gold_levels: None,
-            gold_setup: [0.; 6],
-            index: 0,
-            time: 0,
-            basis: indicator_engine::TimeOrTick::Time,
-            instrument: indicator_engine::InstrumentContext {
-                min_tick: None,
-                key: 0,
-                asset: 0,
-            },
-            chart: indicator_engine::ChartFrame {
-                open: Some(1.0),
-                high: Some(1.0),
-                low: Some(1.0),
-                close: Some(1.0),
-                volume: Some(1.0),
-                directional_volume_available: directional_volume,
-                buy_qty: 1.0,
-                sell_qty: 0.0,
-                trade: None,
-            },
-            open_interest: None,
-            series_inputs: Vec::new().into(),
-            context: None,
-        }])
+        let mut frame = super::test_frame(0);
+        frame.chart.directional_volume_available = directional_volume;
+        IndicatorInputCoverage::from_frames(&[frame])
     }
 
     #[test]

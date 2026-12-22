@@ -14,9 +14,9 @@ pub use diagnostics::{Diagnostic, Severity, Span};
 pub use frame::{
     AlertOutput, BaseSeriesSource, ChartContext, ChartFrame, DrawAlign, DrawBox, DrawCell,
     DrawDash, DrawLabel, DrawLine, DrawPolyline, DrawTable, DrawX, DrawingSet, FrameField,
-    FrameOutput, HorizontalLevelOutput, IndicatorFrame, InstrumentContext, LabelAnchor, LabelStyle,
-    MarkerOutput, OhlcOutput, PlotOutput, RangeOutput, RegionOutput, RegionUpdate, SegmentOutput,
-    SeriesInputValue, StrategyReport, StrategyTrade, TimeOrTick, TradeAggregate,
+    FrameOutput, GoldFlow, HorizontalLevelOutput, IndicatorFrame, InstrumentContext, LabelAnchor,
+    LabelStyle, MarkerOutput, OhlcOutput, PlotOutput, RangeOutput, RegionOutput, RegionUpdate,
+    SegmentOutput, SeriesInputValue, StrategyReport, StrategyTrade, TimeOrTick, TradeAggregate,
 };
 pub use hir::{
     BarStateField, BinaryOperator, CallSiteId, ConstantId, ExprId, ExpressionKind, FunctionId,
@@ -352,8 +352,10 @@ mod tests {
 
     fn frame(index: usize, time: i64, close: f64) -> IndicatorFrame {
         IndicatorFrame {
+            gold_flow: None,
             gold_levels: None,
             gold_setup: [0.; 6],
+            venue: [0.; 2],
             index,
             time,
             basis: TimeOrTick::Time,

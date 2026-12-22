@@ -423,6 +423,52 @@ impl Content {
         }
     }
 
+    /// Whether this is an XAUUSD CFD chart or Bookmap that shows the other gold venues'
+    /// trades (`crate::gold_venues`).
+    pub fn takes_gold_venues(&self) -> bool {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.takes_gold_venues(),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.takes_gold_venues(),
+            _ => false,
+        }
+    }
+
+    pub fn insert_gold_venue_trades(&mut self, trades: &[Trade]) {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.insert_venue_trades(trades, true),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => {
+                chart.insert_venue_trades(trades, true);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.gold_venue_history_wants(),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.gold_venue_history_wants(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn insert_gold_venue_history(&mut self, epoch: uuid::Uuid, trades: &[Trade]) {
+        match self {
+            Self::Kline {
+                chart: Some(chart), ..
+            } => chart.insert_venue_history(epoch, trades),
+            Self::ShaderHeatmap(HeatmapContent::Active(chart)) => {
+                chart.insert_venue_history(epoch, trades);
+            }
+            _ => {}
+        }
+    }
+
     pub fn ingest_venue_book(&mut self, book: &exchange::adapter::venue_books::VenueBook) {
         if let Self::Kline {
             chart: Some(chart), ..

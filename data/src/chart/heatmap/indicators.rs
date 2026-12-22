@@ -510,6 +510,14 @@ pub struct HeatmapIndicators {
     cvd_last_trade: UnixMs,
 }
 
+/// The running CVD at `time`: the newest sample's up to then.
+fn cvd_at(samples: &BTreeMap<UnixMs, Sample>, time: UnixMs) -> Option<f64> {
+    match samples.range(..=time).next_back()?.1.value {
+        Some(IndicatorValue::Cvd(value)) => Some(value),
+        _ => None,
+    }
+}
+
 impl HeatmapIndicators {
     pub fn new(config: HeatmapIndicatorConfig, venue: Venue) -> Self {
         Self {
@@ -645,15 +653,66 @@ impl HeatmapIndicators {
             }
             self.cvd_last_trade = trade.time;
             let qty = trade.qty.to_f64();
-            self.cvd += if trade.is_sell { -qty } else { qty };
-            self.samples[HeatmapPanel::Cvd].insert(
-                trade.time.floor_to(interval),
+            let delta = if trade.is_sell { -qty } else { qty };
+            self.cvd += delta;
+            let bucket = trade.time.floor_to(interval);
+            // other venues' trades (`add_flow`) can be a bucket or two ahead: those move too
+            let samples = &mut self.samples[HeatmapPanel::Cvd];
+            let value = cvd_at(samples, bucket).unwrap_or(self.cvd - delta) + delta;
+            let ahead = (
+                std::ops::Bound::Excluded(bucket),
+                std::ops::Bound::Unbounded,
+            );
+            for (_, sample) in samples.range_mut(ahead) {
+                if let Some(IndicatorValue::Cvd(value)) = sample.value.as_mut() {
+                    *value += delta;
+                }
+            }
+            samples.insert(
+                bucket,
                 Sample {
                     timestamp: trade.time,
-                    value: Some(IndicatorValue::Cvd(self.cvd)),
+                    value: Some(IndicatorValue::Cvd(value)),
                 },
             );
         }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Other venues' trades into the CVD panel, wherever they fall: every sample from their
+    /// bucket on moves by their buy - sell size.
+    pub fn add_flow(&mut self, trades: &[exchange::Trade], interval: Timeframe) {
+        if !self.config.cvd || trades.is_empty() {
+            return;
+        }
+        let mut deltas = std::collections::BTreeMap::<UnixMs, f64>::new();
+        for trade in trades {
+            let qty = trade.qty.to_f64();
+            *deltas.entry(trade.time.floor_to(interval)).or_default() +=
+                if trade.is_sell { -qty } else { qty };
+        }
+        let Some((&first, _)) = deltas.first_key_value() else {
+            return;
+        };
+        let samples = &mut self.samples[HeatmapPanel::Cvd];
+        for &time in deltas.keys() {
+            let previous = cvd_at(samples, time).unwrap_or(0.0);
+            samples.entry(time).or_insert(Sample {
+                timestamp: time,
+                value: Some(IndicatorValue::Cvd(previous)),
+            });
+        }
+        let mut running = 0.0;
+        let mut deltas = deltas.into_iter().peekable();
+        for (time, sample) in samples.range_mut(first..) {
+            while let Some((_, delta)) = deltas.next_if(|(at, _)| at <= time) {
+                running += delta;
+            }
+            if let Some(IndicatorValue::Cvd(value)) = sample.value.as_mut() {
+                *value += running;
+            }
+        }
+        self.cvd += running;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -760,4 +819,52 @@ where
     D: Deserializer<'de>,
 {
     <[f32; 3]>::deserialize(deserializer).map(sanitize_panel_weights)
+}
+
+#[cfg(test)]
+mod cvd_flow_tests {
+    use super::*;
+    use exchange::unit::{Price, Qty};
+
+    fn trade(time: u64, qty: f64, is_sell: bool) -> exchange::Trade {
+        exchange::Trade {
+            aggregate_id: 0,
+            time: UnixMs::new(time),
+            is_sell,
+            price: Price::from_f64(1.0),
+            qty: Qty::from_f64(qty),
+        }
+    }
+
+    #[test]
+    fn other_venues_move_the_cvd_from_their_bucket_on() {
+        let frame = Timeframe::MS100;
+        let mut all = HeatmapIndicators::new(
+            HeatmapIndicatorConfig::default(),
+            exchange::adapter::Venue::Binance,
+        );
+        all.ingest_trades(&[trade(100, 1.0, false), trade(300, 2.0, false)], frame);
+        // late, between, and ahead of the market's own trades
+        all.add_flow(
+            &[
+                trade(210, 5.0, false),
+                trade(310, 1.0, true),
+                trade(500, 4.0, false),
+            ],
+            frame,
+        );
+        all.ingest_trades(&[trade(400, 3.0, true)], frame);
+        let values: Vec<(u64, f64)> = all.samples[HeatmapPanel::Cvd]
+            .iter()
+            .map(|(t, s)| match s.value {
+                Some(IndicatorValue::Cvd(v)) => (t.as_u64(), v),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [(100, 1.0), (200, 6.0), (300, 7.0), (400, 4.0), (500, 8.0)]
+        );
+        assert_eq!(all.cvd, 8.0);
+    }
 }

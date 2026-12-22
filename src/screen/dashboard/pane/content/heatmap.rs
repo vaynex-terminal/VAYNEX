@@ -89,6 +89,53 @@ impl HeatmapContent {
     }
 }
 
+/// The market's own trades with other venues' added, each held between the lowest and highest
+/// of its column's quotes and own trades. None without venue trades.
+fn merged_trades(
+    own: &TimeSeries<HeatmapDataPoint>,
+    venues: &TimeSeries<HeatmapDataPoint>,
+    depth: &HistoricalDepth,
+) -> Option<TimeSeries<HeatmapDataPoint>> {
+    let (&first, _) = venues.datapoints.first_key_value()?;
+    let mut merged = TimeSeries::<HeatmapDataPoint>::new(Basis::Time(own.interval), own.tick_size);
+    merged.datapoints = own.datapoints.clone();
+    let mut quotes = depth
+        .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
+        .skip_while(|(time, _, _)| *time < first)
+        .peekable();
+    let mut quote = depth.best_quotes(UnixMs::ZERO, first).next_back();
+    let mut buffer = Vec::new();
+    for (&time, column) in &venues.datapoints {
+        while let Some(next) = quotes.next_if(|(at, _, _)| *at <= time) {
+            quote = Some(next);
+        }
+        let bounds = own
+            .datapoints
+            .get(&time)
+            .into_iter()
+            .flat_map(|own| own.grouped_trades.iter().map(|t| t.price))
+            .chain(quote.into_iter().flat_map(|(_, bid, ask)| [bid, ask]))
+            .fold(None, |range: Option<(Price, Price)>, price| {
+                Some(range.map_or((price, price), |(low, high)| {
+                    (low.min(price), high.max(price))
+                }))
+            });
+        let Some((low, high)) = bounds else {
+            continue;
+        };
+        buffer.clear();
+        buffer.extend(column.grouped_trades.iter().map(|t| Trade {
+            aggregate_id: 0,
+            time,
+            is_sell: t.is_sell,
+            price: t.price.max(low).min(high),
+            qty: t.qty,
+        }));
+        merged.ingest_trades_bucket(time, &buffer, own.tick_size);
+    }
+    Some(merged)
+}
+
 struct StartupBookGap {
     from: UnixMs,
     until: UnixMs,
@@ -111,6 +158,10 @@ pub struct HeatmapShader {
     pub ticker_info: TickerInfo,
     pub config: data::chart::heatmap::Config,
     trades: TimeSeries<HeatmapDataPoint>,
+    /// Other gold venues' trades (`crate::gold_venues`), apart from `trades`: those are saved
+    /// and feed the CVD.
+    venue_trades: TimeSeries<HeatmapDataPoint>,
+    venue_span: data::chart::venue_span::VenueSpan,
     depth_history: HistoricalDepth,
     last_replay_book_bucket: Option<u64>,
 
@@ -185,6 +236,8 @@ impl HeatmapShader {
             basis,
             ticker_info,
             trades,
+            venue_trades: TimeSeries::<HeatmapDataPoint>::new(basis, step),
+            venue_span: Default::default(),
             base_price: None,
             clock: view::ExchangeClock::Uninit,
             y_axis_gutter: DEFAULT_Y_AXIS_GUTTER,
@@ -279,6 +332,7 @@ impl HeatmapShader {
         self.anchor = view::Anchor::default();
         self.depth_history = HistoricalDepth::new(self.ticker_info.min_qty, self.step, self.basis);
         self.trades = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
+        self.reset_venue_trades();
         self.indicators = HeatmapIndicators::new(
             self.indicators.config().clone(),
             self.ticker_info.exchange().venue(),
@@ -703,9 +757,11 @@ impl HeatmapShader {
                     .next_back()
                     .map(|(t, _)| t.as_u64());
                 latest.map(|latest| {
+                    let minute = UnixMs::new(latest.saturating_sub(60_000))..=UnixMs::new(latest);
                     self.trades
                         .datapoints
-                        .range(UnixMs::new(latest.saturating_sub(60_000))..=UnixMs::new(latest))
+                        .range(minute.clone())
+                        .chain(self.venue_trades.datapoints.range(minute))
                         .fold((0.0, 0.0), |(b, s), (_, p)| {
                             (b + p.buy_sell.0.to_f64(), s + p.buy_sell.1.to_f64())
                         })
@@ -915,7 +971,7 @@ impl HeatmapShader {
                         buy_sell: trades.buy_sell,
                     });
             }
-            self.indicators.restore_cvd(&self.trades);
+            self.restore_cvd();
             self.canvas_invalidation.mark_all();
             self.rebuild_policy = self
                 .rebuild_policy
@@ -1207,7 +1263,6 @@ impl HeatmapShader {
             std::mem::swap(&mut trades.datapoints, older_trades);
         }
 
-        self.indicators.restore_cvd(&trades);
         self.depth_history = depth_history;
         // The candle recorder can inherit the older cache, placing the handoff gap
         // inside the incoming history instead of at its first quote.
@@ -1227,6 +1282,7 @@ impl HeatmapShader {
             self.schedule_startup_book_gap(last_quote, next_quote);
         }
         self.trades = trades;
+        self.restore_cvd();
         self.depth_grid.ensure_layout(aggr_time);
         self.depth_grid.force_full_upload();
         self.refresh_y_axis_gutter();
@@ -1247,6 +1303,127 @@ impl HeatmapShader {
         self.trades.ingest_timed_trades(buffer);
         self.indicators.ingest_trades(buffer, aggr_interval);
 
+        self.canvas_invalidation.mark_overlay_tooltip();
+        self.canvas_invalidation.mark_overlay_scale_labels();
+        self.try_rebuild_instances();
+    }
+
+    /// Whether this Bookmap shows the other gold venues' trades: the XAUUSD CFD's.
+    pub fn takes_gold_venues(&self) -> bool {
+        exchange::adapter::convert::is_gold(&self.ticker_info.ticker)
+    }
+
+    fn reset_venue_trades(&mut self) {
+        self.venue_trades = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
+        self.venue_span.reset();
+    }
+
+    /// The CVD panel from the trades held, the other venues' included when they count.
+    fn restore_cvd(&mut self) {
+        self.indicators.restore_cvd(&self.trades);
+        if self.takes_gold_venues() && crate::gold_venues::in_volume() {
+            let flow: Vec<Trade> = self
+                .venue_trades
+                .datapoints
+                .iter()
+                .flat_map(|(&time, column)| {
+                    [(false, column.buy_sell.0), (true, column.buy_sell.1)].map(
+                        move |(is_sell, qty)| Trade {
+                            aggregate_id: 0,
+                            time,
+                            is_sell,
+                            price: Price::from_f64(0.0),
+                            qty,
+                        },
+                    )
+                })
+                .collect();
+            self.indicators
+                .add_flow(&flow, self.depth_history.aggr_time);
+        }
+    }
+
+    /// Spans of stored other-venue trades still needed (epoch, from, to, single trades from):
+    /// the shown book's.
+    pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
+        if !self.takes_gold_venues()
+            || self.pending_history.is_some()
+            || self.pending_shared_history.is_some()
+        {
+            return Vec::new();
+        }
+        let first = self
+            .depth_history
+            .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
+            .next()
+            .map(|(time, _, _)| time);
+        let Some((first, last)) = first.zip(self.depth_history.latest_time()) else {
+            return Vec::new();
+        };
+        let from = first.max(self.history_cutoff().unwrap_or(first)).as_u64();
+        let (to, now) = (last.as_u64(), exchange::clock::now_ms());
+        if from.saturating_add(10_000) >= to.min(now) {
+            return Vec::new();
+        }
+        crate::gold_venue_archive::want(from);
+        let generation = crate::gold_venues::generation();
+        if self.venue_span.generation != generation {
+            self.venue_span.restart();
+            self.venue_span.generation = generation;
+        }
+        let epoch = self.venue_span.epoch();
+        self.venue_span
+            .wants(from, to, now)
+            .into_iter()
+            .map(|(a, b)| (epoch, a, b, 0))
+            .collect()
+    }
+
+    pub fn insert_venue_history(&mut self, epoch: uuid::Uuid, trades: &[Trade]) {
+        if self.venue_span.epoch() != epoch {
+            return;
+        }
+        let held = self.venue_span.replaced();
+        if held.is_some() {
+            self.venue_trades = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
+            self.restore_cvd();
+            self.try_rebuild_instances();
+        }
+        self.insert_venue_trades(trades, false);
+        if let Some(held) = held {
+            self.add_venue_trades(held, true);
+        }
+    }
+
+    /// Other gold venues' trades (on Binance XAUUSDT's level) for the bubbles, the volume strip,
+    /// the volume profile and the CVD.
+    pub fn insert_venue_trades(&mut self, trades: &[Trade], live: bool) {
+        if !self.takes_gold_venues() || (live && self.history_view) {
+            return;
+        }
+        let trades = crate::gold_venues::on_cfd_level(&self.ticker_info, trades);
+        self.add_venue_trades(trades, live);
+    }
+
+    fn add_venue_trades(&mut self, mut trades: Vec<Trade>, live: bool) {
+        if live {
+            self.venue_span.take_live(&mut trades);
+        }
+        if trades.is_empty() {
+            return;
+        }
+        self.venue_trades.ingest_timed_trades(&trades);
+        if crate::gold_venues::in_volume() {
+            self.indicators
+                .add_flow(&trades, self.depth_history.aggr_time);
+        }
+        if std::env::var_os("VAYNEX_DEBUG_GOLD_VENUES").is_some() {
+            log::info!(
+                "gold venues: Bookmap took {} trades, live {live}, {} columns",
+                trades.len(),
+                self.venue_trades.datapoints.len()
+            );
+        }
         self.canvas_invalidation.mark_overlay_tooltip();
         self.canvas_invalidation.mark_overlay_scale_labels();
         self.try_rebuild_instances();
@@ -1395,7 +1572,7 @@ impl HeatmapShader {
             self.ticker_info.ticker
         );
         self.trades.datapoints.append(&mut filled.datapoints);
-        self.indicators.restore_cvd(&self.trades);
+        self.restore_cvd();
         self.try_rebuild_instances();
         self.canvas_invalidation.mark_all();
     }
@@ -1535,6 +1712,8 @@ impl HeatmapShader {
         // Prune trades (TimeSeries datapoints are bucket timestamps)
         let keep = self.trades.datapoints.split_off(&cutoff);
         self.trades.datapoints = keep;
+        let keep = self.venue_trades.datapoints.split_off(&cutoff);
+        self.venue_trades.datapoints = keep;
 
         self.depth_history.cleanup_old_price_levels(cutoff);
     }
@@ -1614,9 +1793,10 @@ impl HeatmapShader {
             )
             .map(|(price, run)| (*price, run.qty, run.is_bid));
 
+        let merged = merged_trades(&self.trades, &self.venue_trades, &self.depth_history);
         let built = self.instances.build_instances(
             &effective_window,
-            &self.trades,
+            merged.as_ref().unwrap_or(&self.trades),
             latest_depth,
             base_price,
             self.step,
@@ -1988,5 +2168,48 @@ impl HeatmapShader {
             self.ticker_info.min_ticksize,
         )
         .unwrap_or(DEFAULT_Y_AXIS_GUTTER);
+    }
+}
+
+#[cfg(test)]
+mod venue_tests {
+    use super::*;
+
+    #[test]
+    fn venue_trades_join_the_bubbles_inside_their_column() {
+        let step = PriceStep {
+            units: Price::from_f64(0.1).units,
+        };
+        let basis = Basis::Time(exchange::Timeframe::MS1000);
+        let trade = |time: u64, price: f64, qty: f64| Trade {
+            aggregate_id: 0,
+            time: UnixMs::new(time),
+            is_sell: false,
+            price: Price::from_f64(price),
+            qty: exchange::unit::Qty::from_f64(qty),
+        };
+        let mut own = TimeSeries::<HeatmapDataPoint>::new(basis, step);
+        own.ingest_timed_trades(&[trade(1_000, 4400.0, 1.0), trade(1_500, 4400.5, 1.0)]);
+        let info = TickerInfo::new(
+            exchange::Ticker::new("XAUUSDT", exchange::adapter::Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let depth = HistoricalDepth::new(info.min_qty, step, basis);
+        let mut venues = TimeSeries::<HeatmapDataPoint>::new(basis, step);
+        assert!(merged_trades(&own, &venues, &depth).is_none());
+        venues.ingest_timed_trades(&[trade(1_200, 4400.2, 2.0), trade(1_300, 4420.0, 3.0)]);
+        let merged = merged_trades(&own, &venues, &depth).expect("venue trades");
+        let column = &merged.datapoints[&UnixMs::new(1_000)];
+        let rows: Vec<(f64, f64)> = column
+            .grouped_trades
+            .iter()
+            .map(|t| (t.price.to_f64(), t.qty.to_f64()))
+            .collect();
+        assert_eq!(rows, [(4400.0, 1.0), (4400.2, 2.0), (4400.5, 4.0)]);
+        assert_eq!(column.buy_sell.0.to_f64(), 7.0);
+        // the saved trades stay the market's own
+        assert_eq!(own.datapoints[&UnixMs::new(1_000)].buy_sell.0.to_f64(), 2.0);
     }
 }

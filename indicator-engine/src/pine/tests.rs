@@ -85,8 +85,10 @@ fn closes(values: &[f64]) -> Vec<Bar> {
 
 fn frame(index: usize, bar: Bar) -> IndicatorFrame {
     IndicatorFrame {
+        gold_flow: None,
         gold_levels: None,
         gold_setup: [0.; 6],
+        venue: [0.; 2],
         index,
         time: 1_700_000_000_000 + index as i64 * 60_000,
         basis: TimeOrTick::Time,

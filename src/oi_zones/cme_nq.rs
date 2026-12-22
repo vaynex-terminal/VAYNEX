@@ -204,7 +204,11 @@ fn worker(rx: std::sync::mpsc::Receiver<bool>) {
     let mut last_scan = 0;
     let mut last_open = 0;
     loop {
-        let wait = if status().waiting_since.is_some() { 3 } else { 20 };
+        let wait = if status().waiting_since.is_some() {
+            3
+        } else {
+            20
+        };
         let click = rx.recv_timeout(Duration::from_secs(wait)).unwrap_or(false);
         if !CACHE_CHECKED.load(Ordering::Acquire) {
             load_cached();
@@ -666,13 +670,25 @@ fn is_delta(word: &str) -> bool {
         Some(p) => p,
         None => return false,
     };
-    int.len() <= 1 && int.bytes().all(|b| b.is_ascii_digit()) && frac.len() == 3
+    int.len() <= 1
+        && int.bytes().all(|b| b.is_ascii_digit())
+        && frac.len() == 3
         && frac.bytes().all(|b| b.is_ascii_digit())
 }
 
 const NOT_PRODUCT: [&str; 12] = [
-    "TOTAL", "STRIKE", "VOLUME", "SETT.PRICE", "TRADES", "CISES", "EXER", "CLOSING", "CLEARED",
-    "EXPIRATION:", "OPEN", "&",
+    "TOTAL",
+    "STRIKE",
+    "VOLUME",
+    "SETT.PRICE",
+    "TRADES",
+    "CISES",
+    "EXER",
+    "CLOSING",
+    "CLEARED",
+    "EXPIRATION:",
+    "OPEN",
+    "&",
 ];
 
 /// Reads the Nasdaq-100 option rows of a Section 40 bulletin.
@@ -750,7 +766,9 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
             }
             if (2..=4).contains(&words.len())
                 && first.len() >= 2
-                && first.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && first
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
                 && !NOT_PRODUCT.contains(&first)
                 && line.bytes().all(|b| !b.is_ascii_lowercase())
             {
@@ -825,11 +843,17 @@ mod tests {
     fn expiries() {
         let d = super::super::days_from_civil;
         let trade = d(2026, 12, 18);
-        assert_eq!(expiry_day("EMINI NASD CALL", (2027, 3), trade), d(2027, 3, 19));
+        assert_eq!(
+            expiry_day("EMINI NASD CALL", (2027, 3), trade),
+            d(2027, 3, 19)
+        );
         assert_eq!(expiry_day("QN2 PUT", (2027, 1), trade), d(2027, 1, 8));
         assert_eq!(expiry_day("QTW TUE", (2026, 12), trade), d(2026, 12, 22));
         assert_eq!(expiry_day("QMW MID", (2026, 12), trade), d(2026, 12, 21));
-        assert_eq!(expiry_day("MINI NSDQ EOM C", (2026, 12), trade), d(2026, 12, 31));
+        assert_eq!(
+            expiry_day("MINI NSDQ EOM C", (2026, 12), trade),
+            d(2026, 12, 31)
+        );
         assert_eq!(expiry_day("MN5 FRI", (2027, 1), trade), d(2027, 1, 1));
     }
 
@@ -842,13 +866,20 @@ mod tests {
         };
         let b = parse_bulletin(&std::fs::read(path).unwrap()).unwrap();
         let snap = b.snapshot(Some(27900.0));
-        let calls: f64 = snap.strikes.iter().filter(|s| !s.is_put).map(|s| s.oi).sum();
+        let calls: f64 = snap
+            .strikes
+            .iter()
+            .filter(|s| !s.is_put)
+            .map(|s| s.oi)
+            .sum();
         let puts: f64 = snap.strikes.iter().filter(|s| s.is_put).map(|s| s.oi).sum();
         let agree = b
             .rows
             .iter()
             .filter(|r| {
-                let Some(f) = b.underlying(r.month) else { return false };
+                let Some(f) = b.underlying(r.month) else {
+                    return false;
+                };
                 (r.strike - f).abs() / f >= 0.005
                     && r.strike > f * 0.65
                     && r.strike < f * 1.35

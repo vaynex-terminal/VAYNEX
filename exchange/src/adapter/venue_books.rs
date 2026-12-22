@@ -139,8 +139,8 @@ pub fn stream(base: String) -> futures::stream::BoxStream<'static, VenueBook> {
     }
     let tag = base.clone();
     let mut logged = [false; 4];
-    futures::stream::select(okx_stream(base.clone()).boxed(), bybit_stream(base).boxed()).map(
-        move |mut book| {
+    futures::stream::select(okx_stream(base.clone()).boxed(), bybit_stream(base).boxed())
+        .map(move |mut book| {
             book.base.clone_from(&tag);
             let first = &mut logged[book.venue as usize];
             if !*first {
@@ -153,9 +153,8 @@ pub fn stream(base: String) -> futures::stream::BoxStream<'static, VenueBook> {
                 );
             }
             book
-        },
-    )
-    .boxed()
+        })
+        .boxed()
 }
 
 /// The US100 CFD's other book: Hyperliquid's xyz:XYZ100, on the same index level.
@@ -193,7 +192,11 @@ fn hyperliquid_depth(reply: &serde_json::Value) -> Option<Depth> {
         asks: side(1),
     };
     let mut cache = LocalDepthCache::default();
-    cache.update_with_qty_norm(DepthUpdate::Snapshot(payload), info.min_ticksize, Some(norm));
+    cache.update_with_qty_norm(
+        DepthUpdate::Snapshot(payload),
+        info.min_ticksize,
+        Some(norm),
+    );
     Some(Arc::unwrap_or_clone(cache.depth))
 }
 

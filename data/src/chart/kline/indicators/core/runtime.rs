@@ -973,8 +973,10 @@ mod tests {
             .map(|index| {
                 let c = 100.0 + (index as f64 * 0.37).sin() * 5.0 + index as f64 * 0.01;
                 IndicatorFrame {
+                    gold_flow: None,
                     gold_levels: None,
                     gold_setup: [0.; 6],
+                    venue: [0.; 2],
                     index,
                     time: index as i64 * 60_000,
                     basis: indicator_engine::TimeOrTick::Tick,
@@ -1047,8 +1049,10 @@ mod tests {
         };
         let frames = (0..130)
             .map(|index| IndicatorFrame {
+                gold_flow: None,
                 gold_levels: None,
                 gold_setup: [0.; 6],
+                venue: [0.; 2],
                 index,
                 time: index as i64,
                 basis: indicator_engine::TimeOrTick::Tick,

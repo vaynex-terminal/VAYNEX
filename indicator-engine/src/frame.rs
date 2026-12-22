@@ -216,12 +216,26 @@ pub struct ChartContext {
     pub visible: Option<(i64, i64)>,
 }
 
+/// A gold bar's flow with the trades of the other gold venues counted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoldFlow {
+    pub trade: TradeAggregate,
+    /// The chart's own market has trades in the bar (else the other venues stand in for it).
+    pub own: bool,
+    pub levels: Arc<[(f64, f64)]>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndicatorFrame {
+    /// Merged flow of the bar, read by the Gold Plans only; `None` = the chart's own market alone.
+    pub gold_flow: Option<Arc<GoldFlow>>,
     /// Exact price and volume pairs only when the CFD minute has contiguous trades.
     pub gold_levels: Option<Arc<[(f64, f64)]>>,
     /// Signed paper risks and limit offset, computed only by the bundled Gold Plans runtime.
     pub gold_setup: [f64; 6],
+    /// Buy and sell size other venues traded in this bar (merged gold flow). Only the volume
+    /// and CVD indicators add it; every other script sees the chart's own market.
+    pub venue: [f64; 2],
     pub index: usize,
     pub time: i64,
     pub basis: TimeOrTick,

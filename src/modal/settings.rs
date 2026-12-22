@@ -9,7 +9,7 @@ use data::{
 use iced::{
     Alignment, Element,
     widget::tooltip::Position,
-    widget::{button, checkbox, column, container, pick_list, row, scrollable, text},
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
 };
 
 #[derive(Debug, Clone)]
@@ -18,6 +18,10 @@ pub enum Message {
     TimezoneChanged(data::UserTimezone),
     SetMetadataCaching(bool),
     SetTradeRecording(bool),
+    /// A gold venue of the merged XAUUSD CFD footprint on / off (`crate::gold_venues`).
+    SetGoldVenue(usize, bool),
+    /// Volume, Relative Volume and CVD count the other gold venues' trades.
+    SetGoldVenueVolume(bool),
     SetBrokerDay(crate::htf_feed::BrokerPreset),
     SetOpeningLimit(crate::connector::fetcher::OpeningLimit),
     SetSizeDisplay(data::util::SizeDisplay),
@@ -97,7 +101,11 @@ impl Settings {
             scale_factor,
             volume_size_unit: Deferred::new(volume_size_unit),
             boot: Deferred::new(boot),
-            tab: SettingsTab::default(),
+            tab: if std::env::var("VAYNEX_DEBUG_OPEN").is_ok_and(|v| v == "settingsdata") {
+                SettingsTab::Data
+            } else {
+                SettingsTab::default()
+            },
         }
     }
 
@@ -134,6 +142,8 @@ impl Settings {
             Message::SetTradeRecording(enabled) => {
                 crate::trade_recorder::set_enabled(enabled);
             }
+            Message::SetGoldVenue(index, on) => crate::gold_venues::set_on(index, on),
+            Message::SetGoldVenueVolume(on) => crate::gold_venues::set_in_volume(on),
             Message::SetBrokerDay(preset) => crate::htf_feed::set_broker_preset(preset),
             Message::SetOpeningLimit(limit) => crate::connector::fetcher::set_opening_limit(limit),
             Message::SetSizeDisplay(mode) => {
@@ -555,6 +565,38 @@ impl Settings {
                     ]
                     .spacing(6)
                     .into(),
+                ),
+                section(
+                    "Gold footprint and Bookmap: other exchanges",
+                    {
+                        let mut venues = column![].spacing(2);
+                        for (index, def) in crate::gold_venues::VENUES.iter().enumerate() {
+                            venues = venues.push(
+                                row![
+                                    checkbox(crate::gold_venues::is_on(index))
+                                        .label(def.name)
+                                        .on_toggle(move |on| Message::SetGoldVenue(index, on)),
+                                    space::horizontal(),
+                                    text(crate::gold_venues::status(index))
+                                        .size(11)
+                                        .style(style::secondary_text),
+                                ]
+                                .height(22)
+                                .align_y(Alignment::Center),
+                            );
+                        }
+                        column![
+                            venues,
+                            checkbox(crate::gold_venues::in_volume())
+                                .label("Count them in Volume, RVOL and CVD too (candles up to 1h, Bookmap)")
+                                .on_toggle(Message::SetGoldVenueVolume),
+                            text("XAUUSD CFD's footprint and Bookmap (trade bubbles, volume) add the trades of these gold perpetuals to Binance's. Gold Plans read the merged flow too: where one exchange has a gap, the others stand in. Candles, the order book and every other indicator stay Binance's. Each price is put on Binance's level by the gap between the two. Past trades of Gate, Bitget, OKX and Bybit load from the exchanges, up to 14 days back (Bybit's appear the day after); Hyperliquid and PAXG count from when a gold chart is open. Volume per day (Dec 2026): Binance 1.95 bn USD, Gate 0.33, Bitget 0.27, OKX 0.25, Bybit 0.18 (the four: +53%), Hyperliquid 0.04, Binance PAXG 0.05. CME gold futures trade some 46 bn a day: all of crypto is about 7% of it, so the footprint shows crypto traders' flow, not CME's.")
+                                .size(11.5)
+                                .style(style::secondary_text),
+                        ]
+                        .spacing(6)
+                        .into()
+                    },
                 ),
                 section(
                     "Footprint: opening candle",

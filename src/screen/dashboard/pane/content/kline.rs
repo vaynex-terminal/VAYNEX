@@ -7557,6 +7557,212 @@ impl KlineChart {
         self.redraw_data_if_due(Instant::now());
     }
 
+    /// Whether this chart takes the merged gold footprint (`crate::gold_venues`): the XAUUSD
+    /// CFD on a time basis, not in Bar Replay.
+    pub fn takes_gold_venues(&self) -> bool {
+        self.replay.is_none()
+            && self.basis.is_time()
+            && exchange::adapter::convert::is_gold(&self.data.base_ticker().ticker)
+    }
+
+    /// Whether an indicator that counts the other venues' trades is on this chart.
+    fn venue_volume_indicators(&self) -> Vec<data::chart::kline::IndicatorInstanceId> {
+        self.indicators
+            .selected_indicators()
+            .into_iter()
+            .filter(|id| {
+                self.indicators.indicator_kind(*id).is_some_and(|kind| {
+                    data::chart::kline::indicators::scripting::VENUE_VOLUME.contains(&kind.as_str())
+                })
+            })
+            .collect()
+    }
+
+    /// The Gold Plans on this chart: they read the merged flow.
+    fn gold_plans(&self) -> Vec<data::chart::kline::IndicatorInstanceId> {
+        self.indicators
+            .selected_indicators()
+            .into_iter()
+            .filter(|id| {
+                self.indicators.indicator_kind(*id).is_some_and(|kind| {
+                    kind.as_str() == data::chart::kline::indicators::scripting::GOLD_PLANS
+                })
+            })
+            .collect()
+    }
+
+    /// Recomputes the Gold Plans after past trades of the other venues came in or left. Live
+    /// ones that arrive after their candle closed do not: a signal given at the close stays.
+    fn refresh_gold_plans(&mut self) {
+        let ids = self.gold_plans();
+        if !ids.is_empty() {
+            self.indicators.mark_with_dependents(
+                &self.data,
+                &ids,
+                IndicatorRebuildReason::HistoricalDataChanged(
+                    data::chart::kline::IndicatorUpdateScope::Full,
+                ),
+            );
+        }
+    }
+
+    /// Spans of stored other-venue trades this chart still needs (epoch, from, to, from where
+    /// single trades are needed): sums per minute for the bars' volume, single trades where the
+    /// chart has its own (the footprint).
+    pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
+        use data::chart::venue_span;
+        if !self.takes_gold_venues() {
+            return Vec::new();
+        }
+        let Basis::Time(timeframe) = self.basis else {
+            return Vec::new();
+        };
+        if self.fetch.pending_requests().any(|(_, range)| {
+            matches!(
+                range,
+                crate::connector::fetcher::FetchRange::Trades(..)
+                    | crate::connector::fetcher::FetchRange::Kline(..)
+            )
+        }) {
+            return Vec::new();
+        }
+        let volume = timeframe.to_milliseconds() >= 60_000
+            && timeframe.to_milliseconds() <= venue_span::MAX_VOLUME_FRAME_MS
+            && crate::gold_venues::in_volume()
+            && !self.venue_volume_indicators().is_empty();
+        let now = exchange::clock::now_ms();
+        let day = self.data.base_ticker().exchange().trading_day();
+        let Some(series) = self.data.base_series_mut() else {
+            return Vec::new();
+        };
+        let Some((first, last)) = series.candle_span() else {
+            return Vec::new();
+        };
+        let first = first.as_u64();
+        let end = last.offset_by_timeframe(timeframe, 1).as_u64();
+        // the footprint: from the start of the bar its own trades begin in
+        let detail = series.trade_time_range().map_or(u64::MAX, |(from, _)| {
+            from.floor_to_in(timeframe, day).as_u64().max(first)
+        });
+        let mut from = detail;
+        if volume {
+            // whole bars only
+            let oldest = now.saturating_sub(venue_span::HISTORY_DAYS * 86_400_000);
+            let bar = timeframe.to_milliseconds();
+            from = from.min(first.max(oldest.div_ceil(bar) * bar));
+        }
+        let to = now.min(end.saturating_sub(1));
+        let generation = crate::gold_venues::generation();
+        if from.saturating_add(10_000) >= to {
+            // nothing to show (any more): the switches in Settings may have changed that
+            if series.venue_span.generation != generation {
+                series.venue_span.generation = generation;
+                series.reset_venue_trades();
+                self.refresh_venue_volume(Some(0));
+                self.refresh_gold_plans();
+                self.render_invalidation.invalidate();
+            }
+            return Vec::new();
+        }
+        crate::gold_venue_archive::want(from);
+        if series.venue_span.generation != generation || detail < series.venue_span.detail_from {
+            series.venue_span.restart();
+            series.venue_span.generation = generation;
+            series.venue_span.detail_from = detail;
+        }
+        let epoch = series.venue_span.epoch();
+        series
+            .venue_span
+            .wants(from, to, now)
+            .into_iter()
+            .map(|(a, b)| (epoch, a, b, detail))
+            .collect()
+    }
+
+    /// Stored other-venue trades asked for by `gold_venue_history_wants`.
+    pub fn insert_venue_history(&mut self, epoch: uuid::Uuid, trades: &[exchange::Trade]) {
+        let Some(series) = self
+            .data
+            .base_series_mut()
+            .filter(|series| series.venue_span.epoch() == epoch)
+        else {
+            return;
+        };
+        let held = series.venue_span.replaced();
+        let replaced = held.is_some();
+        if held.is_some() {
+            series.clear_venue_trades();
+        }
+        self.insert_venue_trades(trades, false);
+        if let Some(held) = held {
+            // on the CFD's level already
+            self.add_venue_trades(held, true);
+            self.refresh_venue_volume(Some(0));
+            self.render_invalidation.invalidate();
+        }
+        if replaced || !trades.is_empty() {
+            self.refresh_gold_plans();
+        }
+    }
+
+    /// Other venues' gold trades (on Binance XAUUSDT's level): volume added to the footprint as
+    /// shown, to the volume / CVD indicators and to the Gold Plans. Candles and the other
+    /// indicators keep Binance's trades alone.
+    pub fn insert_venue_trades(&mut self, trades: &[exchange::Trade], live: bool) {
+        if !self.takes_gold_venues() {
+            return;
+        }
+        let trades = crate::gold_venues::on_cfd_level(&self.data.base_ticker(), trades);
+        self.add_venue_trades(trades, live);
+    }
+
+    fn add_venue_trades(&mut self, mut trades: Vec<exchange::Trade>, live: bool) {
+        let Some(series) = self.data.base_series_mut() else {
+            return;
+        };
+        if live {
+            series.venue_span.take_live(&mut trades);
+        }
+        let started = Instant::now();
+        let (added, closed) = series.insert_venue_trades(&trades);
+        if std::env::var_os("VAYNEX_DEBUG_GOLD_VENUES").is_some() {
+            log::info!(
+                "gold venues: chart took {added} of {} trades in {:.1} ms, live {live}",
+                trades.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        if added == 0 {
+            return;
+        }
+        self.refresh_venue_volume(closed);
+        if live {
+            self.render_invalidation.request_data_redraw();
+            self.redraw_data_if_due(Instant::now());
+        } else {
+            self.render_invalidation.invalidate();
+        }
+    }
+
+    /// Recomputes the volume / CVD indicators from bar `from` on, when closed bars changed (the
+    /// forming bar is computed again with every trade of the chart's own).
+    fn refresh_venue_volume(&mut self, from: Option<usize>) {
+        let Some(from) = from else {
+            return;
+        };
+        let ids = self.venue_volume_indicators();
+        if ids.is_empty() || !crate::gold_venues::in_volume() && from > 0 {
+            return;
+        }
+        self.indicators.mark_with_dependents(
+            &self.data,
+            &ids,
+            IndicatorRebuildReason::HistoricalDataChanged(
+                data::chart::kline::IndicatorUpdateScope::From(from),
+            ),
+        );
+    }
+
     /// The chart's live trades, for the book's iceberg / pulled-wall reads.
     pub fn dom_book_trades(&mut self, ticker_info: TickerInfo, trades: &[exchange::Trade]) {
         if ticker_info == self.data.base_ticker()

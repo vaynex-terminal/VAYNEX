@@ -2423,7 +2423,11 @@ pub fn footprint_source(ticker_info: &exchange::TickerInfo) -> &'static str {
     if exchange::adapter::convert_us100::is_convert(&ticker_info.ticker) {
         "Binance QQQUSDT trades, scaled to US100"
     } else if exchange::adapter::convert::is_convert(&ticker_info.ticker) {
-        "Binance XAUUSDT trades, CFD-priced"
+        if crate::gold_venues::wanted().is_empty() {
+            "Binance XAUUSDT trades, CFD-priced"
+        } else {
+            "Binance + other gold venues' trades, CFD-priced"
+        }
     } else {
         match ticker_info.exchange() {
             Exchange::Mt5Cfd | Exchange::DukascopySpot => "estimated from quotes",

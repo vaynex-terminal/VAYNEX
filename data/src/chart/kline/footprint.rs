@@ -84,6 +84,15 @@ impl GroupedTrades {
 pub struct KlineTrades {
     pub trades: FxHashMap<Price, GroupedTrades>,
     exact_trades: FxHashMap<Price, GroupedTrades>,
+    /// Trades of other venues at their exact prices (merged gold footprint). Kept apart: the
+    /// indicators, trade IDs and big trades of the bar stay its own market's.
+    venue_trades: FxHashMap<Price, GroupedTrades>,
+    venue_buy: Qty,
+    venue_sell: Qty,
+    /// Minutes (of five) the other venues traded in, as `minute_mask`.
+    venue_minutes: u8,
+    /// `trades` and `venue_trades` in rows, for display (`rows`); empty without venue trades.
+    merged: FxHashMap<Price, GroupedTrades>,
     // Native first/last price ordered by exchange time then aggregate ID.
     edges: Option<[(u64, u64, Price); 2]>,
     minute_mask: u8,
@@ -93,6 +102,9 @@ pub struct KlineTrades {
     /// The big trades of the bar (Flow Marks): their value summed per side and size tier.
     pub big: BigFlow,
 }
+
+/// See `KlineTrades::gold_flow`.
+pub use indicator_engine::GoldFlow;
 
 /// Size tiers (quote value, $) the big trades of a bar are summed by.
 pub const BIG_FLOW_TIERS: [f64; 8] = [
@@ -164,6 +176,11 @@ impl KlineTrades {
         Self {
             trades: FxHashMap::default(),
             exact_trades: FxHashMap::default(),
+            venue_trades: FxHashMap::default(),
+            venue_buy: Qty::ZERO,
+            venue_sell: Qty::ZERO,
+            venue_minutes: 0,
+            merged: FxHashMap::default(),
             edges: None,
             minute_mask: 0,
             id_count: 0,
@@ -171,6 +188,53 @@ impl KlineTrades {
             poc: None,
             big: BigFlow::default(),
         }
+    }
+
+    /// The rows the footprint shows: the market's own trades plus other venues' when merged.
+    pub fn rows(&self) -> &FxHashMap<Price, GroupedTrades> {
+        // without trades of its own the bar shows none: the others alone are not its footprint
+        if self.merged.is_empty() || self.trades.is_empty() {
+            &self.trades
+        } else {
+            &self.merged
+        }
+    }
+
+    /// Adds another venue's trade to the shown rows only.
+    pub fn add_venue_trade(&mut self, trade: &Trade, step: PriceStep) {
+        if self.merged.is_empty() {
+            self.merged = self.trades.clone();
+        }
+        self.venue_minutes |= 1 << ((trade.time.as_u64() / 60000) % 5);
+        if trade.is_sell {
+            self.venue_sell += trade.qty;
+        } else {
+            self.venue_buy += trade.qty;
+        }
+        for (rows, price) in [
+            (&mut self.venue_trades, trade.price),
+            (&mut self.merged, trade.price.round_to_step(step)),
+        ] {
+            rows.entry(price)
+                .and_modify(|group| group.add_trade(trade))
+                .or_insert_with(|| GroupedTrades::new(trade));
+        }
+    }
+
+    /// What the other venues bought and sold.
+    pub fn venue_volume(&self) -> [f64; 2] {
+        [self.venue_buy.to_f64(), self.venue_sell.to_f64()]
+    }
+
+    /// Drops the other venues' trades; whether there were any.
+    pub fn clear_venue_trades(&mut self) -> bool {
+        self.merged.clear();
+        self.venue_buy = Qty::ZERO;
+        self.venue_sell = Qty::ZERO;
+        self.venue_minutes = 0;
+        let had = !self.venue_trades.is_empty();
+        self.venue_trades.clear();
+        had
     }
 
     pub fn first_trade_t(&self) -> Option<UnixMs> {
@@ -181,13 +245,23 @@ impl KlineTrades {
         self.trades.values().map(|group| group.last_time).max()
     }
 
+    /// Totals of the market's own trades: what the indicators read.
     pub fn trade_summary(&self) -> Option<TradeSummary> {
-        if self.trades.is_empty() {
+        Self::summary_of(&self.trades)
+    }
+
+    /// Totals of the rows as shown, other venues' trades included.
+    pub fn shown_summary(&self) -> Option<TradeSummary> {
+        Self::summary_of(self.rows())
+    }
+
+    fn summary_of(rows: &FxHashMap<Price, GroupedTrades>) -> Option<TradeSummary> {
+        if rows.is_empty() {
             return None;
         }
 
         let mut summary = TradeSummary::default();
-        for group in self.trades.values() {
+        for group in rows.values() {
             summary.buy_count = summary.buy_count.saturating_add(group.buy_count as u64);
             summary.sell_count = summary.sell_count.saturating_add(group.sell_count as u64);
             summary.buy_qty += group.buy_qty;
@@ -215,10 +289,10 @@ impl KlineTrades {
     /// on the shown rows as ATAS / Sierra Chart do: on single ticks a fast market (BTC's $0.1)
     /// almost never has both sides at one exact price, so no auction would ever show.
     pub fn extremes(&self) -> Option<[(Price, bool); 2]> {
-        let levels = if self.trades.is_empty() {
+        let levels = if self.rows().is_empty() {
             &self.exact_trades
         } else {
-            &self.trades
+            self.rows()
         };
         let two_sided = |price: &Price| {
             levels.get(price).is_some_and(|group| {
@@ -241,6 +315,12 @@ impl KlineTrades {
             .entry(price)
             .and_modify(|group| group.add_trade(trade))
             .or_insert_with(|| GroupedTrades::new(trade));
+        if !self.merged.is_empty() {
+            self.merged
+                .entry(price)
+                .and_modify(|group| group.add_trade(trade))
+                .or_insert_with(|| GroupedTrades::new(trade));
+        }
     }
 
     pub fn add_exact_trade(&mut self, trade: &Trade) {
@@ -340,6 +420,93 @@ impl KlineTrades {
         out
     }
 
+    /// The bar's flow with the other venues' trades counted, for the Gold Plans, and whether
+    /// they stand in for a hole in the market's own trades: what is missing at one venue is
+    /// read from the others. `candle` = open, high, low, close. None without other venues'
+    /// trades (the bar's own flow is all there is), or on a longer bar without its own.
+    pub fn gold_flow(&self, candle: [Price; 4], minute: bool) -> Option<GoldFlow> {
+        if self.venue_trades.is_empty() || (self.edges.is_none() && !minute) {
+            return None;
+        }
+        let own = self.wick_flow();
+        let whole = if minute {
+            own[10].is_some()
+        } else {
+            own[7] == Some(1.0)
+        };
+        let [open, high, low, close] = candle;
+        let (mut lo, mut hi) = (low, high);
+        let mut body = [open.min(close), open.max(close)];
+        let mut out = [None; 12];
+        out[6] = Some(close.to_f64() - open.to_f64());
+        if whole && let Some([a, b]) = self.edges {
+            (lo, hi) = (a.2.min(b.2), a.2.max(b.2));
+            body = [lo, hi];
+            for &price in self.exact_trades.keys() {
+                lo = lo.min(price);
+                hi = hi.max(price);
+            }
+            out[6] = own[6];
+        }
+        let mut prices: std::collections::BTreeMap<Price, [f64; 3]> = Default::default();
+        let mut trade = indicator_engine::TradeAggregate::default();
+        for (&price, group) in self.exact_trades.iter().chain(&self.venue_trades) {
+            let (buy, sell) = (group.buy_qty.to_f64(), group.sell_qty.to_f64());
+            let at = prices.entry(price.max(lo).min(hi)).or_default();
+            at[0] += buy;
+            at[1] += sell;
+            at[2] += (group.buy_count + group.sell_count) as f64;
+            trade.buy_qty += buy;
+            trade.sell_qty += sell;
+            trade.buy_count += group.buy_count as u64;
+            trade.sell_count += group.sell_count as u64;
+        }
+        let widths = [body[0].units - lo.units, hi.units - body[1].units];
+        let mut sides = [[0.0; 3]; 2];
+        let (mut peak, mut poc) = (0.0, lo);
+        for (&price, at) in &prices {
+            if at[0] + at[1] > peak {
+                peak = at[0] + at[1];
+                poc = price;
+            }
+            let side = if widths[0] > 0 && price.units - lo.units <= widths[0] / 2 {
+                0
+            } else if widths[1] > 0 && hi.units - price.units <= widths[1] / 2 {
+                1
+            } else {
+                continue;
+            };
+            for (sum, v) in sides[side].iter_mut().zip(at) {
+                *sum += v;
+            }
+        }
+        for (i, [buy, sell, n]) in sides.into_iter().enumerate() {
+            if buy + sell > 0.0 {
+                out[i] = Some((buy - sell) / (buy + sell));
+            }
+            out[2 + i] = Some(n);
+            out[4 + i] = Some(Price::from_units(widths[i]).to_f64());
+        }
+        let covered = !minute && (whole || self.minute_mask | self.venue_minutes == 31);
+        out[7] = Some(f64::from(u8::from(covered)));
+        if minute && peak > 0.0 {
+            out[8] = Some((trade.buy_qty - trade.sell_qty) / (trade.buy_qty + trade.sell_qty));
+            out[9] = Some(poc.to_f64());
+            // the market's own trade IDs; numbered by the plans where they have a hole
+            out[10] = Some(own[10].unwrap_or(0.0));
+            out[11] = Some(own[11].unwrap_or(0.0));
+        }
+        trade.wick = out;
+        Some(GoldFlow {
+            trade,
+            own: self.edges.is_some(),
+            levels: prices
+                .into_iter()
+                .map(|(price, at)| (price.to_f64(), at[0] + at[1]))
+                .collect(),
+        })
+    }
+
     pub fn merge_exact_trades(&mut self, source: &Self) {
         if let Some(edges) = source.edges {
             for p in edges {
@@ -347,6 +514,15 @@ impl KlineTrades {
             }
         }
         self.minute_mask |= source.minute_mask;
+        self.venue_minutes |= source.venue_minutes;
+        self.venue_buy += source.venue_buy;
+        self.venue_sell += source.venue_sell;
+        for (&price, group) in &source.venue_trades {
+            self.venue_trades
+                .entry(price)
+                .and_modify(|current| current.merge(group))
+                .or_insert_with(|| group.clone());
+        }
         self.id_sum = self.id_sum.wrapping_add(source.id_sum);
         self.id_count += source.id_count;
         for (&price, group) in &source.exact_trades {
@@ -390,7 +566,25 @@ impl KlineTrades {
                 .and_modify(|current| current.merge(group))
                 .or_insert_with(|| group.clone());
         }
+        self.merged.clear();
+        if !self.venue_trades.is_empty() {
+            self.merged = self.trades.clone();
+            for (&price, group) in &self.venue_trades {
+                self.merged
+                    .entry(price.round_to_step(step))
+                    .and_modify(|current| current.merge(group))
+                    .or_insert_with(|| group.clone());
+            }
+        }
         self.calculate_poc();
+    }
+
+    /// Takes over the other venues' trades of the footprint this one replaces.
+    pub fn keep_venue_trades(&mut self, replaced: &mut Self) {
+        self.venue_trades = std::mem::take(&mut replaced.venue_trades);
+        self.venue_buy = replaced.venue_buy;
+        self.venue_sell = replaced.venue_sell;
+        self.venue_minutes = replaced.venue_minutes;
     }
 
     /// Max of some extracted qty across price levels within [`lowest`, `highest`].
@@ -399,7 +593,7 @@ impl KlineTrades {
         F: Fn(&GroupedTrades) -> Qty,
     {
         let mut max_qty = Qty::default();
-        for (price, group) in &self.trades {
+        for (price, group) in self.rows() {
             if *price >= lowest && *price <= highest {
                 max_qty = max_qty.max(f(group));
             }
@@ -417,7 +611,7 @@ impl KlineTrades {
     /// Max cluster qty across all price levels in this bar (unfiltered).
     /// Used for per-bar individual scaling, the full bar should contribute.
     pub fn max_cluster_qty_all(&self, cluster_kind: ClusterKind) -> Qty {
-        self.trades
+        self.rows()
             .values()
             .map(|group| group.max_cluster_qty(cluster_kind))
             .max()
@@ -427,14 +621,14 @@ impl KlineTrades {
     /// Selects the highest-volume row and resets its fill status.
     /// For equal positive volumes, chooses the highest price.
     pub fn calculate_poc(&mut self) {
-        if self.trades.is_empty() {
+        if self.rows().is_empty() {
             return;
         }
 
         let mut max_volume = Qty::ZERO;
         let mut poc_price = Price::from_f32(0.0);
 
-        for (price, group) in &self.trades {
+        for (price, group) in self.rows() {
             let total_volume = group.total_qty();
             if total_volume > max_volume
                 || (total_volume == max_volume && !total_volume.is_zero() && *price > poc_price)
@@ -468,6 +662,7 @@ impl KlineTrades {
         self.id_sum = 0;
         self.id_count = 0;
         self.exact_trades.clear();
+        self.clear_venue_trades();
         self.poc = None;
         self.big = BigFlow::default();
     }
