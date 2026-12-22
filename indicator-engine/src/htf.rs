@@ -63,6 +63,137 @@ pub fn bars(instrument_key: u64, tf_ms: u64) -> Option<Arc<Vec<HtfBar>>> {
     store().read().ok()?.get(&(instrument_key, tf_ms)).cloned()
 }
 
+/// Volume another venue adds to an instrument's bars (gold: the perpetuals the footprint merges),
+/// in steps of `VENUE_STEP_MS` from `from` on; NaN where it is not known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VenueVolume {
+    pub from: i64,
+    pub volume: Vec<f64>,
+}
+
+pub const VENUE_STEP_MS: i64 = 300_000;
+/// A venue counts once this many hours of it are known: its usual share is taken from them.
+const VENUE_MIN_HOURS: usize = 20;
+
+impl VenueVolume {
+    /// The volume in `[from, to)`, and the share of that time it is known for.
+    fn sum(&self, from: i64, to: i64) -> (f64, f64) {
+        let (mut volume, mut known, mut steps) = (0.0, 0u32, 0u32);
+        let mut t = from.div_euclid(VENUE_STEP_MS) * VENUE_STEP_MS;
+        while t < to {
+            steps += 1;
+            let value = usize::try_from((t - self.from).div_euclid(VENUE_STEP_MS))
+                .ok()
+                .and_then(|i| self.volume.get(i))
+                .filter(|v| v.is_finite());
+            if let Some(value) = value {
+                volume += value;
+                known += 1;
+            }
+            t += VENUE_STEP_MS;
+        }
+        (volume, f64::from(known) / f64::from(steps.max(1)))
+    }
+
+    /// Its volume against the instrument's own, over the hours known in full of days that are
+    /// over (so it moves once a day, and zones with it).
+    fn share(&self, hours: &[HtfBar]) -> Option<f64> {
+        let end = self.from + self.volume.len() as i64 * VENUE_STEP_MS;
+        let today = now_ms().div_euclid(DAY_MS as i64) * DAY_MS as i64;
+        let (mut theirs, mut own, mut count) = (0.0, 0.0, 0);
+        for bar in hours
+            .iter()
+            .filter(|b| b.time >= self.from && b.time < end.min(today))
+        {
+            let (volume, known) = self.sum(bar.time, bar.time + H1_MS);
+            if known >= 1.0 {
+                theirs += volume;
+                own += bar.volume;
+                count += 1;
+            }
+        }
+        (count >= VENUE_MIN_HOURS && own > 0.0).then(|| theirs / own)
+    }
+}
+
+fn now_ms() -> i64 {
+    crate::now_ms()
+}
+
+type Venues = HashMap<u64, (u64, Arc<Vec<VenueVolume>>)>;
+
+fn venues() -> &'static RwLock<Venues> {
+    static VENUES: OnceLock<RwLock<Venues>> = OnceLock::new();
+    VENUES.get_or_init(Default::default)
+}
+
+/// Replaces what other venues add to the instrument's volume (`bars_for`). `history`: closed bars
+/// change, so charts compute again.
+pub fn set_venue_volume(instrument_key: u64, volumes: Vec<VenueVolume>, history: bool) {
+    if let Ok(mut venues) = venues().write() {
+        let version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
+        venues.insert(instrument_key, (version, Arc::new(volumes)));
+    }
+    if history && let Ok(mut versions) = versions().write() {
+        versions.insert(instrument_key, NEXT_VERSION.fetch_add(1, Ordering::Relaxed));
+    }
+}
+
+/// `bars` with the venues' volume added. Where a venue's is not known, the bar's own volume
+/// times the venue's usual share stands in: without it, bars would look quiet before the first
+/// day held and in every gap.
+fn add_venues(bars: &[HtfBar], span: i64, venues: &[(&VenueVolume, f64)], now: i64) -> Vec<HtfBar> {
+    let mut out = bars.to_vec();
+    for (i, bar) in out.iter_mut().enumerate() {
+        let next = bars.get(i + 1).map_or(i64::MAX, |b| b.time);
+        let end = (bar.time + span).min(next).min(now.max(bar.time + 1));
+        let own = bar.volume;
+        for (venue, share) in venues {
+            let (volume, known) = venue.sum(bar.time, end);
+            bar.volume += volume + own * share * (1.0 - known);
+        }
+    }
+    out
+}
+
+/// The instrument's bars with the other venues' volume, where it has any.
+fn merged_bars(instrument_key: u64, tf_ms: u64) -> Option<Arc<Vec<HtfBar>>> {
+    let raw = bars(instrument_key, tf_ms)?;
+    let Some((version, venues)) = venues()
+        .read()
+        .ok()
+        .and_then(|v| v.get(&instrument_key).cloned())
+        .filter(|(_, v)| !v.is_empty())
+    else {
+        return Some(raw);
+    };
+    type Merged = HashMap<(u64, u64), (Arc<Vec<HtfBar>>, u64, Arc<Vec<HtfBar>>)>;
+    static MERGED: OnceLock<RwLock<Merged>> = OnceLock::new();
+    let store = MERGED.get_or_init(Default::default);
+    if let Some((of, at, merged)) = store.read().ok()?.get(&(instrument_key, tf_ms))
+        && *at == version
+        && Arc::ptr_eq(of, &raw)
+    {
+        return Some(Arc::clone(merged));
+    }
+    let merged = if tf_ms == MONTH_KEY {
+        Arc::new(months_of(&*merged_bars(instrument_key, DAY_MS)?))
+    } else {
+        let hours = bars(instrument_key, H1_MS as u64)?;
+        let shares: Vec<_> = venues
+            .iter()
+            .filter_map(|venue| Some((venue, venue.share(&hours)?)))
+            .collect();
+        // the parallel daily calendars' keys are no durations
+        let span = if tf_ms <= 7 * DAY_MS { tf_ms } else { DAY_MS };
+        Arc::new(add_venues(&raw, span as i64, &shares, now_ms()))
+    };
+    if let Ok(mut store) = store.write() {
+        store.insert((instrument_key, tf_ms), (raw, version, Arc::clone(&merged)));
+    }
+    Some(merged)
+}
+
 /// Changes whenever any of the instrument's bars are replaced (0 = none stored yet).
 pub fn version(instrument_key: u64) -> u64 {
     versions()
@@ -125,12 +256,13 @@ pub fn is_month(code: &str) -> bool {
     )
 }
 
-/// Bars of a time frame code for an instrument; "M" is aggregated from D1 by UTC month.
+/// Bars of a time frame code for an instrument; "M" is aggregated from D1 by UTC month. Volume
+/// counts the other venues' (`set_venue_volume`).
 pub fn bars_for(instrument_key: u64, code: &str) -> Option<Arc<Vec<HtfBar>>> {
     if is_month(code) {
-        return bars(instrument_key, MONTH_KEY);
+        return merged_bars(instrument_key, MONTH_KEY);
     }
-    bars(instrument_key, timeframe_ms(code)?)
+    merged_bars(instrument_key, timeframe_ms(code)?)
 }
 
 const DAY_MS: u64 = 86_400_000;
@@ -514,7 +646,7 @@ fn calculate_profile_reaction(
         (21_600_000, 300_000, 5.0)
     };
     let origin = time.div_euclid(profile_span) * profile_span;
-    let fine = bars(key, step as u64)?;
+    let fine = merged_bars(key, step as u64)?;
     let prior = complete_profile_bars(&fine, origin.checked_sub(profile_span)?, origin, step)?;
     let bin_for = |samples: &[HtfBar]| {
         let high = samples.iter().map(|b| b.high).reduce(f64::max)?;
@@ -524,7 +656,7 @@ fn calculate_profile_reaction(
     let bin = bin_for(prior)?;
     let (val, vah, _) = value_area(prior, bin)?;
     if gold {
-        let source = bars(key, 300_000)?;
+        let source = merged_bars(key, 300_000)?;
         let end = source.partition_point(|bar| bar.time < origin);
         const RADIUS: usize = 10;
         let latest = end.checked_sub(RADIUS + 1)?;
@@ -958,6 +1090,35 @@ mod tests {
             bar(20, 90.0, 116.0, 110.0),
         ];
         assert_eq!(first_touch(&brk, 25, 100.0, 0, 10, 6.0, 5.0, 15.0), (3, -1));
+    }
+
+    #[test]
+    fn venue_volume_adds_what_is_known_and_the_usual_share_elsewhere() {
+        const HOUR: i64 = 3_600_000;
+        let bars: Vec<HtfBar> = (0..48).map(|i| vbar(i * HOUR, 1.0, 2.0, 120.0)).collect();
+        // known from hour 24 on: half the instrument's own volume, but hour 30 has ten times it
+        let mut volume = vec![f64::NAN; 24 * 12];
+        volume.extend(vec![5.0; 24 * 12]);
+        for v in &mut volume[30 * 12..31 * 12] {
+            *v = 100.0;
+        }
+        let venue = VenueVolume { from: 0, volume };
+        let share = venue.share(&bars).unwrap();
+        assert!((share - (23.0 * 60.0 + 1200.0) / (24.0 * 120.0)).abs() < 1e-9);
+        let out = add_venues(&bars, HOUR, &[(&venue, 0.5)], 48 * HOUR);
+        assert_eq!(out[3].volume, 180.0); // not known: the share
+        assert_eq!(out[25].volume, 180.0);
+        assert_eq!(out[30].volume, 1320.0);
+        assert_eq!((out[30].high, out[30].time), (bars[30].high, bars[30].time));
+        // the forming bar: only the time gone by
+        let out = add_venues(&bars, HOUR, &[(&venue, 0.5)], 47 * HOUR + HOUR / 2);
+        assert_eq!(out[47].volume, 150.0);
+        // too little known to tell its share
+        let short = VenueVolume {
+            from: 0,
+            volume: vec![5.0; 19 * 12],
+        };
+        assert!(short.share(&bars).is_none());
     }
 
     #[test]

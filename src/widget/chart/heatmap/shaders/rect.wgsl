@@ -26,6 +26,7 @@ const X_ABSOLUTE: u32 = 0u;
 const X_VOLUME_BAR: u32 = 1u;
 const X_INDICATOR_PAIR: u32 = 2u;
 const X_PIXEL_BAR: u32 = 4u;
+const X_JOINED_BAR: u32 = 5u;
 
 const VOLUME_DELTA_TINT_TO_WHITE: f32 = 0.12;
 
@@ -86,9 +87,15 @@ fn vs_main(input: VertexInput) -> VertexOutput {
             right = center + width * 0.5;
         }
 
-        let left_pixel = ((left - camera.a.z) * sx + viewport.x * 0.5 + origin) * ratio;
-        let right_pixel = ((right - camera.a.z) * sx + viewport.x * 0.5 + origin) * ratio;
-        let body_end = max(left_pixel, right_pixel - select(1.0, 0.0, volume));
+        let joined = input.x_layout == X_JOINED_BAR;
+        var left_pixel = ((left - camera.a.z) * sx + viewport.x * 0.5 + origin) * ratio;
+        var right_pixel = ((right - camera.a.z) * sx + viewport.x * 0.5 + origin) * ratio;
+        if joined {
+            // whole pixels: two half-covered edges would leave a seam
+            left_pixel = round(left_pixel);
+            right_pixel = round(right_pixel);
+        }
+        let body_end = max(left_pixel, right_pixel - select(1.0, 0.0, volume || joined));
         let midpoint = select(body_end, (left_pixel + body_end) * 0.5, paired);
         let bottom = ((input.position.y - camera.a.w) * sy + viewport.y * 0.5) * ratio;
         let tops = vec2<f32>(bottom) - input.size * sy * ratio;

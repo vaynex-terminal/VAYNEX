@@ -237,7 +237,7 @@ impl Panel {
                                 .min(latest.saturating_add(1))
                                 as i64
                                 - first as i64) as i32,
-                            x_layout: RectXLayout::PixelBar as u32,
+                            x_layout: RectXLayout::JoinedBar as u32,
                             fade_mode: 1,
                             subpx_alpha: 1.0,
                         });

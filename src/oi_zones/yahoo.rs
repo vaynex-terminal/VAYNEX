@@ -483,6 +483,38 @@ impl Yahoo {
     }
 }
 
+/// Gold per ETF share barely changes in a day, but one reading pairs a share price with a spot
+/// price up to a minute apart: eased over the readings (every 5 min), so the strikes stay put.
+fn steady_ratio(name: &str, reading: f64) -> f64 {
+    static LAST: std::sync::Mutex<Vec<(String, f64)>> = std::sync::Mutex::new(Vec::new());
+    let etf = name.split('·').next().unwrap_or(name);
+    // the QQQ ratio is the US100 CFD's own live one
+    if !matches!(etf, "GLD" | "IAU") {
+        return reading;
+    }
+    let Ok(mut last) = LAST.lock() else {
+        return reading;
+    };
+    match last.iter_mut().find(|(saved, _)| saved == etf) {
+        Some((_, ratio)) => {
+            *ratio = eased(*ratio, reading);
+            *ratio
+        }
+        None => {
+            last.push((etf.to_owned(), reading));
+            reading
+        }
+    }
+}
+
+fn eased(ratio: f64, reading: f64) -> f64 {
+    // this far apart is not noise (a new source of the ratio)
+    if (reading / ratio - 1.0).abs() > 0.003 {
+        return reading;
+    }
+    ratio + (reading - ratio) * 0.2
+}
+
 /// Gold zones from one ETF's option chain (GLD, IAU): strikes moved onto gold with `factor`
 /// (gold per share) and `anchor`, OI in ounces, the 1 sd daily move, VRP and gamma flip.
 #[allow(clippy::too_many_arguments)]
@@ -499,7 +531,7 @@ fn build(
 ) -> Result<Snapshot, String> {
     // strikes onto the spot (CFD) price: spot per share when Binance answered, else the
     // futures ratio moved to the spot by the futures' current gap to it
-    let to_gold = spot_per_share.unwrap_or(factor * anchor / gc.price);
+    let to_gold = steady_ratio(name, spot_per_share.unwrap_or(factor * anchor / gc.price));
     let oz_per_contract = 100.0 / factor;
     let (lo, hi) = (gld_price * (1.0 - BAND), gld_price * (1.0 + BAND));
     let mut strikes = Vec::new();
@@ -565,6 +597,15 @@ fn build(
 mod tests {
     use super::*;
     use crate::oi_zones::days_from_civil;
+
+    #[test]
+    fn the_gold_per_share_is_eased() {
+        let next = eased(10.90, 10.91);
+        assert!((next - 10.902).abs() < 1e-9);
+        assert_eq!(eased(10.90, 11.20), 11.20);
+        assert_eq!(steady_ratio("QQQ·CBOE", 41.0), 41.0);
+        assert_eq!(steady_ratio("QQQ·CBOE", 41.1), 41.1);
+    }
 
     #[test]
     fn parses_cboe_quotes() {

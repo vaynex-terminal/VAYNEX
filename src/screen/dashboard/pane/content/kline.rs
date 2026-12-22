@@ -7581,6 +7581,15 @@ impl KlineChart {
             .collect()
     }
 
+    /// Whether a zone indicator that reads higher-time-frame volume is on this chart.
+    fn shows_zones(&self) -> bool {
+        self.indicators.selected_indicators().into_iter().any(|id| {
+            self.indicators
+                .indicator_kind(id)
+                .is_some_and(|kind| crate::gold_zone_volume::ZONES.contains(&kind.as_str()))
+        })
+    }
+
     /// The Gold Plans on this chart: they read the merged flow.
     fn gold_plans(&self) -> Vec<data::chart::kline::IndicatorInstanceId> {
         self.indicators
@@ -7615,6 +7624,9 @@ impl KlineChart {
     pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
         if !self.takes_gold_venues() {
             return Vec::new();
+        }
+        if self.shows_zones() {
+            crate::gold_zone_volume::want(data::htf_key(&self.data.base_ticker()));
         }
         let wants = self.venue_wants();
         self.tend_gold_plans();

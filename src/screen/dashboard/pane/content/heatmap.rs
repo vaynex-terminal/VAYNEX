@@ -89,23 +89,72 @@ impl HeatmapContent {
     }
 }
 
+/// The gold CFD's offset to Binance is measured again every 20 s, which would move the whole book
+/// by a few cents (a step in every line at once). The rows keep the level of the first book
+/// instead and the shown prices follow the offset.
+#[derive(Debug, Clone, Copy, Default)]
+struct SteadyLevel {
+    /// (Offset the rows are on, latest offset, since when), in price units.
+    held: Option<(i64, i64, UnixMs)>,
+}
+
+impl SteadyLevel {
+    /// Past prices would be shown this far (USD) from the candles': the rows take the new level.
+    const MAX_DRIFT: f64 = 0.25;
+
+    /// Notes the offset of a new book; whether the shown prices changed.
+    fn update(&mut self, shift: i64, time: UnixMs) -> bool {
+        let before = self.drift();
+        self.held = match self.held {
+            Some((rows, _, since))
+                if (shift - rows).abs() < Price::from_f64(Self::MAX_DRIFT).units =>
+            {
+                Some((rows, shift, since))
+            }
+            _ => Some((shift, shift, time)),
+        };
+        self.drift() != before
+    }
+
+    /// Units a price of now lies above its row's.
+    fn drift(&self) -> i64 {
+        self.held.map_or(0, |(rows, latest, _)| latest - rows)
+    }
+
+    fn shown(&self, price: Price) -> Price {
+        Price::from_units(price.units.saturating_add(self.drift()))
+    }
+
+    /// Trades since the level is held, moved to the rows' level.
+    fn trades_to_rows(&self, trades: &mut [Trade]) {
+        let Some((_, _, since)) = self.held.filter(|_| self.drift() != 0) else {
+            return;
+        };
+        for trade in trades.iter_mut().filter(|trade| trade.time >= since) {
+            trade.price = Price::from_units(trade.price.units.saturating_sub(self.drift()));
+        }
+    }
+}
+
 /// The market's own trades with other venues' added, each held between the lowest and highest
-/// of its column's quotes and own trades. None without venue trades.
+/// of its column's quotes and own trades, from `from` on. None without venue trades there.
 fn merged_trades(
     own: &TimeSeries<HeatmapDataPoint>,
     venues: &TimeSeries<HeatmapDataPoint>,
     depth: &HistoricalDepth,
+    from: UnixMs,
 ) -> Option<TimeSeries<HeatmapDataPoint>> {
-    let (&first, _) = venues.datapoints.first_key_value()?;
+    let (&first, _) = venues.datapoints.range(from..).next()?;
     let mut merged = TimeSeries::<HeatmapDataPoint>::new(Basis::Time(own.interval), own.tick_size);
-    merged.datapoints = own.datapoints.clone();
-    let mut quotes = depth
-        .best_quotes(UnixMs::ZERO, UnixMs::new(u64::MAX))
-        .skip_while(|(time, _, _)| *time < first)
-        .peekable();
+    merged.datapoints = own
+        .datapoints
+        .range(from..)
+        .map(|(time, column)| (*time, column.clone()))
+        .collect();
+    let mut quotes = depth.best_quotes(first, UnixMs::new(u64::MAX)).peekable();
     let mut quote = depth.best_quotes(UnixMs::ZERO, first).next_back();
     let mut buffer = Vec::new();
-    for (&time, column) in &venues.datapoints {
+    for (&time, column) in venues.datapoints.range(first..) {
         while let Some(next) = quotes.next_if(|(at, _, _)| *at <= time) {
             quote = Some(next);
         }
@@ -162,6 +211,7 @@ pub struct HeatmapShader {
     /// and feed the CVD.
     venue_trades: TimeSeries<HeatmapDataPoint>,
     venue_span: data::chart::venue_span::VenueSpan,
+    level: SteadyLevel,
     depth_history: HistoricalDepth,
     last_replay_book_bucket: Option<u64>,
 
@@ -238,6 +288,7 @@ impl HeatmapShader {
             trades,
             venue_trades: TimeSeries::<HeatmapDataPoint>::new(basis, step),
             venue_span: Default::default(),
+            level: SteadyLevel::default(),
             base_price: None,
             clock: view::ExchangeClock::Uninit,
             y_axis_gutter: DEFAULT_Y_AXIS_GUTTER,
@@ -333,6 +384,7 @@ impl HeatmapShader {
         self.depth_history = HistoricalDepth::new(self.ticker_info.min_qty, self.step, self.basis);
         self.trades = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
         self.reset_venue_trades();
+        self.level = SteadyLevel::default();
         self.indicators = HeatmapIndicators::new(
             self.indicators.config().clone(),
             self.ticker_info.exchange().venue(),
@@ -608,13 +660,14 @@ impl HeatmapShader {
                 .next()
                 .map(|(_, bid, ask)| (bid, ask))
         });
+        let shown_quotes = quotes.map(|(bid, ask)| (self.level.shown(bid), self.level.shown(ask)));
         let recent_book_ms = self.depth_history.recent_book_span_ms(OPEN_BOOK_WINDOW_MS);
         let has_gap = self
             .depth_history
             .recorded_book_extent_ms(OPEN_BOOK_WINDOW_MS)
             > recent_book_ms.saturating_add(self.depth_history.aggr_time_ms() * 3);
         let header = self.bookmap_header(
-            quotes,
+            shown_quotes,
             is_live,
             live_clock.is_some(),
             snapshot_age,
@@ -711,6 +764,7 @@ impl HeatmapShader {
             is_paused,
             camera: &self.scene.camera,
             base_price: render_base_price,
+            drift: self.level.drift(),
             step: self.step,
             row_h: self.scene.cell.height_world(),
             label_precision: self.ticker_info.min_ticksize,
@@ -1043,6 +1097,18 @@ impl HeatmapShader {
     /// to update time-based rendering and animate/scroll
     pub fn invalidate(&mut self, now: Option<Instant>) -> Option<Action> {
         let now_i = now.unwrap_or_else(Instant::now);
+        if let Some(gap) = self
+            .last_tick
+            .map(|last| now_i.saturating_duration_since(last))
+            && gap >= Duration::from_millis(40)
+            && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some()
+        {
+            log::info!(
+                "perf: {} Bookmap frame late, {} ms after the last",
+                self.ticker_info.ticker,
+                gap.as_millis()
+            );
+        }
         self.last_tick = Some(now_i);
 
         if self.palette.is_none() {
@@ -1085,6 +1151,21 @@ impl HeatmapShader {
         if self.history_view {
             return;
         }
+        let received = depth;
+        if self.level.update(received.shift, update_t) {
+            self.canvas_invalidation.mark_axis_y();
+            if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+                log::info!(
+                    "Bookmap level of {}: offset {:+.2}, rows held {:+.2} away",
+                    self.ticker_info.ticker,
+                    Price::from_units(received.shift).to_f64(),
+                    Price::from_units(self.level.drift()).to_f64()
+                );
+            }
+        }
+        let on_rows = (self.level.drift() != 0)
+            .then(|| exchange::adapter::convert::shift_depth(received, -self.level.drift()));
+        let depth = on_rows.as_ref().unwrap_or(received);
         let last_cached = self.depth_history.latest_time();
         if matches!(
             self.depth_history.insert_latest_depth(depth, update_t),
@@ -1097,7 +1178,7 @@ impl HeatmapShader {
             false,
             &mut self.last_replay_book_bucket,
             update_t,
-            depth,
+            received,
         );
         let was_cached = matches!(self.clock, view::ExchangeClock::Uninit);
         if was_cached && self.backfill_until.is_none() {
@@ -1106,7 +1187,11 @@ impl HeatmapShader {
         }
         if let Some(last_cached) = last_cached {
             let bucket = update_t.floor_to(self.depth_history.aggr_time);
-            if bucket.saturating_diff(last_cached) > self.depth_history.aggr_time_ms() * 3 {
+            // shorter silences are held (`BOOK_HOLD_MS`); the recorder's book may be on a slightly
+            // different CFD level, a notch in every line
+            if bucket.saturating_diff(last_cached)
+                > data::chart::heatmap::BOOK_HOLD_MS.max(self.depth_history.aggr_time_ms() * 3)
+            {
                 self.schedule_startup_book_gap(last_cached, bucket);
             }
         }
@@ -1299,6 +1384,10 @@ impl HeatmapShader {
             return;
         }
 
+        let mut on_rows = buffer.to_vec();
+        self.level.trades_to_rows(&mut on_rows);
+        let buffer = on_rows.as_slice();
+
         let aggr_interval = self.depth_history.aggr_time;
         self.trades.ingest_timed_trades(buffer);
         self.indicators.ingest_trades(buffer, aggr_interval);
@@ -1391,7 +1480,6 @@ impl HeatmapShader {
         if held.is_some() {
             self.venue_trades = TimeSeries::<HeatmapDataPoint>::new(self.basis, self.step);
             self.restore_cvd();
-            self.try_rebuild_instances();
         }
         self.insert_venue_trades(trades, false);
         if let Some(held) = held {
@@ -1405,7 +1493,8 @@ impl HeatmapShader {
         if !self.takes_gold_venues() || (live && self.history_view) {
             return;
         }
-        let trades = crate::gold_venues::on_cfd_level(&self.ticker_info, trades);
+        let mut trades = crate::gold_venues::on_cfd_level(&self.ticker_info, trades);
+        self.level.trades_to_rows(&mut trades);
         self.add_venue_trades(trades, live);
     }
 
@@ -1430,7 +1519,10 @@ impl HeatmapShader {
         }
         self.canvas_invalidation.mark_overlay_tooltip();
         self.canvas_invalidation.mark_overlay_scale_labels();
-        self.try_rebuild_instances();
+        // live ones are drawn with the next book update, a few tenths of a second away at most
+        if !live {
+            self.try_rebuild_instances();
+        }
     }
 
     pub fn indicator_config(&self) -> &HeatmapIndicatorConfig {
@@ -1755,6 +1847,18 @@ impl HeatmapShader {
     /// Rebuild only CPU overlay instances (profile/volume/trades). This is intended to be
     /// cheap enough to run during interaction, unlike [`GridRing::rebuild_from_historical()`].
     fn rebuild_instances(&mut self, w: &ViewWindow) {
+        let started = Instant::now();
+        self.build_scene_instances(w);
+        if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            log::info!(
+                "perf: {} Bookmap trades built in {:.2} ms",
+                self.ticker_info.ticker,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    fn build_scene_instances(&mut self, w: &ViewWindow) {
         let Some(palette) = &self.palette else {
             return;
         };
@@ -1797,7 +1901,21 @@ impl HeatmapShader {
             )
             .map(|(price, run)| (*price, run.qty, run.is_bid));
 
-        let merged = merged_trades(&self.trades, &self.venue_trades, &self.depth_history);
+        // only what is drawn: this runs with every update
+        let aggr = self.depth_history.aggr_time_ms().max(1);
+        let profile = match self.indicators.config().volume_profile.as_ref() {
+            Some(data::chart::heatmap::ProfileKind::FixedWindow(columns)) => latest_time
+                .min(effective_window.latest_vis)
+                .saturating_sub((*columns as u64 + 1).saturating_mul(aggr)),
+            _ => u64::MAX,
+        };
+        let from = effective_window.earliest.min(profile) / aggr * aggr;
+        let merged = merged_trades(
+            &self.trades,
+            &self.venue_trades,
+            &self.depth_history,
+            UnixMs::new(from),
+        );
         let built = self.instances.build_instances(
             &effective_window,
             merged.as_ref().unwrap_or(&self.trades),
@@ -2180,6 +2298,42 @@ mod venue_tests {
     use super::*;
 
     #[test]
+    fn the_rows_keep_their_level_while_the_cfd_offset_moves_a_little() {
+        let units = |usd: f64| Price::from_f64(usd).units;
+        let source = Price::from_f64(3596.13);
+        let mut level = SteadyLevel::default();
+        let mut rows = |offset: f64, time: u64| {
+            let mut book = Depth::default();
+            book.bids.insert(source, exchange::unit::Qty::from_f64(1.0));
+            // as it arrives from the converted stream
+            let book = exchange::adapter::convert::shift_depth(&book, units(offset));
+            level.update(book.shift, UnixMs::new(time));
+            let row = *exchange::adapter::convert::shift_depth(&book, -level.drift())
+                .bids
+                .keys()
+                .next()
+                .unwrap();
+            let mut trade = [Trade {
+                aggregate_id: 0,
+                time: UnixMs::new(time),
+                is_sell: false,
+                price: *book.bids.keys().next().unwrap(),
+                qty: exchange::unit::Qty::from_f64(1.0),
+            }];
+            level.trades_to_rows(&mut trade);
+            assert_eq!(trade[0].price, row);
+            (row, level.shown(row))
+        };
+        let price = |usd: f64| Price::from_f64(usd);
+        assert_eq!(rows(-6.50, 1_000), (price(3589.63), price(3589.63)));
+        // the line stays, the price shown is exact
+        assert_eq!(rows(-6.53, 21_000), (price(3589.63), price(3589.60)));
+        assert_eq!(rows(-6.40, 41_000), (price(3589.63), price(3589.73)));
+        // too far from the candles: a new level
+        assert_eq!(rows(-6.80, 61_000), (price(3589.33), price(3589.33)));
+    }
+
+    #[test]
     fn venue_trades_join_the_bubbles_inside_their_column() {
         let step = PriceStep {
             units: Price::from_f64(0.1).units,
@@ -2202,9 +2356,10 @@ mod venue_tests {
         );
         let depth = HistoricalDepth::new(info.min_qty, step, basis);
         let mut venues = TimeSeries::<HeatmapDataPoint>::new(basis, step);
-        assert!(merged_trades(&own, &venues, &depth).is_none());
+        assert!(merged_trades(&own, &venues, &depth, UnixMs::ZERO).is_none());
         venues.ingest_timed_trades(&[trade(1_200, 4400.2, 2.0), trade(1_300, 4420.0, 3.0)]);
-        let merged = merged_trades(&own, &venues, &depth).expect("venue trades");
+        assert!(merged_trades(&own, &venues, &depth, UnixMs::new(2_000)).is_none());
+        let merged = merged_trades(&own, &venues, &depth, UnixMs::ZERO).expect("venue trades");
         let column = &merged.datapoints[&UnixMs::new(1_000)];
         let rows: Vec<(f64, f64)> = column
             .grouped_trades

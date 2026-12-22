@@ -70,6 +70,7 @@ mod gold_archive;
 mod gold_history;
 mod gold_venue_archive;
 mod gold_venues;
+mod gold_zone_volume;
 
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--gold-history-build")) {
@@ -96,6 +97,8 @@ fn main() {
     logger::install_panic_hook();
     // a restore picked in Settings > Data is applied before anything reads the files
     backup::apply_pending_restore();
+    // before anything asks for the CFD level: the one saved there goes on
+    exchange::adapter::set_data_dir(data::market_cache_root());
     clock_sync::start();
     // which OKX host answers here (a DNS lookup), off the UI and network threads
     std::thread::spawn(|| {
@@ -107,12 +110,11 @@ fn main() {
     htf_feed::init_broker_day();
     widget::chart::kline::sync::init();
     oi_zones::start();
-    exchange::adapter::convert::start();
     if let Err(err) = logger::setup(cfg!(debug_assertions)) {
         logger::report_stderr(&format!("Failed to initialize logger: {err}"));
     }
 
-    exchange::adapter::set_data_dir(data::market_cache_root());
+    exchange::adapter::convert::start();
 
     if let Err(error) = data::initialize_indicator_catalog() {
         logger::report_stderr(&error);

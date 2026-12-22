@@ -195,6 +195,7 @@ pub fn scale_depth(depth: &crate::depth::Depth, info: &TickerInfo) -> crate::dep
             .iter()
             .map(|&(lo, hi)| (scale(lo, r, info), scale(hi, r, info)))
             .collect(),
+        shift: 0,
     }
 }
 

@@ -16,6 +16,8 @@ pub enum RectXLayout {
     VolumeBar = 1,
     IndicatorPair = 2,
     PixelBar = 4,
+    /// Columns of one line: no pixel left free between them.
+    JoinedBar = 5,
 }
 
 #[repr(C)]

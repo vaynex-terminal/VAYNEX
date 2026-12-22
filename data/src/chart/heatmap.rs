@@ -512,13 +512,76 @@ pub mod saved {
                 depth.best_quotes.insert(time, (bid, ask));
             }
         }
+        depth.hold_recorded();
         Some((depth, trades))
     }
+}
+
+/// A book without an update for longer than this may have been lost: not held.
+pub const BOOK_HOLD_MS: u64 = 1_000;
+
+/// Whether the book of column `last` stands until the one of column `next`.
+fn is_held(last: UnixMs, next: UnixMs, interval: u64) -> bool {
+    next.saturating_diff(last) <= BOOK_HOLD_MS.max(interval)
 }
 
 #[cfg(test)]
 mod saved_tests {
     use super::*;
+
+    #[test]
+    fn a_book_stands_until_the_next_update_but_not_over_a_lost_connection() {
+        let basis = Basis::Time(Timeframe::MS100);
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
+        let min_qty = MinQtySize::from(0.001_f32);
+        let bid = Price::from_f64(100.0);
+        let ask = Price::from_f64(101.0);
+        let gone = Price::from_f64(102.0);
+        let mut book = Depth::default();
+        book.bids.insert(bid, Qty::from_units(42));
+        book.asks.insert(ask, Qty::from_units(25));
+        book.asks.insert(gone, Qty::from_units(7));
+        let mut live = HistoricalDepth::new(min_qty, tick, basis);
+        live.insert_latest_depth(&book, UnixMs::new(1_020));
+        book.asks.remove(&gone);
+        live.insert_latest_depth(&book, UnixMs::new(1_370));
+        live.insert_latest_depth(&book, UnixMs::new(3_000));
+        // a recording from before columns were held
+        let mut old = HistoricalDepth::new(min_qty, tick, basis);
+        for time in [1_000, 1_300, 3_000] {
+            let time = UnixMs::new(time);
+            let run =
+                |qty, is_bid| OrderRun::new(time, Timeframe::MS100, Qty::from_units(qty), is_bid);
+            let mut push = |price, run| {
+                Arc::make_mut(old.price_levels.entry(price).or_default()).push(run);
+            };
+            push(bid, run(42, true));
+            push(ask, run(25, false));
+            if time.as_u64() == 1_000 {
+                push(gone, run(7, false));
+            }
+            old.best_quotes.insert(time, (bid, ask));
+        }
+        old.hold_recorded();
+        for depth in [&live, &old] {
+            let runs = |price: Price| -> Vec<(u64, u64)> {
+                depth.price_levels[&price]
+                    .iter()
+                    .map(|run| (run.start_time.as_u64(), run.until_time.as_u64()))
+                    .collect()
+            };
+            assert_eq!(runs(bid), [(1_000, 1_400), (3_000, 3_100)]);
+            assert_eq!(runs(ask), runs(bid));
+            assert_eq!(runs(gone), [(1_000, 1_300)]);
+            let columns: Vec<u64> = depth
+                .best_quotes(UnixMs::ZERO, UnixMs::new(9_000))
+                .map(|(time, _, _)| time.as_u64())
+                .collect();
+            assert_eq!(columns, [1_000, 1_100, 1_200, 1_300, 3_000]);
+        }
+    }
 
     #[test]
     fn recorder_history_keeps_the_older_cache_and_the_real_gap() {
@@ -768,6 +831,7 @@ impl HistoricalDepth {
         }
 
         let bucket = time.floor_to(self.aggr_time);
+        self.hold_until(bucket);
         // Take the actual quote before depth levels are rounded or liquidity-filtered.
         let bid = depth.bids.iter().rev().find(|(_, qty)| **qty > Qty::ZERO);
         let ask = depth.asks.iter().find(|(_, qty)| **qty > Qty::ZERO);
@@ -784,6 +848,77 @@ impl HistoricalDepth {
         self.last_snapshot_time = Some(time);
 
         DepthSnapshotUpdate::Continuous
+    }
+
+    /// A book stands until the next update: some markets send theirs every 110-350 ms, which
+    /// leaves shorter columns without one. Longer silences (a lost connection) stay empty.
+    fn hold_until(&mut self, bucket: UnixMs) {
+        let Some(last) = self.latest_time() else {
+            return;
+        };
+        let interval = self.aggr_time_ms();
+        let end = last.saturating_add(interval);
+        if bucket <= end || !is_held(last, bucket, interval) {
+            return;
+        }
+        for runs in self.price_levels.values_mut() {
+            if runs.last().is_some_and(|run| run.until_time == end)
+                && let Some(run) = Arc::make_mut(runs).last_mut()
+            {
+                run.until_time = bucket;
+            }
+        }
+        if let Some(&quote) = self.best_quotes.get(&last) {
+            let mut time = end;
+            while time < bucket {
+                self.best_quotes.insert(time, quote);
+                time = time.saturating_add(interval);
+            }
+        }
+    }
+
+    /// The same for a recording made before (`hold_until`).
+    fn hold_recorded(&mut self) {
+        let interval = self.aggr_time_ms();
+        let mut held: BTreeMap<UnixMs, UnixMs> = BTreeMap::new();
+        let mut quotes = Vec::new();
+        for ((&last, &quote), (&next, _)) in
+            self.best_quotes.iter().zip(self.best_quotes.iter().skip(1))
+        {
+            let end = last.saturating_add(interval);
+            if next > end && is_held(last, next, interval) {
+                held.insert(end, next);
+                let mut time = end;
+                while time < next {
+                    quotes.push((time, quote));
+                    time = time.saturating_add(interval);
+                }
+            }
+        }
+        if held.is_empty() {
+            return;
+        }
+        self.best_quotes.extend(quotes);
+        for runs in self.price_levels.values_mut() {
+            let mut out: Vec<OrderRun> = Vec::with_capacity(runs.len());
+            for run in runs.iter() {
+                let mut run = *run;
+                if let Some(&until) = held.get(&run.until_time) {
+                    run.until_time = until;
+                }
+                match out.last_mut() {
+                    Some(last)
+                        if last.until_time == run.start_time
+                            && last.qty == run.qty
+                            && last.is_bid == run.is_bid =>
+                    {
+                        last.until_time = run.until_time;
+                    }
+                    _ => out.push(run),
+                }
+            }
+            *runs = Arc::new(out);
+        }
     }
 
     fn process_side(&mut self, side: &BTreeMap<Price, Qty>, time: UnixMs, is_bid: bool) {

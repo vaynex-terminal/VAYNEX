@@ -669,6 +669,24 @@ impl GridRing {
         self.mark_dirty(x);
     }
 
+    fn copy_column(&mut self, from: u32, to: u32) {
+        let w = self.tex_w as usize;
+        let (a, b) = (from as usize, to as usize);
+        for grid in [
+            &mut self.bid,
+            &mut self.ask,
+            &mut self.block_max_bid,
+            &mut self.block_max_ask,
+        ] {
+            for row in grid.chunks_exact_mut(w) {
+                row[b] = row[a];
+            }
+        }
+        self.col_max_bid[b] = self.col_max_bid[a];
+        self.col_max_ask[b] = self.col_max_ask[a];
+        self.mark_dirty(to);
+    }
+
     fn clear_all(&mut self) {
         self.bid.fill(0);
         self.ask.fill(0);
@@ -750,8 +768,16 @@ impl GridRing {
             if step >= i64::from(self.tex_w) {
                 self.clear_all();
             } else {
+                // the book stands until the next update, as in `HistoricalDepth`
+                let held = step as u64 * self.aggr_time_ms <= data::chart::heatmap::BOOK_HOLD_MS;
+                let from = self.ring_x_for_bucket(previous);
                 for missing in (previous + 1)..bucket {
-                    self.clear_column(self.ring_x_for_bucket(missing));
+                    let x = self.ring_x_for_bucket(missing);
+                    if held {
+                        self.copy_column(from, x);
+                    } else {
+                        self.clear_column(x);
+                    }
                 }
             }
         }

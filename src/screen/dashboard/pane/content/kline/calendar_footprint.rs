@@ -1,7 +1,7 @@
 use crate::trade_recorder::agg;
 use data::chart::kline::footprint::KlineTrades;
 use exchange::adapter::{aggtrades, convert};
-use exchange::{TickerInfo, UnixMs, adapter::aggtrades::AggTrade, unit::Price};
+use exchange::{TickerInfo, UnixMs, adapter::aggtrades::AggTrade};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Instant, SystemTime};
@@ -18,7 +18,6 @@ const HOT_PRICES: usize = 350_000;
 pub struct Market {
     ticker: TickerInfo,
     quote_size: bool,
-    offset: u64,
 }
 
 impl Market {
@@ -26,11 +25,6 @@ impl Market {
         Self {
             ticker,
             quote_size: exchange::unit::qty::volume_size_unit() == exchange::SizeUnit::Quote,
-            offset: if convert::is_convert(&ticker.ticker) {
-                convert::price_offset(&ticker).to_bits()
-            } else {
-                0
-            },
         }
     }
 
@@ -107,16 +101,20 @@ impl Slice {
             self.first.get_or_insert(point);
             self.last = Some(point);
         }
-        // Use one consistent conversion rate for the entire snapshot, even if a
-        // live CFD quote arrives while the individual UTC days are being read.
+        // Every trade on the CFD's level of its own time, as in the candles: one level for the
+        // whole bar (today's) moved every cell each time the bar was read again.
         let source = aggtrades::source_info(market.ticker);
-        let offset = Price::from_f64(f64::from_bits(market.offset)).units;
         for hour in rows.chunk_by(|a, b| a.time / HOUR_MS == b.time / HOUR_MS) {
             if cfd && convert::cfd_closed(hour[0].time) {
                 continue;
             }
-            for mut trade in aggtrades::to_source_trades(source, hour, market.quote_size) {
-                trade.price.units += offset;
+            let trades = aggtrades::to_source_trades(source, hour, market.quote_size);
+            let trades = if cfd {
+                convert::shift_trades(&market.ticker, trades)
+            } else {
+                trades.collect()
+            };
+            for trade in trades {
                 self.footprint.add_exact_trade_in(&trade, market.quote_size);
                 self.count += 1;
             }
@@ -142,7 +140,7 @@ mod tests {
     use super::*;
     use exchange::{
         TickMultiplier, Timeframe,
-        unit::{PriceStep, Qty},
+        unit::{Price, PriceStep, Qty},
     };
     use std::collections::BTreeMap;
 
@@ -350,28 +348,15 @@ fn day_slice(market: Market, start: u64, end: u64) -> (Arc<Slice>, bool) {
 pub fn load(market: Market, bucket: UnixMs, from: u64, to: u64) -> Snapshot {
     let started = Instant::now();
     let cfd = convert::is_convert(&market.ticker.ticker);
-    let cached_market = if market.quote_size {
-        Market {
-            offset: 0,
-            ..market
-        }
-    } else {
-        market
-    };
     let mut cursor = from;
     let mut total = Slice::default();
     let mut cached_days = 0;
     while cursor < to {
         let next = (cursor - cursor % DAY_MS + DAY_MS).min(to);
-        let (day, cached) = day_slice(cached_market, cursor, next);
+        let (day, cached) = day_slice(market, cursor, next);
         total.merge(&day, cfd);
         cached_days += usize::from(cached);
         cursor = next;
-    }
-    if market.quote_size {
-        total
-            .footprint
-            .shift_exact_quote_prices(Price::from_f64(f64::from_bits(market.offset)).units);
     }
     // A candle with no proof of the first or last minute is visibly partial.
     // A quiet market within a recorded, contiguous span is still valid.

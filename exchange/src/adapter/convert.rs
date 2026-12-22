@@ -41,6 +41,9 @@ const INDEX_PAIR_MAX_AGE_MS: u64 = 60_000;
 struct OptionIndexPair {
     perp_mid: f64,
     index_price: f64,
+    /// The perpetual's distance to the index, eased like the CFD offset: it jumps by tenths of a
+    /// dollar from one sample to the next, and every strike line with it.
+    premium: f64,
     time_ms: u64,
 }
 
@@ -376,6 +379,7 @@ fn option_index_pair(
         OptionIndexPair {
             perp_mid: mid,
             index_price,
+            premium: mid - index_price,
             time_ms: book_ms.min(index_ms),
         },
     )
@@ -402,10 +406,13 @@ pub fn start() {
                     .unwrap_or_default();
                 let mut closed_for: Option<u64> = None;
                 let mut next_close_attempt = std::time::Instant::now();
-                let mut last_saved = std::time::Instant::now();
+                let mut last_saved: Option<std::time::Instant> = None;
                 // the first good live sample after the start or a close is taken as it is (kept
                 // until one arrives: a stale Monday quote must not hand the reopen to easing)
-                let mut take_direct = true;
+                // but the app opened again shortly after goes on from the level it had: one sample is
+                // up to half a dollar off, and the forming bars would jump by that at each start
+                let last_level = offset_log().read().ok().and_then(|log| Some(log.last()?.0));
+                let mut take_direct = !is_recent_level(last_level, crate::clock::now_ms());
                 loop {
                     let now_ms = crate::clock::now_ms();
                     // closed (weekend): the offset of the close, once per close
@@ -483,9 +490,11 @@ pub fn start() {
                                 });
                             }
                             take_direct = false;
-                            if last_saved.elapsed() >= std::time::Duration::from_secs(60) {
+                            if last_saved
+                                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(60))
+                            {
                                 save_offset(next);
-                                last_saved = std::time::Instant::now();
+                                last_saved = Some(std::time::Instant::now());
                             }
                         }
                     }
@@ -493,6 +502,7 @@ pub fn start() {
                         && let Ok(mut last) = OPTION_INDEX_PAIR.lock()
                         && last.is_none_or(|last| pair.time_ms >= last.time_ms)
                     {
+                        let pair = pair.after(*last);
                         *last = Some(pair);
                         log::debug!(
                             "XAU option projection: time={} perp_mid={} index={} cfd_offset={}",
@@ -503,6 +513,12 @@ pub fn start() {
                 }
             });
     });
+}
+
+/// Whether the offset last noted at `last` still holds at `now` (it moves about 0.1 USD in this
+/// time).
+fn is_recent_level(last: Option<u64>, now: u64) -> bool {
+    last.is_some_and(|last| now.saturating_sub(last) <= 15 * 60_000)
 }
 
 /// The CFD offset after a live sample `gap`: taken as it is on the first sample after the
@@ -690,12 +706,129 @@ pub fn bars_from(ticker: &Ticker) -> u64 {
     }
 }
 
-/// A source kline on the CFD's level of its own time.
+/// A source kline on the CFD's level of its own time. A bar seen while it formed keeps each
+/// price on the level of when it traded (`HeldBar`), also when it is read again later.
 fn level_kline(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
-    if US::is_convert(&info.ticker) {
-        US::scale_kline(k, bar_level_time(k.time.as_u64(), timeframe), info)
+    type Held =
+        std::collections::HashMap<(bool, Timeframe), std::collections::BTreeMap<u64, HeldBar>>;
+    /// Bars remembered per time frame.
+    const KEEP: usize = 300;
+    static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+
+    let us = US::is_convert(&info.ticker);
+    let start = k.time.as_u64();
+    let end = bar_level_time(start, timeframe);
+    let ended = end < crate::clock::now_ms();
+    let leveled = if us {
+        US::scale_kline(k, end, info)
     } else {
-        shift_kline_at(info, k, timeframe)
+        let by = offset_units_at(info, end);
+        on_every_price(k, |price| shift(price, by))
+    };
+    let out = match HELD.lock() {
+        Ok(mut held) => {
+            let bars = held
+                .get_or_insert_with(Held::default)
+                .entry((us, timeframe))
+                .or_default();
+            match bars.get_mut(&start) {
+                Some(bar) => bar.update(k, leveled, ended),
+                None => {
+                    if !ended {
+                        bars.insert(start, HeldBar::new(k, leveled));
+                        while bars.len() > KEEP {
+                            bars.pop_first();
+                        }
+                    }
+                    leveled
+                }
+            }
+        }
+        Err(_) => leveled,
+    };
+    if us { out } else { cap_wicks(out, timeframe) }
+}
+
+fn on_every_price(mut k: Kline, map: impl Fn(crate::Price) -> crate::Price) -> Kline {
+    k.open = map(k.open);
+    k.high = map(k.high);
+    k.low = map(k.low);
+    k.close = map(k.close);
+    k
+}
+
+/// A bar that was seen forming. The CFD's level is measured again every 20 s: moving the whole
+/// bar with it would move an open, high and low that have already traded (and what is computed
+/// from them), and take them off the footprint, whose trades keep the level of their time.
+struct HeldBar {
+    source: Kline,
+    /// The same bar as shown.
+    shown: Kline,
+    /// How far the level was from the source at the last update.
+    level: i64,
+}
+
+impl HeldBar {
+    fn new(source: Kline, leveled: Kline) -> Self {
+        Self {
+            source,
+            shown: leveled,
+            level: leveled.close.units - source.close.units,
+        }
+    }
+
+    /// The bar as shown after an update; `leveled` is the whole bar on the latest level.
+    fn update(&mut self, source: Kline, leveled: Kline, ended: bool) -> Kline {
+        let level = leveled.close.units - source.close.units;
+        // the level was replaced, not eased (the first sample after the start or a weekend):
+        // what was shown before was wrong
+        let replaced = (level - self.level).abs() > source.close.units.abs() / 5_000;
+        if !ended && replaced {
+            *self = Self::new(source, leveled);
+            return leveled;
+        }
+        // an older copy of the bar: shown on what is known, not kept
+        let older = source.high < self.source.high || source.low > self.source.low;
+        if older {
+            return leveled;
+        }
+        let mut shown = Kline {
+            open: self.shown.open,
+            high: self.shown.high,
+            low: self.shown.low,
+            close: if ended && source.close == self.source.close {
+                self.shown.close
+            } else {
+                leveled.close
+            },
+            ..source
+        };
+        if source.high > self.source.high {
+            shown.high = shown.high.max(leveled.high);
+        }
+        if source.low < self.source.low {
+            shown.low = shown.low.min(leveled.low);
+        }
+        shown.high = shown.high.max(shown.close);
+        shown.low = shown.low.min(shown.close);
+        if level != self.level && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
+            let text = |k: &Kline| {
+                [k.open, k.high, k.low, k.close].map(|p| (p.to_f64() * 100.0).round() / 100.0)
+            };
+            log::info!(
+                "CFD bar {} on a new level: {:?} -> {:?} (moved whole: {:?})",
+                source.time.as_u64(),
+                text(&self.shown),
+                text(&shown),
+                text(&leveled)
+            );
+        }
+        *self = Self {
+            source,
+            shown,
+            level,
+        };
+        shown
     }
 }
 
@@ -721,18 +854,22 @@ pub fn bar_level_time(start_ms: u64, timeframe: Timeframe) -> u64 {
     start_ms.saturating_add(timeframe.to_milliseconds().max(1) - 1)
 }
 
-/// A Binance bar on the CFD's level of its own time.
-fn shift_kline_at(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
-    let at = bar_level_time(k.time.as_u64(), timeframe);
-    shift_kline(k, offset_units_at(info, at), timeframe)
-}
-
 impl OptionIndexPair {
+    /// Eases the premium from the sample before, if that one is recent.
+    fn after(mut self, last: Option<Self>) -> Self {
+        if let Some(last) = last
+            && self.time_ms.saturating_sub(last.time_ms) <= 5 * INDEX_PAIR_MAX_AGE_MS
+        {
+            self.premium = last.premium + (self.premium - last.premium) * SMOOTHING;
+        }
+        self
+    }
+
     fn chart_offset(self, now_ms: u64, cfd_offset: f64) -> Option<f64> {
         (now_ms.saturating_sub(self.time_ms) <= INDEX_PAIR_MAX_AGE_MS
             && !cfd_closed(now_ms)
             && !cfd_closed(self.time_ms))
-        .then_some(cfd_offset + (self.perp_mid - self.index_price))
+        .then_some(cfd_offset + self.premium)
     }
 }
 
@@ -763,14 +900,6 @@ fn shift(price: crate::Price, by: i64) -> crate::Price {
     crate::Price {
         units: price.units + by,
     }
-}
-
-fn shift_kline(mut k: Kline, by: i64, timeframe: Timeframe) -> Kline {
-    k.open = shift(k.open, by);
-    k.high = shift(k.high, by);
-    k.low = shift(k.low, by);
-    k.close = shift(k.close, by);
-    cap_wicks(k, timeframe)
 }
 
 // ---- the spot reference: Binance-only spikes off the CFD ------------------------------------
@@ -1030,7 +1159,8 @@ fn shift_trade(mut t: Trade, by: i64) -> Trade {
     t
 }
 
-fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth {
+/// A book with every price moved `by` units (noted in `Depth::shift`).
+pub fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth {
     crate::depth::Depth {
         bids: depth
             .bids
@@ -1047,6 +1177,7 @@ fn shift_depth(depth: &crate::depth::Depth, by: i64) -> crate::depth::Depth {
             .iter()
             .map(|&(low, high)| (shift(low, by), shift(high, by)))
             .collect(),
+        shift: depth.shift.saturating_add(by),
     }
 }
 
@@ -1679,6 +1810,57 @@ bad
     }
 
     #[test]
+    fn a_forming_bar_moves_only_its_close_with_the_level() {
+        use super::*;
+        let source = |high, low, close| Kline {
+            time: UnixMs::new(60_000),
+            open: crate::Price::from_f64(3600.0),
+            high: crate::Price::from_f64(high),
+            low: crate::Price::from_f64(low),
+            close: crate::Price::from_f64(close),
+            volume: crate::Volume::TotalOnly(crate::unit::Qty::from_f64(1.0)),
+        };
+        // the whole bar on a level, as the held one is updated with
+        let on = |k: Kline, offset: f64| {
+            let by = crate::Price::from_f64(offset).units;
+            on_every_price(k, |price| shift(price, by))
+        };
+        let prices = |k: Kline| {
+            [k.open, k.high, k.low, k.close].map(|p| (p.to_f64() * 100.0).round() / 100.0)
+        };
+        let first = source(3601.0, 3599.0, 3600.5);
+        let mut bar = HeldBar::new(first, on(first, -6.0));
+        let mut update = |k: Kline, offset: f64, ended| prices(bar.update(k, on(k, offset), ended));
+        // a new level: only the close follows
+        assert_eq!(update(first, -6.1, false), [3594.0, 3595.0, 3593.0, 3594.4]);
+        // a new high takes the level of its time, the low stays
+        let k = source(3602.0, 3599.0, 3602.0);
+        assert_eq!(update(k, -6.2, false), [3594.0, 3595.8, 3593.0, 3595.8]);
+        // the close at the same source high on a higher level is a new high of the CFD
+        assert_eq!(update(k, -6.1, false), [3594.0, 3595.9, 3593.0, 3595.9]);
+        // read again after it closed, on yet another level: the same bar
+        assert_eq!(update(k, -6.4, true), [3594.0, 3595.9, 3593.0, 3595.9]);
+        // the first sample after a weekend replaces the level: the whole bar takes it
+        assert_eq!(update(k, -9.0, false), [3591.0, 3593.0, 3590.0, 3593.0]);
+    }
+
+    #[test]
+    fn the_option_premium_is_eased_between_samples() {
+        let pair = |premium: f64, time_ms| OptionIndexPair {
+            perp_mid: 3600.0 + premium,
+            index_price: 3600.0,
+            premium,
+            time_ms,
+        };
+        let first = pair(2.0, 1_000_000);
+        let next = pair(2.3, 1_020_000).after(Some(first));
+        assert!((next.premium - 2.02).abs() < 1e-9);
+        // nothing recent before it: taken as it is
+        assert_eq!(pair(2.3, 9_000_000).after(Some(first)).premium, 2.3);
+        assert_eq!(pair(2.3, 1_000_000).after(None).premium, 2.3);
+    }
+
+    #[test]
     fn bookmap_requires_open_session_and_fresh_paired_quotes() {
         use super::*;
         use chrono::{TimeZone, Utc};
@@ -1718,6 +1900,10 @@ bad
         // then live samples ease in (a print of 5.6 moves it 1/15 of the way)
         let eased = next_offset(Some(5.0), 5.6, false);
         assert!((eased - 5.04).abs() < 1e-9);
+        // opened again within 15 minutes: eased from the level before, later taken at once
+        assert!(is_recent_level(Some(1_000_000), 1_000_000 + 10 * 60_000));
+        assert!(!is_recent_level(Some(1_000_000), 1_000_000 + 16 * 60_000));
+        assert!(!is_recent_level(None, 1_000_000));
         // nothing known yet: taken as it is
         assert_eq!(next_offset(None, 3.3, false), 3.3);
     }

@@ -900,7 +900,8 @@ fn settlement_spot(settle_s: f64) -> Option<f64> {
             .ok()
     })?;
     let close = rows.get(0)?.get(4)?.as_str()?.parse::<f64>().ok()?;
-    Some(close + exchange::adapter::convert::offset())
+    // the offset of that minute, not the one when the file was loaded
+    Some(close + exchange::adapter::convert::offset_at(start + 59_999))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -64,6 +64,8 @@ pub struct Depth {
     /// snapshots (Binance) holds only the levels that changed while connected. Empty: unknown
     /// (the whole book is taken as complete).
     pub complete: Vec<(Price, Price)>,
+    /// Units added to the source market's prices (the gold CFD's offset; 0: none).
+    pub shift: i64,
 }
 
 /// Most separate complete ranges kept (the oldest go first).

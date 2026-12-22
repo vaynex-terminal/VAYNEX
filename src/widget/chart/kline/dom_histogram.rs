@@ -1504,6 +1504,7 @@ mod tests {
                 .map(|(p, q)| (Price::from_f64(*p), Qty::from_f64(*q)))
                 .collect(),
             complete: Vec::new(),
+            shift: 0,
         })
     }
 

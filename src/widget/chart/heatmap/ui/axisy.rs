@@ -16,6 +16,8 @@ pub struct AxisYLabelCanvas<'a> {
     pub is_paused: bool,
     pub camera: &'a Camera,
     pub base_price: Option<Price>,
+    /// Units the shown prices lie above the rows' (`SteadyLevel::drift`).
+    pub drift: i64,
     pub step: PriceStep,
     pub row_h: f32,
     /// Rounds/formats labels to a decade step (e.g. power=-2 => 0.01).
@@ -166,8 +168,9 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
             let lowest_step = step_at_top.min(step_at_bottom).floor() as i64;
             let highest_step = step_at_top.max(step_at_bottom).ceil() as i64;
 
-            let lowest_price = price_at_step(lowest_step);
-            let highest_price = price_at_step(highest_step);
+            let shown = |price: Price| Price::from_units(price.units.saturating_add(self.drift));
+            let lowest_price = shown(price_at_step(lowest_step));
+            let highest_price = shown(price_at_step(highest_step));
 
             let labels_can_fit = (bounds.height / LABEL_TARGET_PX).floor() as i32;
 
@@ -213,7 +216,7 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
                             super::world_y_for_step_center(step_at_cursor, row_h);
                         let y_px = self.world_to_px_y(y_world_for_step, bounds);
 
-                        let price_at_cursor = price_at_step(step_at_cursor);
+                        let price_at_cursor = shown(price_at_step(step_at_cursor));
                         let label_at_cursor = axis.format(price_at_cursor);
 
                         LabelKind::Cursor {
@@ -228,7 +231,7 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
             let y_world_base = super::world_y_for_step_center(base_step, row_h);
             let y_px_base = self.world_to_px_y(y_world_base, bounds);
 
-            let price_base = price_at_step(base_step);
+            let price_base = shown(price_at_step(base_step));
             let label_base = axis.format(price_base);
 
             let base_label = LabelKind::Base {
@@ -241,11 +244,17 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
                 let TickValue::PriceUnits(tick_units) = tick.value else {
                     continue;
                 };
-                let rel_units = tick_units.saturating_sub(base_price.units);
+                let rel_units = tick_units
+                    .saturating_sub(self.drift)
+                    .saturating_sub(base_price.units);
 
-                if rel_units % step.units == 0 {
-                    let s = rel_units / step.units;
-                    let y_world = super::world_y_for_step_center(s, row_h);
+                if self.drift != 0 || rel_units % step.units == 0 {
+                    let s = rel_units.div_euclid(step.units);
+                    // round prices lie between two rows' centers while the level has drifted
+                    let part = rel_units.rem_euclid(step.units) as f32 / step.units as f32;
+                    let from = super::world_y_for_step_center(s, row_h);
+                    let y_world =
+                        from + (super::world_y_for_step_center(s + 1, row_h) - from) * part;
                     let y_px = self.world_to_px_y(y_world, bounds);
 
                     if (0.0..=bounds.height).contains(&y_px) {

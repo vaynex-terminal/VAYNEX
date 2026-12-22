@@ -48,6 +48,11 @@ static WANTED_FROM: AtomicU64 = AtomicU64::new(0);
 /// Since when each venue has been recorded without a break (0 = not now).
 static LIVE_SINCE: [AtomicU64; VENUES.len()] = [const { AtomicU64::new(0) }; VENUES.len()];
 
+/// Since when the venue has been recorded without a break (0 = not now).
+pub fn live_since(index: usize) -> u64 {
+    LIVE_SINCE[index].load(Ordering::Relaxed)
+}
+
 pub fn set_live_since(index: usize, time: u64) {
     LIVE_SINCE[index].store(time, Ordering::Relaxed);
 }
@@ -199,6 +204,11 @@ pub fn read_day(root: &Path, index: usize, day: u64) -> (Vec<u8>, Vec<Span>) {
         return (Vec::new(), Vec::new());
     }
     (rows, spans)
+}
+
+/// The spans of the day the venue itself gave.
+pub fn held(root: &Path, index: usize, day: u64) -> Vec<Span> {
+    coverage(root, index, day).0
 }
 
 /// The past days each venue turned on is held for in full: changes when more come in.
