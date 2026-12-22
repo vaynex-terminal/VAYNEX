@@ -218,6 +218,8 @@ impl std::error::Error for IntrinsicError {}
 pub struct IntrinsicEvalContext<'a> {
     pub bar_index: usize,
     pub bar_time: i64,
+    /// When the bar closes (its open time on charts without a time frame).
+    pub bar_end: i64,
     pub instrument_key: u64,
     pub instrument_asset: u8,
     pub max_heap_bytes: usize,
@@ -898,6 +900,25 @@ impl IntrinsicRegistry {
             ),
             IntrinsicEffects::PURE,
             eval_htf_value,
+        );
+        registry.register(
+            "feed.value",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "series",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "ago",
+                        ty: Type::series(ValueType::Int),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_feed_value,
         );
         registry.register(
             "str.fixed",
@@ -1723,6 +1744,30 @@ fn eval_htf_value(
         "month" => Value::Int(utc_month(bar.time)),
         name => crate::htf::field(&bar, name).map_or(Value::Na, Value::Float),
     })
+}
+
+/// feed.value(series, ago): the point of an outside series (crate::feed) known when the bar
+/// closed, `ago` points back; na before the series is loaded or where the market has none.
+fn eval_feed_value(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    context.charge(4)?;
+    let Some(Value::String(series)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let Some(ago) = args
+        .get(1)
+        .and_then(Value::as_int)
+        .and_then(|ago| usize::try_from(ago).ok())
+    else {
+        return Ok(Value::Na);
+    };
+    Ok(
+        crate::feed::value(context.instrument_key, series, context.bar_end, ago)
+            .map_or(Value::Na, Value::Float),
+    )
 }
 
 /// htf.absorb(tf, oldest_time, rank) / htf.absorb_time(..): the middle / open time of the rank-th newest

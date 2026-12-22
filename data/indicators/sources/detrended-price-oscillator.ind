@@ -1,0 +1,21 @@
+language(1)
+indicator("Detrended Price Oscillator (DPO)", id = "core.detrended-price-oscillator", sourceable = true, max_bars_back = 500, description = "Price against its moving average shifted back half a period, which takes the trend out and leaves the cycle.")
+display(attachment = "panel")
+format(precision = "base_ticker_min_tick")
+
+source = input.source(chart.close, "Source")
+period = input.int(21, "Length", min = 1, max = 400)
+average = ta.sma(source, period)
+state back = 1
+if bar_index == 0 {
+    for i = 1 to period {
+        if 2 * i <= period {
+            back := i + 1
+        }
+    }
+}
+value = source - average[back]
+plot(0, id = "zero", title = "Zero", color_slot = "zero", width = 0.8)
+style("zero", title = "Zero", role = "neutral", shade = "soft")
+plot(value, id = "value", title = "DPO", color_slot = "main", width = 1.3)
+style("main", title = "DPO", role = "primary")

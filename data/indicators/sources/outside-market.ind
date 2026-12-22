@@ -1,0 +1,37 @@
+language(1)
+indicator("Dollar, Yields & VIX", id = "core.outside-market", sourceable = true, max_bars_back = 500, description = "A market that moves gold and the indices, under your chart: the US dollar index, the US 10-year yield, the 10-year real yield (after inflation, daily) or the VIX. Correlation shows how closely its changes and the chart's went together over the last bars: near -1 they moved against each other (usual for gold and the dollar), near 0 they had nothing to do with each other. Prices from Yahoo, up to 15 minutes late and only while that market is open; real yield from the US Treasury.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.001", max_decimals = 3)
+
+market = input.string("US dollar index", "Market", options = ["US dollar index", "US 10-year yield", "US 10-year real yield", "VIX"])
+view = input.string("Value", "Show", options = ["Value", "Correlation"])
+inverted = input.bool(false, "Upside down", tooltip = "Turns the value over, so that a falling dollar rises with gold.")
+length = input.int(50, "Correlation length", min = 5, max = 400)
+show_average = input.bool(false, "Moving average")
+average_length = input.int(50, "Moving average length", min = 1, max = 400)
+
+name = switch market {
+    "US 10-year yield" => "yahoo:^TNX",
+    "US 10-year real yield" => "treasury:real10",
+    "VIX" => "yahoo:^VIX",
+    default => "yahoo:DX-Y.NYB"
+}
+raw = feed.value(name, 0)
+other = raw - raw[1]
+own = chart.close - chart.close[1]
+// Pearson correlation of the bar-to-bar changes
+both = select(na(other) || na(own), na, other * own)
+mean_both = ta.sma(both, length)
+mean_other = ta.sma(other, length)
+mean_own = ta.sma(own, length)
+spread = ta.stdev(other, length) * ta.stdev(own, length)
+related = select(spread > 0, math.max(-1, math.min(1, (mean_both - mean_other * mean_own) / spread)), na)
+correlation = view == "Correlation"
+signed = select(inverted, 0 - raw, raw)
+smooth = ta.sma(signed, average_length)
+plot(select(correlation, 0, na), id = "zero", title = "Zero", color_slot = "zero", width = 0.8)
+plot(select(correlation, related, signed), id = "value", title = "Value", color_slot = "value", width = 1.5)
+plot(select(show_average && !correlation, smooth, na), id = "average", title = "Average", color_slot = "average", width = 1.0)
+style("zero", title = "Zero", role = "neutral", shade = "soft")
+style("value", title = "Value", role = "primary")
+style("average", title = "Average", role = "warning")

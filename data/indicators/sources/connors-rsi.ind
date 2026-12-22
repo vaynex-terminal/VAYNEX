@@ -1,0 +1,30 @@
+language(1)
+indicator("Connors RSI", id = "core.connors-rsi", sourceable = true, max_bars_back = 500, description = "The mean of three readings: RSI(3) of price, RSI(2) of the up / down streak, and the rank of the last change among the previous 100.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.1", max_decimals = 1)
+
+source = input.source(chart.close, "Source")
+rsi_len = input.int(3, "RSI length", min = 1, max = 100)
+streak_len = input.int(2, "Streak RSI length", min = 1, max = 100)
+rank_len = input.int(100, "Rank length", min = 2, max = 300)
+upper = input.float(70.0, "Upper level", min = 0.0, max = 100.0)
+lower = input.float(30.0, "Lower level", min = 0.0, max = 100.0)
+state streak = 0
+streak := select(coalesce(source > source[1], false), select(streak > 0, streak + 1, 1), select(coalesce(source < source[1], false), select(streak < 0, streak - 1, -1), 0))
+runs = streak
+change = 100 * (source / source[1] - 1)
+below = 0
+for i = 1 to rank_len {
+    if change[i] <= change {
+        below := below + 1
+    }
+}
+rank = select(na(change[rank_len]), na, 100.0 * below / rank_len)
+value = (ta.rsi(source, rsi_len) + ta.rsi(runs, streak_len) + rank) / 3
+plot(value, id = "value", title = "CRSI", color_slot = "main", width = 1.3)
+plot(upper, id = "upper", title = "Upper", color_slot = "band", width = 0.8)
+plot(lower, id = "lower", title = "Lower", color_slot = "band", width = 0.8)
+style("main", title = "CRSI", role = "primary")
+style("band", title = "Levels", role = "neutral", shade = "soft")
+style("fill", title = "Background", role = "primary", shade = "faint")
+fill(upper = "upper", lower = "lower", color_slot = "fill", opacity = 0.05)

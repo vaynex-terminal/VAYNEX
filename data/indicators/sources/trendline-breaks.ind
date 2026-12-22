@@ -1,0 +1,44 @@
+language(1)
+indicator("Trendlines with Breaks", id = "core.trendline-breaks", sourceable = true, max_bars_back = 500, description = "Trendlines from the latest confirmed swing high and low, falling and rising at a slope set by ATR, standard deviation or linear regression. Arrows mark the closes that break them. A line starts when its swing is confirmed, so nothing is drawn back in time.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+length = input.int(14, "Swing length", min = 2, max = 200)
+mult = input.float(1.0, "Slope", min = 0.0, max = 10.0, step = 0.1)
+method = input.string("ATR", "Slope from", options = ["ATR", "Standard deviation", "Linear regression"])
+show_marks = input.bool(true, "Arrows at the breaks")
+pivot_high = ta.pivothigh(chart.high, length, length)
+pivot_low = ta.pivotlow(chart.low, length, length)
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), length)
+dev = ta.stdev(chart.close, length)
+reg = math.abs(6 * (ta.wma(chart.close, length) - ta.sma(chart.close, length)) / (length - 1))
+slope = mult * switch method {
+    "Standard deviation" => dev / length,
+    "Linear regression" => reg,
+    default => atr / length
+}
+state slope_high = 0.0
+state slope_low = 0.0
+state upper = na
+state lower = na
+slope_high := select(na(pivot_high), slope_high, coalesce(slope, 0.0))
+slope_low := select(na(pivot_low), slope_low, coalesce(slope, 0.0))
+upper := select(na(pivot_high), upper - slope_high, pivot_high - slope_high * length)
+lower := select(na(pivot_low), lower + slope_low, pivot_low + slope_low * length)
+state broke_up = true
+state broke_down = true
+up_before = broke_up
+down_before = broke_down
+broke_up := select(!na(pivot_high), false, select(coalesce(chart.close > upper, false), true, broke_up))
+broke_down := select(!na(pivot_low), false, select(coalesce(chart.close < lower, false), true, broke_down))
+turned_up = broke_up && !up_before
+turned_down = broke_down && !down_before
+plot(select(!na(pivot_high) || up_before, na, upper), id = "value", title = "Falling line", precision = "instrument", color_slot = "down", width = 1.4, pane = "main")
+plot(select(!na(pivot_low) || down_before, na, lower), id = "lower", title = "Rising line", precision = "instrument", color_slot = "up", width = 1.4, pane = "main")
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Rising line / break up", role = "success")
+style("down", title = "Falling line / break down", role = "danger")

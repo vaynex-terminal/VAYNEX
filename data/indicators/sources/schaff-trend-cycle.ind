@@ -1,0 +1,35 @@
+language(1)
+indicator("Schaff Trend Cycle (STC)", id = "core.schaff-trend-cycle", sourceable = true, max_bars_back = 500, description = "MACD put through a double-smoothed stochastic: it turns sooner than MACD and stays between 0 and 100. 75 and 25 are the usual levels.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.1", max_decimals = 1)
+
+source = input.source(chart.close, "Source")
+cycle = input.int(10, "Cycle length", min = 2, max = 200)
+fast = input.int(23, "Fast EMA", min = 1, max = 300)
+slow = input.int(50, "Slow EMA", min = 1, max = 400)
+factor = input.float(0.5, "Smoothing factor", min = 0.05, max = 1.0, step = 0.05)
+upper = input.float(75.0, "Upper level", min = 0.0, max = 100.0)
+lower = input.float(25.0, "Lower level", min = 0.0, max = 100.0)
+macd = ta.ema(source, fast) - ta.ema(source, slow)
+low1 = ta.lowest(macd, cycle)
+span1 = ta.highest(macd, cycle) - low1
+state k1 = 0.0
+k1 := select(coalesce(span1 > 0, false), 100 * (macd - low1) / span1, k1)
+state smooth1 = na
+smooth1 := select(na(low1), na, select(na(smooth1), k1, smooth1 + factor * (k1 - smooth1)))
+pf = smooth1
+low2 = ta.lowest(pf, cycle)
+span2 = ta.highest(pf, cycle) - low2
+state k2 = 0.0
+k2 := select(coalesce(span2 > 0, false), 100 * (pf - low2) / span2, k2)
+state value = na
+value := select(na(low2), na, select(na(value), k2, value + factor * (k2 - value)))
+line = value
+rising = coalesce(line >= line[1], true)
+plot(line, id = "value", title = "STC", style_by = "rising", true_color_slot = "up", false_color_slot = "down", width = 1.5)
+plot(rising, id = "rising", title = "Rising", display = "none", overlay = false, layer = false)
+plot(upper, id = "upper", title = "Upper", color_slot = "band", width = 0.8)
+plot(lower, id = "lower", title = "Lower", color_slot = "band", width = 0.8)
+style("band", title = "Levels", role = "neutral", shade = "soft")
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

@@ -1,0 +1,20 @@
+language(1)
+indicator("Time Weighted Average Price (TWAP)", id = "core.twap", sourceable = true, max_bars_back = 500, description = "The average price since the start of the day, week or month with every bar counting the same: VWAP without volume.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+anchor = input.string("Session", "Anchor period", options = ["Session", "Week", "Month"])
+source = input.source(chart.ohlc4, "Source")
+day = coalesce(htf.value("D", "time", 0), time.day(chart.time))
+key = switch anchor {
+    "Week" => coalesce(htf.value("W", "time", 0), time.week(chart.time)),
+    "Month" => time.month(chart.time),
+    default => day
+}
+fresh = coalesce(key != key[1], true)
+state sum = 0.0
+state count = 0
+sum := select(fresh, 0.0, sum) + source
+count := select(fresh, 0, count) + 1
+plot(sum / count, id = "value", title = "TWAP", precision = "instrument", color_slot = "main", width = 1.4, pane = "main")
+style("main", title = "TWAP", role = "warning")

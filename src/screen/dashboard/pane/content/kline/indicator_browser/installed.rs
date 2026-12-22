@@ -182,12 +182,14 @@ enum Category {
     Volatility,
     VolumeFlow,
     Levels,
+    /// Positions, yields and other figures from outside the chart.
+    MarketData,
     Other,
     Pine,
 }
 
 impl Category {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Pine,
         Self::Gold,
         Self::Bitcoin,
@@ -198,6 +200,7 @@ impl Category {
         Self::Volatility,
         Self::VolumeFlow,
         Self::Levels,
+        Self::MarketData,
         Self::Other,
     ];
 
@@ -229,12 +232,31 @@ impl Category {
                 .unwrap_or(Self::Vaynex);
         }
         match name {
-            "linear-regression-channel"
+            "moving-average-any"
+            | "mtf-moving-average"
+            | "chandelier-exit"
+            | "ut-bot"
+            | "ssl-channel"
+            | "half-trend"
+            | "range-filter"
+            | "chande-kroll-stop"
+            | "volatility-stop"
+            | "nadaraya-watson"
+            | "zigzag"
+            | "linear-regression-channel"
             | "hull-ma"
             | "weighted-ma"
             | "double-ema"
             | "triple-ema" => Self::Trend,
-            "fisher-transform"
+            "know-sure-thing"
+            | "detrended-price-oscillator"
+            | "connors-rsi"
+            | "schaff-trend-cycle"
+            | "qqe"
+            | "laguerre-rsi"
+            | "waddah-attar"
+            | "z-score"
+            | "fisher-transform"
             | "coppock-curve"
             | "stochastic-momentum"
             | "chande-momentum"
@@ -257,13 +279,19 @@ impl Category {
             | "market-facilitation"
             | "williams-alligator"
             | "williams-fractals" => Self::BillWilliams,
-            "mass-index"
+            "relative-volatility"
+            | "ulcer-index"
+            | "mass-index"
             | "choppiness-index"
             | "bollinger-percent-b"
             | "bollinger-bandwidth"
             | "historical-volatility"
             | "envelopes" => Self::Volatility,
-            "positive-volume-index"
+            "klinger-oscillator"
+            | "volume-oscillator"
+            | "volume-delta"
+            | "twap"
+            | "positive-volume-index"
             | "negative-volume-index"
             | "ease-of-movement"
             | "percentage-volume-oscillator"
@@ -301,11 +329,18 @@ impl Category {
             | "open-interest"
             | "vwap"
             | "anchored-vwap" => Self::VolumeFlow,
-            "pivot-points-standard"
+            "previous-levels"
+            | "opening-range"
+            | "trendline-breaks"
+            | "pivot-points-standard"
             | "pivot-points"
             | "sr-multitime"
             | "smart-money-concepts"
             | "critical-zones" => Self::Levels,
+            "cot-report"
+            | "outside-market"
+            | "funding-rate"
+            | "long-short-ratio" => Self::MarketData,
             _ => Self::Other,
         }
     }
@@ -321,6 +356,7 @@ impl Category {
             Self::Volatility => "Volatility & Channels",
             Self::VolumeFlow => "Volume & Order Flow",
             Self::Levels => "Levels",
+            Self::MarketData => "Market data",
             Self::Other => "Patterns & More",
             Self::Pine => "My Pine scripts",
         }

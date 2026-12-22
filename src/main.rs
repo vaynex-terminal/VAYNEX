@@ -18,6 +18,7 @@ mod layout;
 mod liquidations;
 mod logger;
 mod market_flow;
+mod market_series;
 mod modal;
 mod notify;
 mod oi_zones;
@@ -122,6 +123,7 @@ fn main() {
     htf_feed::init_broker_day();
     widget::chart::kline::sync::init();
     oi_zones::start();
+    market_series::start();
     if let Err(err) = logger::setup(cfg!(debug_assertions)) {
         logger::report_stderr(&format!("Failed to initialize logger: {err}"));
     }

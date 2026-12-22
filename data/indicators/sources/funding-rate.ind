@@ -1,0 +1,26 @@
+language(1)
+indicator("Funding Rate", id = "core.funding-rate", sourceable = true, max_bars_back = 500, description = "What holders of the Binance perpetual pay each other at every funding time, in percent. Above zero the longs pay the shorts: the perpetual trades above its index and buyers with leverage are in the majority; below zero the shorts pay. Far from its usual level the side that pays is crowded. The gold CFD reads XAUUSDT, the US100 CFD QQQUSDT. Shows the cost, not trade signals.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.0001", scale = "fit_visible_include_zero")
+
+unit = input.string("Per payment", "Show", options = ["Per payment", "Average of payments"])
+payments = input.int(9, "Average: payments", min = 2, max = 100)
+rate = feed.value("funding:{perp}", 0)
+sum = 0.0
+count = 0
+if unit == "Average of payments" {
+    for i = 0 to payments - 1 {
+        past = feed.value("funding:{perp}", i)
+        if !na(past) {
+            sum := sum + past
+            count := count + 1
+        }
+    }
+}
+value = select(unit == "Per payment", rate, select(count > 0, sum / count, na))
+is_up = coalesce(value >= 0, true)
+plot(value, id = "bars", title = "Funding", style = "histogram", style_by = "is_up", true_color_slot = "up", false_color_slot = "down")
+plot(is_up, id = "is_up", title = "Longs pay", display = "none", overlay = false, layer = false)
+plot(value, id = "value", title = "Funding value", display = "none", overlay = false, layer = false)
+style("up", title = "Longs pay", role = "success")
+style("down", title = "Shorts pay", role = "danger")

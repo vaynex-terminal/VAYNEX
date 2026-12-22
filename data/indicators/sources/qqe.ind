@@ -1,0 +1,39 @@
+language(1)
+indicator("QQE", id = "core.qqe", sourceable = true, max_bars_back = 500, description = "Smoothed RSI with a trailing line set by its own average movement (Quantitative Qualitative Estimation). The histogram is the RSI less 50, coloured beyond the threshold.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.1", max_decimals = 1)
+
+source = input.source(chart.close, "Source")
+rsi_len = input.int(14, "RSI length", min = 2, max = 200)
+smooth = input.int(5, "RSI smoothing", min = 1, max = 100)
+factor = input.float(4.238, "QQE factor", min = 0.1, max = 20.0, step = 0.1)
+threshold = input.float(10.0, "Threshold", min = 0.0, max = 50.0)
+wilder = rsi_len * 2 - 1
+rs = ta.ema(ta.rsi(source, rsi_len), smooth)
+move = math.abs(rs - rs[1])
+delta = factor * ta.ema(ta.ema(move, wilder), wilder)
+state long_band = 0.0
+state short_band = 0.0
+state trend = 1
+rs_before = rs[1]
+long_before = long_band
+short_before = short_band
+new_short = rs + delta
+new_long = rs - delta
+long_band := coalesce(select(rs_before > long_before && rs > long_before, math.max(long_before, new_long), new_long), 0.0)
+short_band := coalesce(select(rs_before < short_before && rs < short_before, math.min(short_before, new_short), new_short), 0.0)
+trend := select(coalesce(rs > short_before && rs_before <= short_before, false), 1, select(coalesce(rs < long_before && rs_before >= long_before, false), -1, trend))
+line = select(trend == 1, long_band, short_band)
+hist = rs - 50
+strong_up = coalesce(hist > threshold, false)
+strong_down = coalesce(hist < 0 - threshold, false)
+plot(select(strong_up || strong_down, na, hist), id = "quiet", title = "RSI - 50", style = "histogram", color_slot = "quiet")
+plot(select(strong_up || strong_down, hist, na), id = "strong", title = "Beyond the threshold", style = "histogram", style_by = "strong_up", true_color_slot = "up", false_color_slot = "down")
+plot(strong_up, id = "strong_up", title = "Strong up", display = "none", overlay = false, layer = false)
+plot(hist, id = "value", title = "RSI line", color_slot = "main", width = 1.3)
+plot(select(na(rs), na, line - 50), id = "trail", title = "Trailing line", color_slot = "trail", width = 1.3)
+style("quiet", title = "Inside the threshold", role = "neutral", shade = "soft")
+style("main", title = "RSI line", role = "primary")
+style("trail", title = "Trailing line", role = "warning")
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

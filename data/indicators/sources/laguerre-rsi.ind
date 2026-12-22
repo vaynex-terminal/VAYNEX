@@ -1,0 +1,27 @@
+language(1)
+indicator("Laguerre RSI", id = "core.laguerre-rsi", sourceable = true, max_bars_back = 2, description = "RSI over a four-stage Laguerre filter (Ehlers): very smooth with little lag. The scale runs from 0 to 100.")
+display(attachment = "panel")
+format(precision = "fixed_step:0.1", max_decimals = 1)
+
+source = input.source(chart.close, "Source")
+gamma = input.float(0.7, "Gamma (smoothing)", min = 0.05, max = 0.95, step = 0.05)
+upper = input.float(80.0, "Upper level", min = 0.0, max = 100.0)
+lower = input.float(20.0, "Lower level", min = 0.0, max = 100.0)
+state l0 = source
+state l1 = source
+state l2 = source
+state l3 = source
+p0 = l0
+p1 = l1
+p2 = l2
+l0 := (1 - gamma) * source + gamma * p0
+l1 := 0 - gamma * l0 + p0 + gamma * p1
+l2 := 0 - gamma * l1 + p1 + gamma * p2
+l3 := 0 - gamma * l2 + p2 + gamma * l3
+up = math.max(l0 - l1, 0) + math.max(l1 - l2, 0) + math.max(l2 - l3, 0)
+down = math.max(l1 - l0, 0) + math.max(l2 - l1, 0) + math.max(l3 - l2, 0)
+plot(select(up + down > 0, 100 * up / (up + down), 50), id = "value", title = "LRSI", color_slot = "main", width = 1.3)
+plot(upper, id = "upper", title = "Upper", color_slot = "band", width = 0.8)
+plot(lower, id = "lower", title = "Lower", color_slot = "band", width = 0.8)
+style("main", title = "LRSI", role = "primary")
+style("band", title = "Levels", role = "neutral", shade = "soft")

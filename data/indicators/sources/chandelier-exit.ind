@@ -1,0 +1,35 @@
+language(1)
+indicator("Chandelier Exit", id = "core.chandelier-exit", sourceable = true, max_bars_back = 500, description = "A trailing stop hung from the highest high (long) or lowest low (short) of the last bars, 3 ATR away by default (LeBeau). It only moves with the trend and changes side when a bar closes beyond it; arrows mark the changes.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+length = input.int(22, "ATR period", min = 1, max = 300)
+mult = input.float(3.0, "ATR multiplier", min = 0.1, max = 20.0, step = 0.1)
+use_close = input.bool(true, "Hang from closes", tooltip = "On: highest / lowest close. Off: highest high / lowest low.")
+show_marks = input.bool(true, "Arrows at the changes")
+atr = mult * ta.rma(ta.tr(chart.high, chart.low, chart.close), length)
+top = select(use_close, ta.highest(chart.close, length), ta.highest(chart.high, length))
+bottom = select(use_close, ta.lowest(chart.close, length), ta.lowest(chart.low, length))
+state long_stop = na
+state short_stop = na
+state dir = 1
+long_before = long_stop
+short_before = short_stop
+raw_long = top - atr
+raw_short = bottom + atr
+long_stop := select(coalesce(chart.close[1] > long_before, false), math.max(raw_long, long_before), raw_long)
+short_stop := select(coalesce(chart.close[1] < short_before, false), math.min(raw_short, short_before), raw_short)
+dir_before = dir
+dir := select(coalesce(chart.close > short_before, false), 1, select(coalesce(chart.close < long_before, false), -1, dir))
+is_up = dir == 1
+turned_up = dir == 1 && dir_before == -1
+turned_down = dir == -1 && dir_before == 1
+plot(select(is_up, long_stop, short_stop), id = "value", title = "Stop", precision = "instrument", style_by = "is_up", true_color_slot = "up", false_color_slot = "down", width = 1.5, pane = "main")
+plot(is_up, id = "is_up", title = "Long side", display = "none", overlay = false, layer = false)
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

@@ -16,7 +16,8 @@ prev_up = final_up
 prev_dn = final_dn
 final_up := select(prev_close > prev_up, math.max(basic_up, prev_up), basic_up)
 final_dn := select(prev_close < prev_dn, math.min(basic_dn, prev_dn), basic_dn)
-trend := select(trend == -1 && chart.close > prev_dn, 1, select(trend == 1 && chart.close < prev_up, -1, trend))
+// against this bar's own stop, as TradingView's built-in Supertrend
+trend := select(trend == -1 && chart.close > final_dn, 1, select(trend == 1 && chart.close < final_up, -1, trend))
 is_up = trend == 1
 line = select(is_up, final_up, final_dn)
 plot(line, id = "value", title = "Supertrend", precision = "instrument", style_by = "is_up", true_color_slot = "up", false_color_slot = "down", width = 1.6)

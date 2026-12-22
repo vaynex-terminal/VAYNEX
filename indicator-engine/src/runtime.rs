@@ -1910,6 +1910,13 @@ impl IndicatorInstance {
                 let mut context = IntrinsicEvalContext {
                     bar_index: self.current_bar_index,
                     bar_time: self.current_frame.as_ref().map_or(0, |frame| frame.time),
+                    bar_end: self.current_frame.as_ref().map_or(0, |frame| {
+                        frame.time
+                            + frame
+                                .context
+                                .as_ref()
+                                .map_or(0, |context| context.interval_ms as i64)
+                    }),
                     instrument_key: self
                         .current_frame
                         .as_ref()

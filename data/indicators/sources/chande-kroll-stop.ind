@@ -1,0 +1,15 @@
+language(1)
+indicator("Chande Kroll Stop", id = "core.chande-kroll-stop", sourceable = true, max_bars_back = 500, description = "Two stop lines from the highest high and lowest low less an ATR multiple, smoothed over a second window (Chande and Kroll).")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+p = input.int(10, "ATR length", min = 1, max = 300)
+x = input.float(1.0, "ATR coefficient", min = 0.1, max = 20.0, step = 0.1)
+q = input.int(9, "Stop length", min = 1, max = 300)
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), p)
+first_high = ta.highest(chart.high, p) - x * atr
+first_low = ta.lowest(chart.low, p) + x * atr
+plot(ta.highest(first_high, q), id = "value", title = "Stop short", precision = "instrument", color_slot = "short", width = 1.3, pane = "main")
+plot(ta.lowest(first_low, q), id = "long", title = "Stop long", precision = "instrument", color_slot = "long", width = 1.3, pane = "main")
+style("short", title = "Stop short", role = "danger")
+style("long", title = "Stop long", role = "success")

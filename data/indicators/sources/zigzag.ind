@@ -1,0 +1,63 @@
+language(1)
+indicator("ZigZag", id = "core.zigzag", sourceable = false, max_bars_back = 500, description = "Swings that reversed by at least the chosen distance (ATR or percent), joined by lines and named HH, HL, LH, LL. A swing is final only after that reversal: the last leg, drawn to the live extreme, can still move.")
+display(view = "primary_overlay", layer_name = "ZigZag")
+format(precision = "base_ticker_min_tick")
+
+mode = input.string("ATR", "Reversal in", options = ["ATR", "Percent"])
+atr_mult = input.float(3.0, "Reversal (x ATR 14)", min = 0.1, max = 50.0, step = 0.1)
+percent = input.float(0.5, "Reversal (%)", min = 0.01, max = 50.0, step = 0.05)
+show_labels = input.bool(true, "HH / HL / LH / LL labels")
+show_live = input.bool(true, "Unfinished last leg")
+atr = ta.rma(ta.tr(chart.high, chart.low, chart.close), 14)
+need = select(mode == "ATR", atr_mult * atr, chart.close * percent / 100)
+state dir = 0
+state top = chart.high
+state top_bar = 0
+state bottom = chart.low
+state bottom_bar = 0
+state last_high = na
+state last_high_bar = 0
+state last_low = na
+state last_low_bar = 0
+new_high = false
+new_low = false
+high_before = last_high
+low_before = last_low
+if dir >= 0 && chart.high >= top {
+    top := chart.high
+    top_bar := bar_index
+}
+if dir <= 0 && chart.low <= bottom {
+    bottom := chart.low
+    bottom_bar := bar_index
+}
+if dir >= 0 && top - chart.low >= need && top_bar < bar_index {
+    new_high := true
+    last_high := top
+    last_high_bar := top_bar
+    dir := -1
+    bottom := chart.low
+    bottom_bar := bar_index
+} else if dir <= 0 && chart.high - bottom >= need && bottom_bar < bar_index {
+    new_low := true
+    last_low := bottom
+    last_low_bar := bottom_bar
+    dir := 1
+    top := chart.high
+    top_bar := bar_index
+}
+higher_high = new_high && coalesce(last_high >= high_before, false)
+lower_high = new_high && coalesce(last_high < high_before, false)
+higher_low = new_low && coalesce(last_low >= low_before, false)
+lower_low = new_low && coalesce(last_low < low_before, false)
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)
+segment(start_value = last_low, end_value = last_high, start_index = last_low_bar, end_index = last_high_bar, id = "up_leg", title = "Up leg", color_slot = "up", width = 1.6, visible = new_high && !na(last_low))
+segment(start_value = last_high, end_value = last_low, start_index = last_high_bar, end_index = last_low_bar, id = "down_leg", title = "Down leg", color_slot = "down", width = 1.6, visible = new_low && !na(last_high))
+segment(start_value = select(dir > 0, last_low, last_high), end_value = select(dir > 0, top, bottom), start_index = select(dir > 0, last_low_bar, last_high_bar), end_index = select(dir > 0, top_bar, bottom_bar), id = "live_leg", title = "Unfinished leg", color_slot = "live", width = 1.2, visible = show_live && barstate.islast && dir != 0)
+segment(start_value = last_high, end_value = last_high, start_index = last_high_bar, end_index = last_high_bar, id = "hh", title = "Higher high", color_slot = "up", visible = show_labels && higher_high, text = "HH")
+segment(start_value = last_high, end_value = last_high, start_index = last_high_bar, end_index = last_high_bar, id = "lh", title = "Lower high", color_slot = "down", visible = show_labels && lower_high, text = "LH")
+segment(start_value = last_low, end_value = last_low, start_index = last_low_bar, end_index = last_low_bar, id = "hl", title = "Higher low", color_slot = "up", visible = show_labels && higher_low, text = "HL")
+segment(start_value = last_low, end_value = last_low, start_index = last_low_bar, end_index = last_low_bar, id = "ll", title = "Lower low", color_slot = "down", visible = show_labels && lower_low, text = "LL")
+style("live", title = "Unfinished leg", role = "neutral")
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

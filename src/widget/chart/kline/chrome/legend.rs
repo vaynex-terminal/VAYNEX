@@ -1706,7 +1706,10 @@ impl<'a> LegendView<'a> {
             if values.is_empty() || title == "Volume" {
                 continue;
             }
-            rows.push((title, values.join(" "), text_color));
+            // many values go on several lines, never over the name
+            let mut lines = wrap_values(&values, 46).into_iter();
+            rows.push((title, lines.next().unwrap_or_default(), text_color));
+            rows.extend(lines.map(|line| (String::new(), line, text_color)));
         }
         let plot = *scene.primary_plot();
         let label_w = rows
@@ -1810,6 +1813,34 @@ impl<'a> LegendView<'a> {
             scene.chrome.ticker_legend.is_none(),
             bar_index,
             &mut readouts,
+        );
+    }
+}
+
+/// `values` in lines of at most `width` characters (a longer single value has its own line).
+fn wrap_values(values: &[String], width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for value in values {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + value.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(value);
+            }
+            _ => lines.push(value.clone()),
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    #[test]
+    fn long_readouts_take_several_lines() {
+        let values = ["PDH 3,690", "PDL 3,612", "Day open"].map(str::to_owned);
+        assert_eq!(super::wrap_values(&values, 46).len(), 1);
+        assert_eq!(
+            super::wrap_values(&values, 20),
+            ["PDH 3,690 PDL 3,612", "Day open"]
         );
     }
 }

@@ -2,15 +2,19 @@ language(1)
 indicator("CVD", id = "core.cumulative-volume-delta", sourceable = true, max_bars_back = 2, description = "Cumulative buy minus sell volume, over the whole history or restarted each session / week / month (TradingView anchor period), with an optional moving average.")
 display(layer_name = "Cumulative Volume Delta")
 format(precision = "base_ticker_min_qty", axis_labels = "abbreviated", header_labels = "commas")
-anchor = input.string("None", "Anchor period", options = ["None", "Session", "Week", "Month"], tooltip = "None: one running total. Session / Week / Month: restarts at each UTC period start.")
+anchor = input.string("None", "Anchor period", options = ["None", "Session", "Week", "Month"], tooltip = "None: one running total. Session / Week: restarts with the market's day or week. Month: at the UTC month.")
+day_start = input.string("Trading day", "Days start at", options = ["Trading day", "UTC midnight"], tooltip = "Trading day: the days of this market's daily candles - 17:00 New York for the gold CFD unless Settings > Data says otherwise, UTC midnight for crypto.")
 show_change_bars = input.bool(false, "Show change bars", group = "display")
 show_ma = input.bool(false, "Moving average", group = "Moving average")
 ma_type = input.string("EMA", "MA type", options = ["EMA", "SMA"], group = "Moving average")
 ma_len = input.int(20, "MA length", min = 1, max = 500, group = "Moving average")
 delta = select(chart.directional_volume_available, chart.buy_qty - chart.sell_qty, na)
+own_days = day_start == "Trading day"
+day_key = select(own_days, coalesce(htf.value("D", "time", 0), time.day(chart.time)), time.day(chart.time))
+week_key = select(own_days, coalesce(htf.value("W", "time", 0), time.week(chart.time)), time.week(chart.time))
 key = switch anchor {
-    "Session" => time.day(chart.time),
-    "Week" => time.week(chart.time),
+    "Session" => day_key,
+    "Week" => week_key,
     "Month" => time.month(chart.time),
     default => 0
 }

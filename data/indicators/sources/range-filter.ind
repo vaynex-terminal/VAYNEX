@@ -1,0 +1,33 @@
+language(1)
+indicator("Range Filter", id = "core.range-filter", sourceable = true, max_bars_back = 500, description = "Price filtered by its own average range: the line moves only when price leaves the band of smoothed range around it, so sideways noise stays flat. Arrows mark where the filter turns.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+source = input.source(chart.close, "Source")
+period = input.int(100, "Sampling period", min = 2, max = 400)
+mult = input.float(3.0, "Range multiplier", min = 0.1, max = 20.0, step = 0.1)
+show_bands = input.bool(true, "Bands")
+show_marks = input.bool(true, "Arrows at the turns")
+wide = period * 2 - 1
+smooth = mult * ta.ema(ta.ema(math.abs(source - source[1]), period), wide)
+state filter = na
+filter_before = coalesce(filter, source)
+filter := select(na(smooth), source, select(source > filter_before, math.max(filter_before, source - smooth), math.min(filter_before, source + smooth)))
+state dir = 0
+dir_before = dir
+dir := select(filter > filter_before, 1, select(filter < filter_before, -1, dir))
+is_up = dir >= 0
+turned_up = dir == 1 && dir_before == -1
+turned_down = dir == -1 && dir_before == 1
+plot(filter, id = "value", title = "Filter", precision = "instrument", style_by = "is_up", true_color_slot = "up", false_color_slot = "down", width = 1.6, pane = "main")
+plot(select(show_bands, filter + smooth, na), id = "upper", title = "Upper band", precision = "instrument", color_slot = "band", pane = "main")
+plot(select(show_bands, filter - smooth, na), id = "lower", title = "Lower band", precision = "instrument", color_slot = "band", pane = "main")
+plot(is_up, id = "is_up", title = "Rising", display = "none", overlay = false, layer = false)
+style("band", title = "Bands", role = "neutral", shade = "soft")
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

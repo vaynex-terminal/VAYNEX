@@ -1,0 +1,89 @@
+language(1)
+indicator("COT Positions", id = "core.cot-report", sourceable = true, max_bars_back = 2, description = "Futures positions from the CFTC's weekly Commitments of Traders report: how many contracts each group holds net (long minus short). Large speculators mostly follow the trend, commercials hedge against it. The COT index says where the net position stands between its lowest (0) and highest (100) of the last reports: near 100 the group is about as long as it gets, near 0 as short. Counted on Tuesday and published on Friday evening: a bar shows only what was public then. For gold, silver, oil, US indices, bitcoin and the main currencies. Shows positioning, not trade signals.")
+display(attachment = "panel")
+format(precision = "fixed_step:1", axis_labels = "abbreviated", header_labels = "commas", max_decimals = 1)
+
+view = input.string("Net positions", "Show", options = ["Net positions", "COT index", "Net as % of open interest"])
+lookback = input.int(156, "COT index: reports back", min = 10, max = 260, tooltip = "156 weekly reports are three years.")
+show_spec = input.bool(true, "Large speculators", group = "Groups")
+show_comm = input.bool(true, "Commercials", group = "Groups")
+show_small = input.bool(false, "Small traders", group = "Groups")
+show_fund = input.bool(false, "Managed money / leveraged funds", group = "Groups")
+index_view = view == "COT index"
+interest = feed.value("cot:{cot}:oi", 0)
+plot(select(index_view, 50, 0), id = "middle", title = "Middle", color_slot = "zero", width = 0.8)
+plot(select(index_view, 80, na), id = "high", title = "80", color_slot = "zero", width = 0.8)
+plot(select(index_view, 20, na), id = "low", title = "20", color_slot = "zero", width = 0.8)
+style("zero", title = "Levels", role = "neutral", shade = "soft")
+
+spec_net = feed.value("cot:{cot}:spec_long", 0) - feed.value("cot:{cot}:spec_short", 0)
+state spec_index = na
+state spec_seen = na
+if show_spec && index_view && !na(spec_net) && coalesce(spec_net != spec_seen, true) {
+    lowest_spec = spec_net
+    highest_spec = spec_net
+    for i = 1 to lookback - 1 {
+        past_spec = feed.value("cot:{cot}:spec_long", i) - feed.value("cot:{cot}:spec_short", i)
+        lowest_spec := math.min(lowest_spec, coalesce(past_spec, lowest_spec))
+        highest_spec := math.max(highest_spec, coalesce(past_spec, highest_spec))
+    }
+    spec_index := select(highest_spec > lowest_spec, 100 * (spec_net - lowest_spec) / (highest_spec - lowest_spec), 50)
+    spec_seen := spec_net
+}
+spec_share = select(interest > 0, 100 * spec_net / interest, na)
+plot(select(show_spec, select(index_view, spec_index, select(view == "Net positions", spec_net, spec_share)), na), id = "spec", title = "Large speculators", color_slot = "spec", width = 1.5)
+style("spec", title = "Large speculators", role = "primary")
+
+comm_net = feed.value("cot:{cot}:comm_long", 0) - feed.value("cot:{cot}:comm_short", 0)
+state comm_index = na
+state comm_seen = na
+if show_comm && index_view && !na(comm_net) && coalesce(comm_net != comm_seen, true) {
+    lowest_comm = comm_net
+    highest_comm = comm_net
+    for i = 1 to lookback - 1 {
+        past_comm = feed.value("cot:{cot}:comm_long", i) - feed.value("cot:{cot}:comm_short", i)
+        lowest_comm := math.min(lowest_comm, coalesce(past_comm, lowest_comm))
+        highest_comm := math.max(highest_comm, coalesce(past_comm, highest_comm))
+    }
+    comm_index := select(highest_comm > lowest_comm, 100 * (comm_net - lowest_comm) / (highest_comm - lowest_comm), 50)
+    comm_seen := comm_net
+}
+comm_share = select(interest > 0, 100 * comm_net / interest, na)
+plot(select(show_comm, select(index_view, comm_index, select(view == "Net positions", comm_net, comm_share)), na), id = "comm", title = "Commercials", color_slot = "comm", width = 1.5)
+style("comm", title = "Commercials", role = "warning")
+
+small_net = feed.value("cot:{cot}:small_long", 0) - feed.value("cot:{cot}:small_short", 0)
+state small_index = na
+state small_seen = na
+if show_small && index_view && !na(small_net) && coalesce(small_net != small_seen, true) {
+    lowest_small = small_net
+    highest_small = small_net
+    for i = 1 to lookback - 1 {
+        past_small = feed.value("cot:{cot}:small_long", i) - feed.value("cot:{cot}:small_short", i)
+        lowest_small := math.min(lowest_small, coalesce(past_small, lowest_small))
+        highest_small := math.max(highest_small, coalesce(past_small, highest_small))
+    }
+    small_index := select(highest_small > lowest_small, 100 * (small_net - lowest_small) / (highest_small - lowest_small), 50)
+    small_seen := small_net
+}
+small_share = select(interest > 0, 100 * small_net / interest, na)
+plot(select(show_small, select(index_view, small_index, select(view == "Net positions", small_net, small_share)), na), id = "small", title = "Small traders", color_slot = "small", width = 1.5)
+style("small", title = "Small traders", role = "neutral")
+
+fund_net = feed.value("cot:{cot}:fund_long", 0) - feed.value("cot:{cot}:fund_short", 0)
+state fund_index = na
+state fund_seen = na
+if show_fund && index_view && !na(fund_net) && coalesce(fund_net != fund_seen, true) {
+    lowest_fund = fund_net
+    highest_fund = fund_net
+    for i = 1 to lookback - 1 {
+        past_fund = feed.value("cot:{cot}:fund_long", i) - feed.value("cot:{cot}:fund_short", i)
+        lowest_fund := math.min(lowest_fund, coalesce(past_fund, lowest_fund))
+        highest_fund := math.max(highest_fund, coalesce(past_fund, highest_fund))
+    }
+    fund_index := select(highest_fund > lowest_fund, 100 * (fund_net - lowest_fund) / (highest_fund - lowest_fund), 50)
+    fund_seen := fund_net
+}
+fund_share = select(interest > 0, 100 * fund_net / interest, na)
+plot(select(show_fund, select(index_view, fund_index, select(view == "Net positions", fund_net, fund_share)), na), id = "fund", title = "Managed money / leveraged funds", color_slot = "fund", width = 1.5)
+style("fund", title = "Managed money / leveraged funds", role = "success")

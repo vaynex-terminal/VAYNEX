@@ -1,0 +1,33 @@
+language(1)
+indicator("SSL Channel", id = "core.ssl-channel", sourceable = true, max_bars_back = 500, description = "Moving averages of the highs and of the lows that swap places when price closes beyond them: green while price holds above, red below. Arrows mark the swaps.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+length = input.int(10, "Length", min = 1, max = 400)
+kind = input.string("SMA", "Average type", options = ["SMA", "EMA", "WMA"])
+show_marks = input.bool(true, "Arrows at the swaps")
+highs = switch kind {
+    "EMA" => ta.ema(chart.high, length),
+    "WMA" => ta.wma(chart.high, length),
+    default => ta.sma(chart.high, length)
+}
+lows = switch kind {
+    "EMA" => ta.ema(chart.low, length),
+    "WMA" => ta.wma(chart.low, length),
+    default => ta.sma(chart.low, length)
+}
+state dir = 0
+dir_before = dir
+dir := select(coalesce(chart.close > highs, false), 1, select(coalesce(chart.close < lows, false), -1, dir))
+is_up = dir >= 0
+turned_up = dir == 1 && dir_before == -1
+turned_down = dir == -1 && dir_before == 1
+plot(select(is_up, highs, lows), id = "value", title = "SSL up", precision = "instrument", color_slot = "up", width = 1.4, pane = "main")
+plot(select(is_up, lows, highs), id = "down_line", title = "SSL down", precision = "instrument", color_slot = "down", width = 1.4, pane = "main")
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

@@ -5,49 +5,57 @@ format(precision = "base_ticker_min_tick")
 start = input.float(0.02, "Start", min = 0.001, max = 0.5, step = 0.001)
 increment = input.float(0.02, "Increment", min = 0.001, max = 0.5, step = 0.001)
 maximum = input.float(0.2, "Maximum", min = 0.01, max = 1.0, step = 0.01)
+prev_close = chart.close[1]
 prev_high = chart.high[1]
 prev_low = chart.low[1]
 prev_high2 = chart.high[2]
 prev_low2 = chart.low[2]
+// the steps and their order are those of TradingView's built-in SAR
 state up = true
-state sar = chart.low
-state ep = chart.high
+state sar = na
+state ep = na
 state af = 0.02
-if bar_index < 2 {
-    up := chart.close >= chart.open
-    sar := select(up, chart.low, chart.high)
+turned = false
+if bar_index == 1 {
+    up := chart.close > prev_close
+    sar := select(up, prev_low, prev_high)
     ep := select(up, chart.high, chart.low)
     af := start
-} else {
-    next_sar = sar + af * (ep - sar)
+    turned := true
+}
+if bar_index >= 1 {
+    sar := sar + af * (ep - sar)
     if up {
-        next_sar := math.min(next_sar, prev_low, prev_low2)
-        if chart.low < next_sar {
+        if sar > chart.low {
+            turned := true
             up := false
-            next_sar := ep
+            sar := math.max(chart.high, ep)
             ep := chart.low
             af := start
-        } else {
-            if chart.high > ep {
-                ep := chart.high
-                af := math.min(af + increment, maximum)
-            }
         }
-    } else {
-        next_sar := math.max(next_sar, prev_high, prev_high2)
-        if chart.high > next_sar {
-            up := true
-            next_sar := ep
+    } else if sar < chart.high {
+        turned := true
+        up := true
+        sar := math.min(chart.low, ep)
+        ep := chart.high
+        af := start
+    }
+    if !turned {
+        if up && chart.high > ep {
             ep := chart.high
-            af := start
-        } else {
-            if chart.low < ep {
-                ep := chart.low
-                af := math.min(af + increment, maximum)
-            }
+            af := math.min(af + increment, maximum)
+        }
+        if !up && chart.low < ep {
+            ep := chart.low
+            af := math.min(af + increment, maximum)
         }
     }
-    sar := next_sar
+    // never inside the range of the last two bars
+    if up {
+        sar := math.min(sar, prev_low, coalesce(prev_low2, prev_low))
+    } else {
+        sar := math.max(sar, prev_high, coalesce(prev_high2, prev_high))
+    }
 }
 is_up = up
 plot(sar, id = "value", title = "SAR", precision = "instrument", mark = "point", width = 1.0, style_by = "is_up", true_color_slot = "up", false_color_slot = "down", pane = "main")

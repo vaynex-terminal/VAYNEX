@@ -1,0 +1,27 @@
+language(1)
+indicator("UT Bot (ATR Trailing Stop)", id = "core.ut-bot", sourceable = true, max_bars_back = 500, description = "The ATR trailing stop behind the UT Bot Alerts script: the stop follows price at key value x ATR and flips when a bar closes through it. Arrows mark the flips; they are changes of side, not a promise of a trade.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+key = input.float(1.0, "Key value (x ATR)", min = 0.1, max = 20.0, step = 0.1)
+period = input.int(10, "ATR period", min = 1, max = 300)
+heikin = input.bool(false, "Use Heikin Ashi closes")
+show_marks = input.bool(true, "Arrows at the flips")
+src = select(heikin, chart.ohlc4, chart.close)
+loss = key * ta.rma(ta.tr(chart.high, chart.low, chart.close), period)
+state stop = 0.0
+before = stop
+src_before = src[1]
+stop := select(coalesce(src > before && src_before > before, false), math.max(before, src - loss), select(coalesce(src < before && src_before < before, false), math.min(before, src + loss), select(src > before, src - loss, src + loss)))
+is_up = src > stop
+turned_up = coalesce(src > stop && src_before <= before, false)
+turned_down = coalesce(src < stop && src_before >= before, false)
+plot(stop, id = "value", title = "Trailing stop", precision = "instrument", style_by = "is_up", true_color_slot = "up", false_color_slot = "down", width = 1.4, pane = "main")
+plot(is_up, id = "is_up", title = "Above the stop", display = "none", overlay = false, layer = false)
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

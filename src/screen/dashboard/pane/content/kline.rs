@@ -2810,8 +2810,15 @@ impl KlineChart {
 
     fn rebuild_indicator_task(&mut self) -> Option<iced::Task<Message>> {
         // new higher-time-frame bars (htf.value, order blocks): rebuild with them
-        let htf_version = data::htf::version(data::htf_key(&self.data.base_ticker()));
-        if htf_version != self.prefetch.htf_version {
+        crate::market_series::name_market(&self.data.base_ticker());
+        let htf_key = data::htf_key(&self.data.base_ticker());
+        // both only grow: their sum changes when either does
+        let htf_version = data::htf::version(htf_key) + data::feed::version(htf_key);
+        // a rebuild under way may have read the old bars: it finishes first, then runs again (marked
+        // now, the change would count as part of the running one and be lost)
+        if htf_version != self.prefetch.htf_version
+            && self.indicators.pending_rebuild_job().is_none()
+        {
             self.prefetch.htf_version = htf_version;
             self.indicators
                 .mark_rebuild_pending(IndicatorRebuildReason::HistoricalDataChanged(

@@ -1,4 +1,5 @@
 mod diagnostics;
+pub mod feed;
 mod frame;
 mod hir;
 pub mod htf;

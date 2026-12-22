@@ -406,6 +406,8 @@ pub fn cleanup_old_market_data() -> usize {
 
 /// Higher-time-frame bar store shared with the indicator engine (`htf.value`).
 pub use indicator_engine::htf;
+/// Outside series (US dollar, yields, CFTC positions ...) shared with the engine (`feed.value`).
+pub use indicator_engine::feed;
 
 /// Key of an instrument's bars in [`htf`]: stable for a ticker within one run.
 pub fn htf_key(ticker_info: &exchange::TickerInfo) -> u64 {

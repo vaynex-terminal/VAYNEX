@@ -545,6 +545,13 @@ require hoisting, even when their expression looks constant.
 | `time.hour(time)`, `time.minute(time)` | UTC hour 0-23, minute 0-59 |
 | `time.dayofweek(time)` | 1 = Monday ... 7 = Sunday |
 
+Outside data: `feed.value(series, ago)` is the newest point known when the bar closed (`ago` points
+back), `na` until it is loaded or where the market has none. Series: `yahoo:<symbol>` (`yahoo:DX-Y.NYB`,
+`yahoo:^TNX`, `yahoo:^VIX` ...), `treasury:real10`, `treasury:nominal10`, `cot:{cot}:<field>`
+(`spec_long`, `spec_short`, `comm_long`, `comm_short`, `small_long`, `small_short`, `fund_long`,
+`fund_short`, `oi`), `funding:{perp}` (percent), `ls:{perp}:accounts` / `top_accounts` /
+`top_positions` / `taker`. `{cot}` and `{perp}` become the chart's own market.
+
 A day boundary is `day != day[1]` with `day = time.day(chart.time)`.
 
 ### Collections, strings, and colors

@@ -1,0 +1,61 @@
+language(1)
+indicator("HalfTrend", id = "core.half-trend", sourceable = true, max_bars_back = 500, description = "A trend line that holds still until the average of the highs or lows turns against it and price closes beyond the last bar, so it ignores small pullbacks. The channel is half an ATR (100) times the deviation. Arrows mark the turns.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+amplitude = input.int(2, "Amplitude", min = 1, max = 100)
+deviation = input.float(2.0, "Channel deviation", min = 0.0, max = 10.0, step = 0.5)
+show_channel = input.bool(false, "Channel")
+show_marks = input.bool(true, "Arrows at the turns")
+atr2 = ta.rma(ta.tr(chart.high, chart.low, chart.close), 100) / 2
+high_price = ta.highest(chart.high, amplitude)
+low_price = ta.lowest(chart.low, amplitude)
+high_ma = ta.sma(chart.high, amplitude)
+low_ma = ta.sma(chart.low, amplitude)
+low_before = coalesce(chart.low[1], chart.low)
+high_before = coalesce(chart.high[1], chart.high)
+state trend = 0
+state next_trend = 0
+state max_low = chart.low
+state min_high = chart.high
+state up = 0.0
+state down = 0.0
+trend_before = trend
+up_before = up
+down_before = down
+if next_trend == 1 {
+    max_low := math.max(coalesce(low_price, chart.low), max_low)
+    if coalesce(high_ma < max_low && chart.close < low_before, false) {
+        trend := 1
+        next_trend := 0
+        min_high := coalesce(high_price, chart.high)
+    }
+} else {
+    min_high := math.min(coalesce(high_price, chart.high), min_high)
+    if coalesce(low_ma > min_high && chart.close > high_before, false) {
+        trend := 0
+        next_trend := 1
+        max_low := coalesce(low_price, chart.low)
+    }
+}
+if trend == 0 {
+    up := select(trend_before != 0, down_before, select(up_before == 0, max_low, math.max(max_low, up_before)))
+} else {
+    down := select(trend_before != 1, up_before, select(down_before == 0, min_high, math.min(min_high, down_before)))
+}
+is_up = trend == 0
+turned_up = trend == 0 && trend_before == 1
+turned_down = trend == 1 && trend_before == 0
+value = select(is_up, up, down)
+plot(value, id = "value", title = "HalfTrend", precision = "instrument", style_by = "is_up", true_color_slot = "up", false_color_slot = "down", width = 1.8, pane = "main")
+plot(select(show_channel, value + deviation * atr2, na), id = "upper", title = "Channel high", precision = "instrument", color_slot = "channel", pane = "main")
+plot(select(show_channel, value - deviation * atr2, na), id = "lower", title = "Channel low", precision = "instrument", color_slot = "channel", pane = "main")
+plot(is_up, id = "is_up", title = "Up trend", display = "none", overlay = false, layer = false)
+style("channel", title = "Channel", role = "neutral", shade = "soft")
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")

@@ -1,0 +1,78 @@
+language(1)
+indicator("Opening Range Breakout", id = "core.opening-range", sourceable = true, max_bars_back = 500, description = "The high and low of the first minutes of a session, run on for the rest of it, with optional targets at multiples of the range and arrows at the first close beyond each side. Sessions follow summer time in London and New York. Intraday charts up to the length of the range.")
+display(view = "plot", attachment = "overlay")
+format(precision = "base_ticker_min_tick")
+
+session = input.string("New York 09:30", "Session", options = ["New York 09:30", "New York 08:20 (COMEX)", "London 08:00", "Tokyo 09:00", "Custom (UTC)"])
+custom = input.float(0.0, "Custom start (UTC hour)", min = 0.0, max = 23.75, step = 0.25)
+minutes = input.int(15, "Range (minutes)", min = 1, max = 240)
+hours = input.float(6.5, "Show for (hours)", min = 0.5, max = 23.0, step = 0.5)
+targets = input.bool(false, "Targets")
+target_mult = input.float(1.0, "Target (x range)", min = 0.1, max = 10.0, step = 0.1, visible_when = "targets")
+show_marks = input.bool(true, "Arrows at the first close outside")
+// summer time: second Sunday of March - first of November (US), last Sundays of March and October (UK)
+day = time.day(chart.time)
+year = 1970 + math.floor(time.month(chart.time) / 12)
+january = 365 * (year - 1970) + math.floor((year - 1969) / 4)
+leap = select(year % 4 == 0, 1, 0)
+march = january + 59 + leap
+october = january + 273 + leap
+november = october + 31
+fn sunday_from(start) {
+    return start + (6 - (start + 3) % 7)
+}
+us_from = sunday_from(march) + 7
+us_to = sunday_from(november)
+uk_from = sunday_from(march + 24)
+uk_to = sunday_from(october + 24)
+us_summer = day >= us_from && day < us_to
+uk_summer = day >= uk_from && day < uk_to
+start = switch session {
+    "New York 09:30" => select(us_summer, 810, 870),
+    "New York 08:20 (COMEX)" => select(us_summer, 740, 800),
+    "London 08:00" => select(uk_summer, 420, 480),
+    "Tokyo 09:00" => 0,
+    default => custom * 60
+}
+clock = time.hour(chart.time) * 60 + time.minute(chart.time)
+since = (clock - start + 1440) % 1440
+key = day - select(clock < start, 1, 0)
+state seen = -1
+state top = na
+state bottom = na
+state ready = false
+state up_done = false
+state down_done = false
+if since < minutes {
+    if key != seen {
+        seen := key
+        top := chart.high
+        bottom := chart.low
+        up_done := false
+        down_done := false
+    } else {
+        top := math.max(top, chart.high)
+        bottom := math.min(bottom, chart.low)
+    }
+}
+ready := seen == key && since >= minutes && since < hours * 60
+turned_up = ready && !up_done && chart.close > top
+turned_down = ready && !down_done && chart.close < bottom
+up_done := up_done || turned_up
+down_done := down_done || turned_down
+on = seen == key && since < hours * 60
+size = top - bottom
+plot(select(on && since >= 1, top, na), id = "value", title = "Range high", precision = "instrument", style = "step", color_slot = "up", width = 1.4, pane = "main")
+plot(select(on && since >= 1, bottom, na), id = "low", title = "Range low", precision = "instrument", style = "step", color_slot = "down", width = 1.4, pane = "main")
+plot(select(ready && targets, top + target_mult * size, na), id = "target_up", title = "Target up", precision = "instrument", style = "step", color_slot = "target", pane = "main")
+plot(select(ready && targets, bottom - target_mult * size, na), id = "target_down", title = "Target down", precision = "instrument", style = "step", color_slot = "target", pane = "main")
+style("target", title = "Targets", role = "neutral")
+style("fill", title = "Range", role = "primary", shade = "faint")
+fill(upper = "value", lower = "low", geometry = "series_band", color_slot = "fill", opacity = 0.06)
+
+segment(start_value = chart.low, end_value = chart.low, start_index = bar_index, end_index = bar_index, id = "buy_mark", title = "Up mark", color_slot = "up", visible = show_marks && turned_up, text = "▲")
+segment(start_value = chart.high, end_value = chart.high, start_index = bar_index, end_index = bar_index, id = "sell_mark", title = "Down mark", color_slot = "down", visible = show_marks && turned_down, text = "▼")
+plot(turned_up, id = "turned_up", title = "Turned up", display = "none", overlay = false, layer = false)
+plot(turned_down, id = "turned_down", title = "Turned down", display = "none", overlay = false, layer = false)
+style("up", title = "Up", role = "success")
+style("down", title = "Down", role = "danger")
