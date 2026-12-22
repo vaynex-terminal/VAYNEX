@@ -77,7 +77,7 @@ pub fn note() -> String {
     }
 }
 
-fn data_dir() -> PathBuf {
+pub(super) fn data_dir() -> PathBuf {
     data::data_path(Some(DIR))
 }
 
@@ -113,7 +113,7 @@ fn loaded_trade_day() -> Option<i64> {
         .and_then(|s| s.updated_epoch_s)
         .map(|s| (s / 86400.).floor() as i64)
 }
-fn clock(now: i64) -> (i64, i64) {
+pub(super) fn clock(now: i64) -> (i64, i64) {
     let utc = Utc.timestamp_opt(now, 0).unwrap();
     let day = now.div_euclid(86400);
     let dst = us_dst(utc.year() as i64, utc.month() as i64, day);
@@ -140,7 +140,7 @@ fn previous_weekday(day: i64) -> i64 {
     }
     d
 }
-fn expected(day: i64, second: i64) -> i64 {
+pub(super) fn expected(day: i64, second: i64) -> i64 {
     let release = if second < prelim_at(day) || matches!(day.rem_euclid(7), 2 | 3) {
         previous_weekday(day)
     } else {
@@ -397,7 +397,7 @@ fn worker(rx: std::sync::mpsc::Receiver<bool>) {
 // Open a normal browser window for manual or authorized daily access. Seed PDF preferences
 // once in an app-owned profile; never modify the user's existing browser.
 #[cfg(windows)]
-fn launch_pdf_browser(url: &str) -> std::io::Result<()> {
+pub(super) fn launch_pdf_browser(url: &str) -> std::io::Result<()> {
     use std::{fs, process::Command};
     let _lock = BROWSER_INIT
         .lock()
@@ -651,7 +651,7 @@ fn extract_pdf(raw: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 /// Folders a browser saves into: Downloads, Edge's and Chrome's chosen folders, the Desktop.
-fn download_dirs() -> Vec<PathBuf> {
+pub(super) fn download_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![data_dir().join("inbox")];
     if cfg!(test) {
         return dirs;
@@ -1042,7 +1042,7 @@ fn underlying_month((year, month): (i64, i64)) -> (i64, i64) {
 }
 
 /// US daylight saving time (second Sunday of March to first Sunday of November).
-fn us_dst(year: i64, month: i64, day: i64) -> bool {
+pub(super) fn us_dst(year: i64, month: i64, day: i64) -> bool {
     let nth_sunday = |m: i64, n: i64| {
         let first = super::days_from_civil(year, m, 1);
         // 1970-01-01 was a Thursday: Sunday is rem_euclid(7) == 3
@@ -1197,7 +1197,7 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
 }
 
 /// "… Fri, Dec 18, 2026 PG64" -> (2026, 12, 18)
-fn parse_header_date(line: &str) -> Option<(i64, i64, i64)> {
+pub(super) fn parse_header_date(line: &str) -> Option<(i64, i64, i64)> {
     let words: Vec<&str> = line.split_whitespace().collect();
     words.windows(3).find_map(|w| {
         let m = MONTHS
@@ -1211,7 +1211,7 @@ fn parse_header_date(line: &str) -> Option<(i64, i64, i64)> {
 }
 
 /// "MAR27" -> (2027, 3)
-fn parse_month(word: &str) -> Option<(i64, i64)> {
+pub(super) fn parse_month(word: &str) -> Option<(i64, i64)> {
     if word.len() != 5 {
         return None;
     }
@@ -2189,5 +2189,22 @@ mod tests {
                 .collect();
             std::fs::write(out, csv).unwrap();
         }
+    }
+
+    /// VAYNEX_PDF_TEXT=<pdf> VAYNEX_PDF_OUT=<txt>: the reader's lines, page by page.
+    #[test]
+    #[ignore]
+    fn dump_pdf_text() {
+        let (Ok(inp), Ok(out)) = (std::env::var("VAYNEX_PDF_TEXT"), std::env::var("VAYNEX_PDF_OUT"))
+        else {
+            return;
+        };
+        let pages = pdf::pages_text(&std::fs::read(inp).unwrap()).unwrap();
+        let text: String = pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!("=== page {}\n{}\n", i + 1, p.join("\n")))
+            .collect();
+        std::fs::write(out, text).unwrap();
     }
 }

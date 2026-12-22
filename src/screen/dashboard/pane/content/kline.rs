@@ -961,6 +961,7 @@ impl KlineChart {
                     ContextAction::UpdateGoldOi => {
                         if self.replay.is_none() {
                             crate::oi_zones::cme::update_from_chart(&self.base_ticker());
+                            crate::oi_zones::cme_nq::update_from_chart(&self.base_ticker());
                         }
                     }
                     ContextAction::ToggleOiZones => {
@@ -2231,6 +2232,7 @@ impl KlineChart {
             // Keep the manual CME refresh outside the canvas and clear of fetch notices.
             let update = if self.replay.is_none() && crate::oi_zones::enabled() {
                 crate::oi_zones::cme::chart_prompt(&base_ticker.ticker)
+                    .or_else(|| crate::oi_zones::cme_nq::chart_prompt(&base_ticker.ticker))
             } else {
                 None
             };

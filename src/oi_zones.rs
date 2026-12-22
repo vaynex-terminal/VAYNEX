@@ -30,6 +30,7 @@
 mod binance;
 mod bybit;
 pub mod cme;
+pub mod cme_nq;
 mod deribit;
 mod okx;
 mod yahoo;
@@ -115,7 +116,9 @@ impl Asset {
     /// A source older than this is left out of the merge (gold OI only settles once a day).
     fn max_source_age_h(self) -> f64 {
         match self {
-            Self::Gold | Self::Nasdaq => 72.0,
+            Self::Gold => 72.0,
+            // CME's Friday file is still the newest on Monday evening
+            Self::Nasdaq => 100.0,
             Self::Bitcoin => 2.0,
         }
     }
@@ -531,6 +534,7 @@ impl Walls {
 
     pub fn is_cme(&self) -> bool {
         self.venue == Some(OiVenue::Cme)
+            || self.sources.iter().any(|s| s.name == cme_nq::SOURCE)
     }
 
     pub fn binance_gold(&self) -> bool {
@@ -1346,8 +1350,11 @@ static NASDAQ_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     use exchange::adapter::convert;
     let asset = Asset::for_symbol(&ticker.to_string())?;
-    if asset == Asset::Nasdaq {
-        NASDAQ_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if asset == Asset::Nasdaq
+        && enabled()
+        && !NASDAQ_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        cme_nq::request_if_needed();
     }
     let view = view();
     let native = match asset {
@@ -1396,6 +1403,8 @@ pub fn enabled() -> bool {
 pub fn toggle() {
     if ENABLED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
         cme::disarm();
+        cme_nq::disarm();
+        NASDAQ_WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1427,8 +1436,51 @@ fn publish_cme() {
     }
 }
 
+/// The Nasdaq zones: CME's NQ options when a Section 40 file is loaded, QQQ options otherwise.
+fn publish_nasdaq(qqq: &Feed) {
+    let now_s = now_ms() / 1000.0;
+    // the CME file until it is too old (100 h: Friday's still counts on Monday evening)
+    let cme = cme_nq::snapshot()
+        .filter(|snap| snap.updated_epoch_s.is_some_and(|t| now_s - t < 100.0 * 3600.0))
+        .map(|snap| Feed {
+        name: cme_nq::SOURCE,
+        proxy: false,
+        last: Some(snap),
+        error: None,
+    });
+    for pick in ExpiryPick::ALL {
+        let mut walls = match &cme {
+            Some(feed) => merge(Asset::Nasdaq, &[feed], now_s, pick),
+            None => merge(Asset::Nasdaq, &[qqq], now_s, pick),
+        };
+        if let Some(note) = cme_nq::note() {
+            walls.note = Some(match walls.note.take() {
+                Some(n) => format!("{n} · {note}"),
+                None => note,
+            });
+        }
+        publish(walls);
+    }
+}
+
+fn qqq_feed() -> &'static std::sync::Mutex<Feed> {
+    static F: OnceLock<std::sync::Mutex<Feed>> = OnceLock::new();
+    F.get_or_init(|| std::sync::Mutex::new(Feed::new("QQQ", true)))
+}
+
+/// A Section 40 file was loaded (or its status changed): redraw the Nasdaq zones now.
+fn publish_cme_nq() {
+    if let Ok(qqq) = qqq_feed().lock() {
+        publish_nasdaq(&qqq);
+    }
+}
+
 /// OI Zones was just turned on with this chart: a gold chart on CME asks for today's file.
 pub fn turned_on(ticker: &exchange::Ticker) {
+    if enabled() && Asset::for_symbol(&ticker.to_string()) == Some(Asset::Nasdaq) {
+        NASDAQ_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        cme_nq::request_if_needed();
+    }
     if enabled()
         && Asset::for_symbol(&ticker.to_string()) == Some(Asset::Gold)
         && view().gold_source == GoldSource::Cme
@@ -1499,9 +1551,13 @@ impl Refresher {
             }
         }
         publish_cme();
+        if let Ok(mut shared) = qqq_feed().lock() {
+            shared.last.clone_from(&self.qqq.last);
+            shared.error.clone_from(&self.qqq.error);
+            publish_nasdaq(&shared);
+        }
         for pick in ExpiryPick::ALL {
             publish(merge(Asset::Gold, &[&self.gld, &self.iau], now_s, pick));
-            publish(merge(Asset::Nasdaq, &[&self.qqq], now_s, pick));
             publish(merge(
                 Asset::Gold,
                 &[&self.binance_gold],
