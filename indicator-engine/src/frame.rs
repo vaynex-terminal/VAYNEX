@@ -214,6 +214,8 @@ pub struct ChartContext {
     pub last_time: i64,
     /// Visible time range (Unix ms), when the host knows it.
     pub visible: Option<(i64, i64)>,
+    /// Since when (Unix ms) the bars close on complete data, live (gold charts).
+    pub settled_since: Option<i64>,
 }
 
 /// A gold bar's flow with the trades of the other gold venues counted.

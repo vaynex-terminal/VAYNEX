@@ -1119,6 +1119,7 @@ fn command_run(arguments: &[String]) -> Result<(), String> {
         last_index: total.saturating_sub(1),
         last_time: bars.last().map_or(0, |r| r[0] as i64),
         visible: None,
+        settled_since: None,
     });
     let mut last = None;
     let mut strategy = None;

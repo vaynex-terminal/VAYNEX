@@ -282,28 +282,6 @@ fn missing(root: &Path, index: usize, absent: &HashMap<u64, Instant>) -> Option<
     None
 }
 
-/// Whether the charts may read the store again (all venues together): soon after the first
-/// piece, then less and less often, as each time they take every trade anew.
-fn show_now() -> bool {
-    static SHOWN: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
-    let Ok(mut shown) = SHOWN.lock() else {
-        return false;
-    };
-    let times = match *shown {
-        // a new load
-        Some((at, _)) if at.elapsed() >= Duration::from_secs(600) => 0,
-        Some((at, times)) => {
-            if at.elapsed() < Duration::from_secs(20 << times.min(3)) {
-                return false;
-            }
-            times + 1
-        }
-        None => 0,
-    };
-    *shown = Some((Instant::now(), times));
-    true
-}
-
 fn work(index: usize) {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -322,16 +300,11 @@ fn work(index: usize) {
     let root = gold_venues::root();
     prune(&root, index);
     let mut absent = HashMap::new();
-    let mut fetched_since_shown = 0usize;
     let mut failures = 0u32;
     loop {
         let span = gold_venues::is_on(index)
             .then(|| missing(&root, index, &absent))
             .flatten();
-        if fetched_since_shown > 0 && show_now() {
-            gold_venues::changed();
-            fetched_since_shown = 0;
-        }
         let Some(span) = span else {
             set_progress(index, None);
             std::thread::sleep(Duration::from_secs(5));
@@ -344,10 +317,7 @@ fn work(index: usize) {
         );
         let result = runtime.block_on(fetch(&client, &root, index, span));
         match result {
-            Ok(Some(count)) => {
-                failures = 0;
-                fetched_since_shown += count.max(1);
-            }
+            Ok(Some(_)) => failures = 0,
             Ok(None) => {
                 absent.insert(span.1 / DAY_MS, Instant::now());
             }
@@ -431,6 +401,7 @@ async fn fetch(
         binance_minutes(client, got.0.saturating_sub(2 * HOUR_MS), got.1 + MINUTE_MS).await?;
     let rows = on_binance_level(&raw, &minutes);
     store(root, index, got, &rows).map_err(|e| e.to_string())?;
+    gold_venues::arrived(got);
     if std::env::var_os("VAYNEX_DEBUG_GOLD_VENUES").is_some() {
         let oz: f64 = raw.iter().map(|t| t.2).sum();
         log::info!(

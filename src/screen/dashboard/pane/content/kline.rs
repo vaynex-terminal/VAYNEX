@@ -171,6 +171,8 @@ pub enum Message {
 }
 
 pub struct KlineChart {
+    /// The Gold Plans replay this chart's plans have taken (`gold_live::replay_version`).
+    gold_replay: u64,
     pub selected_preset: Option<uuid::Uuid>,
     basis: Basis,
     viewport: ViewportState,
@@ -408,6 +410,7 @@ impl KlineChart {
         let indicators = IndicatorState::new();
 
         let mut chart = Self {
+            gold_replay: 0,
             selected_preset: None,
             basis,
             viewport: ViewportState::default(),
@@ -7610,20 +7613,120 @@ impl KlineChart {
     /// single trades are needed): sums per minute for the bars' volume, single trades where the
     /// chart has its own (the footprint).
     pub fn gold_venue_history_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
-        use data::chart::venue_span;
         if !self.takes_gold_venues() {
             return Vec::new();
         }
-        let Basis::Time(timeframe) = self.basis else {
-            return Vec::new();
+        let wants = self.venue_wants();
+        self.tend_gold_plans();
+        wants
+    }
+
+    /// Runs the Gold Plans again once what they read has changed (every 30 s while a long
+    /// history comes in), and notes from when on their bars close on complete data.
+    fn tend_gold_plans(&mut self) {
+        let plans = !self.gold_plans().is_empty();
+        let m1 = self.basis == Basis::Time(exchange::Timeframe::M1);
+        if plans && m1 {
+            crate::gold_history::keep_ready();
+        }
+        let replay = data::chart::kline::indicators::scripting::gold_live::replay_version();
+        let loading = self.trades_loading();
+        let rebuilding = self.indicators.needs_rebuild();
+        let Some(series) = self.data.base_series_mut() else {
+            return;
         };
-        if self.fetch.pending_requests().any(|(_, range)| {
+        let has_bars = series.candle_span().is_some();
+        let span = &mut series.venue_span;
+        let quiet = span.quiet() && !loading && has_bars;
+        if m1 && self.gold_replay != replay {
+            self.gold_replay = replay;
+            if quiet && span.settled_since.is_some() {
+                // only the first days of the chart change: its live bars stay good
+                self.refresh_gold_plans();
+                return;
+            }
+            span.plans_stale = true;
+        }
+        if plans
+            && span.plans_stale
+            && has_bars
+            && (quiet || span.plans_at.is_none_or(|at| at.elapsed().as_secs() >= 30))
+        {
+            span.plans_stale = false;
+            span.plans_at = Some(Instant::now());
+            span.settled_since = None;
+            self.refresh_gold_plans();
+            return;
+        }
+        if !quiet || span.plans_stale {
+            if span.settled_since.take().is_some() {
+                log::debug!("gold plans: data coming in (trades or candles: {loading})");
+            }
+        } else if span.settled_since.is_none() && !rebuilding {
+            // (a rebuild under way may still be over what was there before)
+            span.settled_since = Some(exchange::clock::now_ms() as i64);
+            if std::env::var_os("VAYNEX_DEBUG_GOLD_VENUES").is_some() {
+                self.check_venue_totals();
+            }
+        }
+    }
+
+    /// Debug: the other venues' volume on the chart against the store's for the same bars, up to
+    /// ten minutes ago.
+    fn check_venue_totals(&self) {
+        let Basis::Time(timeframe) = self.basis else {
+            return;
+        };
+        let end = UnixMs::new(exchange::clock::now_ms().saturating_sub(600_000))
+            .floor_to_in(timeframe, self.data.base_ticker().exchange().trading_day());
+        let Some(series) = self.data.base_series() else {
+            return;
+        };
+        let mut chart = 0.0;
+        let mut bars = std::collections::BTreeSet::new();
+        for point in series.points() {
+            let time = point.kline.time;
+            let [buy, sell] = point.footprint.venue_volume();
+            if time < end && buy + sell > 0.0 {
+                chart += buy + sell;
+                bars.insert(time);
+            }
+        }
+        let Some(first) = bars.first().copied() else {
+            return;
+        };
+        let day = self.data.base_ticker().exchange().trading_day();
+        std::thread::spawn(move || {
+            let stored: f64 =
+                crate::gold_venues::load(first.as_u64(), end.as_u64().saturating_sub(1), 0)
+                    .iter()
+                    .filter(|t| bars.contains(&t.time.floor_to_in(timeframe, day)))
+                    .map(|t| t.qty.to_f64())
+                    .sum();
+            log::info!(
+                "gold venues: {} bars hold {chart:.0}, the store {stored:.0} ({:+.4}%)",
+                bars.len(),
+                100.0 * (chart / stored - 1.0)
+            );
+        });
+    }
+
+    fn trades_loading(&self) -> bool {
+        self.fetch.pending_requests().any(|(_, range)| {
             matches!(
                 range,
                 crate::connector::fetcher::FetchRange::Trades(..)
                     | crate::connector::fetcher::FetchRange::Kline(..)
             )
-        }) {
+        })
+    }
+
+    fn venue_wants(&mut self) -> Vec<(uuid::Uuid, u64, u64, u64)> {
+        use data::chart::venue_span;
+        let Basis::Time(timeframe) = self.basis else {
+            return Vec::new();
+        };
+        if self.trades_loading() {
             return Vec::new();
         }
         let volume = timeframe.to_milliseconds() >= 60_000
@@ -7659,37 +7762,67 @@ impl KlineChart {
                 series.venue_span.generation = generation;
                 series.reset_venue_trades();
                 self.refresh_venue_volume(Some(0));
-                self.refresh_gold_plans();
                 self.render_invalidation.invalidate();
             }
             return Vec::new();
         }
         crate::gold_venue_archive::want(from);
-        if series.venue_span.generation != generation || detail < series.venue_span.detail_from {
-            series.venue_span.restart();
-            series.venue_span.generation = generation;
-            series.venue_span.detail_from = detail;
+        let span = &mut series.venue_span;
+        let (new, seen) = crate::gold_venues::arrivals(span.seen);
+        span.seen = seen;
+        if span.generation != generation {
+            span.restart();
+            span.generation = generation;
+            span.detail_from = detail;
+        } else {
+            for (a, b) in new {
+                span.mark_stale(a, b);
+            }
+            // the chart's own trades reach further back now: single trades there, not sums
+            if detail < span.detail_from {
+                span.mark_stale(detail, span.detail_from.saturating_sub(1));
+                span.detail_from = detail;
+            }
         }
-        let epoch = series.venue_span.epoch();
-        series
-            .venue_span
+        let epoch = span.epoch();
+        let mut wants: Vec<_> = span
             .wants(from, to, now)
             .into_iter()
             .map(|(a, b)| (epoch, a, b, detail))
-            .collect()
+            .collect();
+        if wants.is_empty() {
+            let bar = |t: u64| {
+                let start = UnixMs::new(t).floor_to_in(timeframe, day);
+                let next = start.offset_by_timeframe(timeframe, 1).as_u64();
+                (start.as_u64(), next.saturating_sub(1))
+            };
+            wants.extend(
+                span.refreshes(now, bar)
+                    .into_iter()
+                    .map(|r| (r.id, r.from, r.to, detail)),
+            );
+        }
+        wants
     }
 
     /// Stored other-venue trades asked for by `gold_venue_history_wants`.
     pub fn insert_venue_history(&mut self, epoch: uuid::Uuid, trades: &[exchange::Trade]) {
-        let Some(series) = self
-            .data
-            .base_series_mut()
-            .filter(|series| series.venue_span.epoch() == epoch)
-        else {
+        let Some(series) = self.data.base_series_mut() else {
             return;
         };
+        if let Some((refresh, held)) = series.venue_span.refreshed(epoch) {
+            series.venue_span.plans_stale = true;
+            series.clear_venue_trades_in(refresh.from, refresh.to);
+            self.insert_venue_trades(trades, false);
+            // on the CFD's level already
+            self.add_venue_trades(held, true);
+            return;
+        }
+        if series.venue_span.epoch() != epoch {
+            return;
+        }
         let held = series.venue_span.replaced();
-        let replaced = held.is_some();
+        series.venue_span.plans_stale |= held.is_some() || !trades.is_empty();
         if held.is_some() {
             series.clear_venue_trades();
         }
@@ -7699,9 +7832,6 @@ impl KlineChart {
             self.add_venue_trades(held, true);
             self.refresh_venue_volume(Some(0));
             self.render_invalidation.invalidate();
-        }
-        if replaced || !trades.is_empty() {
-            self.refresh_gold_plans();
         }
     }
 

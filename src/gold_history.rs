@@ -1,5 +1,8 @@
 //! Isolated, offline Gold Plans replay. No live registrations, orders, alerts or forward journal.
-use data::chart::kline::{footprint::KlineTrades, indicators::scripting::GoldHistoryState};
+use data::chart::kline::{
+    footprint::KlineTrades,
+    indicators::scripting::{GoldHistoryState, gold_live},
+};
 use exchange::{
     Timeframe, Trade, UnixMs,
     adapter::{aggtrades::AggTrade, convert},
@@ -38,6 +41,47 @@ const NAMES: [&str; 9] = [
 ];
 fn folder() -> PathBuf {
     data::market_cache_path("gold-plans")
+}
+/// The setups of the replay, for the first days of the charts (`gold_live::set_replay`):
+/// "first last" of the minutes covered, then "time setup.." for those with any.
+fn setups_file() -> PathBuf {
+    folder().join("setups-v1.txt")
+}
+fn publish_setups() {
+    let Ok(text) = fs::read_to_string(setups_file()) else {
+        return;
+    };
+    let mut lines = text.lines().map(|l| {
+        l.split(' ')
+            .filter_map(|x| x.parse::<f64>().ok())
+            .collect::<Vec<_>>()
+    });
+    let Some(&[first, last]) = lines.next().as_deref() else {
+        return;
+    };
+    let setups = lines
+        .filter_map(|l| Some((*l.first()? as i64, l.get(1..)?.try_into().ok()?)))
+        .collect();
+    gold_live::set_replay((first as i64, last as i64), setups);
+}
+fn save_setups(setups: &BTreeMap<i64, (TradeAggregate, [f64; 6])>) -> std::io::Result<()> {
+    let (Some(first), Some(last)) = (setups.keys().next(), setups.keys().next_back()) else {
+        return Ok(());
+    };
+    // its own first days lack what came before, too
+    let mut text = format!("{} {}\n", first + 6 * DAY as i64, last);
+    for (time, (_, setup)) in setups {
+        if setup.iter().any(|v| *v != 0.) {
+            text += &time.to_string();
+            for v in setup {
+                text += &format!(" {v}");
+            }
+            text += "\n";
+        }
+    }
+    let temp = setups_file().with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temp, text)?;
+    fs::rename(temp, setups_file())
 }
 fn snapshot() -> PathBuf {
     folder().join("long-history-v1.txt")
@@ -110,7 +154,7 @@ fn fingerprint() -> String {
             }
         }
     }
-    format!("GP3-{:x}", h.finish())
+    format!("GP4-{:x}", h.finish())
 }
 fn read_day(files: &[PathBuf]) -> Result<Vec<AggTrade>, String> {
     let mut out = Vec::new();
@@ -446,6 +490,7 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
                 f.gold_levels = Some(fp.gold_levels());
                 f.gold_flow = fp.gold_flow(corners(&bar), true).map(Arc::new);
                 native.feed(&mut f);
+                gold_live::recall(&mut f, MIN);
                 if let Some(tr) = f.chart.trade {
                     setups.insert(bar.time, (tr, f.gold_setup));
                 }
@@ -466,6 +511,23 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
                     five.gold_flow(corners(&bar), false)
                 })
                 .map_or_else(|| five.wick_flow(), |flow| flow.trade.wick);
+            let blank = HtfBar {
+                time: start,
+                open: 0.,
+                high: 0.,
+                low: 0.,
+                close: 0.,
+                volume: 0.,
+            };
+            let mut f = frame(
+                blank,
+                Some(TradeAggregate {
+                    wick,
+                    ..Default::default()
+                }),
+            );
+            gold_live::recall(&mut f, 5 * MIN);
+            let wick = f.chart.trade.map_or(wick, |t| t.wick);
             if wick[7] == Some(1.) {
                 wicks.insert(start, wick);
             }
@@ -576,6 +638,12 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
     }
     let mut stats: [Stats; 9] = Default::default();
     let mut all = Stats::default();
+    let mut live = Stats::default();
+    let seen_live = |start: i64| {
+        [MIN, 5 * MIN]
+            .into_iter()
+            .any(|k| gold_live::is_live(k, start - k as i64))
+    };
     let mut seen = HashSet::new();
     let mut audit =
         String::from("entry_ms,engine,side,reason,net_R,highest_touch,include_unique\n");
@@ -588,10 +656,14 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
             e.start, NAMES[e.id], e.side, e.reason, e.net, e.touch, unique
         );
         if unique {
-            all.add(e)
+            all.add(e);
+            if seen_live(e.start) {
+                live.add(e)
+            }
         }
     }
     fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
+    save_setups(&setups).map_err(|e| e.to_string())?;
     let path = folder().join("long-history-trades.csv");
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temp, audit)
@@ -631,6 +703,10 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
         wicks.len(),
         missing
     ));
+    lines.push(gold_live::since().map_or_else(
+        || "LIVE  ·  recorded from the next closed bar on".into(),
+        |t| format!("LIVE as seen since {}  ·  {}", date(&t), live.display()),
+    ));
     Ok(lines)
 }
 static REPORT: OnceLock<Mutex<(Vec<String>, Option<Instant>, bool)>> = OnceLock::new();
@@ -647,7 +723,8 @@ fn update(force: bool) -> Result<(), String> {
         let mut it = s.lines();
         let key = it.next();
         let lines: Vec<_> = it.map(str::to_owned).collect();
-        if lines.len() == 12 {
+        if lines.len() == 13 {
+            publish_setups();
             if key == Some(&fingerprint) {
                 publish(lines);
                 return Ok(());
@@ -666,6 +743,7 @@ fn update(force: bool) -> Result<(), String> {
     let tmp = snapshot().with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, format!("{fingerprint}\n{}", lines.join("\n"))).map_err(|e| e.to_string())?;
     fs::rename(tmp, snapshot()).map_err(|e| e.to_string())?;
+    publish_setups();
     publish(lines);
     Ok(())
 }
@@ -717,6 +795,10 @@ fn report() -> Vec<String> {
         *first += &format!("  ·  {note}");
     }
     rows
+}
+/// Starts or refreshes the replay when it is due.
+pub fn keep_ready() {
+    report();
 }
 pub fn decorate(table: &DrawTable) -> Option<DrawTable> {
     let base = table
@@ -872,6 +954,34 @@ mod tests {
             std::env::var("GP_OUT").unwrap(),
         )
         .unwrap();
+    }
+    /// Writes Binance's M1 bars of the archive as CSV (GP_OUT), for the zone studies.
+    #[test]
+    #[ignore]
+    fn export_minutes() {
+        use std::io::Write;
+        let mut out =
+            std::io::BufWriter::new(fs::File::create(std::env::var("GP_OUT").unwrap()).unwrap());
+        for files in days().values() {
+            for m in read_day(files)
+                .unwrap()
+                .chunk_by(|a, b| a.time / MIN == b.time / MIN)
+            {
+                let p = |f: fn(f64, f64) -> f64| m.iter().map(|t| t.price).reduce(f).unwrap();
+                let oz: f64 = m.iter().map(|t| t.qty).sum();
+                let buy: f64 = m.iter().filter(|t| !t.is_sell).map(|t| t.qty).sum();
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{oz},{buy}",
+                    m[0].time / MIN * MIN,
+                    m[0].price,
+                    p(f64::max),
+                    p(f64::min),
+                    m[m.len() - 1].price
+                )
+                .unwrap();
+            }
+        }
     }
     #[test]
     fn compile_replay() {

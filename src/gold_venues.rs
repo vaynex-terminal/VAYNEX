@@ -118,6 +118,24 @@ pub fn changed() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The spans past trades came in for, in order.
+static ARRIVALS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Past trades of this span were stored.
+pub fn arrived(span: (u64, u64)) {
+    if let Ok(mut all) = ARRIVALS.lock() {
+        all.push(span);
+    }
+}
+
+/// The spans stored since `seen` arrivals, and how many there are now.
+pub fn arrivals(seen: u64) -> (Vec<(u64, u64)>, u64) {
+    ARRIVALS.lock().map_or((Vec::new(), seen), |all| {
+        let new = all.get(seen as usize..).unwrap_or_default().to_vec();
+        (new, all.len() as u64)
+    })
+}
+
 pub fn is_on(index: usize) -> bool {
     settings().read().is_ok_and(|on| on[index])
 }

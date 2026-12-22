@@ -1174,6 +1174,7 @@ impl KlineSeries {
             last_index,
             last_time,
             visible: None,
+            settled_since: self.venue_span.settled_since,
         })
     }
 
@@ -1510,9 +1511,17 @@ impl KlineSeries {
 
     /// Drops the trades alone: a fresh load is about to replace them.
     pub fn clear_venue_trades(&mut self) {
+        self.clear_venue_trades_in(0, u64::MAX);
+    }
+
+    /// The same for the bars that start in `from..=to`.
+    pub fn clear_venue_trades_in(&mut self, from: u64, to: u64) {
         let mut had = false;
         if let PlotData::TimeBased(series) = &mut self.data {
-            for point in series.datapoints.values_mut() {
+            for (_, point) in series
+                .datapoints
+                .range_mut(UnixMs::new(from)..=UnixMs::new(to))
+            {
                 if point.footprint.clear_venue_trades() {
                     point.footprint.poc = None;
                     point.footprint.calculate_poc();

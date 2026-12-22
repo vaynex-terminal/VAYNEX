@@ -160,6 +160,8 @@ pub struct State {
     tf: [Bucket; 5],
     last_id: u64,
     link: Link,
+    /// Bars fed so far.
+    fed: u32,
     pending: Option<(i64, f64, f64, f64, [bool; 3])>,
 }
 /// Whether the flow runs on from the bar before, told to the plans as trade numbers without a
@@ -209,6 +211,8 @@ impl Link {
         self.merged = merged;
     }
 }
+/// Five trading days of minutes: the previous day's nodes hold for up to four days.
+const WARM_UP_BARS: u32 = 5 * 1380;
 const TF: [i64; 5] = [5, 15, 60, 240, 1440];
 fn cents(x: f64) -> f64 {
     (x * 100. - 1e-7).ceil() / 100.
@@ -218,7 +222,12 @@ impl State {
     pub fn feed(&mut self, f: &mut IndicatorFrame) {
         super::with_gold_flow(f);
         self.link.number(f);
+        self.fed += 1;
         f.gold_setup = self.step(f);
+    }
+    /// Whether the volume nodes and averages may still lack the days before the first bar.
+    pub fn is_cold(&self) -> bool {
+        self.fed < WARM_UP_BARS
     }
     fn step(&mut self, f: &IndicatorFrame) -> [f64; 6] {
         let c = &f.chart;
@@ -262,6 +271,7 @@ impl State {
     fn restart(&mut self) {
         *self = Self {
             link: std::mem::take(&mut self.link),
+            fed: self.fed,
             ..Self::default()
         };
     }

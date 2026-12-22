@@ -1548,6 +1548,7 @@ fn with_venue_volume(frame: &mut IndicatorFrame) {
     }
 }
 
+pub mod gold_live;
 mod gold_native;
 pub use gold_native::State as GoldHistoryState;
 pub(crate) struct ScriptIndicatorRuntime {
@@ -1618,16 +1619,25 @@ impl ScriptIndicatorRuntime {
         };
         let mut feed = frame.clone();
         if self.compiled.descriptor.id.as_str() == "core.gold-plans-flow" {
-            if frame
+            let gold = frame
                 .context
                 .as_ref()
-                .is_some_and(|c| c.interval_ms == 60000 && c.ticker.contains("XAUUSD_CFD"))
-            {
-                self.gold
-                    .get_or_insert_with(Default::default)
-                    .feed(&mut feed);
+                .filter(|c| c.ticker.contains("XAUUSD_CFD"))
+                .map_or(0, |c| c.interval_ms);
+            if gold == 60_000 {
+                let state = self.gold.get_or_insert_with(Default::default);
+                state.feed(&mut feed);
+                // a chart that starts a few days ago lacks what came before
+                if state.is_cold()
+                    && let Some(setup) = gold_live::replayed(feed.time)
+                {
+                    feed.gold_setup = setup;
+                }
             } else {
                 with_gold_flow(&mut feed);
+            }
+            if matches!(gold, 60_000 | 300_000) {
+                gold_live::keep(&mut feed, gold);
             }
         }
         if VENUE_VOLUME.contains(&self.compiled.descriptor.id.as_str()) {

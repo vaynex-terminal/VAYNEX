@@ -1367,7 +1367,11 @@ impl HeatmapShader {
         }
         crate::gold_venue_archive::want(from);
         let generation = crate::gold_venues::generation();
-        if self.venue_span.generation != generation {
+        // its range is short: any arrival in it and all is read again
+        let (new, seen) = crate::gold_venues::arrivals(self.venue_span.seen);
+        self.venue_span.seen = seen;
+        let arrived = new.iter().any(|(a, b)| *a <= to && *b >= from);
+        if self.venue_span.generation != generation || arrived {
             self.venue_span.restart();
             self.venue_span.generation = generation;
         }

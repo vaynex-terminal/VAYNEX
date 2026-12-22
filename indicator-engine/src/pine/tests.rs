@@ -1220,6 +1220,7 @@ fn htf_frames(count: usize, key: u64, interval: u64) -> Vec<IndicatorFrame> {
                 last_index: count - 1,
                 last_time: (count as i64 - 1) * interval as i64,
                 visible: None,
+                settled_since: None,
             }));
             f
         })
@@ -1410,6 +1411,7 @@ fn timing_of_a_script() {
             last_index: last,
             last_time: t0 + last as i64 * interval as i64,
             visible: None,
+            settled_since: None,
         }));
         f
     };
