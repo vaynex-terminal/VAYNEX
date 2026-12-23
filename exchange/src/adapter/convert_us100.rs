@@ -29,7 +29,7 @@ pub const LISTED_MS: u64 = 1_775_433_600_000; // 2026-04-06 00:00 UTC
 const LIVE_MAX_AGE_MS: u64 = 60_000;
 const LOG_EVERY_MS: u64 = 5 * 60_000;
 /// About two index points.
-const LOG_MOVE: f64 = 0.00007;
+const LOG_MOVE: f64 = 0.00001;
 /// XYZ100 trades this many points under ^NDX on average in cash hours (seeding old days).
 const XYZ_UNDER_INDEX: f64 = 12.0;
 
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn a_ratio_is_noted_when_due_or_moved() {
         assert!(is_due(None, 1_000, 41.0));
-        assert!(!is_due(Some((1_000, 41.0)), 61_000, 41.001));
+        assert!(!is_due(Some((1_000, 41.0)), 61_000, 41.0001));
         assert!(is_due(Some((1_000, 41.0)), 61_000, 41.004));
         assert!(is_due(Some((1_000, 41.0)), 301_000, 41.0));
     }

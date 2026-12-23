@@ -2305,6 +2305,32 @@ impl KlineChart {
             } else {
                 chart_stack
             };
+            // all hidden at once (the ƒx button of the side bar) looks like a broken chart
+            let hidden = self.hidden_indicator_count();
+            let chart_stack = if hidden > 1 {
+                let show = iced::widget::button(
+                    iced::widget::text(format!("{hidden} indicators hidden · Show")).size(12),
+                )
+                .padding([4, 10])
+                .style(iced::widget::button::secondary)
+                .on_press(Message::Drawing(drawing::Event::Tools(
+                    drawing::DrawingMessage::ToggleAllIndicators,
+                )));
+                chart_stack.push(iced::widget::column![
+                    iced::widget::space::vertical(),
+                    iced::widget::row![
+                        iced::widget::space::horizontal(),
+                        iced::widget::opaque(show),
+                        iced::widget::space::horizontal(),
+                    ]
+                    .padding(iced::Padding {
+                        bottom: 34.0,
+                        ..iced::Padding::ZERO
+                    }),
+                ])
+            } else {
+                chart_stack
+            };
             // Bar Replay's One Click trade, left of the price axis
             let chart_stack = match self.replay.as_ref().and_then(replay::Replay::quick_view) {
                 Some(quick) => chart_stack.push(
@@ -2806,6 +2832,17 @@ impl KlineChart {
             },
             Message::DataStatusLoaded,
         ))
+    }
+
+    /// How many indicators the chart has when every one of them is hidden, else 0.
+    fn hidden_indicator_count(&self) -> usize {
+        let composition = &self.indicators.composition;
+        let ids = composition.selected_indicators();
+        if ids.iter().any(|id| composition.indicator_shown(*id)) {
+            0
+        } else {
+            ids.len()
+        }
     }
 
     fn rebuild_indicator_task(&mut self) -> Option<iced::Task<Message>> {
@@ -7468,6 +7505,42 @@ impl KlineChart {
                     T::SineLine,
                 ));
             }
+            13 => {
+                // shapes, freehand, notes
+                let mut add = |kind: PointsKind, tool: T, pts: Vec<DrawingAnchor>, text: &str| {
+                    objects.push((
+                        DrawingObject::Points {
+                            kind,
+                            points: pts,
+                            text: text.to_owned(),
+                        },
+                        tool,
+                    ));
+                };
+                let wave = |from: usize, high: bool| -> Vec<DrawingAnchor> {
+                    (0..24).rev().map(|i| at(from + i, high)).collect()
+                };
+                use PointsKind as K;
+                add(K::Ellipse, T::Ellipse, vec![at(118, true), at(100, false)], "");
+                add(
+                    K::TriangleShape,
+                    T::TriangleShape,
+                    vec![at(95, false), at(84, true), at(74, false)],
+                    "",
+                );
+                add(K::Arc, T::Arc, vec![at(70, false), at(48, false), at(59, true)], "");
+                add(K::Brush, T::Brush, wave(24, true), "");
+                add(K::Highlighter, T::Highlighter, wave(2, false), "");
+                add(
+                    K::Callout,
+                    T::Callout,
+                    vec![swing(60, 50, false), at(40, false)],
+                    "Swept here",
+                );
+                add(K::PriceLabel, T::PriceLabel, vec![swing(30, 4, true)], "");
+                add(K::ArrowUp, T::ArrowUp, vec![swing(30, 4, false)], "long");
+                add(K::ArrowDown, T::ArrowDown, vec![swing(110, 80, true)], "");
+            }
             4 => {
                 // fixed range volume profile and TPO
                 objects.push((
@@ -7508,6 +7581,10 @@ impl KlineChart {
             .and_then(|v| v.trim().parse::<u8>().ok());
         for (object, tool) in objects {
             let mut style = settings.style_defaults.style_for(tool);
+            // the triangle and the price label of set 13: 1h and longer only
+            if set == 13 && matches!(tool, T::TriangleShape | T::PriceLabel) {
+                style.shown_on.from_ms = 3_600_000;
+            }
             if let Some(opacity) = opacity {
                 style.opacity = opacity;
             }
@@ -8205,7 +8282,11 @@ fn cache_reconcile_start(info: TickerInfo, timeframe: exchange::Timeframe, last:
     } else {
         3
     };
-    last.offset_by_timeframe(timeframe, -(closed_bars as i64))
+    crate::kline_cache::repair_from(
+        &info,
+        timeframe,
+        last.offset_by_timeframe(timeframe, -(closed_bars as i64)),
+    )
 }
 
 fn uses_binance_linear_trades(info: TickerInfo) -> bool {

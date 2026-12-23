@@ -128,6 +128,9 @@ pub(super) struct IndicatorState {
     /// Replay redraws the bars from scratch (a step back, a jump, recorded trades landing):
     /// the indicators keep their last lines until the rebuild lands instead of blanking.
     keep_output_while_rebuilding: bool,
+    last_rebuild_start: Option<std::time::Instant>,
+    /// Runs in a row that newer data made useless.
+    overtaken: u32,
 }
 
 pub enum IndicatorCommand {
@@ -211,6 +214,8 @@ impl IndicatorState {
             dirty_epochs: FxHashMap::default(),
             preview_dirty: false,
             keep_output_while_rebuilding: false,
+            last_rebuild_start: None,
+            overtaken: 0,
             rebuild: RebuildCoordinator::default(),
         }
     }
@@ -958,6 +963,7 @@ impl IndicatorState {
             if usable && !obsolete {
                 // only trades came in: what needs no trades is shown from this run
             } else if obsolete {
+                self.overtaken += 1;
                 if profile {
                     log::info!("perf: indicator rebuild dropped, its bars or settings changed");
                 }
@@ -969,7 +975,11 @@ impl IndicatorState {
             }
         }
         if self.pending_rebuild_job().is_none() {
+            if self.waits_for_more_data(fetch) {
+                return None;
+            }
             let plan = self.full_rebuild_plan(data, fetch)?;
+            self.last_rebuild_start = Some(std::time::Instant::now());
             if profile {
                 log::info!(
                     "perf: indicator rebuild starts: {} of {} indicators, {} still wait, pending {:?}",
@@ -1013,6 +1023,7 @@ impl IndicatorState {
         }
         let frames = data.committed_indicator_frames(trade_data_enabled);
         if !completed.snapshot.accepts_prefix(&frames) {
+            self.overtaken += 1;
             let ids: Vec<_> = self
                 .hidden_candle_only_ids(data)
                 .into_iter()
@@ -1040,6 +1051,7 @@ impl IndicatorState {
             self.rebuild.prepare_catchup(completed, frames);
             return false;
         }
+        self.overtaken = 0;
         let snapshot = completed.snapshot;
         if snapshot.profile && std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
             let mut times: Vec<_> = completed.output.rebuild_times().collect();
@@ -1072,6 +1084,31 @@ impl IndicatorState {
         );
         data.preview_indicator_open_for(&snapshot.plan.replay_ids, trade_data_enabled);
         true
+    }
+
+    /// Corrections of indicators already on the chart that come in quick succession (batches of
+    /// the history, bars of other time frames) are computed together, not one full run each.
+    /// While history still loads, a run its next batch overtook doubles the wait: it would only
+    /// be thrown away again. What the user changed, and blank indicators, do not wait.
+    fn waits_for_more_data(&self, fetch: &FetchCoordinator) -> bool {
+        let corrections = self.dirty_reasons.values().all(|reason| {
+            matches!(
+                reason,
+                IndicatorRebuildReason::InputFetch
+                    | IndicatorRebuildReason::HistoricalDataChanged(_)
+            )
+        });
+        let loading = fetch.pending_requests().any(|(_, range)| {
+            matches!(
+                range,
+                data::chart::kline::FetchRange::Trades(..)
+                    | data::chart::kline::FetchRange::Kline(..)
+            )
+        });
+        corrections
+            && self
+                .last_rebuild_start
+                .is_some_and(|at| at.elapsed() < rebuild_pause(self.overtaken, loading))
     }
 
     /// Blank indicators that read the candles alone. After a new time frame every batch of the
@@ -1374,6 +1411,22 @@ impl IndicatorState {
         definition.uses(IndicatorInputSource::Trades)
             || definition.uses(IndicatorInputSource::DirectionalVolume)
     }
+}
+
+/// How long after the start of the last full run the next correction may start.
+fn rebuild_pause(overtaken: u32, loading: bool) -> std::time::Duration {
+    let doubled = if loading { overtaken.min(3) } else { 0 };
+    std::time::Duration::from_millis(1500 << doubled)
+}
+
+#[cfg(test)]
+#[test]
+fn overtaken_rebuilds_wait_longer_only_while_history_loads() {
+    let pause = |overtaken, loading| rebuild_pause(overtaken, loading).as_millis();
+    assert_eq!(pause(0, true), 1500);
+    assert_eq!(pause(2, true), 6000);
+    assert_eq!(pause(50, true), 12_000);
+    assert_eq!(pause(50, false), 1500);
 }
 
 fn rebuild_groups(

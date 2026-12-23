@@ -37,7 +37,59 @@ pub struct Schematic {
     pub phases: Vec<(char, usize)>,
     /// Price left the range against the schematic (no spring / UTAD recovery).
     pub failed: bool,
+    /// Only the climax and the first swings are there: not a range yet.
+    pub waiting: bool,
 }
+
+/// What a range has to show before it is called one.
+#[derive(Debug, Clone, Copy)]
+pub struct Rules {
+    /// The climax: its volume against the average before, at the end of a move of so many ATR.
+    pub climax: f64,
+    pub fall: f64,
+    /// Height of the range in ATR.
+    pub height: (f64, f64),
+    /// Bars and tests of its lower half before it counts.
+    pub min_bars: usize,
+    pub tests: usize,
+    /// The sign of strength: volume against the average, bar range in ATR.
+    pub sos_volume: f64,
+    pub sos_range: f64,
+}
+
+/// Measured on a year of gold (5m, 15m, 1h): a range is shown 24-29 % of the time instead of the
+/// 72-79 % of LOOSE. Neither says better than chance where price goes.
+pub const STRICT: Rules = Rules {
+    climax: 2.5,
+    fall: 6.0,
+    height: (3.0, 10.0),
+    min_bars: 20,
+    tests: 2,
+    sos_volume: 1.2,
+    sos_range: 1.0,
+};
+pub const NORMAL: Rules = Rules {
+    climax: 2.0,
+    fall: 5.0,
+    height: (2.5, 12.0),
+    min_bars: 12,
+    tests: 1,
+    sos_volume: 1.0,
+    sos_range: 0.8,
+};
+pub const LOOSE: Rules = Rules {
+    climax: 1.8,
+    fall: 4.0,
+    height: (2.0, f64::MAX),
+    min_bars: 0,
+    tests: 1,
+    sos_volume: 0.0,
+    sos_range: 0.0,
+};
+/// A range older than this is over.
+const MAX_BARS: usize = 300;
+/// Swings are known this many bars after them.
+const SWING: usize = 3;
 
 fn atr(bars: &[Bar], i: usize) -> f64 {
     let from = i.saturating_sub(13);
@@ -94,16 +146,17 @@ fn pivots(bars: &[Bar], p: usize, k: f64) -> Vec<(usize, f64, i8)> {
 }
 
 /// The accumulation schematic on `bars` (for distribution the caller passes the mirrored series).
-fn accumulation(bars: &[Bar]) -> Option<Schematic> {
+fn accumulation(bars: &[Bar], rules: &Rules) -> Option<Schematic> {
     let n = bars.len();
     if n < 80 {
         return None;
     }
-    let piv = pivots(bars, 3, 0.8);
+    let piv = pivots(bars, SWING, 0.8);
     let lows: Vec<&(usize, f64, i8)> = piv.iter().filter(|p| p.2 < 0).collect();
     // climaxes oldest first; one inside a range already found is part of it (a spring or a
     // test can look like a new climax), so the newest range that started clear of the last wins
     let mut found: Option<Schematic> = None;
+    let mut waiting: Option<Schematic> = None;
     for sc in lows.iter() {
         let (sc_bar, sc_low) = (sc.0, sc.1);
         if found.as_ref().is_some_and(|range| sc_bar <= range.end) {
@@ -113,13 +166,13 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
             continue;
         }
         let a = atr(bars, sc_bar);
-        // the end of a decline: the lowest low of the 40 bars before, after a fall of 3 ATR
+        // the end of a decline: the lowest low of the 40 bars before, after a fall
         let before = &bars[sc_bar - 40..sc_bar];
         if before.iter().any(|b| b.low < sc_low) {
             continue;
         }
         let fall = before.iter().map(|b| b.high).fold(f64::MIN, f64::max) - sc_low;
-        if fall < 4.0 * a {
+        if fall < rules.fall * a {
             continue;
         }
         // climactic effort: the heaviest bar around the low against the average before
@@ -129,24 +182,32 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
             .map(|b| b.volume)
             .fold(0.0, f64::max);
         let sc_ratio = climax_volume / base;
-        if sc_ratio < 1.8 {
+        if sc_ratio < rules.climax {
             continue;
         }
         // AR: the next swing high, a real bounce
         let Some(ar) = piv.iter().find(|p| p.0 > sc_bar && p.2 > 0) else {
             continue;
         };
-        if ar.1 - sc_low < 2.0 * a {
+        if !(rules.height.0 * a..=rules.height.1 * a).contains(&(ar.1 - sc_low)) {
             continue;
         }
         let (top, bottom) = (ar.1, sc_low);
         let height = top - bottom;
         // ST: the next swing low back in the lower half of the range, not far under the SC
-        let Some(st) = piv.iter().find(|p| {
+        let is_test = |p: &&(usize, f64, i8)| {
             p.0 > ar.0 && p.2 < 0 && p.1 >= bottom - 0.5 * a && p.1 <= bottom + 0.5 * height
-        }) else {
+        };
+        let Some(st) = piv.iter().find(is_test) else {
             continue;
         };
+        // the bar from which it is known to be a range; none yet = still waiting for tests
+        let known = piv
+            .iter()
+            .filter(is_test)
+            .nth(rules.tests.saturating_sub(1))
+            .map(|p| (p.0 + SWING).max(sc_bar + rules.min_bars))
+            .filter(|known| *known < n);
         let mut events = vec![
             Event {
                 name: "SC",
@@ -190,11 +251,11 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
         }
         let mut phases = vec![('A', events[0].bar), ('B', st.0)];
         let mut failed = false;
-        let mut end = n - 1;
+        let mut end = (sc_bar + MAX_BARS).min(n - 1);
         let mut spring: Option<(usize, f64)> = None;
         let mut sos: Option<usize> = None;
         let mut i = st.0 + 1;
-        while i < n {
+        while i <= end {
             let b = bars[i];
             let a = atr(bars, i);
             if sos.is_none() && b.low < bottom {
@@ -224,7 +285,10 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
                     break;
                 }
             }
-            if sos.is_none() && b.close > top {
+            // out of the top: with effort at once, without it only once it is clearly out
+            let effort =
+                b.volume >= rules.sos_volume * base && b.high - b.low >= rules.sos_range * a;
+            if sos.is_none() && b.close > top && (effort || b.close > top + a) {
                 sos = Some(i);
                 events.push(Event {
                     name: "SOS",
@@ -233,13 +297,15 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
                     high: true,
                     volume_ratio: b.volume / base,
                 });
-                if !phases.iter().any(|(p, _)| *p == 'C') {
-                    // no spring: phase C is skipped, D starts at the jump over the creek
-                }
                 phases.push(('D', i));
                 break;
             }
             i += 1;
+        }
+        // price left before the range had shown itself: it was a pause, not a range
+        let left = sos.or(failed.then_some(end));
+        if left.is_some_and(|left| known.is_none_or(|known| left < known)) {
+            continue;
         }
         // Test: the first higher swing low after the spring, on lighter volume
         if let Some((spring_bar, spring_low)) = spring
@@ -281,7 +347,7 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
             }
         }
         events.sort_by_key(|e| e.bar);
-        found = Some(Schematic {
+        let range = Schematic {
             accumulation: true,
             events,
             top,
@@ -290,9 +356,20 @@ fn accumulation(bars: &[Bar]) -> Option<Schematic> {
             end: end.min(n - 1),
             phases,
             failed,
-        });
+            waiting: known.is_none(),
+        };
+        if !range.waiting {
+            found = Some(range);
+        } else if range.end + 1 >= n {
+            waiting = Some(range);
+        }
     }
-    found
+    found.filter(|range| in_play(range, n)).or(waiting)
+}
+
+/// Not over for long: an old range is history, not something to trade around.
+fn in_play(range: &Schematic, bars: usize) -> bool {
+    bars.saturating_sub(1 + range.end) <= SHOWN_AFTER_END
 }
 
 /// Wyckoff's volume rules (effort vs result) for each event: Some(true) the volume behaves as
@@ -329,8 +406,8 @@ pub fn volume_confirms(schematic: &Schematic) -> Vec<Option<bool>> {
 }
 
 /// The newest accumulation or distribution range of `bars`.
-pub fn detect(bars: &[Bar]) -> Option<Schematic> {
-    let acc = accumulation(bars);
+pub fn detect(bars: &[Bar], rules: &Rules) -> Option<Schematic> {
+    let acc = accumulation(bars, rules);
     let mirrored: Vec<Bar> = bars
         .iter()
         .map(|b| Bar {
@@ -340,7 +417,7 @@ pub fn detect(bars: &[Bar]) -> Option<Schematic> {
             volume: b.volume,
         })
         .collect();
-    let dist = accumulation(&mirrored).map(|s| Schematic {
+    let dist = accumulation(&mirrored, rules).map(|s| Schematic {
         accumulation: false,
         events: s
             .events
@@ -363,17 +440,18 @@ pub fn detect(bars: &[Bar]) -> Option<Schematic> {
         bottom: -s.top,
         ..s
     });
-    // a range that failed (broke the wrong way) long ago is history, not structure in play
-    let last = bars.len().saturating_sub(1);
-    let live = |s: &Schematic| !s.failed || last.saturating_sub(s.end) <= STALE_FAILED_BARS;
-    match (acc.filter(live), dist.filter(live)) {
-        (Some(a), Some(d)) => Some(if d.start > a.start { d } else { a }),
+    match (acc, dist) {
+        (Some(a), Some(d)) => Some(if (!d.waiting, d.start) > (!a.waiting, a.start) {
+            d
+        } else {
+            a
+        }),
         (a, d) => a.or(d),
     }
 }
 
-/// Bars after a failed range's break that it is still shown for.
-const STALE_FAILED_BARS: usize = 30;
+/// Bars after a range's end that it is still shown for.
+const SHOWN_AFTER_END: usize = 50;
 
 #[cfg(test)]
 mod tests {
@@ -448,7 +526,7 @@ mod tests {
         for i in 1..=12 {
             bars.push(bar(111.5 + i as f64, 90.0));
         }
-        let s = detect(&bars).expect("schematic");
+        let s = detect(&bars, &LOOSE).expect("schematic");
         assert!(s.accumulation, "{s:?}");
         let names: Vec<&str> = s.events.iter().map(|e| e.name).collect();
         assert!(names.starts_with(&["SC", "AR", "ST"]), "{:?}", s.events);
@@ -468,7 +546,7 @@ mod tests {
                 volume: b.volume,
             })
             .collect();
-        let d = detect(&mirrored).expect("distribution");
+        let d = detect(&mirrored, &LOOSE).expect("distribution");
         assert!(!d.accumulation);
         let names: Vec<&str> = d.events.iter().map(|e| e.name).collect();
         assert!(names.starts_with(&["BC", "AR", "ST"]), "{names:?}");
@@ -476,5 +554,43 @@ mod tests {
             names.contains(&"UTAD") && names.contains(&"SOW"),
             "{names:?}"
         );
+    }
+
+    /// A fall into a climax, then a range between about 98 and 112 swung through `swings` times.
+    fn range(swings: usize) -> Vec<Bar> {
+        let mut bars: Vec<Bar> = (0..60).map(|i| bar(160.0 - i as f64, 100.0)).collect();
+        bars.push(Bar {
+            high: 101.0,
+            low: 98.0,
+            close: 100.0,
+            volume: 400.0,
+        });
+        for _ in 0..swings {
+            bars.extend((1..=11).map(|i| bar(100.0 + i as f64, 90.0)));
+            bars.extend((1..=10).map(|i| bar(111.0 - i as f64, 80.0)));
+        }
+        bars.extend((1..=5).map(|i| bar(101.0 + i as f64, 80.0)));
+        bars
+    }
+
+    #[test]
+    fn strict_rules_wait_for_a_second_test() {
+        let strict = Rules {
+            height: (3.0, 20.0),
+            ..STRICT
+        };
+        assert!(detect(&range(1), &strict).is_some_and(|s| s.waiting));
+        assert!(detect(&range(1), &LOOSE).is_some_and(|s| !s.waiting));
+        assert!(detect(&range(2), &strict).is_some_and(|s| !s.waiting));
+    }
+
+    #[test]
+    fn an_old_range_is_not_shown_for_ever() {
+        let mut bars = range(2);
+        // out of the top with effort, then on and on
+        bars.extend((1..=12).map(|i| bar(106.0 + i as f64, 300.0)));
+        assert!(detect(&bars, &LOOSE).is_some_and(|s| s.events.iter().any(|e| e.name == "SOS")));
+        bars.extend((1..=80).map(|i| bar(118.0 + 0.2 * f64::from(i), 100.0)));
+        assert_eq!(detect(&bars, &LOOSE), None);
     }
 }

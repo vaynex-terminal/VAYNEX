@@ -69,6 +69,17 @@ impl DrawingView<'_> {
             .collect()
     }
 
+    fn overlay_of(&self, kind: PointsKind, points: &[DrawingAnchor]) -> Option<Vec<Point>> {
+        if kind.is_freehand() {
+            points
+                .iter()
+                .map(|anchor| self.freehand_overlay_point(*anchor))
+                .collect()
+        } else {
+            self.points_overlay(points)
+        }
+    }
+
     fn points_bounds(&self, points: &[DrawingAnchor]) -> Option<(usize, Rectangle)> {
         let panel_id = points.first()?.panel_id;
         let panel_index = self.context.coordinates.panel_index_for_id(panel_id)?;
@@ -82,7 +93,7 @@ impl DrawingView<'_> {
         points: &[DrawingAnchor],
         style: DrawingStyle,
     ) -> Vec<(Point, Point)> {
-        let Some(pts) = self.points_overlay(points) else {
+        let Some(pts) = self.overlay_of(kind, points) else {
             return Vec::new();
         };
         let mut segments: Vec<(Point, Point)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
@@ -94,6 +105,17 @@ impl DrawingView<'_> {
                     (a, b),
                     (Point::new(a.x, a.y + dy), Point::new(b.x, b.y + dy)),
                 ];
+            }
+            PointsKind::Ellipse if pts.len() >= 2 => {
+                let ring = ellipse_points(pts[0], pts[1]);
+                segments = ring.windows(2).map(|w| (w[0], w[1])).collect();
+            }
+            PointsKind::TriangleShape if pts.len() >= 3 => {
+                segments.push((pts[2], pts[0]));
+            }
+            PointsKind::Arc if pts.len() >= 3 => {
+                let curve = arc_points(pts[0], pts[1], pts[2]);
+                segments = curve.windows(2).map(|w| (w[0], w[1])).collect();
             }
             PointsKind::Pitchfork if pts.len() >= 3 => {
                 let m = mid(pts[1], pts[2]);
@@ -216,6 +238,36 @@ impl DrawingView<'_> {
             let rect = text_rect(&anchor, style, text_len(text));
             return super::contains_inclusive(rect.expand(tolerance), point);
         }
+        if matches!(
+            kind,
+            PointsKind::Callout
+                | PointsKind::PriceLabel
+                | PointsKind::ArrowUp
+                | PointsKind::ArrowDown
+        ) {
+            let Some(at) = points
+                .last()
+                .and_then(|a| self.anchor_to_overlay_point(*a))
+            else {
+                return false;
+            };
+            let rect = match kind {
+                PointsKind::Callout => note_box(at, text, style),
+                PointsKind::PriceLabel => {
+                    Rectangle::new(Point::new(at.x, at.y - 24.0), Size::new(74.0, 26.0))
+                }
+                PointsKind::ArrowUp => {
+                    Rectangle::new(Point::new(at.x - 8.0, at.y), Size::new(16.0, 24.0))
+                }
+                _ => Rectangle::new(Point::new(at.x - 8.0, at.y - 24.0), Size::new(16.0, 24.0)),
+            };
+            if super::contains_inclusive(rect.expand(tolerance), point) {
+                return true;
+            }
+            if kind != PointsKind::Callout {
+                return false;
+            }
+        }
         // the edges of a profile's range, not its inside (the chart under it stays draggable)
         let near_edges = |rect: Rectangle| {
             let (l, r, t, b) = (rect.x, rect.x + rect.width, rect.y, rect.y + rect.height);
@@ -320,7 +372,7 @@ impl DrawingView<'_> {
         palette: &Extended,
         generated_accents: &[iced::Color; ACCENT_COUNT],
     ) {
-        let Some(pts) = self.points_overlay(points) else {
+        let Some(pts) = self.overlay_of(kind, points) else {
             return;
         };
         let Some((panel_index, bounds)) = self.points_bounds(points) else {
@@ -479,6 +531,134 @@ impl DrawingView<'_> {
                 });
             }
             PointsKind::Path => polyline(frame, &pts, stroke),
+            PointsKind::Brush | PointsKind::Highlighter => {
+                let round = canvas::Stroke {
+                    line_cap: canvas::LineCap::Round,
+                    line_join: canvas::LineJoin::Round,
+                    ..stroke
+                };
+                // through the middles of the mouse's points: no corners where it turned
+                let path = canvas::Path::new(|b| {
+                    b.move_to(pts[0]);
+                    for pair in pts.windows(2).skip(1) {
+                        b.quadratic_curve_to(pair[0], mid(pair[0], pair[1]));
+                    }
+                    if let Some(last) = pts.last() {
+                        b.line_to(*last);
+                    }
+                });
+                frame.stroke(&path, round);
+            }
+            PointsKind::Ellipse => {
+                if pts.len() < 2 {
+                    return;
+                }
+                let ring = ellipse_points(pts[0], pts[1]);
+                if let Some(fill) = fill {
+                    polygon(frame, &ring, fill);
+                }
+                polyline(frame, &ring, stroke);
+            }
+            PointsKind::TriangleShape => {
+                if pts.len() < 3 {
+                    polyline(frame, &pts, stroke);
+                    return;
+                }
+                if let Some(fill) = fill {
+                    polygon(frame, &pts, fill);
+                }
+                polyline(frame, &[pts[0], pts[1], pts[2], pts[0]], stroke);
+            }
+            PointsKind::Arc => {
+                if pts.len() < 3 {
+                    polyline(frame, &pts, stroke);
+                    return;
+                }
+                polyline(frame, &arc_points(pts[0], pts[1], pts[2]), stroke);
+            }
+            PointsKind::Callout => {
+                let at = pts[pts.len() - 1];
+                let rect = note_box(at, text, style);
+                if pts.len() >= 2 {
+                    let from = Point::new(
+                        pts[0].x.clamp(rect.x, rect.x + rect.width),
+                        pts[0].y.clamp(rect.y, rect.y + rect.height),
+                    );
+                    frame.stroke(&canvas::Path::line(pts[0], from), stroke);
+                    frame.fill(&canvas::Path::circle(pts[0], 2.5), color);
+                }
+                let shape =
+                    canvas::Path::rounded_rectangle(rect.position(), rect.size(), 4.0.into());
+                frame.fill(&shape, palette.background.base.color.scale_alpha(0.92));
+                frame.stroke(&shape, stroke);
+                frame.fill_text(canvas::Text {
+                    content: if text.is_empty() {
+                        "Text".to_owned()
+                    } else {
+                        text.to_owned()
+                    },
+                    position: rect.center(),
+                    color: text_color,
+                    size: size.into(),
+                    align_x: iced::Alignment::Center.into(),
+                    align_y: iced::Alignment::Center.into(),
+                    ..Default::default()
+                });
+            }
+            PointsKind::PriceLabel => {
+                let p = pts[0];
+                let content = fmt(scale.unit_to_value(points[0].y_unit));
+                let w = content.chars().count() as f32 * 11.0 * 0.62 + 12.0;
+                let top = p.y - 24.0;
+                polygon(
+                    frame,
+                    &[
+                        p,
+                        Point::new(p.x + 6.0, top + 17.0),
+                        Point::new(p.x + 6.0, top),
+                        Point::new(p.x + 6.0 + w, top),
+                        Point::new(p.x + 6.0 + w, top + 17.0),
+                        Point::new(p.x + 14.0, top + 17.0),
+                    ],
+                    color,
+                );
+                frame.fill_text(canvas::Text {
+                    content,
+                    position: Point::new(p.x + 6.0 + w / 2.0, top + 8.5),
+                    color: if color.relative_luminance() > 0.4 {
+                        iced::Color::BLACK
+                    } else {
+                        iced::Color::WHITE
+                    },
+                    size: 11.0.into(),
+                    align_x: iced::Alignment::Center.into(),
+                    align_y: iced::Alignment::Center.into(),
+                    font: style::MONO,
+                    ..Default::default()
+                });
+            }
+            PointsKind::ArrowUp | PointsKind::ArrowDown => {
+                // the tip on the price, the shaft away from it
+                let p = pts[0];
+                let up = kind == PointsKind::ArrowUp;
+                let y = |dy: f32| if up { p.y + dy } else { p.y - dy };
+                polygon(
+                    frame,
+                    &[
+                        p,
+                        Point::new(p.x + 7.0, y(10.0)),
+                        Point::new(p.x + 2.5, y(10.0)),
+                        Point::new(p.x + 2.5, y(22.0)),
+                        Point::new(p.x - 2.5, y(22.0)),
+                        Point::new(p.x - 2.5, y(10.0)),
+                        Point::new(p.x - 7.0, y(10.0)),
+                    ],
+                    color,
+                );
+                if !text.is_empty() {
+                    put(frame, text.to_owned(), Point::new(p.x, y(20.0)), !up, color, size);
+                }
+            }
 
             PointsKind::Crossline => {
                 let p = pts[0];
@@ -1403,7 +1583,7 @@ impl DrawingView<'_> {
                 draw_labels(frame, color);
                 // the harmonic the drawn ratios fit, from the same table as the indicator
                 if !abcd && units.len() == 5 {
-                    let name = crate::widget::chart::kline::patterns::classify(
+                    let name = crate::widget::chart::kline::harmonic::classify(
                         units
                             .iter()
                             .map(|u| *u as f64)
@@ -2042,6 +2222,47 @@ fn fib_extension_x(pts: &[Point], style: DrawingStyle, bounds: Rectangle) -> (f3
         pts[2].x + span
     };
     (left, right)
+}
+
+/// The outline of the ellipse in the box between two corners, closed.
+fn ellipse_points(a: Point, b: Point) -> Vec<Point> {
+    let c = mid(a, b);
+    let (rx, ry) = ((b.x - a.x).abs() / 2.0, (b.y - a.y).abs() / 2.0);
+    let steps = ((rx + ry) / 3.0).clamp(24.0, 160.0) as usize;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32 * std::f32::consts::TAU;
+            Point::new(c.x + rx * t.cos(), c.y + ry * t.sin())
+        })
+        .collect()
+}
+
+/// A curve from `a` to `b` whose middle goes through `bend`.
+fn arc_points(a: Point, b: Point, bend: Point) -> Vec<Point> {
+    let control = Point::new(
+        2.0 * bend.x - (a.x + b.x) / 2.0,
+        2.0 * bend.y - (a.y + b.y) / 2.0,
+    );
+    (0..=48)
+        .map(|i| {
+            let t = i as f32 / 48.0;
+            let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+            Point::new(
+                u * a.x + v * control.x + w * b.x,
+                u * a.y + v * control.y + w * b.y,
+            )
+        })
+        .collect()
+}
+
+/// A callout's text box, centred on its point.
+fn note_box(at: Point, text: &str, style: DrawingStyle) -> Rectangle {
+    let size = style.text_size.clamp(8.0, 40.0);
+    let (w, h) = (text_len(text) as f32 * size * 0.62 + 14.0, size * 1.2 + 10.0);
+    Rectangle::new(
+        Point::new(at.x - w / 2.0, at.y - h / 2.0),
+        Size::new(w, h),
+    )
 }
 
 fn text_len(text: &str) -> usize {

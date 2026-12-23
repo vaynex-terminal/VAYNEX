@@ -26,6 +26,8 @@ pub(super) enum CanvasLayer {
     SavedDrawings,
     /// Candles or footprints, followed by studies painted above the series.
     PriceBars,
+    /// The drawings that are read (text, callouts, price labels), over the candles.
+    Notes,
     YAxisLabels,
     XAxisLabels,
     /// Live market overlays which do not depend on the pointer position.

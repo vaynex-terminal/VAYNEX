@@ -289,6 +289,7 @@ impl FootprintBarExtent {
                     && rect.y + rect.height <= cells_bottom
                     && !legend.iter().any(|row| row.intersects(rect))
             })
+            .inspect(|rect| BAR_BOXES.with(|boxes| boxes.borrow_mut().push(*rect)))
     }
 
     fn paint_compact_delta(
@@ -2267,9 +2268,11 @@ impl FootprintRenderer<'_> {
             4 => "Stop run · Price crossed a recent extreme and closed back inside",
             _ => "",
         };
+        let area = Rectangle::new(Point::new(x - width * 0.5, y), Size::new(width, 14.0));
+        BAR_BOXES.with(|boxes| boxes.borrow_mut().push(area));
         BEHAVIOR_HINTS.with(|hints| {
             hints.borrow_mut().push((
-                Rectangle::new(Point::new(x - width * 0.5, y), Size::new(width, 14.0)),
+                area,
                 hint,
             ))
         });
@@ -3275,6 +3278,13 @@ impl FootprintRenderer<'_> {
                         let h = size * 2.0 + 4.0;
                         extent.top = extent.top.min(top);
                         extent.bottom = extent.bottom.max(bottom);
+                        // the numbers reach past the candle's high and low: names stay off them
+                        BAR_BOXES.with(|boxes| {
+                            boxes.borrow_mut().push(Rectangle::new(
+                                Point::new(left, extent.top),
+                                Size::new(right - left, extent.bottom - extent.top),
+                            ));
+                        });
                         if w <= footprint_width
                             && let Some(rect) = extent.summary_box(
                                 x_center,
@@ -3606,7 +3616,6 @@ impl FootprintRenderer<'_> {
                 end_x,
                 text: format!("{tag} {price:.2} {:.1}x", level.times_average),
                 color,
-                keep_zone_separate: false,
             });
         }
     }
@@ -3849,7 +3858,6 @@ impl FootprintRenderer<'_> {
                 end_x,
                 text: format!("UA {} {price:.2}", if is_high { "HIGH" } else { "LOW" }),
                 color,
-                keep_zone_separate: false,
             });
         }
     }
@@ -4662,6 +4670,9 @@ impl FootprintRenderer<'_> {
 pub(super) type BehaviorHint = (Rectangle, &'static str);
 
 thread_local! {
+    /// The volume / delta boxes and tags of the bars painted last: no indicator name goes there.
+    pub(super) static BAR_BOXES: std::cell::RefCell<Vec<Rectangle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     pub(super) static BEHAVIOR_HINTS: std::cell::RefCell<Vec<BehaviorHint>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }

@@ -139,7 +139,9 @@ fn offset_log_file() -> Option<std::path::PathBuf> {
 
 /// A new entry once the last is this old, or sooner when the offset moved this much.
 const OFFSET_LOG_EVERY_MS: u64 = 5 * 60_000;
-const OFFSET_LOG_MOVE: f64 = 0.25;
+/// Two cents: a reload puts each trade on the level it had live. At 25 cents a big order beside a
+/// footprint row's edge changed rows, and with it the row's volume, at the next start.
+const OFFSET_LOG_MOVE: f64 = 0.02;
 
 fn offset_log() -> &'static std::sync::RwLock<Vec<(u64, f64)>> {
     static LOG: OnceLock<std::sync::RwLock<Vec<(u64, f64)>>> = OnceLock::new();

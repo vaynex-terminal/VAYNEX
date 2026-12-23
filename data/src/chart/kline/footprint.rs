@@ -361,6 +361,14 @@ impl KlineTrades {
     }
 
     /// The rows the footprint shows: the market's own trades plus other venues' when merged.
+    pub fn rows_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = rustc_hash::FxHasher::default();
+        (self.id_count, self.id_sum, self.trades.len()).hash(&mut hash);
+        (self.merged.len(), self.venue_buy, self.venue_sell).hash(&mut hash);
+        hash.finish()
+    }
+
     pub fn rows(&self) -> &FxHashMap<Price, GroupedTrades> {
         // without trades of its own the bar shows none: the others alone are not its footprint
         if self.merged.is_empty() || self.trades.is_empty() {

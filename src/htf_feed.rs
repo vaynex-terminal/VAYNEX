@@ -199,6 +199,14 @@ fn last_fetch() -> &'static Mutex<HashMap<u64, Instant>> {
     LAST.get_or_init(Default::default)
 }
 
+/// How far back a long range was read in full, and when.
+type LongReads = Mutex<HashMap<(u64, u64), (i64, Instant)>>;
+
+fn long_reads() -> &'static LongReads {
+    static READS: OnceLock<LongReads> = OnceLock::new();
+    READS.get_or_init(Default::default)
+}
+
 fn active_fetches() -> &'static Mutex<HashSet<u64>> {
     static ACTIVE: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
     ACTIVE.get_or_init(Default::default)
@@ -288,7 +296,16 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim
         };
         let mut from = now.saturating_sub(bars * tf_ms);
         // Pine scripts may need more (request.security_lower_tf over the whole chart)
-        if let Some(asked) = data::htf::coverage_from(key, tf_ms) {
+        // (read once an hour; the bars stay, and the refreshes between bring the newest)
+        let asked = data::htf::coverage_from(key, tf_ms);
+        let covered = asked.is_some_and(|asked| {
+            long_reads().lock().is_ok_and(|reads| {
+                reads.get(&(key, tf_ms)).is_some_and(|(from, at)| {
+                    *from <= asked && at.elapsed() < Duration::from_secs(3600)
+                })
+            })
+        });
+        if let Some(asked) = asked.filter(|_| !covered) {
             let asked = (asked.max(0) as u64).max(now.saturating_sub(MAX_DEMANDED_BARS * tf_ms));
             from = from.min(asked);
         }
@@ -314,6 +331,13 @@ pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim
                     }
                 }
                 start = end;
+            }
+            if failed.is_none()
+                && !all.is_empty()
+                && let Some(asked) = asked
+                && let Ok(mut reads) = long_reads().lock()
+            {
+                reads.insert((key, tf_ms), (asked, Instant::now()));
             }
             match failed {
                 Some(error) if all.is_empty() => Err(error),
@@ -635,6 +659,29 @@ fn broker_days(
     (out, None)
 }
 
+/// The days and weeks chosen in Settings, built from hours alone; the last of each is running.
+pub fn broker_calendar(
+    hours: &[exchange::Kline],
+    now: u64,
+) -> (Vec<data::htf::HtfBar>, Vec<data::htf::HtfBar>) {
+    let mut hours: Vec<data::htf::HtfBar> = hours
+        .iter()
+        .map(|k| data::htf::HtfBar {
+            time: k.time.as_u64() as i64,
+            open: k.open.to_f64(),
+            high: k.high.to_f64(),
+            low: k.low.to_f64(),
+            close: k.close.to_f64(),
+            volume: k.volume.total().to_f64(),
+        })
+        .collect();
+    hours.sort_by_key(|bar| bar.time);
+    hours.dedup_by_key(|bar| bar.time);
+    let (days, gap) = broker_days(&[], &hours, broker_day(), now);
+    let weeks = broker_weeks_after_gap(&days, &[], gap);
+    (days, weeks)
+}
+
 fn broker_week(time: u64) -> u64 {
     // The Sunday evening open belongs to the following week.
     let date = (time + 6 * HOUR_MS) / DAY_MS * DAY_MS;
@@ -888,6 +935,128 @@ mod tests {
             low: close,
             close,
             volume: 1.0,
+        }
+    }
+
+    /// How often daily / weekly levels held on the bars kept on this PC (VAYNEX_DATA_PATH), each
+    /// half of the time apart.
+    #[test]
+    #[ignore = "needs a data folder"]
+    fn print_level_odds() {
+        let volumes = |info: &exchange::TickerInfo, tf| -> Vec<HtfBar> {
+            crate::kline_cache::load(info, tf)
+                .unwrap_or_default()
+                .iter()
+                .map(|k| HtfBar {
+                    time: k.time.as_u64() as i64,
+                    open: k.open.to_f64(),
+                    high: k.high.to_f64(),
+                    low: k.low.to_f64(),
+                    close: k.close.to_f64(),
+                    volume: k.volume.total().to_f64(),
+                })
+                .collect()
+        };
+        use data::htf::{level_odds, period_levels};
+        use exchange::{Ticker, TickerInfo, Timeframe, adapter::Exchange};
+        for ticker in [
+            exchange::adapter::convert::ticker(),
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        ] {
+            let info = TickerInfo::new(ticker, 0.01, 0.001, None);
+            let read = |tf| -> Vec<HtfBar> {
+                crate::kline_cache::load(&info, tf)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|k| HtfBar {
+                        time: k.time.as_u64() as i64,
+                        open: k.open.to_f64(),
+                        high: k.high.to_f64(),
+                        low: k.low.to_f64(),
+                        close: k.close.to_f64(),
+                        volume: 1.0,
+                    })
+                    .collect()
+            };
+            let hours = read(Timeframe::H1);
+            println!("{ticker}: {} hours", hours.len());
+            for (name, tf, back) in [
+                ("day", Timeframe::D1, 1),
+                ("20 days", Timeframe::D1, 20),
+                ("50 days", Timeframe::D1, 50),
+                ("week", Timeframe::W1, 1),
+            ] {
+                let periods = read(tf);
+                for up in [true, false] {
+                    let levels = period_levels(&hours, &periods, back, up);
+                    let (a, b) = levels.split_at(levels.len() / 2);
+                    let text = [&levels[..], a, b].map(|part| {
+                        let o = level_odds(&hours, part, 1.0);
+                        format!("{:.0}% / {:.0}% of {}", o.held_pct(), o.chance_pct(), o.touches)
+                    });
+                    println!("  {name} {}: {}", if up { "high" } else { "low" }, text.join("  |  "));
+                }
+            }
+            for tf in [Timeframe::M5, Timeframe::M15, Timeframe::H1] {
+                let bars = read(tf);
+                let odds = level_odds(&bars, &data::htf::swing_levels(&bars, 5), 1.0);
+                println!(
+                    "  swings {tf}: {:.0}% / {:.0}% of {}",
+                    odds.held_pct(),
+                    odds.chance_pct(),
+                    odds.touches
+                );
+            }
+            // the volume nodes and absorption zones, through the store as the scripts read them
+            let key = data::htf_key(&info);
+            for tf in [
+                Timeframe::M1,
+                Timeframe::M5,
+                Timeframe::M15,
+                Timeframe::M30,
+                Timeframe::H1,
+                Timeframe::H4,
+                Timeframe::D1,
+                Timeframe::W1,
+            ] {
+                data::htf::set_bars(key, tf.to_milliseconds(), volumes(&info, tf));
+            }
+            let time = hours.last().map_or(0, |bar| bar.time);
+            let gold = info.ticker == exchange::adapter::convert::ticker();
+            for (period, tf, gold_bin, part) in [
+                ("D", "M15", 0.5, 0.0002),
+                ("W", "H1", 1.0, 0.0004),
+                ("M", "H1", 2.0, 0.0008),
+                ("H1", "M1", 0.25, 0.0001),
+                ("H4", "M5", 0.5, 0.0002),
+                ("S", "M5", 0.5, 0.0002),
+            ] {
+                let started = std::time::Instant::now();
+                let bin = if gold { gold_bin } else { part };
+                if let Some(o) = data::htf::node_odds(key, period, tf, bin, !gold, 3, 0.0, time) {
+                    println!(
+                        "  nodes {period}: {:.0}% / {:.0}% of {} ({} ms)",
+                        o.held_pct(),
+                        o.chance_pct(),
+                        o.touches,
+                        started.elapsed().as_millis()
+                    );
+                }
+            }
+            for tf in ["M5", "M15"] {
+                let started = std::time::Instant::now();
+                let bin = if gold { 0.5 } else { hours.last().map_or(1.0, |b| b.close) * 0.0002 };
+                let oldest = time - 120 * 86_400_000;
+                if let Some(o) = data::htf::absorption_odds(key, tf, bin, oldest, time) {
+                    println!(
+                        "  absorption {tf}: {:.0}% / {:.0}% of {} ({} ms)",
+                        o.held_pct(),
+                        o.chance_pct(),
+                        o.touches,
+                        started.elapsed().as_millis()
+                    );
+                }
+            }
         }
     }
 

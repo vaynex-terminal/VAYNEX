@@ -684,6 +684,112 @@ impl IntrinsicRegistry {
             eval_htf_azone,
         );
         registry.register(
+            "htf.level",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "level",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "direction",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "tolerance",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "break_dist",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "since_time",
+                        ty: Type::series(ValueType::Float),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_level,
+        );
+        registry.register(
+            "htf.level_odds",
+            signature(
+                vec![
+                    ArgumentSignature {
+                        name: "timeframe",
+                        ty: Type::series(ValueType::String),
+                    },
+                    ArgumentSignature {
+                        name: "back",
+                        ty: Type::series(ValueType::Float),
+                    },
+                    ArgumentSignature {
+                        name: "direction",
+                        ty: Type::series(ValueType::Float),
+                    },
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_level_odds,
+        );
+        let float = |name| ArgumentSignature {
+            name,
+            ty: Type::series(ValueType::Float),
+        };
+        let string = |name| ArgumentSignature {
+            name,
+            ty: Type::series(ValueType::String),
+        };
+        registry.register(
+            "htf.hvn_odds",
+            signature(
+                vec![
+                    string("period"),
+                    string("timeframe"),
+                    float("bin"),
+                    float("relative"),
+                    float("nodes"),
+                    float("min_strength"),
+                ],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_hvn_odds,
+        );
+        registry.register(
+            "htf.absorb_odds",
+            signature(
+                vec![string("timeframe"), float("bin")],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_absorb_odds,
+        );
+        registry.register(
+            "htf.swing_odds",
+            signature(
+                vec![ArgumentSignature {
+                    name: "side",
+                    ty: Type::series(ValueType::Float),
+                }],
+                Type::series(ValueType::Float),
+                false,
+            ),
+            IntrinsicEffects::PURE,
+            eval_htf_swing_odds,
+        );
+        registry.register(
             "htf.touch",
             signature(
                 vec![
@@ -1871,11 +1977,7 @@ fn eval_htf_azone(
         return Ok(Value::Na);
     };
     // how long an absorption level waits for its first touch, in H1 bars (as measured)
-    let life = match abs_ms {
-        60_000 | 300_000 => 24,
-        14_400_000 => 240,
-        _ => 120,
-    };
+    let life = crate::htf::absorption_life(abs_ms as i64);
     context.charge(24)?;
     const M15_MS: u64 = 900_000;
     const H1_MS: u64 = 3_600_000;
@@ -1955,6 +2057,206 @@ fn eval_htf_azone(
             .unwrap_or(Value::Na),
         _ => Value::Na,
     })
+}
+
+/// htf.level(tf, level, direction, tolerance, break_dist, since_time): what price did at a level on
+/// the tf bars since it formed (crate::htf::level_state), as state + 10 x touches: 31 = came to it
+/// three times and broke it. direction > 0: a high (broken upwards), else a low.
+fn eval_htf_level(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(level), Some(direction), Some(tol), Some(buf), Some(since)) =
+        (num(1), num(2), num(3), num(4), num(5))
+    else {
+        return Ok(Value::Na);
+    };
+    let Some(tf_ms) = crate::htf::timeframe_ms(tf) else {
+        return Ok(Value::Na);
+    };
+    crate::htf::request_coverage(context.instrument_key, tf_ms, since as i64);
+    let Some(bars) = crate::htf::bars_for(context.instrument_key, tf) else {
+        return Ok(Value::Na);
+    };
+    context.charge(16 + bars.len() / 8)?;
+    let (touches, state) = crate::htf::level_state(
+        &bars,
+        context.bar_time,
+        level,
+        direction > 0.0,
+        tol,
+        buf,
+        since as i64,
+    );
+    Ok(Value::Float(f64::from(touches) * 10.0 + f64::from(state)))
+}
+
+/// htf.level_odds(tf, back, direction): over the last year of H1 bars, how often the highest
+/// high (direction > 0) / lowest low of the `back` tf periods before held when price first came to
+/// it in the next period, and how often other prices nearby did (crate::htf::level_odds), as
+/// touches x 1000000 + held % x 1000 + others' %: 57044050 = 57 touches, 44% held, others 50%.
+fn eval_htf_level_odds(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(Value::String(tf)) = args.first() else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(back), Some(direction)) = (num(1), num(2)) else {
+        return Ok(Value::Na);
+    };
+    const YEAR_MS: i64 = 365 * 86_400_000;
+    crate::htf::request_coverage(
+        context.instrument_key,
+        3_600_000,
+        // whole days, or every bar would ask for a little less
+        (context.bar_time - YEAR_MS) / 86_400_000 * 86_400_000,
+    );
+    context.charge(64)?;
+    let Some(odds) = crate::htf::period_odds(
+        context.instrument_key,
+        tf,
+        back.clamp(1.0, 400.0) as usize,
+        direction > 0.0,
+        context.bar_time,
+    ) else {
+        return Ok(Value::Na);
+    };
+    Ok(odds_value(odds))
+}
+
+fn odds_value(odds: crate::htf::LevelOdds) -> Value {
+    if odds.touches == 0 || odds.other_touches == 0 {
+        return Value::Na;
+    }
+    Value::Float(
+        f64::from(odds.touches) * 1e6
+            + odds.held_pct().round() * 1e3
+            + odds.chance_pct().round(),
+    )
+}
+
+/// Asks for `days` whole days of bars before this one.
+fn request_days(context: &IntrinsicEvalContext<'_>, tf: &str, days: i64) {
+    const DAY_MS: i64 = 86_400_000;
+    if let Some(tf_ms) = crate::htf::timeframe_ms(tf) {
+        crate::htf::request_coverage(
+            context.instrument_key,
+            tf_ms,
+            (context.bar_time / DAY_MS - days) * DAY_MS,
+        );
+    }
+}
+
+/// htf.hvn_odds(period, tf, bin, relative, nodes, min_strength): how often the volume nodes of the
+/// period before held (crate::htf::node_odds), as htf.level_odds writes it.
+fn eval_htf_hvn_odds(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let (Some(Value::String(period)), Some(Value::String(tf))) = (args.first(), args.get(1)) else {
+        return Ok(Value::Na);
+    };
+    let num = |i: usize| args.get(i).and_then(Value::as_float);
+    let (Some(bin), Some(relative), Some(nodes), Some(need)) = (num(2), num(3), num(4), num(5))
+    else {
+        return Ok(Value::Na);
+    };
+    // as far back as the feed gives of these bars, a year at most
+    let days = match tf.as_str() {
+        "M1" => 10,
+        "M5" => 60,
+        "M15" => 180,
+        _ => 365,
+    };
+    request_days(context, tf, days);
+    if matches!(period.as_str(), "D" | "W" | "M") {
+        request_days(context, "H1", days);
+    }
+    context.charge(64)?;
+    Ok(crate::htf::node_odds(
+        context.instrument_key,
+        period,
+        tf,
+        bin,
+        relative > 0.0,
+        nodes.clamp(1.0, 20.0) as usize,
+        need,
+        context.bar_time,
+    )
+    .map_or(Value::Na, odds_value))
+}
+
+/// htf.absorb_odds(tf, bin): how often absorption zones held at their first retest
+/// (crate::htf::absorption_odds), as htf.level_odds writes it.
+fn eval_htf_absorb_odds(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let (Some(Value::String(tf)), Some(bin)) =
+        (args.first(), args.get(1).and_then(Value::as_float))
+    else {
+        return Ok(Value::Na);
+    };
+    let days = match tf.as_str() {
+        "M1" => 10,
+        "M5" => 60,
+        _ => 200,
+    };
+    // three days more for the averages and the first nodes
+    let pooled = !matches!(tf.as_str(), "M1" | "M5");
+    let more = if pooled { ["M30", "H4"] } else { [tf.as_str(); 2] };
+    for code in ["M15", "H1"].into_iter().chain(more) {
+        request_days(context, code, days + 3);
+    }
+    context.charge(64)?;
+    const DAY_MS: i64 = 86_400_000;
+    Ok(crate::htf::absorption_odds(
+        context.instrument_key,
+        tf,
+        bin,
+        (context.bar_time / DAY_MS - days) * DAY_MS,
+        context.bar_time,
+    )
+    .map_or(Value::Na, odds_value))
+}
+
+/// htf.swing_odds(side): how often the swings of the chart's own time frame held over about 3000
+/// bars, as htf.level_odds writes it; na on time frames that are not stored.
+fn eval_htf_swing_odds(
+    context: &mut IntrinsicEvalContext<'_>,
+    _site: CallSiteId,
+    args: &[Value],
+) -> Result<Value, IntrinsicError> {
+    let Some(side) = args.first().and_then(Value::as_float) else {
+        return Ok(Value::Na);
+    };
+    let tf_ms = context.bar_end - context.bar_time;
+    if tf_ms < 60_000 {
+        return Ok(Value::Na);
+    }
+    crate::htf::request_coverage(
+        context.instrument_key,
+        tf_ms as u64,
+        (context.bar_time - 3000 * tf_ms) / 86_400_000 * 86_400_000,
+    );
+    context.charge(64)?;
+    Ok(crate::htf::swing_odds(
+        context.instrument_key,
+        tf_ms as u64,
+        side.clamp(1.0, 50.0) as usize,
+        context.bar_time,
+    )
+    .map_or(Value::Na, odds_value))
 }
 
 /// htf.touch(tf, level, since_time, away, back, break): a level's first-touch status on the tf bars

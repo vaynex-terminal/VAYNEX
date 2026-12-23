@@ -1,3 +1,4 @@
+use data::chart::kline::drawing::ShownOn;
 use super::history::DrawingHistory;
 use super::toolbar::{self, FloatingToolbarEvent, FloatingToolbarState};
 use crate::style;
@@ -298,6 +299,7 @@ impl DrawingState {
                 | DrawingMessage::SetText(_)
                 | DrawingMessage::SetTextSize(_)
                 | DrawingMessage::SetOpacity(_)
+                | DrawingMessage::SetShownOn(_)
                 | DrawingMessage::ToggleSelectedLock
                 | DrawingMessage::ToggleSelectedVisible
                 | DrawingMessage::ToggleSelectedAlert
@@ -565,6 +567,7 @@ struct DrawingSelectionSummary<'a> {
     text: Option<&'a str>,
     text_size: SharedValue<f32>,
     opacity: SharedValue<u8>,
+    shown_on: Option<ShownOn>,
     all_locked: bool,
     any_hidden: bool,
     /// Some selected drawing can alert, and whether all of those have the bell on.
@@ -675,7 +678,7 @@ fn has_labels(object: &DrawingObject) -> bool {
     ) {
         return true;
     }
-    matches!(object, DrawingObject::Points { kind, .. } if !kind.labels().is_empty() || *kind == PointsKind::Text)
+    matches!(object, DrawingObject::Points { kind, .. } if !kind.labels().is_empty() || kind.has_text())
 }
 
 impl DrawingSelectionSummary<'_> {
@@ -742,6 +745,7 @@ enum DrawingStyleChange {
     TextSize(f32),
     Opacity(u8),
     Profile(ProfileChange),
+    ShownOn(ShownOn),
 }
 
 impl DrawingStyleChange {
@@ -754,6 +758,7 @@ impl DrawingStyleChange {
             | Self::StrokeShade(_)
             | Self::StrokeWidth(_)
             | Self::LineStyle(_)
+            | Self::ShownOn(_)
             | Self::Opacity(_) => true,
             Self::ExtendLeft(_) | Self::ExtendRight(_) => extendable(object),
             Self::Fib(_) | Self::FibReset => has_fib(object),
@@ -773,6 +778,17 @@ impl DrawingStyleChange {
             let before = style.fib.levels;
             style.fib.levels = defaults.levels;
             return before != style.fib.levels;
+        }
+        // a circle's or triangle's tint follows its line
+        if matches!(self, Self::StrokeColor(_) | Self::StrokeShade(_))
+            && matches!(object, DrawingObject::Points { kind, .. } if kind.is_filled_shape())
+        {
+            let changed = self.apply(style);
+            if let Some(fill) = &mut style.fill_color {
+                fill.accent = style.stroke_color.accent;
+                fill.shade = style.stroke_color.shade;
+            }
+            return changed;
         }
         self.apply(style)
     }
@@ -810,9 +826,54 @@ impl DrawingStyleChange {
             Self::TextSize(size) => style.text_size = size.clamp(8.0, 40.0),
             Self::Opacity(percent) => style.opacity = percent.min(100),
             Self::Profile(change) => change.apply(&mut style.profile),
+            Self::ShownOn(shown_on) => style.shown_on = shown_on,
         }
 
         *style != before
+    }
+}
+
+/// A time frame to pick as the first or last one a drawing shows on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShownLimit(u64);
+
+impl ShownLimit {
+    const FIRST: u64 = 60_000;
+    const LAST: u64 = 2_592_000_000;
+    const ALL: [Self; 9] = [
+        Self(Self::FIRST),
+        Self(300_000),
+        Self(900_000),
+        Self(1_800_000),
+        Self(3_600_000),
+        Self(14_400_000),
+        Self(86_400_000),
+        Self(604_800_000),
+        Self(Self::LAST),
+    ];
+
+    fn of(ms: u64) -> Self {
+        Self::ALL
+            .into_iter()
+            .rev()
+            .find(|limit| limit.0 <= ms)
+            .unwrap_or(Self::ALL[0])
+    }
+}
+
+impl std::fmt::Display for ShownLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            Self::FIRST => "1m",
+            300_000 => "5m",
+            900_000 => "15m",
+            1_800_000 => "30m",
+            3_600_000 => "1h",
+            14_400_000 => "4h",
+            86_400_000 => "D",
+            604_800_000 => "W",
+            _ => "M",
+        })
     }
 }
 
@@ -861,6 +922,8 @@ pub enum DrawingMessage {
     SetTextSize(f32),
     /// Opacity of the selected drawings, 0..=100 %.
     SetOpacity(u8),
+    /// The time frames the selected drawings show on.
+    SetShownOn(ShownOn),
     SelectTool(DrawingTool),
     ToggleMagnet,
     ShowToolsPage,
@@ -1278,11 +1341,9 @@ impl DrawingTools {
             .map(|drawing| drawing.style.profile);
         let text = match editable.as_slice() {
             [drawing] => match &drawing.object {
-                DrawingObject::Points {
-                    kind: PointsKind::Text,
-                    text,
-                    ..
-                } => Some(text.as_str()),
+                DrawingObject::Points { kind, text, .. } if kind.has_text() => {
+                    Some(text.as_str())
+                }
                 _ => None,
             },
             _ => None,
@@ -1316,6 +1377,7 @@ impl DrawingTools {
             text,
             text_size,
             opacity,
+            shown_on: editable.first().map(|drawing| drawing.style.shown_on),
             all_locked,
             any_hidden,
             alertable,
@@ -1537,6 +1599,9 @@ impl DrawingTools {
             }
             DrawingMessage::SetTextSize(size) => {
                 style_edit(self, DrawingStyleChange::TextSize(size), settings)
+            }
+            DrawingMessage::SetShownOn(shown_on) => {
+                style_edit(self, DrawingStyleChange::ShownOn(shown_on), settings)
             }
             DrawingMessage::SetOpacity(percent) => {
                 style_edit(self, DrawingStyleChange::Opacity(percent), settings)
@@ -2331,6 +2396,34 @@ impl DrawingTools {
             );
         }
 
+        if let Some(shown) = selection.shown_on {
+            let pick = |chosen: u64, make: fn(ShownOn, u64) -> ShownOn| {
+                iced::widget::pick_list(
+                    ShownLimit::ALL,
+                    Some(ShownLimit::of(chosen)),
+                    move |limit: ShownLimit| {
+                        on_sidebar_message(DrawingMessage::SetShownOn(make(shown, limit.0)))
+                    },
+                )
+                .text_size(12)
+                .padding(4)
+                .width(74)
+            };
+            let from = pick(shown.from_ms.max(ShownLimit::FIRST), |shown, ms| ShownOn {
+                from_ms: if ms <= ShownLimit::FIRST { 0 } else { ms },
+                to_ms: shown.to_ms.max(ms),
+            });
+            let to = pick(shown.to_ms.min(ShownLimit::LAST), |shown, ms| ShownOn {
+                from_ms: shown.from_ms.min(ms),
+                to_ms: if ms >= ShownLimit::LAST { u64::MAX } else { ms },
+            });
+            panel = panel.push(heading("Show on time frames")).push(
+                row![text("From").size(12), from, text("to").size(12), to]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+            );
+        }
+
         panel = panel.push(
             text("Changes become the default for new drawings of the same tool")
                 .size(10)
@@ -3046,11 +3139,9 @@ impl DrawingTools {
         for index in self.selected_editable_indices() {
             let current_changed = match change.clone() {
                 DrawingObjectChange::Text(new_text) => {
-                    if let DrawingObject::Points {
-                        kind: PointsKind::Text,
-                        text,
-                        ..
-                    } = &mut self.drawings[index].object
+                    if let DrawingObject::Points { kind, text, .. } =
+                        &mut self.drawings[index].object
+                        && kind.has_text()
                     {
                         has_compatible_drawing = true;
                         let changed = *text != new_text;

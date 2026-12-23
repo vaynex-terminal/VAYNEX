@@ -1269,6 +1269,9 @@ fn fetch_klines_paged(
                 cursor = next_cursor;
             }
         }
+        if to_time.as_u64() + timeframe.to_milliseconds() >= exchange::clock::now_ms() {
+            crate::kline_cache::note_repair(&ticker_info, timeframe, from_time);
+        }
 
         Ok(had_data)
     })
@@ -2588,13 +2591,23 @@ async fn fetch_binance_kept(
     let mut last: Option<aggtrades::AggTrade> = None;
     let mut gaps = Vec::new();
     let mut early_kept = 0;
+    let mut pace = Pace::default();
+    let mut ahead = None;
     let mut day = (hi - 1) - (hi - 1) % DAY_MS;
     loop {
-        let kept = tokio::task::spawn_blocking(move || {
-            agg::load(&source, day.max(lo), (day + DAY_MS).min(hi))
-        })
-        .await
-        .map_err(|err| AdapterError::ParseError(format!("trade history scan: {err}")))?;
+        let read = |day: u64| {
+            tokio::task::spawn_blocking(move || {
+                agg::load(&source, day.max(lo), (day + DAY_MS).min(hi))
+            })
+        };
+        let kept = ahead.take().unwrap_or_else(|| read(day));
+        // the day before is read while this one is handed to the chart
+        if day > lo {
+            ahead = Some(read(day - DAY_MS));
+        }
+        let kept = kept
+            .await
+            .map_err(|err| AdapterError::ParseError(format!("trade history scan: {err}")))?;
         if prev.is_none() {
             prev = kept.iter().rev().find(|t| t.time < from).copied();
         }
@@ -2639,7 +2652,7 @@ async fn fetch_binance_kept(
                 let count = progress.send(ticker_info, chunk).await;
                 early_kept += count;
                 if count > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+                    pace.breathe().await;
                 }
             }
         }
@@ -2832,6 +2845,24 @@ async fn fetch_binance_kept(
     Ok(had_data)
 }
 
+/// Lets the chart draw and take input while kept trades pour in: a short rest after every few
+/// batches. One after each batch was 69 % of the time a 1 hour chart's 17 million trades took.
+#[derive(Default)]
+struct Pace(usize);
+
+impl Pace {
+    const BATCHES: usize = 4;
+
+    async fn breathe(&mut self) {
+        self.0 += 1;
+        if self.0.is_multiple_of(Self::BATCHES) {
+            tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+        } else {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
 /// The kept trades of `[from, to)` (ids from `min_id`, up to `max_id`), newest first, in chunks.
 /// Returns how many were sent.
 async fn send_kept(
@@ -2848,6 +2879,7 @@ async fn send_kept(
         return 0;
     }
     let mut sent = 0;
+    let mut pace = Pace::default();
     let mut day = (to - 1) - (to - 1) % DAY_MS;
     let source = *source;
     loop {
@@ -2868,8 +2900,7 @@ async fn send_kept(
         while let Some(chunk) = chunks.next() {
             sent += progress.send(ticker_info, chunk).await;
             if chunks.peek().is_some() || day > from {
-                // Let the chart render and accept input between batches of cached trades.
-                tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+                pace.breathe().await;
             }
         }
         if day <= from {

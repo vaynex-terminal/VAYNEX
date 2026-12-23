@@ -19,11 +19,13 @@
 //! Without trade data (history the exchange cannot give by trade) the reads fall back to each
 //! candle's taker buy / sell volume, so every timeframe gets them.
 
-use super::{KlineWidget, Scene, painting};
+use super::{KlineWidget, Scene, labels, painting};
 use crate::style;
 use data::chart::Basis;
 use iced::widget::canvas;
 use iced::{Point, Size};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 pub(super) const ID: &str = "core.vaynex-order-flow";
 
@@ -38,7 +40,7 @@ struct Bar {
     buy: f64,
     sell: f64,
     /// (price, buy, sell), price ascending; empty without trade data
-    cells: Vec<(f64, f64, f64)>,
+    cells: Rc<[(f64, f64, f64)]>,
 }
 
 impl Bar {
@@ -65,7 +67,7 @@ impl Bar {
         let mut at: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
         let mut cells: Vec<(f64, f64, f64)> = Vec::new();
         for bar in bars {
-            for &(price, buy, sell) in &bar.cells {
+            for &(price, buy, sell) in bar.cells.iter() {
                 match at.get(&price.to_bits()) {
                     Some(&i) => {
                         cells[i].1 += buy;
@@ -88,7 +90,7 @@ impl Bar {
             close: last.close,
             buy: bars.iter().map(|b| b.buy).sum(),
             sell: bars.iter().map(|b| b.sell).sum(),
-            cells,
+            cells: cells.into(),
         })
     }
 }
@@ -177,10 +179,175 @@ impl Event {
     }
 }
 
+/// A candle's rows as (price, buy, sell), price ascending, with its bought and sold volume. The
+/// overlay is painted on every mouse move: a candle is sorted again only when its trades change.
+#[allow(clippy::type_complexity)]
+fn cells_of(
+    chart: u64,
+    point: &data::chart::kline::bar::KlineDataPoint,
+) -> (Rc<[(f64, f64, f64)]>, f64, f64) {
+    type Known = (u64, Rc<[(f64, f64, f64)]>, f64, f64);
+    thread_local! {
+        static KNOWN: std::cell::RefCell<rustc_hash::FxHashMap<(u64, u64), Known>> =
+            std::cell::RefCell::new(Default::default());
+    }
+    // the rows the footprint shows (gold: every venue's trades merged)
+    let rows = point.footprint.rows();
+    if rows.is_empty() {
+        let (buy, sell) = match point.kline.volume {
+            exchange::Volume::BuySell(b, s) => (b.to_f64(), s.to_f64()),
+            v => (v.total().to_f64() / 2.0, v.total().to_f64() / 2.0),
+        };
+        return (Rc::new([]), buy, sell);
+    }
+    let key = (chart, point.kline.time.as_u64());
+    // a row's price too: a re-levelled CFD bar keeps its trades but not their prices
+    let stamp = point.footprint.rows_stamp()
+        ^ rows
+            .keys()
+            .next()
+            .map_or(0, |price| price.to_f64().to_bits().rotate_left(17));
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if let Some((at, cells, buy, sell)) = known.get(&key)
+            && *at == stamp
+        {
+            return (Rc::clone(cells), *buy, *sell);
+        }
+        let mut cells: Vec<(f64, f64, f64)> = rows
+            .iter()
+            .map(|(price, c)| (price.to_f64(), c.buy_qty.to_f64(), c.sell_qty.to_f64()))
+            .collect();
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (buy, sell) = edge(&cells);
+        let cells: Rc<[_]> = cells.into();
+        if known.len() > 60_000 {
+            known.clear();
+        }
+        known.insert(key, (stamp, Rc::clone(&cells), buy, sell));
+        (cells, buy, sell)
+    })
+}
+
+/// The closed candles of a timeframe built from the chart's: (candle, its first and last chart
+/// candle).
+type Merged = Vec<(Bar, usize, usize)>;
+
+/// The chart's timeframe and the higher ones built from its closed candles, worked out again
+/// only when one of those changes.
+fn higher_frames(chart: u64, tf_ms: u64, bars: &[Bar]) -> Rc<Vec<(u64, Merged)>> {
+    type Known = std::collections::HashMap<u64, (u64, Rc<Vec<(u64, Merged)>>)>;
+    thread_local! {
+        static KNOWN: std::cell::RefCell<Known> = std::cell::RefCell::new(Default::default());
+    }
+    let closed = &bars[..bars.len().saturating_sub(1)];
+    let mut hash = rustc_hash::FxHasher::default();
+    for bar in closed {
+        (bar.time, bar.buy.to_bits(), bar.sell.to_bits()).hash(&mut hash);
+        (bar.high.to_bits(), bar.low.to_bits(), bar.close.to_bits()).hash(&mut hash);
+        bar.cells.len().hash(&mut hash);
+    }
+    let stamp = hash.finish();
+    if let Some(frames) = KNOWN.with(|known| {
+        known
+            .borrow()
+            .get(&chart)
+            .filter(|(at, _)| *at == stamp)
+            .map(|(_, frames)| Rc::clone(frames))
+    }) {
+        return frames;
+    }
+    let higher = [
+        60_000u64, 300_000, 900_000, 3_600_000, 14_400_000, 86_400_000,
+    ];
+    let frames: Vec<(u64, Merged)> = std::iter::once(tf_ms)
+        .chain(
+            higher
+                .into_iter()
+                .filter(|&ms| ms > tf_ms && ms % tf_ms == 0),
+        )
+        .map(|frame_ms| {
+            let mut merged: Merged = Vec::new();
+            let mut from = 0;
+            while from < closed.len() {
+                let bucket = bars[from].time - bars[from].time % frame_ms;
+                let same = |i: usize| bars[i].time - bars[i].time % frame_ms == bucket;
+                let mut to = from;
+                while to + 1 < bars.len() && same(to + 1) {
+                    to += 1;
+                }
+                // the bucket holding the forming candle is not closed yet
+                if to < closed.len() {
+                    if to == from {
+                        merged.push((bars[from].clone(), from, to));
+                    } else if let Some(m) = Bar::merge(&bars[from..=to]) {
+                        merged.push((m, from, to));
+                    }
+                }
+                from = to + 1;
+            }
+            (frame_ms, merged)
+        })
+        .collect();
+    let frames = Rc::new(frames);
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.len() > 32 {
+            known.clear();
+        }
+        known.insert(chart, (stamp, Rc::clone(&frames)));
+    });
+    frames
+}
+
 struct Thresholds {
     abs_mult: f64,
+    /// The least volume a candle's behaviour is named at, x the average candle.
+    min_volume: f64,
     avg_cell: f64,
     avg_volume: f64,
+}
+
+/// The average volume of a price level and of a candle over the `NORMAL` candles before each
+/// one. What counts as heavy is judged against them and not against the candles on screen: a
+/// candle keeps its reads when the chart is scrolled or zoomed (measured on a year of XAUUSDT:
+/// two windows of different length agreed on only 60 % of the reads).
+const NORMAL: usize = 100;
+
+fn averages(bars: &[Bar]) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(bars.len());
+    let (mut volume, mut in_cells, mut cells) = (0.0_f64, 0.0_f64, 0usize);
+    for i in 0..bars.len() {
+        let count = i.min(NORMAL);
+        out.push((
+            if cells > 0 {
+                in_cells / cells as f64
+            } else {
+                0.0
+            },
+            if count > 0 {
+                volume / count as f64
+            } else {
+                0.0
+            },
+        ));
+        let mut add = |bar: &Bar, sign: f64| {
+            volume += sign * bar.volume();
+            if !bar.cells.is_empty() {
+                in_cells += sign * bar.volume();
+                if sign > 0.0 {
+                    cells += bar.cells.len();
+                } else {
+                    cells -= bar.cells.len();
+                }
+            }
+        };
+        add(&bars[i], 1.0);
+        if i >= NORMAL {
+            add(&bars[i - NORMAL], -1.0);
+        }
+    }
+    out
 }
 
 fn edge(cells: &[(f64, f64, f64)]) -> (f64, f64) {
@@ -192,19 +359,25 @@ fn edge(cells: &[(f64, f64, f64)]) -> (f64, f64) {
 /// The behaviour of one candle against the candles before it.
 fn read(bar: &Bar, prior: &[Bar], t: &Thresholds) -> Vec<Event> {
     let mut out = Vec::new();
+    // a quiet candle's reads are noise (a new high with three trades in it is no breakout)
+    if bar.volume() < t.min_volume * t.avg_volume {
+        return out;
+    }
     let pos = bar.close_pos();
     let n = bar.cells.len();
     if n >= 3 && t.avg_cell > 0.0 {
         let k = 2.min(n);
-        let (top_buy, _) = edge(&bar.cells[n - k..]);
-        let (_, bottom_sell) = edge(&bar.cells[..k]);
-        if top_buy >= t.abs_mult * t.avg_cell * k as f64 && pos < 0.5 {
+        // one side hit the extreme hard, was in control there, and price still closed away
+        let (top_buy, top_sell) = edge(&bar.cells[n - k..]);
+        let (bottom_buy, bottom_sell) = edge(&bar.cells[..k]);
+        let heavy = t.abs_mult * t.avg_cell * k as f64;
+        if top_buy >= heavy && top_buy >= 1.2 * top_sell && pos < 0.5 {
             out.push(Event::Abs {
                 at_high: true,
                 volume: top_buy,
             });
         }
-        if bottom_sell >= t.abs_mult * t.avg_cell * k as f64 && pos > 0.5 {
+        if bottom_sell >= heavy && bottom_sell >= 1.2 * bottom_buy && pos > 0.5 {
             out.push(Event::Abs {
                 at_high: false,
                 volume: bottom_sell,
@@ -395,22 +568,93 @@ fn tf_label(ms: u64) -> String {
     }
 }
 
+/// What the marks leave for the panel and the mouse-over.
+#[derive(Default)]
+pub(super) struct Marks {
+    notes: Vec<(String, iced::Color, i8)>,
+    hits: Vec<(iced::Rectangle, Term)>,
+}
+
+enum Part<'a> {
+    Marks(&'a mut Marks),
+    Panel(&'a Marks),
+}
+
+/// A big order's line: one pale gold for both sides (green and red drown among the candles); its
+/// dot says who was behind it.
+const BIG_LINE: iced::Color = iced::Color::from_rgb(0.94, 0.78, 0.35);
+
+/// A price where one candle traded several times the usual volume.
+#[derive(Clone, Copy)]
+struct BigLine {
+    candle: usize,
+    x: f32,
+    end_x: f32,
+    y: f32,
+    volume: f64,
+    color: iced::Color,
+    counter: bool,
+    fresh: bool,
+}
+
+/// The big orders to paint, smallest first, and whether each gets its line: within 6 px in one
+/// candle only the largest is left, and a line within 4 px of a larger one running beside it is
+/// left out (its dot stays).
+fn big_lines(mut all: Vec<BigLine>) -> Vec<(BigLine, bool)> {
+    all.sort_by(|a, b| b.fresh.cmp(&a.fresh).then(b.volume.total_cmp(&a.volume)));
+    let mut kept: Vec<(BigLine, bool)> = Vec::new();
+    for big in all {
+        if kept
+            .iter()
+            .any(|(k, _)| k.candle == big.candle && (k.y - big.y).abs() < 6.0)
+        {
+            continue;
+        }
+        let beside = kept.iter().any(|(k, line)| {
+            *line && (k.y - big.y).abs() < 4.0 && k.x < big.end_x && big.x < k.end_x
+        });
+        kept.push((big, !beside));
+    }
+    kept.reverse();
+    kept
+}
+
 impl KlineWidget<'_> {
-    /// Paints the reads; returns the summary panel's button (for the click) and the panel.
-    /// Tags that would fall under the panel (where it was last painted) are left out: text is
-    /// drawn above shapes, so the panel could not cover them.
-    pub(super) fn paint_order_flow(
+    /// The marks (lines, dots, zones), for a layer under the candles; their names go to `labels`
+    /// and the level column. What the panel and the mouse-over need of them is returned.
+    pub(super) fn paint_order_flow_marks(
         &self,
         frame: &mut painting::PaintInputs,
         scene: &Scene,
-        avoid: Option<iced::Rectangle>,
+    ) -> Marks {
+        let mut marks = Marks::default();
+        HITS.with(|h| h.borrow_mut().clear());
+        let _ = self.paint_order_flow(frame, scene, Part::Marks(&mut marks));
+        marks.hits = HITS.with(|h| std::mem::take(&mut *h.borrow_mut()));
+        marks
+    }
+
+    /// The summary panel, over everything: its button (for the click) and the panel.
+    pub(super) fn paint_order_flow_summary(
+        &self,
+        frame: &mut painting::PaintInputs,
+        scene: &Scene,
+        marks: &Marks,
+    ) -> Option<(iced::Rectangle, iced::Rectangle)> {
+        HITS.with(|h| h.borrow_mut().clone_from(&marks.hits));
+        self.paint_order_flow(frame, scene, Part::Panel(marks))
+    }
+
+    fn paint_order_flow(
+        &self,
+        frame: &mut painting::PaintInputs,
+        scene: &Scene,
+        part: Part<'_>,
     ) -> Option<(iced::Rectangle, iced::Rectangle)> {
         if !self.instances_shown().any(|i| i.kind.as_str() == ID) {
             return None;
         }
         let _alpha = self.indicator_alpha(ID);
-        HITS.with(|h| h.borrow_mut().clear());
-        LABELS.with(|l| l.borrow_mut().clear());
         let lookback = self.input_f64(ID, "swing_bars", 20.0).clamp(5.0, 100.0) as usize;
         let abs_mult = self.input_f64(ID, "abs_mult", 3.0).clamp(1.5, 20.0);
         let big_mult = self.input_f64(ID, "big_mult", 6.0).clamp(2.0, 50.0);
@@ -443,6 +687,11 @@ impl KlineWidget<'_> {
             .copied()
             .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+        let chart = {
+            let mut hash = rustc_hash::FxHasher::default();
+            (series.ticker_info.ticker, tf_ms).hash(&mut hash);
+            hash.finish()
+        };
         let bars: Vec<Bar> = points
             .iter()
             .filter_map(|p| {
@@ -451,21 +700,7 @@ impl KlineWidget<'_> {
                     .axis
                     .unit_from_time_f32(p.kline.time)
                     .map(|u| scene.map_x_plot_f32(u))?;
-                let mut cells: Vec<(f64, f64, f64)> = p
-                    .footprint
-                    .trades
-                    .iter()
-                    .map(|(price, c)| (price.to_f64(), c.buy_qty.to_f64(), c.sell_qty.to_f64()))
-                    .collect();
-                cells.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let (buy, sell) = if cells.is_empty() {
-                    match p.kline.volume {
-                        exchange::Volume::BuySell(b, s) => (b.to_f64(), s.to_f64()),
-                        v => (v.total().to_f64() / 2.0, v.total().to_f64() / 2.0),
-                    }
-                } else {
-                    edge(&cells)
-                };
+                let (cells, buy, sell) = cells_of(chart, p);
                 Some(Bar {
                     time: p.kline.time.as_u64(),
                     x,
@@ -485,23 +720,20 @@ impl KlineWidget<'_> {
         if last <= start + 2 {
             return None;
         }
-        let window = &bars[start..last];
-        let cell_volumes: Vec<f64> = window
-            .iter()
-            .flat_map(|b| b.cells.iter().map(|c| c.1 + c.2))
-            .filter(|v| *v > 0.0)
-            .collect();
-        let avg_cell = if cell_volumes.is_empty() {
-            0.0
-        } else {
-            cell_volumes.iter().sum::<f64>() / cell_volumes.len() as f64
-        };
-        let avg_volume = window.iter().map(Bar::volume).sum::<f64>() / window.len() as f64;
-        let thresholds = Thresholds {
+        let normal = averages(&bars);
+        let frames = higher_frames(chart, tf_ms, &bars);
+        let min_volume = self.input_f64(ID, "min_volume", 1.5).clamp(0.0, 5.0);
+        let at = |i: usize| Thresholds {
             abs_mult,
-            avg_cell,
-            avg_volume,
+            min_volume,
+            avg_cell: normal[i].0,
+            avg_volume: normal[i].1,
         };
+        let thresholds = at(last - 1);
+        // the volume on screen (POC, high volume, delta clusters)
+        let has_cells = bars[first_visible..last]
+            .iter()
+            .any(|b| !b.cells.is_empty());
 
         let buy = self.input_color(ID, "buy_color", iced::Color::from_rgb8(60, 200, 130));
         let sell = self.input_color(ID, "sell_color", iced::Color::from_rgb8(240, 90, 90));
@@ -509,58 +741,35 @@ impl KlineWidget<'_> {
         let dense_color = self.input_color(ID, "dense_color", iced::Color::from_rgb8(240, 200, 90));
         let show_labels = self.input_bool(ID, "show_labels", true);
         let label_size = self.input_f64(ID, "text_size", 9.5).clamp(7.0, 14.0) as f32;
-        // the footprint's Delta / Volume table under the bars: labels stay above it
-        let floor = if self.trade_data_enabled && self.footprint.visible {
-            plot.y + plot.height - super::footprint::stats_band_px(&self.footprint)
-        } else {
-            plot.y + plot.height
+        // a name at a candle (over its high or under its low), placed with every other name of
+        // the chart (`labels`); `full` is what the mouse-over explains
+        let name = |x: f32, y: f32, below: bool, text: String, color: iced::Color, rank: u8| {
+            if show_labels {
+                labels::ask(labels::Request {
+                    x,
+                    y,
+                    below,
+                    text,
+                    color,
+                    size: label_size,
+                    reach: labels::FAR,
+                    rank,
+                });
+            }
         };
-        let text = |frame: &mut painting::PaintInputs,
-                    x: f32,
-                    y: f32,
-                    content: String,
-                    color: iced::Color,
-                    align: iced::Alignment| {
-            if !show_labels || y + label_size * 0.75 > floor {
-                return;
+        // a level still standing, named in the column right of the candles with the others
+        let latest_x = bars.last().map_or(0.0, |b| b.x);
+        let column = latest_x + painting::marks::LIVE_LEVEL_LEAD_BARS * scene.logical_bar_spacing();
+        let level = |price: f64, text: String, color: iced::Color| {
+            if show_labels {
+                painting::marks::push_level_label(painting::marks::LevelLabelOut {
+                    price,
+                    y: y_of(price),
+                    end_x: column,
+                    text,
+                    color,
+                });
             }
-            // the label's own box, from its alignment
-            let w = content.chars().count() as f32 * label_size * 0.62 + 4.0;
-            let x0 = match align {
-                iced::Alignment::Start => x,
-                iced::Alignment::Center => x - w / 2.0,
-                iced::Alignment::End => x - w,
-            };
-            let label = iced::Rectangle::new(Point::new(x0, y - 6.0), Size::new(w, 12.0));
-            if avoid.is_some_and(|r| r.expand(4.0).intersects(&label)) {
-                return;
-            }
-            // one tag per spot: a tag that would sit on another is left out
-            if LABELS.with(|l| l.borrow().iter().any(|r| r.intersects(&label))) {
-                return;
-            }
-            LABELS.with(|l| l.borrow_mut().push(label));
-            register(&content, x, y, align);
-            // a dark backing: on a footprint the label sits over the cell numbers and was hard
-            // to read (the indicator's own layer, so it covers only the label's spot)
-            frame.fill(
-                &canvas::Path::rounded_rectangle(
-                    Point::new(x0 - 2.0, y - label_size * 0.75),
-                    Size::new(w + 2.0, label_size * 1.5),
-                    3.0.into(),
-                ),
-                iced::Color::from_rgba8(14, 16, 22, 0.82),
-            );
-            frame.fill_text(canvas::Text {
-                content,
-                position: Point::new(x, y),
-                color,
-                size: label_size.into(),
-                align_x: align.into(),
-                align_y: iced::Alignment::Center.into(),
-                font: style::MONO,
-                ..Default::default()
-            });
         };
         let lot = data::util::size_lot(&series.ticker_info.ticker);
         let volume_text = |v: f64, price: f64| data::util::size_text(v, price, lot);
@@ -571,20 +780,32 @@ impl KlineWidget<'_> {
                 .find(|b| b.low < price && b.high > price)
         };
 
-        let mut button = None;
+        let marks = match part {
+            Part::Panel(marks) => {
+                // read, not looked through: full strength, whatever the indicator opacity
+                super::painting::set_dim(false);
+                let _full = super::painting::AlphaScope::new(1.0);
+                let mut button = None;
+                if show_panel {
+                    frame.with_clip(plot, |frame| {
+                        button = self.paint_order_flow_panel(
+                            frame,
+                            scene,
+                            &frames,
+                            lookback,
+                            &thresholds,
+                            marks.notes.clone(),
+                        );
+                    });
+                }
+                return button;
+            }
+            Part::Marks(marks) => marks,
+        };
         frame.with_clip(plot, |frame| {
             // the price acceptance areas: POC and the dense nodes of the volume on screen
-            if show_dense && avg_cell > 0.0 {
-                let mut profile: Vec<(f64, f64)> = Vec::new();
-                for bar in &bars[first_visible..last] {
-                    for &(price, b, s) in &bar.cells {
-                        match profile.iter_mut().find(|p| (p.0 - price).abs() < 1e-9) {
-                            Some(p) => p.1 += b + s,
-                            None => profile.push((price, b + s)),
-                        }
-                    }
-                }
-                profile.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if show_dense && has_cells {
+                let profile = by_price(&bars[first_visible..last], |b, s| b + s);
                 if profile.len() >= 5 {
                     let step = profile.windows(2).map(|w| w[1].0 - w[0].0).fold(f64::MAX, f64::min).max(1e-9);
                     // dense nodes: local peaks of the smoothed profile at 60% of its top or more
@@ -616,33 +837,19 @@ impl KlineWidget<'_> {
                         let y = y_of(*price);
                         let w = (60.0 + 140.0 * (weight / top)) as f32;
                         frame.fill(
-                            &canvas::Path::rectangle(Point::new(x1 - w, y - 2.0), Size::new(w, 4.0)),
+                            &canvas::Path::rectangle(Point::new(x1 - w, y - 1.5), Size::new(w, 3.0)),
                             dense_color.scale_alpha(if i == 0 { 0.55 } else { 0.32 }),
                         );
-                        text(
-                            frame,
-                            x1 - w - 4.0,
-                            y,
-                            format!("{} {price:.2}", if i == 0 { "POC" } else { "High volume" }),
-                            dense_color,
-                            iced::Alignment::End,
-                        );
+                        let label = format!("{} {price:.2}", if i == 0 { "POC" } else { "High volume" });
+                        register_area(&label, iced::Rectangle::new(Point::new(x1 - w, y - 5.0), Size::new(w, 10.0)));
+                        level(*price, label, dense_color);
                     }
                 }
             }
 
             // delta clusters: the prices where one side's aggression piled up most on screen
-            if show_dense && avg_cell > 0.0 {
-                let mut dprof: Vec<(f64, f64)> = Vec::new();
-                for bar in &bars[first_visible..last] {
-                    for &(price, b, s) in &bar.cells {
-                        match dprof.iter_mut().find(|p| (p.0 - price).abs() < 1e-9) {
-                            Some(p) => p.1 += b - s,
-                            None => dprof.push((price, b - s)),
-                        }
-                    }
-                }
-                dprof.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if show_dense && has_cells {
+                let dprof = by_price(&bars[first_visible..last], |b, s| b - s);
                 if dprof.len() >= 5 {
                     let step = dprof.windows(2).map(|w| w[1].0 - w[0].0).fold(f64::MAX, f64::min).max(1e-9);
                     let avg_abs = dprof.iter().map(|p| p.1.abs()).sum::<f64>() / dprof.len() as f64;
@@ -666,26 +873,21 @@ impl KlineWidget<'_> {
                             let x1 = plot.x + plot.width;
                             let color = if positive { buy } else { sell };
                             frame.fill(
-                                &canvas::Path::rectangle(Point::new(x1 - w, y - 1.5), Size::new(w, 3.0)),
+                                &canvas::Path::rectangle(Point::new(x1 - w, y - 1.0), Size::new(w, 2.0)),
                                 color.scale_alpha(0.6),
                             );
                             dump(format!("{tf_ms} {} cluster {price}", bars[last - 1].time), || {
                                 format!("{} cluster @{price:.2} delta{delta:.0} avg_abs{avg_abs:.1} (x{:.1}) visible {}..{}", tf_label(tf_ms), delta.abs() / avg_abs, bars[first_visible].time, bars[last - 1].time)
                             });
-                            text(
-                                frame,
-                                x1 - w - 4.0,
-                                y,
-                                format!(
-                                    "{} Delta {}{} {}",
-                                    if positive { "▲" } else { "▼" },
-                                    if positive { "+" } else { "-" },
-                                    volume_text(delta.abs(), price),
-                                    if positive { "buyers" } else { "sellers" }
-                                ),
-                                color,
-                                iced::Alignment::End,
+                            let label = format!(
+                                "{} Delta {}{} {}",
+                                if positive { "▲" } else { "▼" },
+                                if positive { "+" } else { "-" },
+                                volume_text(delta.abs(), price),
+                                if positive { "buyers" } else { "sellers" }
                             );
+                            register_area(&label, iced::Rectangle::new(Point::new(x1 - w, y - 5.0), Size::new(w, 10.0)));
+                            level(price, label, color);
                         }
                     }
                 }
@@ -693,6 +895,7 @@ impl KlineWidget<'_> {
 
             // (category, candle, label, price, direction): the latest of each goes in the panel
             let mut seen: Vec<(u8, usize, String, f64, i8)> = Vec::new();
+            let mut bigs: Vec<BigLine> = Vec::new();
             for i in first_visible.max(start + 1)..last {
                 let bar = &bars[i];
                 let prior = &bars[i.saturating_sub(lookback)..i];
@@ -703,7 +906,7 @@ impl KlineWidget<'_> {
                 }
                 // each behaviour: a line at its price from its candle, running right until price
                 // trades back through it (at most 40 candles), the label on the line
-                let mark = |frame: &mut painting::PaintInputs, price: f64, label: String, color: iced::Color| {
+                let mark = |frame: &mut painting::PaintInputs, price: f64, label: &str, color: iced::Color, dir: i8, rank: u8| {
                     let y = y_of(price);
                     let limit = (i + 40).min(bars.len() - 1);
                     let end_x = bars[i + 1..=limit]
@@ -712,14 +915,18 @@ impl KlineWidget<'_> {
                         .map_or(bars[limit].x, |b| b.x);
                     frame.stroke(
                         &canvas::Path::line(Point::new(bar.x, y), Point::new(end_x.max(bar.x + 30.0), y)),
-                        canvas::Stroke::default().with_color(color.scale_alpha(0.85)).with_width(1.4),
+                        canvas::Stroke::default().with_color(color.scale_alpha(0.6)).with_width(1.0),
                     );
                     frame.fill(&canvas::Path::circle(Point::new(bar.x, y), 2.5), color);
                     let area = iced::Rectangle::new(Point::new(bar.x - 5.0, y - 5.0), Size::new((end_x - bar.x).max(30.0) + 10.0, 10.0));
-                    text(frame, bar.x + 5.0, y - 7.0, label.clone(), color, iced::Alignment::Start);
-                    // after the label: the line itself must not count as a tag in the way
-                    register_area(&label, area);
+                    register_area(label, area);
+                    // at the end of the candle the behaviour happened at
+                    let below = if dir == 0 { price < (bar.high + bar.low) * 0.5 } else { dir > 0 };
+                    let end = y_of(if below { bar.low } else { bar.high });
+                    name(bar.x, end, below, super::sync::candle_label(label), color, rank);
                 };
+                let thresholds = at(i);
+                let avg_cell = thresholds.avg_cell;
                 for event in read(bar, prior, &thresholds) {
                     let color = if event.dir() > 0 { buy } else { sell };
                     let label = format!("{} {}", arrow(event.dir()), event.tag());
@@ -780,8 +987,18 @@ impl KlineWidget<'_> {
                             color.scale_alpha(0.10),
                         );
                     }
-                    // short on the candle, in full in the panel
-                    mark(frame, price, super::sync::candle_label(&label), color);
+                    // a break is named on the side it went to, the others at the extreme they held
+                    let side = match event {
+                        Event::Run { up, .. } => if up { -1 } else { 1 },
+                        _ => event.dir(),
+                    };
+                    let rank = match event {
+                        Event::Abs { .. } => 0,
+                        Event::Sweep { .. } => 1,
+                        Event::Run { .. } => 3,
+                        _ => 4,
+                    };
+                    mark(frame, price, &label, color, side, rank);
                     if cat < 9 {
                         seen.push((cat, i, label, price, event.dir()));
                     }
@@ -798,7 +1015,9 @@ impl KlineWidget<'_> {
                     };
                     let falling = moved < 0.0 && move_delta < 0.0;
                     let rising = moved > 0.0 && move_delta > 0.0;
-                    for &(price, b, s) in &bar.cells {
+                    // several levels of one candle: each keeps its dot, the largest is named
+                    let largest = bar.cells.iter().map(|c| c.1 + c.2).fold(0.0_f64, f64::max);
+                    for &(price, b, s) in bar.cells.iter() {
                         let volume = b + s;
                         if volume < big_mult * avg_cell {
                             continue;
@@ -824,13 +1043,7 @@ impl KlineWidget<'_> {
                         let end_x = cleared.map_or(plot.x + plot.width, |c| c.x);
                         let fresh = cleared.is_none();
                         let y = y_of(price);
-                        frame.stroke(
-                            &canvas::Path::line(Point::new(bar.x, y), Point::new(end_x, y)),
-                            canvas::Stroke::default()
-                                .with_color(color.scale_alpha(if fresh || counter { 0.9 } else { 0.35 }))
-                                .with_width(if counter { 2.4 } else if fresh { 1.6 } else { 1.0 }),
-                        );
-                        frame.fill(&canvas::Path::circle(Point::new(bar.x, y), if counter { 5.0 } else { 3.0 }), color);
+                        bigs.push(BigLine { candle: i, x: bar.x, end_x, y, volume, color, counter, fresh });
                         let label = if side == 0 {
                             format!("■ Big volume {} both sides", volume_text(volume, price))
                         } else {
@@ -846,8 +1059,14 @@ impl KlineWidget<'_> {
                                 volume_text(volume, price)
                             )
                         };
-                        if fresh || counter {
-                            text(frame, bar.x + 6.0, y - 8.0, super::sync::candle_label(&label), color, iced::Alignment::Start);
+                        let dot = iced::Rectangle::new(Point::new(bar.x - 6.0, y - 6.0), Size::new(12.0, 12.0));
+                        register_area(&label, dot);
+                        if (fresh || counter) && volume >= largest {
+                            // "vs selling" is in the mouse-over: the ring marks it on the chart
+                            let short = label.replace(" vs selling", "").replace(" vs buying", "");
+                            let below = if side == 0 { price < (bar.high + bar.low) * 0.5 } else { side > 0 };
+                            let end = y_of(if below { bar.low } else { bar.high });
+                            name(bar.x, end, below, super::sync::candle_label(&short), color, if counter { 0 } else { 2 });
                         }
                         dump(format!("{tf_ms} {} big {price}", bar.time), || {
                             let p: Vec<String> = before.iter().map(|b| format!("[O{:.2} C{:.2} d{:.0}]", b.open, b.close, b.delta())).collect();
@@ -861,35 +1080,29 @@ impl KlineWidget<'_> {
                 }
             }
 
+            // big orders at neighbouring prices ran together into a thick band: where they touch
+            // on the screen the largest stands for them (zoomed in they come apart)
+            for (big, line) in big_lines(bigs) {
+                let radius = if big.counter { 4.5 } else { 3.0 };
+                if line {
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(big.x, big.y), Point::new(big.end_x, big.y)),
+                        canvas::Stroke::default()
+                            .with_color(BIG_LINE.scale_alpha(if big.fresh { 0.42 } else { 0.2 }))
+                            .with_width(if big.counter && big.fresh { 1.4 } else { 1.0 }),
+                    );
+                }
+                frame.fill(&canvas::Path::circle(Point::new(big.x, big.y), radius), big.color.scale_alpha(0.85));
+            }
+
             // unfinished auctions of this timeframe and every higher one built from its candles
             // (a 1 minute chart shows 1m, 5m, 15m, 1h...; a 5 minute chart 5m and up): one line
             // per price, named with its timeframes, thicker for the bigger ones, while price has
             // not traded back through it
             if show_unfinished {
-                let higher = [300_000u64, 900_000, 3_600_000, 14_400_000, 86_400_000];
-                let frames: Vec<u64> = std::iter::once(tf_ms)
-                    .chain(higher.iter().copied().filter(|&ms| ms > tf_ms && ms % tf_ms == 0))
-                    .collect();
                 // (price, at the high, timeframe rank, start x, last chart candle of it)
                 let mut found: Vec<(f64, bool, usize, f32, usize)> = Vec::new();
-                for (rank, &frame_ms) in frames.iter().enumerate() {
-                    // the closed candles of this timeframe: (candle, first and last chart candle)
-                    let mut merged: Vec<(Bar, usize, usize)> = Vec::new();
-                    let mut from = 0;
-                    while from < bars.len() {
-                        let bucket = bars[from].time - bars[from].time % frame_ms;
-                        let mut to = from;
-                        while to + 1 < bars.len() && bars[to + 1].time - bars[to + 1].time % frame_ms == bucket {
-                            to += 1;
-                        }
-                        // the bucket holding the forming candle is not closed yet
-                        if to + 1 < bars.len()
-                            && let Some(m) = Bar::merge(&bars[from..=to])
-                        {
-                            merged.push((m, from, to));
-                        }
-                        from = to + 1;
-                    }
+                for (rank, (_, merged)) in frames.iter().enumerate() {
                     let side = if rank == 0 { 3 } else { 2 };
                     let recent = &merged[merged.len().saturating_sub(50)..];
                     let cells: Vec<f64> = recent.iter().flat_map(|m| m.0.cells.iter().map(|c| c.1 + c.2)).collect();
@@ -947,15 +1160,16 @@ impl KlineWidget<'_> {
                         &canvas::Path::line(Point::new(x, y), Point::new(plot.x + plot.width, y)),
                         canvas::Stroke::default()
                             .with_color(ua_color.scale_alpha(0.6 + 0.1 * top_rank as f32))
-                            .with_width(1.0 + 0.6 * top_rank as f32),
+                            .with_width(1.0 + 0.25 * top_rank.min(4) as f32),
                     );
-                    let names: Vec<String> = ranks.iter().map(|r| tf_label(frames[*r])).collect();
+                    let names: Vec<String> = ranks.iter().map(|r| tf_label(frames[*r].0)).collect();
                     let label = format!(
                         "◇ Unfinished {} {} {price:.2}",
                         if high { "high" } else { "low" },
                         names.join("·")
                     );
-                    text(frame, x + 5.0, y - 7.0, label.clone(), ua_color, iced::Alignment::Start);
+                    register_area(&label, iced::Rectangle::new(Point::new(x, y - 4.0), Size::new((plot.x + plot.width - x).max(0.0), 8.0)));
+                    level(price, label.clone(), ua_color);
                     seen.push((4, last_i, label, price, 0));
                 }
             }
@@ -982,21 +1196,14 @@ impl KlineWidget<'_> {
                 }
             }
             if show_divergence {
-                notes.extend(paint_divergence(frame, scene, &bars, first_visible, last));
+                notes.extend(paint_divergence(frame, scene, &bars, first_visible, last, show_labels.then_some(label_size)));
             }
             if show_book {
-                notes.extend(self.paint_book_behaviour(frame, scene, &bars, first_visible, tf_ms));
+                notes.extend(self.paint_book_behaviour(frame, scene, &bars, first_visible, tf_ms, show_labels.then_some(label_size)));
             }
-            // the panel and the mouse-over are read: full strength, whatever the indicator opacity
-            super::painting::set_dim(false);
-            let _full = super::painting::AlphaScope::new(1.0);
-            if show_panel {
-                button = self.paint_order_flow_panel(frame, scene, &bars, tf_ms, lookback, &thresholds, notes);
-            }
-            // the mouse-over is painted in the top layer (paint_tooltip_on_top): in this one the
-            // labels' text would print over it
+            marks.notes = notes;
         });
-        button
+        None
     }
 
     /// The summary, from closed candles only (it changes when a candle closes, not on every
@@ -1009,8 +1216,7 @@ impl KlineWidget<'_> {
         &self,
         frame: &mut painting::PaintInputs,
         scene: &Scene,
-        bars: &[Bar],
-        tf_ms: u64,
+        frames: &[(u64, Merged)],
         lookback: usize,
         thresholds: &Thresholds,
         notes: Vec<(String, iced::Color, i8)>,
@@ -1060,47 +1266,17 @@ impl KlineWidget<'_> {
             d if d < 0 => down,
             _ => neutral,
         };
-        // only closed candles: the forming one is left out
-        let closed = &bars[..bars.len().saturating_sub(1)];
         let mut rows: Vec<(String, iced::Color)> = Vec::new();
         let mut score = 0.0_f64;
         let mut reason: Option<&'static str> = None;
 
-        let higher = [
-            60_000u64, 300_000, 900_000, 3_600_000, 14_400_000, 86_400_000,
-        ];
-        let frames: Vec<u64> = std::iter::once(tf_ms)
-            .chain(
-                higher
-                    .iter()
-                    .copied()
-                    .filter(|&ms| ms > tf_ms && ms % tf_ms == 0),
-            )
-            .take(5)
-            .collect();
-        for (fi, frame_ms) in frames.into_iter().enumerate() {
-            // the closed candles of this timeframe, built from the chart's
-            let mut merged: Vec<Bar> = Vec::new();
-            let mut bucket: Vec<Bar> = Vec::new();
-            let mut bucket_start = None;
-            for bar in closed {
-                let s = bar.time - bar.time % frame_ms;
-                if bucket_start != Some(s) {
-                    if let Some(m) = Bar::merge(&bucket) {
-                        merged.push(m);
-                    }
-                    bucket.clear();
-                    bucket_start = Some(s);
-                }
-                bucket.push(bar.clone());
-            }
-            // a higher timeframe's last bucket is complete only if its time is over
-            let complete = bars
-                .last()
-                .is_some_and(|b| b.time - b.time % frame_ms != bucket_start.unwrap_or(0));
-            if complete && let Some(m) = Bar::merge(&bucket) {
-                merged.push(m);
-            }
+        for (fi, (frame_ms, merged)) in frames.iter().take(5).enumerate() {
+            let frame_ms = *frame_ms;
+            // the newest of the closed candles are enough: their averages and the swings behind
+            let merged: Vec<Bar> = merged[merged.len().saturating_sub(50 + lookback)..]
+                .iter()
+                .map(|m| m.0.clone())
+                .collect();
             if merged.len() < 3 {
                 continue;
             }
@@ -1111,6 +1287,7 @@ impl KlineWidget<'_> {
                 .collect();
             let t = Thresholds {
                 abs_mult: thresholds.abs_mult,
+                min_volume: thresholds.min_volume,
                 avg_cell: if cells.is_empty() {
                     0.0
                 } else {
@@ -1181,15 +1358,15 @@ impl KlineWidget<'_> {
             latest_rows.push((text, color));
         }
         let (now_dir, now) = if score >= 1.0 {
-            (1, "Bullish")
+            (1, "Buyers stronger")
         } else if score <= -1.0 {
-            (-1, "Bearish")
+            (-1, "Sellers stronger")
         } else {
-            (0, "Neutral (balanced)")
+            (0, "Balanced")
         };
         let now_line = match reason {
-            Some(r) if now_dir != 0 => format!("BIAS {} {now}: {r}", arrow(now_dir)),
-            _ => format!("BIAS {} {now}", arrow(now_dir)),
+            Some(r) if now_dir != 0 => format!("NOW {} {now}: {r}", arrow(now_dir)),
+            _ => format!("NOW {} {now}", arrow(now_dir)),
         };
 
         let mut lines: Vec<(String, iced::Color)> = vec![(now_line, color_of(now_dir))];
@@ -1326,13 +1503,13 @@ fn paint_divergence(
     bars: &[Bar],
     first_visible: usize,
     last: usize,
+    label_size: Option<f32>,
 ) -> Vec<(String, iced::Color, i8)> {
     const SIDE: usize = 3;
     let mut notes = Vec::new();
     if last < first_visible + 2 * SIDE + 2 || bars.len() < 2 * SIDE + 2 {
         return notes;
     }
-    let plot = *scene.primary_plot();
     let anchor = scene
         .primary
         .series_percent_anchors
@@ -1419,32 +1596,28 @@ fn paint_divergence(
                             canvas::Stroke::default().with_color(color).with_width(1.4),
                         );
                     }
-                    let ty = if high { yi - 30.0 } else { yi + 30.0 };
-                    if (plot.y..plot.y + plot.height).contains(&ty) {
-                        register(
-                            if high {
-                                "▼ Delta divergence"
-                            } else {
-                                "▲ Delta divergence"
-                            },
-                            bars[i].x,
-                            ty,
-                            iced::Alignment::Center,
-                        );
-                        frame.fill_text(canvas::Text {
-                            content: if high {
-                                "▼ Delta divergence"
-                            } else {
-                                "▲ Delta divergence"
-                            }
-                            .to_string(),
-                            position: Point::new(bars[i].x, ty),
+                    let text = if high {
+                        "▼ Delta divergence"
+                    } else {
+                        "▲ Delta divergence"
+                    };
+                    register_area(
+                        text,
+                        iced::Rectangle::new(
+                            Point::new(bars[i].x - 6.0, yi - 6.0),
+                            Size::new(12.0, 12.0),
+                        ),
+                    );
+                    if let Some(size) = label_size {
+                        labels::ask(labels::Request {
+                            x: bars[i].x,
+                            y: yi,
+                            below: !high,
+                            text: super::sync::candle_label(text),
                             color,
-                            size: 9.5.into(),
-                            align_x: iced::Alignment::Center.into(),
-                            align_y: iced::Alignment::Center.into(),
-                            font: style::MONO,
-                            ..Default::default()
+                            size,
+                            reach: labels::FAR,
+                            rank: 2,
                         });
                     }
                     latest = Some((i, high));
@@ -1494,6 +1667,7 @@ impl KlineWidget<'_> {
         bars: &[Bar],
         first_visible: usize,
         tf_ms: u64,
+        label_size: Option<f32>,
     ) -> Vec<(String, iced::Color, i8)> {
         let mut notes = Vec::new();
         let Some(series) = self.series.first() else {
@@ -1542,7 +1716,6 @@ impl KlineWidget<'_> {
         if step == f64::MAX {
             return notes;
         }
-        let plot = *scene.primary_plot();
         let anchor = scene
             .primary
             .series_percent_anchors
@@ -1656,39 +1829,31 @@ impl KlineWidget<'_> {
             let (x0, x1) = (bars[first].x, bars[last_bar].x);
             frame.stroke(
                 &canvas::Path::line(Point::new(x0, y), Point::new(x1.max(x0 + 6.0), y)),
-                canvas::Stroke::default().with_color(color).with_width(2.0),
+                canvas::Stroke::default().with_color(color).with_width(1.4),
             );
             let content = format!("{} {name} {price:.2}", arrow(dir));
-            let spot = iced::Rectangle::new(
-                Point::new(x1 + 4.0, y - 6.0),
-                Size::new(content.chars().count() as f32 * 6.0, 12.0),
+            register_area(
+                &content,
+                iced::Rectangle::new(
+                    Point::new(x0 - 3.0, y - 5.0),
+                    Size::new((x1 - x0).max(6.0) + 6.0, 10.0),
+                ),
             );
-            let floor = if self.trade_data_enabled && self.footprint.visible {
-                plot.y + plot.height - super::footprint::stats_band_px(&self.footprint)
-            } else {
-                plot.y + plot.height
-            };
-            if (plot.y..floor - 7.0).contains(&y)
-                && LABELS.with(|l| l.borrow().iter().all(|r| !r.intersects(&spot)))
-            {
-                LABELS.with(|l| l.borrow_mut().push(spot));
-                register(&content, x1 + 4.0, y, iced::Alignment::Start);
-                frame.fill(
-                    &canvas::Path::rounded_rectangle(
-                        Point::new(x1 + 2.0, y - 7.0),
-                        Size::new(spot.width + 4.0, 14.0),
-                        3.0.into(),
-                    ),
-                    iced::Color::from_rgba8(14, 16, 22, 0.82),
-                );
-                frame.fill_text(canvas::Text {
-                    content,
-                    position: Point::new(x1 + 4.0, y),
+            if let Some(size) = label_size {
+                let bar = &bars[last_bar];
+                labels::ask(labels::Request {
+                    x: bar.x,
+                    y: y_of(if run.is_bid {
+                        bar.low.min(price)
+                    } else {
+                        bar.high.max(price)
+                    }),
+                    below: run.is_bid,
+                    text: content,
                     color,
-                    size: 9.5.into(),
-                    align_y: iced::Alignment::Center.into(),
-                    font: style::MONO,
-                    ..Default::default()
+                    size,
+                    reach: labels::FAR,
+                    rank: 1,
                 });
             }
             marks += 1;
@@ -1974,23 +2139,6 @@ impl Term {
 thread_local! {
     /// The tags painted in this pass: (box, term), for the mouse-over and the panel key.
     static HITS: std::cell::RefCell<Vec<(iced::Rectangle, Term)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The label boxes painted in this pass (a new label never sits on one).
-    static LABELS: std::cell::RefCell<Vec<iced::Rectangle>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Remembers a tag painted at `x` (aligned by `align`) on the line `y`.
-fn register(content: &str, x: f32, y: f32, align: iced::Alignment) {
-    let Some(term) = Term::of(content) else {
-        return;
-    };
-    let w = content.chars().count() as f32 * 6.7;
-    let x0 = match align {
-        iced::Alignment::Start => x,
-        iced::Alignment::Center => x - w / 2.0,
-        iced::Alignment::End => x - w,
-    };
-    let rect = iced::Rectangle::new(Point::new(x0, y - 7.0), Size::new(w, 14.0));
-    HITS.with(|h| h.borrow_mut().push((rect, term)));
 }
 
 /// The explanation of the tag under the mouse, in a box next to it.
@@ -2055,6 +2203,20 @@ pub(super) fn paint_tooltip(frame: &mut painting::PaintInputs, scene: &Scene) {
             ..Default::default()
         });
     }
+}
+
+/// The volume of `bars` by price, price ascending.
+fn by_price(bars: &[Bar], value: impl Fn(f64, f64) -> f64) -> Vec<(f64, f64)> {
+    let mut at: std::collections::HashMap<u64, f64> = std::collections::HashMap::new();
+    for &(price, buy, sell) in bars.iter().flat_map(|b| b.cells.iter()) {
+        *at.entry(price.to_bits()).or_default() += value(buy, sell);
+    }
+    let mut out: Vec<(f64, f64)> = at
+        .into_iter()
+        .map(|(price, v)| (f64::from_bits(price), v))
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
 }
 
 /// Remembers an area (an event's line and dot) for the mouse-over.
@@ -2220,7 +2382,7 @@ mod tests {
             close,
             buy,
             sell,
-            cells: Vec::new(),
+            cells: Rc::new([]),
         }
     }
 
@@ -2234,9 +2396,32 @@ mod tests {
         bars
     }
 
+    #[test]
+    fn big_orders_that_touch_are_one_line() {
+        let big = |candle: usize, y: f32, volume: f64| BigLine {
+            candle,
+            x: candle as f32 * 10.0,
+            end_x: 500.0,
+            y,
+            volume,
+            color: iced::Color::WHITE,
+            counter: false,
+            fresh: true,
+        };
+        let kept = big_lines(vec![
+            big(1, 100.0, 5.0),
+            big(1, 103.0, 9.0),
+            big(1, 130.0, 4.0),
+            big(4, 101.0, 6.0),
+        ]);
+        let got: Vec<_> = kept.iter().map(|(b, l)| (b.candle, b.y, *l)).collect();
+        assert_eq!(got, [(1, 130.0, true), (4, 101.0, false), (1, 103.0, true)]);
+    }
+
     fn t() -> Thresholds {
         Thresholds {
             abs_mult: 3.0,
+            min_volume: 0.0,
             avg_cell: 0.0,
             avg_volume: 100.0,
         }
@@ -2296,6 +2481,7 @@ mod tests {
                 &prior,
                 &Thresholds {
                     abs_mult: 3.0,
+                    min_volume: 0.0,
                     avg_cell: 0.0,
                     avg_volume: 1000.0,
                 },

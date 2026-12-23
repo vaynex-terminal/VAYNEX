@@ -38,6 +38,50 @@ fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
     data::market_cache_path("kline_cache").join(format!("{safe}.bin"))
 }
 
+/// Present once the cached bars of a converted symbol were read again from the exchange.
+/// Versions before 0.12.111 kept some of them up to half a dollar off, or without a wick.
+fn repaired_mark(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
+    path(info, timeframe).with_extension("checked1")
+}
+
+/// Where a top-up that would start at `from` has to start: once per symbol and time frame at
+/// the first cached bar that came from the exchange, so that it reads all of them again.
+pub fn repair_from(
+    info: &TickerInfo,
+    timeframe: Timeframe,
+    from: exchange::UnixMs,
+) -> exchange::UnixMs {
+    if !convert::is_convert(&info.ticker) || repaired_mark(info, timeframe).exists() {
+        return from;
+    }
+    first_exchange_bar(info, timeframe).map_or(from, |first| first.min(from))
+}
+
+fn first_exchange_bar(info: &TickerInfo, timeframe: Timeframe) -> Option<exchange::UnixMs> {
+    let listed = convert::bars_from(&info.ticker);
+    load_saved(info, timeframe)
+        .iter()
+        .map(|bar| bar.time)
+        .find(|time| time.as_u64() >= listed)
+}
+
+/// A fetch from `from` up to now came through: notes the repair if it covered the cached bars.
+pub fn note_repair(info: &TickerInfo, timeframe: Timeframe, from: exchange::UnixMs) {
+    if !convert::is_convert(&info.ticker) {
+        return;
+    }
+    let mark = repaired_mark(info, timeframe);
+    if mark.exists() || first_exchange_bar(info, timeframe).is_none_or(|first| first < from) {
+        return;
+    }
+    if std::fs::write(&mark, b"1").is_ok() {
+        log::info!(
+            "kline cache {} {timeframe}: every cached exchange bar read again",
+            info.ticker
+        );
+    }
+}
+
 /// The CFD offset a cached bar carries (0 for every other symbol and for the bars before the
 /// Binance listing).
 /// - for its open, high, low and close.
@@ -278,7 +322,10 @@ pub fn claim_background_prefetch(
     let start = move |latest: Option<exchange::UnixMs>| {
         latest.map_or_else(
             || opening.offset_by_timeframe(timeframe, -data::chart::kline::series::PREFETCH_BARS),
-            |newest| newest.offset_by_timeframe(timeframe, -1),
+            |newest| {
+                let from = newest.offset_by_timeframe(timeframe, -1);
+                repair_from(&info, timeframe, from)
+            },
         )
     };
     if latest_in_memory.is_some() {
@@ -779,6 +826,20 @@ mod tests {
     use super::*;
     use exchange::Ticker;
     use exchange::adapter::Exchange;
+
+    #[test]
+    fn only_converted_symbols_read_their_cached_bars_again() {
+        let info = TickerInfo::new(
+            Ticker::new("QAREPAIRUSDT", Exchange::BinanceLinear),
+            0.1,
+            0.001,
+            None,
+        );
+        let from = exchange::UnixMs::new(1_797_990_000_000);
+        assert_eq!(repair_from(&info, Timeframe::M1, from), from);
+        note_repair(&info, Timeframe::M1, from);
+        assert!(!repaired_mark(&info, Timeframe::M1).exists());
+    }
 
     #[test]
     fn broken_cache_candles_do_not_hide_a_gap_between_valid_rows() {

@@ -8,7 +8,10 @@ use crate::widget::chart::kline::presentation::{
     IndicatorLinePointStatus, IndicatorLineTraversal, OverlayChannelSpec,
 };
 use crate::widget::chart::kline::scene::{IndicatorPanelScene, Scene};
-use crate::{style, widget::chart::kline::painting};
+use crate::{
+    style,
+    widget::chart::kline::{labels, painting},
+};
 use data::chart::kline::series::KlineSeries;
 use data::chart::kline::{
     IndicatorFillGeometry, IndicatorFillSpec, IndicatorInputSource, IndicatorOutputRef,
@@ -25,7 +28,7 @@ use iced::{Point, Rectangle, Size};
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-const LIVE_LEVEL_LEAD_BARS: f32 = 8.0;
+pub(in crate::widget::chart::kline) const LIVE_LEVEL_LEAD_BARS: f32 = 8.0;
 pub(in crate::widget::chart::kline) const ZONE_LABEL_GAP: f32 = 6.0;
 
 pub(in crate::widget::chart::kline) fn live_zone_endpoint(latest_x: f32, bar_spacing: f32) -> f32 {
@@ -1387,19 +1390,23 @@ impl MarkRenderer<'_> {
         frame: &mut PaintInputs,
         value_id: PanelValueId,
         map_y: impl Fn(f64) -> Option<f32>,
+        on_candles: bool,
     ) {
         let _alpha = self.indicator_alpha(value_id);
         let generated_accents = self.generated_accents;
         let palette = self.palette;
         let pixels = self.pixels;
         let scene = self.scene;
-        self.draw_indicator_segments(frame, value_id, &map_y);
+        self.draw_indicator_segments(frame, value_id, &map_y, on_candles);
         scene.for_each_bar(
             self.indicators.series,
             |series_index, bar_index, series, x_unit, point| {
                 if series_index != 0 {
                     return;
                 }
+                // over and under the candle: its name (of several patterns, the one the
+                // indicator lists last, its strongest)
+                let mut names: [Option<labels::Request>; 2] = [None, None];
                 for marker in self
                     .indicators
                     .indicator_markers_for_series_at(series, value_id, bar_index)
@@ -1441,32 +1448,48 @@ impl MarkRenderer<'_> {
                     } else {
                         frame.fill(&canvas::Path::circle(Point::new(x, y), 3.0), color);
                     }
-                    if let Some(text) = marker.text {
-                        let text = super::super::sync::candle_label(&text);
-                        // names of neighbouring candles step away from the candle instead of
-                        // printing over each other
-                        let half = text.chars().count() as f32 * 9.5 * 0.6 * 0.5 + 2.0;
-                        // a name pushed more than two rows from its candle reads as another
-                        // candle's: the marker stays, the name is left out
-                        let Some(center) = (if below {
-                            try_reserve_slot(x - half, x + half, y + 13.0, 11.0, 11.0, 2)
-                        } else {
-                            try_reserve_slot(x - half, x + half, y - 9.0, 11.0, -11.0, 2)
-                        }) else {
-                            continue;
-                        };
-                        frame.fill_text(canvas::Text {
-                            content: text,
-                            position: Point::new(x, center),
-                            color,
-                            size: 9.5.into(),
-                            align_x: iced::Alignment::Center.into(),
-                            align_y: iced::Alignment::Center.into(),
-                            font: style::MONO,
-                            ..Default::default()
+                    let Some(text) = marker.text.filter(|text| !text.is_empty()) else {
+                        continue;
+                    };
+                    if on_candles {
+                        labels::tip(labels::Tip {
+                            area: Rectangle::new(
+                                Point::new(x - 6.0, y - 7.0),
+                                iced::Size::new(12.0, 14.0),
+                            ),
+                            lines: vec![(text.clone(), color)],
                         });
+                        let end = if below {
+                            y + 6.0
+                        } else if above {
+                            y - 6.0
+                        } else {
+                            map_y(high).unwrap_or(y)
+                        };
+                        names[usize::from(below)] = Some(labels::Request {
+                            x,
+                            y: end,
+                            below,
+                            text: super::super::sync::candle_label(&text),
+                            color,
+                            size: 9.5,
+                            reach: labels::NEAR,
+                            rank: 2,
+                        });
+                        continue;
                     }
+                    frame.fill_text(canvas::Text {
+                        content: text,
+                        position: Point::new(x, if below { y + 13.0 } else { y - 9.0 }),
+                        color,
+                        size: 9.5.into(),
+                        align_x: iced::Alignment::Center.into(),
+                        align_y: iced::Alignment::Center.into(),
+                        font: style::MONO,
+                        ..Default::default()
+                    });
                 }
+                names.into_iter().flatten().for_each(labels::ask);
             },
         );
         let line_width = pixels.quantized_stroke_width(1.0);
@@ -1503,6 +1526,7 @@ impl MarkRenderer<'_> {
         frame: &mut PaintInputs,
         value_id: PanelValueId,
         map_y: &impl Fn(f64) -> Option<f32>,
+        on_candles: bool,
     ) {
         let generated_accents = self.generated_accents;
         let palette = self.palette;
@@ -1646,7 +1670,28 @@ impl MarkRenderer<'_> {
                     && !live
                 {
                     // a past structure line (BOS / CHoCH from its swing to the break): the label
-                    // sits centred just above it, as LuxAlgo / TradingView draw them
+                    // sits centred just above it, as LuxAlgo / TradingView draw them, where no
+                    // candle is in the way
+                    if on_candles {
+                        labels::tip(labels::Tip {
+                            area: Rectangle::new(
+                                Point::new(start.x, end.y - 4.0),
+                                Size::new((end_x - start.x).max(0.0), 8.0),
+                            ),
+                            lines: vec![(text.clone(), color)],
+                        });
+                        labels::ask(labels::Request {
+                            x: (start.x + end_x) * 0.5,
+                            y: end.y,
+                            below: false,
+                            text,
+                            color,
+                            size: 9.5,
+                            reach: 8.0,
+                            rank: 5,
+                        });
+                        continue;
+                    }
                     frame.fill_text(canvas::Text {
                         content: text,
                         position: Point::new((start.x + end_x) * 0.5, end.y - 2.0),
@@ -1670,7 +1715,6 @@ impl MarkRenderer<'_> {
                         end_x,
                         text,
                         color,
-                        keep_zone_separate: has_formation_origin,
                     });
                     if live {
                         LEVEL_TAGS.with(|tags| {
@@ -1694,6 +1738,28 @@ impl MarkRenderer<'_> {
             frame.fill(&canvas::Path::circle(start, 3.0), color);
             frame.fill(&canvas::Path::circle(end, 3.0), color);
             if let Some(text) = segment.text {
+                if on_candles
+                    && let Some(bar) = series.bar_at_or_before_unit(scene.x.axis, end_unit)
+                    && let (Some(high), Some(low)) =
+                        (map_y(bar.high.to_f64()), map_y(bar.low.to_f64()))
+                {
+                    let below = end.y > (high + low) * 0.5;
+                    labels::ask(labels::Request {
+                        x: end.x,
+                        y: if below {
+                            end.y.max(low)
+                        } else {
+                            end.y.min(high)
+                        },
+                        below,
+                        text,
+                        color,
+                        size: 9.5,
+                        reach: labels::FAR,
+                        rank: 2,
+                    });
+                    continue;
+                }
                 frame.fill_text(canvas::Text {
                     content: text,
                     position: Point::new(end.x, end.y - 8.0),
@@ -2713,7 +2779,6 @@ struct LevelLabel {
     end_x: f32,
     text: String,
     color: iced::Color,
-    keep_zone_separate: bool,
 }
 
 /// Pine / TradingView placement: the label follows the line's end ("label_style_left") when the
@@ -2729,7 +2794,6 @@ fn paint_level_labels(_frame: &mut PaintInputs, _scene: &Scene, labels: Vec<Leve
                 end_x: label.end_x,
                 text: label.text,
                 color: label.color,
-                keep_zone_separate: label.keep_zone_separate,
             }))
     });
 }
@@ -2742,7 +2806,6 @@ pub struct LevelLabelOut {
     pub end_x: f32,
     pub text: String,
     pub color: iced::Color,
-    pub keep_zone_separate: bool,
 }
 
 thread_local! {
@@ -2766,169 +2829,390 @@ pub(in crate::widget::chart::kline) fn push_level_label(label: LevelLabelOut) {
     LEVEL_LABELS.with(|list| list.borrow_mut().push(label));
 }
 
-/// Every level label of the chart in one pass, so each stays on its own line: labels of levels
-/// at the same price merge ("◆ PW-LOW · SWING-L 20d wait-brk 3777.01"); labels whose lines are
-/// closer than a text row share one row at those lines' height, each part in its own colour
-/// ("S/R res 3881.22  ·  REVERSE 0.25ADR"), instead of being pushed off their lines. A row sits
-/// beside the lines' right end when the right margin has room (Pine label_style_left), otherwise
-/// just above them, right-aligned.
+/// A row of the level column: one or more levels a text row cannot keep apart.
+struct LevelRow {
+    /// The highest level's line, which decides what still joins the row.
+    top: f32,
+    center: f32,
+    x: f32,
+    width: f32,
+    parts: Vec<(String, iced::Color)>,
+    levels: Vec<(f64, String, iced::Color)>,
+}
+
+const LEVEL_SIZE: f32 = 10.5;
+const LEVEL_ROW: f32 = LEVEL_SIZE + 4.0;
+const LEVEL_JOIN: &str = " + ";
+/// Levels named in one row; the rest are counted ("+2") and listed on mouse-over.
+const LEVEL_PARTS: usize = 3;
+
+/// A level's text without its price ("S/R res 3606.10" -> "S/R res").
+fn level_name(text: &str, price: f64) -> String {
+    let price = format!("{price:.2}");
+    let name = text
+        .replace(&price, "")
+        .replace(['\u{25c6}', '\u{25c7}'], "")
+        .split(" \u{b7} ")
+        .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|part| part.trim_end_matches(':').to_owned())
+        // (the price once more, rounded another way)
+        .filter(|part| !part.is_empty() && part.parse::<f64>().is_err())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    if name.is_empty() {
+        text.to_owned()
+    } else {
+        name
+    }
+}
+
+/// The first part of a name, short enough to share a row ("ABS M1 · Away ..." -> "ABS M1").
+fn short_level_name(name: &str) -> String {
+    let name = name
+        .split(" \u{b7} ")
+        .next()
+        .unwrap_or(name)
+        .replace("Unfinished high", "Unfinished")
+        .replace("Unfinished low", "Unfinished");
+    if name.chars().count() <= 22 {
+        return name;
+    }
+    let mut short: String = name.chars().take(21).collect();
+    short.push('\u{2026}');
+    short
+}
+
+/// The different short names of a row's levels.
+fn row_names(levels: &[(f64, String, iced::Color)]) -> Vec<(String, iced::Color)> {
+    let mut names: Vec<(String, iced::Color)> = Vec::new();
+    for (price, text, color) in levels {
+        let name = short_level_name(&level_name(text, *price));
+        if !names.iter().any(|(n, _)| *n == name) {
+            names.push((name, *color));
+        }
+    }
+    names
+}
+
+/// What a row says in at most `room` characters: a level alone as it is, else without its
+/// price; several as their short names after the price they share ("3598 \u{b7} ABS M1 + S/R sup"),
+/// the ones without room counted ("+2").
+fn level_parts(levels: &[(f64, String, iced::Color)], room: usize) -> Vec<(String, iced::Color)> {
+    if let [(price, text, color)] = levels {
+        let fits = |text: &String| text.chars().count() <= room;
+        let name = level_name(text, *price);
+        return [text.clone(), name.clone(), short_level_name(&name)]
+            .into_iter()
+            .find(fits)
+            .map(|text| (text, *color))
+            .into_iter()
+            .collect();
+    }
+    let names = row_names(levels);
+    let count = |parts: &[(String, iced::Color)]| {
+        parts.iter().map(|p| p.0.chars().count()).sum::<usize>()
+            + parts.len().saturating_sub(1) * LEVEL_JOIN.len()
+    };
+    let grey = iced::Color::from_rgb8(170, 175, 185);
+    let mut shown = names.len().min(LEVEL_PARTS);
+    while shown > 0 {
+        let mut parts = names[..shown].to_vec();
+        if names.len() > shown {
+            parts.push((format!("{} more", names.len() - shown), grey));
+        }
+        let mean = levels.iter().map(|l| l.0).sum::<f64>() / levels.len() as f64;
+        let mut priced = parts.clone();
+        priced[0].0 = format!("{mean:.0} \u{b7} {}", priced[0].0);
+        if count(&priced) <= room {
+            return priced;
+        }
+        if count(&parts) <= room {
+            return parts;
+        }
+        shown -= 1;
+    }
+    shortest_row(&names)
+        .into_iter()
+        .filter(|(text, _)| text.chars().count() <= room)
+        .collect()
+}
+
+/// The least a row of several levels says: the first name and how many more ("PW-LOW +2").
+fn shortest_row(names: &[(String, iced::Color)]) -> Option<(String, iced::Color)> {
+    let (name, color) = names.first()?;
+    Some(if names.len() > 1 {
+        (format!("{name} +{}", names.len() - 1), *color)
+    } else {
+        (name.clone(), *color)
+    })
+}
+
+fn level_width(parts: &[(String, iced::Color)]) -> f32 {
+    parts
+        .iter()
+        .map(|(text, _)| labels::text_width(text, LEVEL_SIZE))
+        .sum::<f32>()
+        + parts.len().saturating_sub(1) as f32 * labels::text_width(LEVEL_JOIN, LEVEL_SIZE)
+}
+
+/// Every level label of the chart in one pass: each beside its line's end (it moves with the
+/// candles). Levels closer than a text row share one row ("3597.75-3599.02 · S/R sup + ABS M1"),
+/// each in its own colour, with all of them listed on mouse-over; two rows never overlap. A row
+/// that would run off the plot moves left up to the newest candle, then says less.
+fn level_rows(
+    plot: Rectangle,
+    candles_end: f32,
+    fixed: &[Rectangle],
+    mut labels: Vec<LevelLabelOut>,
+) -> Vec<LevelRow> {
+    let right = plot.x + plot.width;
+    labels.retain(|l| {
+        l.y >= plot.y
+            && l.y <= plot.y + plot.height
+            && !l.text.is_empty()
+            && l.end_x + ZONE_LABEL_GAP < right
+    });
+    labels.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut rows: Vec<LevelRow> = Vec::new();
+    for label in labels {
+        let x = label.end_x + ZONE_LABEL_GAP;
+        let level = (label.price, label.text, label.color);
+        let width = labels::text_width(&level.1, LEVEL_SIZE);
+        // a row close above whose text this one would run into (lines end at different places)
+        let near = rows.iter_mut().rev().find(|row| {
+            label.y - row.top < LEVEL_ROW * 0.95
+                && x < row.x + row.width + 8.0
+                && row.x < x + width + 8.0
+        });
+        if let Some(row) = near {
+            row.levels.push(level);
+            row.parts = level_parts(&row.levels, usize::MAX);
+            row.width = level_width(&row.parts);
+            row.x = row.x.max(x);
+            row.center = (row.top + label.y) * 0.5;
+        } else {
+            rows.push(LevelRow {
+                top: label.y,
+                center: label.y,
+                x,
+                width,
+                parts: vec![(level.1.clone(), level.2)],
+                levels: vec![level],
+            });
+        }
+    }
+    for row in &mut rows {
+        let room = |x: f32| {
+            // (a hair more: a row moved to just fit must still fit)
+            ((right - 2.0 - x) / labels::text_width("0", LEVEL_SIZE) + 0.01).max(0.0) as usize
+        };
+        // fewer words beside its line's end before moving left over the line
+        if row.x + row.width > right - 2.0 {
+            row.parts = level_parts(&row.levels, room(row.x));
+            row.width = if row.parts.is_empty() {
+                level_width(shortest_row(&row_names(&row.levels)).as_slice())
+            } else {
+                level_width(&row.parts)
+            };
+        }
+        if row.x + row.width > right - 2.0 {
+            row.x = (right - 2.0 - row.width).max(candles_end + 6.0).min(row.x);
+        }
+        row.parts = level_parts(&row.levels, room(row.x));
+        row.width = level_width(&row.parts);
+    }
+    rows.retain(|row| !row.parts.is_empty());
+    // labels the plot layers placed themselves stay where they are
+    for row in &mut rows {
+        let hit = fixed.iter().find(|f| {
+            row.x < f.x + f.width
+                && f.x < row.x + row.width
+                && (row.center - f.center_y()).abs() < (LEVEL_ROW + f.height) * 0.5
+        });
+        if let Some(f) = hit {
+            let away = (LEVEL_ROW + f.height) * 0.5;
+            row.center = if row.center < f.center_y() {
+                f.center_y() - away
+            } else {
+                f.center_y() + away
+            };
+        }
+    }
+    // joined rows sit between their lines: the next one steps down when it would touch
+    for i in 1..rows.len() {
+        let (above, rest) = rows.split_at_mut(i);
+        let row = &mut rest[0];
+        for other in above.iter() {
+            if row.x < other.x + other.width + 4.0
+                && other.x < row.x + row.width + 4.0
+                && (row.center - other.center).abs() < LEVEL_ROW
+            {
+                row.center = other.center + LEVEL_ROW;
+            }
+        }
+    }
+    rows
+}
+
+/// Paints the level column (`level_rows`); the boxes it covers, for the names on the candles.
 pub(in crate::widget::chart::kline) fn layout_level_labels(
     frame: &mut PaintInputs,
-    plot: iced::Rectangle,
-    mut labels: Vec<LevelLabelOut>,
-) {
-    const SIZE: f32 = 10.5;
-    const CHAR_W: f32 = SIZE * 0.6;
-    const ROW_H: f32 = SIZE + 3.0;
-    const GAP: &str = "  ·  ";
-    labels.retain(|l| l.y >= plot.y && l.y <= plot.y + plot.height && !l.text.is_empty());
-    if labels.is_empty() {
-        return;
-    }
-    labels.sort_by(|a, b| a.y.total_cmp(&b.y));
-
-    // 1. same price -> one label
-    let mut merged: Vec<LevelLabelOut> = Vec::new();
-    for label in labels {
-        match merged.last_mut() {
-            Some(last)
-                if (last.y - label.y).abs() < 0.5
-                    && !last.keep_zone_separate
-                    && !label.keep_zone_separate =>
-            {
-                let price = format!(" {:.2}", label.price);
-                let split = |text: &str| -> (String, String) {
-                    match text.find(&price) {
-                        Some(at) => {
-                            let name = text[..at].trim_end_matches(':');
-                            (name.to_owned(), text[name.len()..].to_owned())
-                        }
-                        None => (text.to_owned(), String::new()),
-                    }
-                };
-                let (last_name, tail) = split(&last.text);
-                let (name, _) = split(&label.text);
-                if last_name.contains(name.trim_start_matches("◆ ")) {
-                    continue;
-                }
-                let state = if last_name.ends_with(" wait-brk") {
-                    " wait-brk"
-                } else {
-                    ""
-                };
-                let last_name = last_name.trim_end_matches(" wait-brk");
-                let name = name.trim_start_matches("◆ ").trim_end_matches(" wait-brk");
-                last.text = format!("{last_name} · {name}{state}{tail}");
-                last.end_x = last.end_x.max(label.end_x);
-            }
-            _ => merged.push(label),
-        }
-    }
-
-    // A zone label starts after its line endpoint in chart coordinates,
-    // the same way an OI label does. The plot clips it when it leaves the viewport.
-    struct Placed {
-        line_y: f32,
-        center: f32,
-        x: f32,
-        parts: Vec<(String, iced::Color)>,
-        width: f32,
-    }
-    let text_w = |parts: &[(String, iced::Color)]| -> f32 {
-        parts
-            .iter()
-            .map(|(t, _)| t.chars().count() as f32 * CHAR_W)
-            .sum::<f32>()
-            + (parts.len().saturating_sub(1) * GAP.chars().count()) as f32 * CHAR_W
-    };
-    let mut placed: Vec<Placed> = Vec::new();
-    for label in merged {
-        let parts = vec![(label.text, label.color)];
-        let width = text_w(&parts);
-        let right = plot.x + plot.width;
-        let x = label.end_x + ZONE_LABEL_GAP;
-        let mut center = label.y;
-        // every label placed so far (not only the last: lines end at different x), lowest last
-        let mut joined = false;
-        for _ in 0..4 {
-            let clash = placed.iter().rposition(|prev| {
-                x < prev.x + prev.width + 8.0
-                    && prev.x < x + width + 8.0
-                    && (center - prev.center).abs() < ROW_H
-            });
-            let Some(i) = clash else { break };
-            let nudged = placed[i].center + ROW_H;
-            if nudged - label.y > ROW_H * 1.5
-                && !label.keep_zone_separate
-                && placed[i].x + placed[i].width + width + (GAP.chars().count() as f32) * CHAR_W
-                    <= right
-            {
-                // too tight to keep apart: one row of coloured parts at the label above
-                let prev = &mut placed[i];
-                prev.parts.extend(parts.iter().cloned());
-                prev.width = text_w(&prev.parts);
-                joined = true;
-                break;
-            }
-            center = nudged;
-        }
-        if joined {
-            continue;
-        }
-        placed.push(Placed {
-            line_y: label.y,
-            center,
-            x,
-            parts,
-            width,
-        });
-    }
-
+    plot: Rectangle,
+    candles_end: f32,
+    fixed: &[Rectangle],
+    labels: Vec<LevelLabelOut>,
+) -> Vec<Rectangle> {
+    let rows = level_rows(plot, candles_end, fixed, labels);
+    let boxes: Vec<Rectangle> = rows
+        .iter()
+        .map(|row| {
+            Rectangle::new(
+                Point::new(row.x - 2.0, row.center - LEVEL_ROW * 0.5),
+                iced::Size::new(row.width + 4.0, LEVEL_ROW),
+            )
+        })
+        .collect();
     frame.with_clip(plot, |frame| {
-        for row in placed {
-            let Placed {
-                line_y,
-                center,
-                mut x,
-                parts,
-                width,
-            } = row;
-            let _ = line_y;
-            // a label slid over the lines or nudged off its line keeps a dark backing to stay readable
+        for (row, area) in rows.into_iter().zip(&boxes) {
+            // a dark backing: the row may sit over lines, the order book or a zone
             frame.fill_rectangle(
-                Point::new(x - 2.0, center - ROW_H * 0.5),
-                iced::Size::new(width + 4.0, ROW_H),
+                area.position(),
+                area.size(),
                 iced::Color::from_rgba8(13, 14, 18, 0.86),
             );
-            for (i, (text, color)) in parts.into_iter().enumerate() {
-                if i > 0 {
-                    frame.fill_text(canvas::Text {
-                        content: GAP.to_owned(),
-                        position: Point::new(x, center),
-                        color: iced::Color::from_rgba8(150, 155, 165, 0.8),
-                        size: SIZE.into(),
-                        align_x: iced::Alignment::Start.into(),
-                        align_y: iced::Alignment::Center.into(),
-                        font: style::MONO,
-                        ..Default::default()
-                    });
-                    x += GAP.chars().count() as f32 * CHAR_W;
-                }
-                let w = text.chars().count() as f32 * CHAR_W;
+            if row.levels.len() > 1 || row.parts[0].0 != row.levels[0].1 {
+                labels::tip(labels::Tip {
+                    area: *area,
+                    lines: row
+                        .levels
+                        .iter()
+                        .map(|(price, text, color)| {
+                            (format!("{price:.2}  {}", level_name(text, *price)), *color)
+                        })
+                        .collect(),
+                });
+            }
+            let mut x = row.x;
+            let mut write = |content: String, color: iced::Color| {
+                let width = labels::text_width(&content, LEVEL_SIZE);
                 frame.fill_text(canvas::Text {
-                    content: text,
-                    position: Point::new(x, center),
+                    content,
+                    position: Point::new(x, row.center),
                     color,
-                    size: SIZE.into(),
+                    size: LEVEL_SIZE.into(),
                     align_x: iced::Alignment::Start.into(),
                     align_y: iced::Alignment::Center.into(),
                     font: style::MONO,
                     ..Default::default()
                 });
-                x += w;
+                x += width;
+            };
+            for (i, (text, color)) in row.parts.into_iter().enumerate() {
+                if i > 0 {
+                    write(
+                        LEVEL_JOIN.to_owned(),
+                        iced::Color::from_rgba8(150, 155, 165, 0.8),
+                    );
+                }
+                write(text, color);
             }
         }
     });
+    boxes
+}
+
+#[cfg(test)]
+mod level_row_tests {
+    use super::*;
+
+    fn label(price: f64, y: f32, end_x: f32, text: &str) -> LevelLabelOut {
+        LevelLabelOut {
+            price,
+            y,
+            end_x,
+            text: text.to_owned(),
+            color: iced::Color::WHITE,
+        }
+    }
+    fn plot() -> Rectangle {
+        Rectangle::new(Point::ORIGIN, iced::Size::new(1000.0, 500.0))
+    }
+    fn text(row: &LevelRow) -> String {
+        row.parts
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect::<Vec<_>>()
+            .join(LEVEL_JOIN)
+    }
+
+    #[test]
+    fn near_levels_share_a_row_and_far_ones_keep_their_own() {
+        let rows = level_rows(
+            plot(),
+            500.0,
+            &[],
+            vec![
+                label(3597.75, 208.0, 600.0, "S/R sup 3597.75"),
+                label(3599.02, 200.0, 600.0, "3599.02 \u{b7} ABS M1 \u{b7} Away 3"),
+                label(3588.80, 300.0, 600.0, "S/R sup 3588.80"),
+            ],
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(text(&rows[0]), "3598 \u{b7} ABS M1 + S/R sup");
+        assert_eq!(text(&rows[1]), "S/R sup 3588.80");
+    }
+
+    #[test]
+    fn a_long_label_says_less_before_it_moves_over_its_line() {
+        let long = "\u{25c6} FLIP PW-LOW 3613.13  x4 \u{b7} held 44% (random 50%)";
+        let rows = level_rows(plot(), 700.0, &[], vec![label(3613.13, 100.0, 850.0, long)]);
+        assert_eq!(rows[0].x, 850.0 + ZONE_LABEL_GAP);
+        assert_eq!(text(&rows[0]), "FLIP PW-LOW x4");
+        // not even the short name fits there: it moves left, no further than it must
+        let rows = level_rows(plot(), 700.0, &[], vec![label(3613.13, 100.0, 960.0, long)]);
+        assert!(rows[0].x < 960.0 && rows[0].x > 850.0, "{}", rows[0].x);
+        assert_eq!(text(&rows[0]), "FLIP PW-LOW x4");
+    }
+
+    #[test]
+    fn a_joined_label_says_less_before_it_moves_over_its_line() {
+        let labels = vec![
+            label(3613.13, 100.0, 860.0, "FLIP PW-LOW 3613.13  x4"),
+            label(3612.17, 104.0, 860.0, "S/R res 3612.17"),
+        ];
+        let rows = level_rows(plot(), 700.0, &[], labels);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].x, 860.0 + ZONE_LABEL_GAP);
+        assert_eq!(text(&rows[0]), "FLIP PW-LOW x4 +1");
+    }
+
+    #[test]
+    fn rows_never_overlap_and_stay_inside_the_plot() {
+        let labels = (0..40)
+            .map(|i| {
+                let price = 3600.0 - f64::from(i);
+                label(
+                    price,
+                    100.0 + 6.0 * i as f32,
+                    900.0,
+                    "UNTOUCHED W-LOW 4w ago",
+                )
+            })
+            .collect();
+        let rows = level_rows(plot(), 850.0, &[], labels);
+        assert!(!rows.is_empty());
+        for (i, a) in rows.iter().enumerate() {
+            assert!(a.x + a.width <= 1000.0, "{} {}", a.x, a.width);
+            for b in &rows[i + 1..] {
+                assert!((a.center - b.center).abs() >= LEVEL_ROW - 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_ends_off_the_plot_has_no_label() {
+        assert!(level_rows(plot(), 500.0, &[], vec![label(1.0, 50.0, 1200.0, "x")]).is_empty());
+    }
 }
 
 thread_local! {
@@ -2936,6 +3220,17 @@ thread_local! {
     /// indicator and the OI zones so their labels never print over each other.
     static LABEL_SLOTS: std::cell::RefCell<Vec<(f32, f32, f32, f32)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The boxes of those labels, for the names placed after them.
+pub(in crate::widget::chart::kline) fn label_slots() -> Vec<Rectangle> {
+    LABEL_SLOTS.with(|slots| {
+        slots
+            .borrow()
+            .iter()
+            .map(|(l, r, t, b)| Rectangle::new(Point::new(*l, *t), Size::new(r - l, b - t)))
+            .collect()
+    })
 }
 
 pub(in crate::widget::chart::kline) fn clear_label_slots() {
@@ -2961,36 +3256,6 @@ pub(in crate::widget::chart::kline) fn reserve_label_slot_upward(
     line_h: f32,
 ) -> f32 {
     reserve_slot(left, right, center, line_h, -line_h)
-}
-
-/// As `reserve_slot`, giving up (None, nothing reserved) after `max_tries` moves.
-fn try_reserve_slot(
-    left: f32,
-    right: f32,
-    center: f32,
-    line_h: f32,
-    step: f32,
-    max_tries: usize,
-) -> Option<f32> {
-    LABEL_SLOTS.with(|slots| {
-        let mut slots = slots.borrow_mut();
-        let overlaps = |center: f32, slots: &[(f32, f32, f32, f32)]| {
-            slots.iter().any(|(l, r, t, b)| {
-                left < *r && right > *l && center + line_h * 0.5 > *t && center - line_h * 0.5 < *b
-            })
-        };
-        let mut center = center;
-        let mut tries = 0;
-        while overlaps(center, &slots) {
-            if tries >= max_tries {
-                return None;
-            }
-            center += step;
-            tries += 1;
-        }
-        slots.push((left, right, center - line_h * 0.5, center + line_h * 0.5));
-        Some(center)
-    })
 }
 
 fn reserve_slot(left: f32, right: f32, center: f32, line_h: f32, step: f32) -> f32 {

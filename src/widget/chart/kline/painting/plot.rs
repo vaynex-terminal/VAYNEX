@@ -159,7 +159,7 @@ impl PlotRenderer<'_> {
                         }
                         marks.draw_indicator_markers_and_levels(frame, value_id, |value| {
                             scene.map_indicator_plot(indicator_panel.panel_index, value)
-                        });
+                        }, false);
                         marks.draw_pine_drawings(
                             frame,
                             value_id,
@@ -280,6 +280,7 @@ impl PlotRenderer<'_> {
                                 |value| {
                                     scene.map_primary_plot_with_anchor(value, base_series_anchor)
                                 },
+                                true,
                             );
                         }
                     }

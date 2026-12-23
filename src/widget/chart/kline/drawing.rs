@@ -444,6 +444,45 @@ impl DrawingView<'_> {
         Some(scene.layout.regions.plot.y + y_plot)
     }
 
+    /// Visible, and on this chart's time frame.
+    pub(super) fn shows(&self, drawing: &data::chart::kline::drawing::DrawingEntity) -> bool {
+        let timeframe = match self.context.coordinates.basis {
+            data::chart::Basis::Time(timeframe) => Some(timeframe.to_milliseconds()),
+            _ => None,
+        };
+        drawing.visible && drawing.style.shown_on.includes(timeframe)
+    }
+
+    /// A point of a brush stroke: where the mouse was, not the bar under it.
+    pub(super) fn freehand_anchor(
+        &self,
+        panel_id: PanelId,
+        cursor_local: Point,
+    ) -> Option<DrawingAnchor> {
+        let scene = self.context.scene;
+        let mut anchor = self.drawing_anchor_from_scene_point(panel_id, cursor_local)?;
+        if matches!(anchor.x, DrawingX::Time(_)) {
+            let x = cursor_local.x - scene.layout.regions.plot.x;
+            anchor.x = DrawingX::Time(scene.time_from_plot_x_f32(x)?);
+        }
+        Some(anchor)
+    }
+
+    pub(super) fn freehand_overlay_point(&self, anchor: DrawingAnchor) -> Option<Point> {
+        let scene = self.context.scene;
+        let x = match anchor.x {
+            DrawingX::Time(time) => {
+                scene.layout.regions.plot.x
+                    + scene.map_x_plot_f32(scene.x.axis.unit_from_time_f32(time)?)
+            }
+            DrawingX::Tick(_) => self.x_overlay_for_anchor(anchor.x)?,
+        };
+        Some(Point::new(
+            x,
+            self.y_overlay_for_value(anchor.panel_id, anchor.y_unit)?,
+        ))
+    }
+
     fn anchor_to_overlay_point(&self, anchor: DrawingAnchor) -> Option<Point> {
         let x = self.x_overlay_for_anchor(anchor.x)?;
         let y = self.y_overlay_for_value(anchor.panel_id, anchor.y_unit)?;
@@ -1218,6 +1257,16 @@ impl DrawingView<'_> {
 
     fn drawing_handle_points(&self, object: &DrawingObject) -> Vec<(DrawingHandleKind, Point)> {
         match object {
+            // a brush stroke moves as a whole: a dot at each end
+            DrawingObject::Points { kind, points, .. } if kind.is_freehand() => {
+                [0, points.len().saturating_sub(1)]
+                    .into_iter()
+                    .filter_map(|i| {
+                        self.freehand_overlay_point(*points.get(i)?)
+                            .map(|point| (DrawingHandleKind::Point(u8::MAX), point))
+                    })
+                    .collect()
+            }
             DrawingObject::Points { points, .. } => points
                 .iter()
                 .enumerate()
@@ -1468,14 +1517,27 @@ impl DrawingView<'_> {
         palette: &Extended,
         generated_accents: &[iced::Color; ACCENT_COUNT],
         pixels: PixelGeometry,
+        notes: bool,
     ) {
-        super::sync::clear_place_chips();
+        if !notes {
+            super::sync::clear_place_chips();
+        }
         for drawing in self
             .snapshot
             .entities
             .iter()
-            .filter(|drawing| drawing.visible)
+            .filter(|drawing| self.shows(drawing))
         {
+            let is_note = matches!(
+                drawing.object,
+                DrawingObject::Points {
+                    kind: PointsKind::Text | PointsKind::Callout | PointsKind::PriceLabel,
+                    ..
+                }
+            );
+            if is_note != notes {
+                continue;
+            }
             if drawing.alert_line {
                 self.draw_alert_line(
                     frame,
@@ -1510,7 +1572,7 @@ impl DrawingView<'_> {
             .snapshot
             .entities
             .iter()
-            .filter(|drawing| drawing.visible)
+            .filter(|drawing| self.shows(drawing))
             .map(|drawing| &drawing.object)
             .chain(preview.as_ref())
         {
@@ -1990,7 +2052,7 @@ impl DrawingView<'_> {
             .entities
             .iter()
             .rev()
-            .filter(|drawing| drawing.visible)
+            .filter(|drawing| self.shows(drawing))
             .find(|drawing| self.drawing_hit_test_object(&drawing.object, drawing.style, point))
             .map(|drawing| drawing.id)
     }
@@ -2024,7 +2086,7 @@ impl DrawingView<'_> {
         self.snapshot
             .entities
             .iter()
-            .filter(|drawing| drawing.visible)
+            .filter(|drawing| self.shows(drawing))
             .filter(|drawing| {
                 self.drawing_handle_points(&drawing.object)
                     .iter()
@@ -2342,7 +2404,7 @@ impl DrawingView<'_> {
             .snapshot
             .entities
             .iter()
-            .filter(|d| !d.alert_line && d.visible)
+            .filter(|d| !d.alert_line && self.shows(d))
         {
             let DrawingObject::HorizontalLine {
                 panel_id, y_unit, ..
@@ -2387,7 +2449,7 @@ impl DrawingView<'_> {
             .snapshot
             .entities
             .iter()
-            .filter(|d| d.alert_line && d.visible)
+            .filter(|d| d.alert_line && self.shows(d))
         {
             let DrawingObject::HorizontalLine {
                 panel_id, y_unit, ..

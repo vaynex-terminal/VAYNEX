@@ -2,6 +2,7 @@
 //! computed on M5 / M15 / H1 / H4 / D1 bars built from the chart's own candles (this time frame
 //! and up), clustered across time frames, and drawn as lines with labels - no boxes.
 
+use data::htf::{HtfBar, LevelOdds, OddsLevel, level_odds};
 use exchange::{Kline, UnixMs};
 
 /// Order blocks kept per time frame (Pine OB_PER_TF).
@@ -43,7 +44,7 @@ pub struct OrderBlock {
     pub far: f64,
     /// 1 = bullish (demand, below price), -1 = bearish (supply).
     pub side: i8,
-    /// Oldest candle of the cluster.
+    /// The candle of the block the line is drawn from.
     pub start: UnixMs,
     /// "M5·H1"
     pub timeframes: String,
@@ -51,15 +52,28 @@ pub struct OrderBlock {
     pub rank: u8,
     /// Price never came back into it.
     pub fresh: bool,
+    /// How often blocks of its longest time frame held on the bars known.
+    pub odds: Option<LevelOdds>,
 }
 
 impl OrderBlock {
     pub fn label(&self) -> String {
+        let odds = self
+            .odds
+            .filter(|odds| odds.touches >= 20 && odds.other_touches > 0)
+            .map_or_else(String::new, |odds| {
+                format!(
+                    " \u{b7} held {:.0}% (random {:.0}%, {} touches)",
+                    odds.held_pct(),
+                    odds.chance_pct(),
+                    odds.touches
+                )
+            });
         format!(
-            "OB {}{}{} {:.2}",
+            "OB {}{}{} {:.2}{odds}",
             self.timeframes,
             if self.side > 0 { "↑" } else { "↓" },
-            if self.fresh { " fresh" } else { "" },
+            if self.fresh { " fresh" } else { " touched" },
             self.price
         )
     }
@@ -124,16 +138,11 @@ fn aggregate(klines: &[Kline], tf_ms: u64) -> Vec<Bar> {
     bars
 }
 
-/// Pine f_ob on one time frame's bars: up to four fresh order blocks, newest first.
-fn collect(bars: &[Bar], last_close: f64, settings: ObSettings) -> Vec<(f64, f64, i8, u64, bool)> {
-    let n = bars.len();
-    if n < 30 {
-        return Vec::new();
-    }
-    // rng14 = mean high - low of the last 14 bars (MT5 ATRproxy)
-    let mut rng = vec![0.0; n];
+/// The mean high - low of the 14 bars ending with each one (MT5 ATRproxy); 0 before there are 14.
+fn ranges(bars: &[Bar]) -> Vec<f64> {
+    let mut rng = vec![0.0; bars.len()];
     let mut sum = 0.0;
-    for i in 0..n {
+    for i in 0..bars.len() {
         sum += bars[i].high - bars[i].low;
         if i >= 14 {
             sum -= bars[i - 14].high - bars[i - 14].low;
@@ -142,6 +151,105 @@ fn collect(bars: &[Bar], last_close: f64, settings: ObSettings) -> Vec<(f64, f64
             rng[i] = sum / 14.0;
         }
     }
+    rng
+}
+
+/// The order block bar `at` is, by the (up to five) bars after it: side, near edge, far edge.
+fn block_at(bars: &[Bar], rng: &[f64], at: usize) -> Option<(i8, f64, f64)> {
+    let a = rng[at];
+    if a <= 0.0 || at < 10 {
+        return None;
+    }
+    let bar = &bars[at];
+    let (mut disp_hi_c, mut disp_lo_c, mut max_bull, mut max_bear) =
+        (f64::MIN, f64::MAX, 0.0f64, 0.0f64);
+    for b in &bars[at + 1..bars.len().min(at + 6)] {
+        disp_hi_c = disp_hi_c.max(b.close);
+        disp_lo_c = disp_lo_c.min(b.close);
+        max_bull = max_bull.max(b.close - b.open);
+        max_bear = max_bear.max(b.open - b.close);
+    }
+    let low = |n: usize| bars[at - n..at].iter().map(|b| b.low).fold(f64::MAX, f64::min);
+    let high = |n: usize| bars[at - n..at].iter().map(|b| b.high).fold(f64::MIN, f64::max);
+    if bar.close < bar.open
+        && bar.low <= low(6)
+        && disp_hi_c - bar.high >= 1.2 * a
+        && disp_hi_c > high(10)
+        && max_bull >= 0.5 * a
+    {
+        Some((1, bar.high, bar.low))
+    } else if bar.close > bar.open
+        && bar.high >= high(6)
+        && bar.low - disp_lo_c >= 1.2 * a
+        && disp_lo_c < low(10)
+        && max_bear >= 0.5 * a
+    {
+        Some((-1, bar.low, bar.high))
+    } else {
+        None
+    }
+}
+
+/// Bars after a block within which its first touch is looked for.
+const ODDS_LIFE: usize = 200;
+
+/// How often the blocks of these (closed) bars held when price first came back to them, once the
+/// move that made them was over.
+fn block_odds(bars: &[Bar]) -> LevelOdds {
+    let rng = ranges(bars);
+    let levels: Vec<OddsLevel> = (0..bars.len().saturating_sub(7))
+        .filter_map(|at| {
+            let (side, near, _) = block_at(bars, &rng, at)?;
+            let from = at + 6;
+            ((bars[from].open - near) * f64::from(side) > 0.0).then_some(OddsLevel {
+                level: near,
+                from,
+                to: from + ODDS_LIFE,
+            })
+        })
+        .collect();
+    let bars: Vec<HtfBar> = bars
+        .iter()
+        .map(|b| HtfBar {
+            time: b.time as i64,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: 0.0,
+        })
+        .collect();
+    level_odds(&bars, &levels, 1.0)
+}
+
+/// `block_odds` without the forming bar, kept until a bar closes.
+fn kept_odds(key: u64, tf_ms: u64, bars: &[Bar]) -> Option<LevelOdds> {
+    type Kept = std::collections::HashMap<(u64, u64), ((u64, usize), LevelOdds)>;
+    thread_local! {
+        static KEPT: std::cell::RefCell<Kept> = Default::default();
+    }
+    let (newest, closed) = bars.split_last()?;
+    let stamp = (newest.time, bars.len());
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((at, odds)) = kept.get(&(key, tf_ms))
+            && *at == stamp
+        {
+            return Some(*odds);
+        }
+        let odds = block_odds(closed);
+        kept.insert((key, tf_ms), (stamp, odds));
+        Some(odds)
+    })
+}
+
+/// Pine f_ob on one time frame's bars: up to four fresh order blocks, newest first.
+fn collect(bars: &[Bar], last_close: f64, settings: ObSettings) -> Vec<(f64, f64, i8, u64, bool)> {
+    let n = bars.len();
+    if n < 30 {
+        return Vec::new();
+    }
+    let rng = ranges(bars);
     let ago = |i: usize| &bars[n - 1 - i];
     let mut found = Vec::new();
     let scan = (n - 12).min(SCAN_BARS);
@@ -149,45 +257,8 @@ fn collect(bars: &[Bar], last_close: f64, settings: ObSettings) -> Vec<(f64, f64
         if found.len() >= OB_PER_TF {
             break;
         }
-        let a = rng[n - 1 - i];
-        if a <= 0.0 {
-            continue;
-        }
         let bar = ago(i);
-        let (mut disp_hi_c, mut disp_lo_c, mut max_bull, mut max_bear) =
-            (f64::MIN, f64::MAX, 0.0f64, 0.0f64);
-        for k in 1..=5.min(i) {
-            let b = ago(i - k);
-            disp_hi_c = disp_hi_c.max(b.close);
-            disp_lo_c = disp_lo_c.min(b.close);
-            max_bull = max_bull.max(b.close - b.open);
-            max_bear = max_bear.max(b.open - b.close);
-        }
-        let (mut sw_lo, mut sw_hi) = (f64::MAX, f64::MIN);
-        for k in 1..=6 {
-            sw_lo = sw_lo.min(ago(i + k).low);
-            sw_hi = sw_hi.max(ago(i + k).high);
-        }
-        let (mut pri_hi, mut pri_lo) = (f64::MIN, f64::MAX);
-        for k in 1..=10 {
-            pri_hi = pri_hi.max(ago(i + k).high);
-            pri_lo = pri_lo.min(ago(i + k).low);
-        }
-        let (side, prox, dist) = if bar.close < bar.open
-            && bar.low <= sw_lo
-            && disp_hi_c - bar.high >= 1.2 * a
-            && disp_hi_c > pri_hi
-            && max_bull >= 0.5 * a
-        {
-            (1i8, bar.high, bar.low)
-        } else if bar.close > bar.open
-            && bar.high >= sw_hi
-            && bar.low - disp_lo_c >= 1.2 * a
-            && disp_lo_c < pri_lo
-            && max_bear >= 0.5 * a
-        {
-            (-1i8, bar.low, bar.high)
-        } else {
+        let Some((side, prox, dist)) = block_at(bars, &rng, n - 1 - i) else {
             continue;
         };
         let too_far = match settings.max_dist_abs {
@@ -304,12 +375,17 @@ pub fn order_blocks(
         settings
     };
     let mut raw: Vec<(f64, f64, i8, u64, bool, &str)> = Vec::new();
+    let mut odds: Vec<(&str, Option<LevelOdds>)> = Vec::new();
     for (tf_ms, name, _) in TIMEFRAMES {
         if tf_ms < chart_tf_ms {
             continue;
         }
         let bars = merged_bars(klines, tf_ms, stored(tf_ms).as_deref().map(Vec::as_slice));
-        for (prox, dist, side, time, fresh) in collect(&bars, last_close, settings) {
+        let found = collect(&bars, last_close, settings);
+        if !found.is_empty() {
+            odds.push((name, kept_odds(htf_key, tf_ms, &bars)));
+        }
+        for (prox, dist, side, time, fresh) in found {
             raw.push((prox, dist, side, time, fresh, name));
         }
     }
@@ -322,7 +398,7 @@ pub fn order_blocks(
             continue;
         }
         used[i] = true;
-        let (prox, mut dist, side, mut start, mut fresh, name) = raw[i];
+        let (prox, mut dist, side, start, mut fresh, name) = raw[i];
         let mut names = vec![name];
         for j in i + 1..raw.len() {
             if !used[j] && raw[j].2 == side && (raw[j].0 - prox).abs() <= tol {
@@ -336,7 +412,6 @@ pub fn order_blocks(
                 } else {
                     dist.max(raw[j].1)
                 };
-                start = start.min(raw[j].3);
             }
         }
         let rank = TIMEFRAMES
@@ -353,6 +428,12 @@ pub fn order_blocks(
             timeframes: names.join("·"),
             rank,
             fresh,
+            // the time frames go from short to long
+            odds: odds
+                .iter()
+                .rev()
+                .find(|(name, _)| names.contains(name))
+                .and_then(|(_, odds)| *odds),
         });
     }
     blocks
@@ -384,6 +465,20 @@ mod tests {
         let found = collect(&bars, 103.0, ObSettings::default());
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0], (100.2, 99.0, 1, 40, true));
+    }
+
+    #[test]
+    fn a_block_that_turned_price_counts_as_held() {
+        let mut bars: Vec<Bar> = (0..40).map(|i| bar(i, 100.0, 100.5, 99.5, 100.0)).collect();
+        bars.push(bar(40, 100.0, 100.2, 99.0, 99.2));
+        bars.push(bar(41, 100.3, 101.5, 100.3, 101.4));
+        for i in 42..48 {
+            bars.push(bar(i, 103.0, 103.3, 102.7, 103.0));
+        }
+        bars.push(bar(48, 103.0, 103.0, 100.1, 101.0)); // back to the block
+        bars.push(bar(49, 101.0, 102.5, 100.9, 102.4)); // and away again
+        let odds = block_odds(&bars);
+        assert_eq!((odds.touches, odds.held), (1, 1), "{odds:?}");
     }
 
     #[test]

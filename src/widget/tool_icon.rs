@@ -70,6 +70,15 @@ pub enum ToolIcon {
     CyclicLines,
     TimeCycles,
     SineLine,
+    Ellipse,
+    TriangleShape,
+    Arc,
+    Brush,
+    Highlighter,
+    Callout,
+    PriceLabel,
+    ArrowUp,
+    ArrowDown,
 }
 
 struct Icon {
@@ -141,6 +150,15 @@ impl ToolIcon {
             T::FibWedge => Self::FibWedge,
             T::GannSquareFixed => Self::GannSquareFixed,
             T::InsidePitchfork => Self::InsidePitchfork,
+            T::Ellipse => Self::Ellipse,
+            T::TriangleShape => Self::TriangleShape,
+            T::Arc => Self::Arc,
+            T::Brush => Self::Brush,
+            T::Highlighter => Self::Highlighter,
+            T::Callout => Self::Callout,
+            T::PriceLabel => Self::PriceLabel,
+            T::ArrowUp => Self::ArrowUp,
+            T::ArrowDown => Self::ArrowDown,
             T::HorizontalRay => Self::HorizontalRay,
             T::InfoLine => Self::InfoLine,
             T::TrendAngle => Self::TrendAngle,
@@ -949,6 +967,83 @@ impl<Message> canvas::Program<Message> for Icon {
                 );
                 line(&mut frame, p(3.0, 12.0), p(8.0, 12.0), ink.scale_alpha(0.5));
                 handle(&mut frame, p(8.0, 12.0), ink);
+            }
+            ToolIcon::Ellipse => {
+                frame.stroke(
+                    &Path::circle(p(12.0, 12.0), 8.0 * k),
+                    Stroke::default().with_color(ink).with_width(1.5 * k),
+                );
+                handle(&mut frame, p(20.0, 12.0), ink);
+            }
+            ToolIcon::TriangleShape => {
+                zigzag(
+                    &mut frame,
+                    &[(12.0, 4.0), (21.0, 19.0), (3.0, 19.0), (12.0, 4.0)],
+                    ink,
+                );
+            }
+            ToolIcon::Arc => {
+                frame.stroke(
+                    &Path::new(|path| {
+                        path.move_to(p(3.0, 19.0));
+                        path.quadratic_curve_to(p(12.0, -4.0), p(21.0, 19.0));
+                    }),
+                    Stroke::default().with_color(ink).with_width(1.5 * k),
+                );
+                handle(&mut frame, p(3.0, 19.0), ink);
+                handle(&mut frame, p(21.0, 19.0), ink);
+            }
+            ToolIcon::Brush | ToolIcon::Highlighter => {
+                let wide = matches!(self.kind, ToolIcon::Highlighter);
+                frame.stroke(
+                    &Path::new(|path| {
+                        path.move_to(p(3.0, 17.0));
+                        path.bezier_curve_to(p(8.0, 3.0), p(12.0, 26.0), p(21.0, 7.0));
+                    }),
+                    Stroke::default()
+                        .with_color(if wide { ink.scale_alpha(0.45) } else { ink })
+                        .with_width(if wide { 6.0 * k } else { 2.0 * k }),
+                );
+            }
+            ToolIcon::Callout => {
+                zigzag(
+                    &mut frame,
+                    &[
+                        (4.0, 4.0),
+                        (20.0, 4.0),
+                        (20.0, 14.0),
+                        (11.0, 14.0),
+                        (6.0, 20.0),
+                        (6.0, 14.0),
+                        (4.0, 14.0),
+                        (4.0, 4.0),
+                    ],
+                    ink,
+                );
+                line(&mut frame, p(8.0, 9.0), p(16.0, 9.0), ink);
+            }
+            ToolIcon::PriceLabel => {
+                zigzag(
+                    &mut frame,
+                    &[
+                        (3.0, 19.0),
+                        (6.0, 14.0),
+                        (6.0, 6.0),
+                        (21.0, 6.0),
+                        (21.0, 14.0),
+                        (10.0, 14.0),
+                        (3.0, 19.0),
+                    ],
+                    ink,
+                );
+                small(&mut frame, "$", 13.5, 10.0, ink, 7.0);
+            }
+            ToolIcon::ArrowUp | ToolIcon::ArrowDown => {
+                let up = matches!(self.kind, ToolIcon::ArrowUp);
+                let y = |v: f32| if up { v } else { 24.0 - v };
+                line(&mut frame, p(12.0, y(4.0)), p(12.0, y(20.0)), ink);
+                line(&mut frame, p(12.0, y(4.0)), p(6.5, y(10.0)), ink);
+                line(&mut frame, p(12.0, y(4.0)), p(17.5, y(10.0)), ink);
             }
             ToolIcon::Bell => {
                 frame.stroke(

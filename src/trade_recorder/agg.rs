@@ -124,6 +124,7 @@ fn writer() {
             .name("vaynex-binance-recorder".into())
             .spawn(|| {
                 prune(&root());
+                check_newest(&root());
                 let mut last_prune = std::time::Instant::now();
                 loop {
                     std::thread::sleep(FLUSH_EVERY);
@@ -163,7 +164,12 @@ pub fn flush() {
                 .create(true)
                 .append(true)
                 .open(&path)
-                .and_then(|mut f| f.write_all(&bytes));
+                .and_then(|mut f| {
+                    f.write_all(&bytes)?;
+                    // onto the disk now: left to Windows, a power cut took everything of the
+                    // last half minute or more and left zeros in its place
+                    f.sync_data()
+                });
             if let Err(err) = written {
                 log::warn!("binance recorder: {}: {err}", path.display());
             }
@@ -545,6 +551,57 @@ pub(crate) fn decode_day_range(
 
 // ---- repair ---------------------------------------------------------------------------------
 
+/// The days a power cut can have damaged (the newest files of every market), checked once when
+/// the recorder starts. A finished day is completed from Binance's file of it; in today's the
+/// unreadable stretch is taken out, and its trades, now a plain gap in the ids, are fetched
+/// with the chart's other gaps.
+fn check_newest(root: &Path) {
+    let now = exchange::clock::now_ms();
+    let today = now - now % DAY_MS;
+    for market in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for back in 0..3 {
+            let name = format!("{}.{EXT}", day_name(today.saturating_sub(back * DAY_MS)));
+            let path = market.path().join(name);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if !walk(&bytes, None, |_| true) {
+                continue;
+            }
+            if back > 0 {
+                note_damage(&path);
+                continue;
+            }
+            match clean_day(&path) {
+                Ok(kept) => log::info!(
+                    "binance recorder: {} had an unreadable stretch (power lost while it was \
+                     written?); {kept} trades kept, the missing ones are fetched with the chart",
+                    path.display()
+                ),
+                Err(why) => log::warn!("binance recorder: {}: {why}", path.display()),
+            }
+        }
+    }
+}
+
+/// Writes a day file anew with only what can be read of it. How many trades it holds.
+fn clean_day(path: &Path) -> std::io::Result<usize> {
+    let _moving = MOVING
+        .lock()
+        .map_err(|_| std::io::Error::other("the recorder stopped"))?;
+    let mut trades = Vec::new();
+    decode_frames(&std::fs::read(path)?, &mut trades);
+    trades.sort_unstable_by_key(|t| t.id);
+    trades.dedup_by_key(|t| t.id);
+    let part = path.with_extension("agg.part");
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(&encode_day(&trades))?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(part, path)?;
+    Ok(trades.len())
+}
+
 /// A damaged day was read: its missing trades are fetched once, in the background, from
 /// Binance's file of that day (out some hours after the day ends).
 fn note_damage(path: &Path) {
@@ -567,16 +624,27 @@ fn note_damage(path: &Path) {
         .spawn(move || {
             // one download at a time
             static ONE: Mutex<()> = Mutex::new(());
-            let _one = ONE.lock();
-            match repair(&path) {
+            let repaired = {
+                let _one = ONE.lock();
+                repair(&path)
+            };
+            match repaired {
                 Ok(added) => log::info!(
                     "binance recorder: {} repaired, {added} trades added",
                     path.display()
                 ),
-                Err(why) => log::warn!(
-                    "binance recorder: {} not repaired yet: {why}",
-                    path.display()
-                ),
+                Err(why) => {
+                    log::warn!(
+                        "binance recorder: {} not repaired yet: {why}",
+                        path.display()
+                    );
+                    // (Binance's file of a day comes out some hours after it): asked again
+                    // when the day is read an hour from now or later
+                    std::thread::sleep(std::time::Duration::from_secs(3_600));
+                    if let Ok(mut seen) = SEEN.get_or_init(Default::default).lock() {
+                        seen.remove(&path);
+                    }
+                }
             }
         });
 }
@@ -881,6 +949,30 @@ mod tests {
             );
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn todays_file_is_cleaned_and_takes_new_trades() {
+        let dir = std::env::temp_dir().join(format!("vaynex-clean-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-12-23.agg");
+        let trades = |from: u64| -> Vec<AggTrade> {
+            (from..from + 50)
+                .map(|i| t(i, 1_000 + i, 3600.5, 0.25, i % 2 == 0))
+                .collect()
+        };
+        let mut bytes = encode_day(&trades(1));
+        bytes.extend([0; 4096]);
+        bytes.extend(encode_day(&trades(101)));
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(clean_day(&path).unwrap(), 100);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend(encode_day(&trades(151)));
+        let mut read = Vec::new();
+        assert!(!decode_frames(&bytes, &mut read));
+        let ids: Vec<u64> = read.iter().map(|t| t.id).collect();
+        assert_eq!(ids, (1..51).chain(101..201).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Repairs the damaged files of one day under VAYNEX_REPAIR (a footprint_record folder).

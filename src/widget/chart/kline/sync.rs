@@ -94,15 +94,15 @@ fn cached(slot: &std::sync::atomic::AtomicU8, file: &str) -> bool {
 
 static SHORT_LABELS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
-/// Short labels on the candles (pattern and order-flow names as initials: "Bull Engulfing" ->
-/// "BE"), so they do not cover the bars; on by default.
+/// Short names on the candles (pattern and order-flow names as initials: "Bullish Engulfing" ->
+/// "BE"); off by default: full names are placed beside the candles (`labels`).
 pub fn short_labels() -> bool {
-    cached(&SHORT_LABELS, "chart-long-labels")
+    !cached(&SHORT_LABELS, "chart-short-labels")
 }
 
 pub fn set_short_labels(on: bool) {
-    SHORT_LABELS.store(u8::from(on), Ordering::Relaxed);
-    set_switch("chart-long-labels", on);
+    SHORT_LABELS.store(u8::from(!on), Ordering::Relaxed);
+    set_switch("chart-short-labels", !on);
 }
 
 /// `text` as it goes on a candle: as it is, or its initials with the numbers kept when short

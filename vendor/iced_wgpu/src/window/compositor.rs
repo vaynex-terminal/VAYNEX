@@ -177,6 +177,7 @@ impl Compositor {
 
             match result {
                 Ok((device, queue)) => {
+                    log::info!("perf: start: graphics device open");
                     let engine = Engine::new(
                         &adapter,
                         device,
@@ -185,6 +186,8 @@ impl Compositor {
                         settings.antialiasing,
                         shell,
                     );
+
+                    log::info!("perf: start: graphics pipelines ready");
 
                     return Ok(Compositor {
                         instance,

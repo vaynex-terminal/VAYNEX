@@ -1,5 +1,5 @@
 language(1)
-indicator("VAYNEX Daily Zones", id = "core.vaynex-daily-zones", max_bars_back = 8000, description = "Key daily, weekly and monthly levels. Gold and BTC each get the set measured for them. BTC (BTCFlow): weekly / monthly hierarchy ranked by measured with-trend pullback EV - PW-MID (strongest), PW-LOW, PW-HIGH, W-OPEN, PM-HIGH / LOW / MID, M-OPEN, $5k levels, D-MA200 / 50, buy-dip band. Gold (GoldFlow DrawDailyZones): previous day high / low / close, previous week high / low, 20-day and 50-day swing high / low; plus the previous month high / low and the nearest UNTOUCHED older weekly / monthly highs and lows (not traded back to since, up to 26 weeks / 24 months back, from the exchange daily and weekly bars), counted on the broker day (offset from UTC). Each level is a line over the last 80 bars with its label: '◆ PD-HIGH wait-brk 3877.35  x2 tested'. A high the price closes above by 0.2% turns green 'FLIP↑SUP', a low closed below turns red 'FLIP↓RES⚠'. 'xN tested' = touches over the last 150 bars. Built from this chart's bars, so use an intraday chart.")
+indicator("VAYNEX Daily Zones", id = "core.vaynex-daily-zones", max_bars_back = 8000, description = "Key daily, weekly and monthly levels. Gold and BTC each get the set measured for them. BTC (BTCFlow): weekly / monthly hierarchy ranked by measured with-trend pullback EV - PW-MID (strongest), PW-LOW, PW-HIGH, W-OPEN, PM-HIGH / LOW / MID, M-OPEN, $5k levels, D-MA200 / 50, buy-dip band. Gold (GoldFlow DrawDailyZones): previous day high / low / close, previous week high / low, 20-day and 50-day swing high / low; plus the previous month high / low and the nearest UNTOUCHED older weekly / monthly highs and lows (not traded back to since, up to 26 weeks / 24 months back, from the exchange daily and weekly bars), counted on the broker day (offset from UTC). Each level is a line over the last 80 bars with its label: '◆ PD-HIGH wait-brk 3877.35  x2'. A high the price closes above by 0.2% turns green 'FLIP↑SUP', a low closed below turns red 'FLIP↓RES'. 'xN' = touched N times since the level formed. Built from this chart's bars, so use an intraday chart.")
 display(view = "primary_overlay", layer_name = "Daily zones")
 format(precision = "base_ticker_min_tick")
 offset = input.int(0, "Day shift (hours, 0 = Settings)", min = -12, max = 12, tooltip = "0 (recommended): the days chosen in Settings > Data & network > Gold CFD days, from the exchange's daily bars. Another value shifts the day by that many hours from UTC and counts it from this chart's own candles (fewer days when the chart holds little history).")
@@ -8,6 +8,7 @@ show_pw = input.bool(true, "Previous week H / L")
 show_swing = input.bool(true, "Swing 20d")
 show_swing50 = input.bool(true, "Swing 50d")
 show_pm = input.bool(true, "Previous month H / L")
+show_odds = input.bool(true, "How often each level held (last year)", tooltip = "Shown after the level's name when there is room, and when the mouse is over the name. Held = after price first came to this kind of level in a new day / week / month, it turned back one average hourly range before going as far past it, counted from the next hour on. Random = other prices nearby on the same days. Close to random means the level by itself says little. Needs 20 touches.")
 show_naked = input.bool(true, "Untouched older weekly / monthly H / L (not traded back to since)")
 back = input.int(80, "Line length (bars back)", min = 10, max = 500)
 btc_pd = input.bool(false, "BTC: prior day H / L / C (context only on BTC)")
@@ -142,6 +143,24 @@ fn tests(level) {
     return cnt
 }
 buf = 0.002 * chart.close
+// what the hourly bars did at a level since it formed, the same on every chart: state (0 not
+// broken, 1 broken, 2 broken and closed back since) + 10 x touches; na without hourly bars
+fn since_formed(level, dir, since) {
+    if na(level) || na(since) {
+        return na
+    }
+    return htf.level("H1", level, dir, math.max(0.0012 * level, 0.15 * nz(adr0, 0)), 0.002 * level, since)
+}
+fn touches_of(read, level) {
+    return select(na(read), tests(level), math.floor(nz(read, 0) / 10))
+}
+// 1 = a high broken upwards, -1 = a low broken downwards, 3 = broken and closed back; the live
+// price may break it before the hour closes
+fn state_of(read, level, dir) {
+    st = nz(read, 0) - 10 * math.floor(nz(read, 0) / 10)
+    live = select(dir > 0 && chart.close > level + buf, 1, select(dir < 0 && chart.close < level - buf, -1, 0))
+    return select(st == 1, dir, select(live != 0, live, select(st == 2, 3, 0)))
+}
 // -- the previous month high / low (exchange daily bars). The untouched older weekly / monthly
 // highs and lows ("show_naked") are drawn by the chart itself from the same bars.
 pmh = na
@@ -149,10 +168,6 @@ pml = na
 if gold_set {
     pmh := htf.value("M", "high", 1)
     pml := htf.value("M", "low", 1)
-}
-// dzf(): 1 = a high closed above (flips to support), -1 = a low closed below (flips to resistance)
-fn flip(level, dir) {
-    return select(dir > 0 && chart.close > level + buf, 1, select(dir < 0 && chart.close < level - buf, -1, 0))
 }
 plot(na, id = "anchor", display = "none", pane = "main", layer = true)
 c_s50 = color.rgb(255, 165, 55)
@@ -179,46 +194,116 @@ st_pdl = 0
 nt_pdl = 0
 st_pdc = 0
 nt_pdc = 0
-if gold_set {
-    st_s50h := flip(s50h, 1)
-    nt_s50h := tests(s50h)
-    st_s50l := flip(s50l, -1)
-    nt_s50l := tests(s50l)
-    st_pwh := flip(pwh, 1)
-    nt_pwh := tests(pwh)
-    st_pwl := flip(pwl, -1)
-    nt_pwl := tests(pwl)
-    st_s20h := flip(s20h, 1)
-    nt_s20h := tests(s20h)
-    st_s20l := flip(s20l, -1)
-    nt_s20l := tests(s20l)
-    st_pdh := flip(pdh, 1)
-    nt_pdh := tests(pdh)
-    st_pdl := flip(pdl, -1)
-    nt_pdl := tests(pdl)
-    st_pdc := flip(pdc, 0)
-    nt_pdc := tests(pdc)
+// when each level formed: the day, week or month after the one it is taken from
+day_t = htf.value("D", "time", 0)
+week_t = htf.value("W", "time", 0)
+month_t = htf.value("M", "time", 0)
+t_s20h = na
+t_s20l = na
+t_s50h = na
+t_s50l = na
+if gold_set && offset == 0 && !na(day_t) {
+    for i = 1 to 50 {
+        h = htf.value("D", "high", i)
+        l = htf.value("D", "low", i)
+        after = htf.value("D", "time", i - 1)
+        if !na(h) && !na(l) {
+            if na(t_s50h) && h == s50h {
+                t_s50h := after
+            }
+            if na(t_s50l) && l == s50l {
+                t_s50l := after
+            }
+            if na(t_s20h) && h == s20h {
+                t_s20h := after
+            }
+            if na(t_s20l) && l == s20l {
+                t_s20l := after
+            }
+        }
+    }
 }
-segment(start_value = s50h, end_value = s50h, start_index = start, end_index = bar_index, id = "s50h", title = "Swing 50d high", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50h), color = select(st_s50h > 0, color.rgb(80, 215, 150), select(st_s50h < 0, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50h > 0, "FLIP↑SUP ", select(st_s50h < 0, "FLIP↓RES⚠ ", "")) + "SWING-H 50d" + select(st_s50h == 0, " wait-brk", "") + " " + str.fixed(s50h, 2) + select(nt_s50h >= 2, "  x" + str.tostring(nt_s50h) + " tested", ""))
-segment(start_value = s50l, end_value = s50l, start_index = start, end_index = bar_index, id = "s50l", title = "Swing 50d low", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50l), color = select(st_s50l > 0, color.rgb(80, 215, 150), select(st_s50l < 0, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50l > 0, "FLIP↑SUP ", select(st_s50l < 0, "FLIP↓RES⚠ ", "")) + "SWING-L 50d" + select(st_s50l == 0, " wait-brk", "") + " " + str.fixed(s50l, 2) + select(nt_s50l >= 2, "  x" + str.tostring(nt_s50l) + " tested", ""))
-segment(start_value = pwh, end_value = pwh, start_index = start, end_index = bar_index, id = "pwh", title = "PW high", color_slot = "pw", width = 3, visible = gold_set && show_pw && !na(pwh), color = select(st_pwh > 0, color.rgb(80, 215, 150), select(st_pwh < 0, color.rgb(240, 95, 95), c_pw)), text = "◆ " + select(st_pwh > 0, "FLIP↑SUP ", select(st_pwh < 0, "FLIP↓RES⚠ ", "")) + "PW-HIGH" + select(st_pwh == 0, " wait-brk", "") + " " + str.fixed(pwh, 2) + select(nt_pwh >= 2, "  x" + str.tostring(nt_pwh) + " tested", ""))
-segment(start_value = pwl, end_value = pwl, start_index = start, end_index = bar_index, id = "pwl", title = "PW low", color_slot = "pw", width = 3, visible = gold_set && show_pw && !na(pwl), color = select(st_pwl > 0, color.rgb(80, 215, 150), select(st_pwl < 0, color.rgb(240, 95, 95), c_pw)), text = "◆ " + select(st_pwl > 0, "FLIP↑SUP ", select(st_pwl < 0, "FLIP↓RES⚠ ", "")) + "PW-LOW" + select(st_pwl == 0, " wait-brk", "") + " " + str.fixed(pwl, 2) + select(nt_pwl >= 2, "  x" + str.tostring(nt_pwl) + " tested", ""))
-segment(start_value = s20h, end_value = s20h, start_index = start, end_index = bar_index, id = "s20h", title = "Swing 20d high", color_slot = "s20", width = 2, visible = gold_set && show_swing && !na(s20h), color = select(st_s20h > 0, color.rgb(80, 215, 150), select(st_s20h < 0, color.rgb(240, 95, 95), c_s20)), text = "◆ " + select(st_s20h > 0, "FLIP↑SUP ", select(st_s20h < 0, "FLIP↓RES⚠ ", "")) + "SWING-H 20d" + select(st_s20h == 0, " wait-brk", "") + " " + str.fixed(s20h, 2) + select(nt_s20h >= 2, "  x" + str.tostring(nt_s20h) + " tested", ""))
-segment(start_value = s20l, end_value = s20l, start_index = start, end_index = bar_index, id = "s20l", title = "Swing 20d low", color_slot = "s20", width = 2, visible = gold_set && show_swing && !na(s20l), color = select(st_s20l > 0, color.rgb(80, 215, 150), select(st_s20l < 0, color.rgb(240, 95, 95), c_s20)), text = "◆ " + select(st_s20l > 0, "FLIP↑SUP ", select(st_s20l < 0, "FLIP↓RES⚠ ", "")) + "SWING-L 20d" + select(st_s20l == 0, " wait-brk", "") + " " + str.fixed(s20l, 2) + select(nt_s20l >= 2, "  x" + str.tostring(nt_s20l) + " tested", ""))
-segment(start_value = pdh, end_value = pdh, start_index = start, end_index = bar_index, id = "pdh", title = "PD high", color_slot = "pd", width = 2, visible = gold_set && show_pd && !na(pdh), color = select(st_pdh > 0, color.rgb(80, 215, 150), select(st_pdh < 0, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdh > 0, "FLIP↑SUP ", select(st_pdh < 0, "FLIP↓RES⚠ ", "")) + "PD-HIGH" + select(st_pdh == 0, " wait-brk", "") + " " + str.fixed(pdh, 2) + select(nt_pdh >= 2, "  x" + str.tostring(nt_pdh) + " tested", ""))
-segment(start_value = pdl, end_value = pdl, start_index = start, end_index = bar_index, id = "pdl", title = "PD low", color_slot = "pdl", width = 1, visible = gold_set && show_pd && !na(pdl), color = select(st_pdl > 0, color.rgb(80, 215, 150), select(st_pdl < 0, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdl > 0, "FLIP↑SUP ", select(st_pdl < 0, "FLIP↓RES⚠ ", "")) + "PD-LOW" + select(st_pdl == 0, " wait-brk", "") + " " + str.fixed(pdl, 2) + select(nt_pdl >= 2, "  x" + str.tostring(nt_pdl) + " tested", ""))
-segment(start_value = pdc, end_value = pdc, start_index = start, end_index = bar_index, id = "pdc", title = "PD close", color_slot = "pdc", width = 1, visible = gold_set && show_pd && !na(pdc), color = c_pdc, text = "◆ PD-CLOSE " + str.fixed(pdc, 2) + select(nt_pdc >= 2, "  x" + str.tostring(nt_pdc) + " tested", ""))
+if offset != 0 {
+    day_t := na
+    week_t := na
+}
+// how often this kind of level held over the last year, against other prices nearby:
+// touches x 1000000 + held % x 1000 + the others' %; na = not known
+od_s50h = na
+od_s50l = na
+od_pwh = na
+od_pwl = na
+od_s20h = na
+od_s20l = na
+od_pdh = na
+od_pdl = na
+od_pmh = na
+od_pml = na
+if barstate.islast && gold_set && show_odds && offset == 0 {
+    od_s50h := htf.level_odds("D", 50, 1)
+    od_s50l := htf.level_odds("D", 50, -1)
+    od_pwh := htf.level_odds("W", 1, 1)
+    od_pwl := htf.level_odds("W", 1, -1)
+    od_s20h := htf.level_odds("D", 20, 1)
+    od_s20l := htf.level_odds("D", 20, -1)
+    od_pdh := htf.level_odds("D", 1, 1)
+    od_pdl := htf.level_odds("D", 1, -1)
+    od_pmh := htf.level_odds("M", 1, 1)
+    od_pml := htf.level_odds("M", 1, -1)
+}
+if gold_set {
+    r_s50h = since_formed(s50h, 1, t_s50h)
+    st_s50h := state_of(r_s50h, s50h, 1)
+    nt_s50h := touches_of(r_s50h, s50h)
+    r_s50l = since_formed(s50l, -1, t_s50l)
+    st_s50l := state_of(r_s50l, s50l, -1)
+    nt_s50l := touches_of(r_s50l, s50l)
+    r_pwh = since_formed(pwh, 1, week_t)
+    st_pwh := state_of(r_pwh, pwh, 1)
+    nt_pwh := touches_of(r_pwh, pwh)
+    r_pwl = since_formed(pwl, -1, week_t)
+    st_pwl := state_of(r_pwl, pwl, -1)
+    nt_pwl := touches_of(r_pwl, pwl)
+    r_s20h = since_formed(s20h, 1, t_s20h)
+    st_s20h := state_of(r_s20h, s20h, 1)
+    nt_s20h := touches_of(r_s20h, s20h)
+    r_s20l = since_formed(s20l, -1, t_s20l)
+    st_s20l := state_of(r_s20l, s20l, -1)
+    nt_s20l := touches_of(r_s20l, s20l)
+    r_pdh = since_formed(pdh, 1, day_t)
+    st_pdh := state_of(r_pdh, pdh, 1)
+    nt_pdh := touches_of(r_pdh, pdh)
+    r_pdl = since_formed(pdl, -1, day_t)
+    st_pdl := state_of(r_pdl, pdl, -1)
+    nt_pdl := touches_of(r_pdl, pdl)
+    r_pdc = since_formed(pdc, 0, day_t)
+    st_pdc := state_of(r_pdc, pdc, 0)
+    nt_pdc := touches_of(r_pdc, pdc)
+}
+segment(start_value = s50h, end_value = s50h, start_index = start, end_index = bar_index, id = "s50h", title = "Swing 50d high", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50h), color = select(st_s50h == 1, color.rgb(80, 215, 150), select(st_s50h == -1, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50h == 1, "FLIP↑SUP ", select(st_s50h == -1, "FLIP↓RES ", select(st_s50h == 3, "FALSE-BRK ", ""))) + "SWING-H 50d" + select(st_s50h == 0, " wait-brk", "") + " " + str.fixed(s50h, 2) + select(nt_s50h >= 1, "  x" + str.tostring(nt_s50h), "") + select(nz(od_s50h, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_s50h, 0) / 1000) - 1000 * math.floor(nz(od_s50h, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_s50h, 0) - 1000 * math.floor(nz(od_s50h, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_s50h, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = s50l, end_value = s50l, start_index = start, end_index = bar_index, id = "s50l", title = "Swing 50d low", color_slot = "s50", width = 3, visible = gold_set && show_swing50 && !na(s50l), color = select(st_s50l == 1, color.rgb(80, 215, 150), select(st_s50l == -1, color.rgb(240, 95, 95), c_s50)), text = "◆ " + select(st_s50l == 1, "FLIP↑SUP ", select(st_s50l == -1, "FLIP↓RES ", select(st_s50l == 3, "FALSE-BRK ", ""))) + "SWING-L 50d" + select(st_s50l == 0, " wait-brk", "") + " " + str.fixed(s50l, 2) + select(nt_s50l >= 1, "  x" + str.tostring(nt_s50l), "") + select(nz(od_s50l, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_s50l, 0) / 1000) - 1000 * math.floor(nz(od_s50l, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_s50l, 0) - 1000 * math.floor(nz(od_s50l, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_s50l, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = pwh, end_value = pwh, start_index = start, end_index = bar_index, id = "pwh", title = "PW high", color_slot = "pw", width = 3, visible = gold_set && show_pw && !na(pwh), color = select(st_pwh == 1, color.rgb(80, 215, 150), select(st_pwh == -1, color.rgb(240, 95, 95), c_pw)), text = "◆ " + select(st_pwh == 1, "FLIP↑SUP ", select(st_pwh == -1, "FLIP↓RES ", select(st_pwh == 3, "FALSE-BRK ", ""))) + "PW-HIGH" + select(st_pwh == 0, " wait-brk", "") + " " + str.fixed(pwh, 2) + select(nt_pwh >= 1, "  x" + str.tostring(nt_pwh), "") + select(nz(od_pwh, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_pwh, 0) / 1000) - 1000 * math.floor(nz(od_pwh, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_pwh, 0) - 1000 * math.floor(nz(od_pwh, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_pwh, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = pwl, end_value = pwl, start_index = start, end_index = bar_index, id = "pwl", title = "PW low", color_slot = "pw", width = 3, visible = gold_set && show_pw && !na(pwl), color = select(st_pwl == 1, color.rgb(80, 215, 150), select(st_pwl == -1, color.rgb(240, 95, 95), c_pw)), text = "◆ " + select(st_pwl == 1, "FLIP↑SUP ", select(st_pwl == -1, "FLIP↓RES ", select(st_pwl == 3, "FALSE-BRK ", ""))) + "PW-LOW" + select(st_pwl == 0, " wait-brk", "") + " " + str.fixed(pwl, 2) + select(nt_pwl >= 1, "  x" + str.tostring(nt_pwl), "") + select(nz(od_pwl, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_pwl, 0) / 1000) - 1000 * math.floor(nz(od_pwl, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_pwl, 0) - 1000 * math.floor(nz(od_pwl, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_pwl, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = s20h, end_value = s20h, start_index = start, end_index = bar_index, id = "s20h", title = "Swing 20d high", color_slot = "s20", width = 2, visible = gold_set && show_swing && !na(s20h), color = select(st_s20h == 1, color.rgb(80, 215, 150), select(st_s20h == -1, color.rgb(240, 95, 95), c_s20)), text = "◆ " + select(st_s20h == 1, "FLIP↑SUP ", select(st_s20h == -1, "FLIP↓RES ", select(st_s20h == 3, "FALSE-BRK ", ""))) + "SWING-H 20d" + select(st_s20h == 0, " wait-brk", "") + " " + str.fixed(s20h, 2) + select(nt_s20h >= 1, "  x" + str.tostring(nt_s20h), "") + select(nz(od_s20h, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_s20h, 0) / 1000) - 1000 * math.floor(nz(od_s20h, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_s20h, 0) - 1000 * math.floor(nz(od_s20h, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_s20h, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = s20l, end_value = s20l, start_index = start, end_index = bar_index, id = "s20l", title = "Swing 20d low", color_slot = "s20", width = 2, visible = gold_set && show_swing && !na(s20l), color = select(st_s20l == 1, color.rgb(80, 215, 150), select(st_s20l == -1, color.rgb(240, 95, 95), c_s20)), text = "◆ " + select(st_s20l == 1, "FLIP↑SUP ", select(st_s20l == -1, "FLIP↓RES ", select(st_s20l == 3, "FALSE-BRK ", ""))) + "SWING-L 20d" + select(st_s20l == 0, " wait-brk", "") + " " + str.fixed(s20l, 2) + select(nt_s20l >= 1, "  x" + str.tostring(nt_s20l), "") + select(nz(od_s20l, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_s20l, 0) / 1000) - 1000 * math.floor(nz(od_s20l, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_s20l, 0) - 1000 * math.floor(nz(od_s20l, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_s20l, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = pdh, end_value = pdh, start_index = start, end_index = bar_index, id = "pdh", title = "PD high", color_slot = "pd", width = 2, visible = gold_set && show_pd && !na(pdh), color = select(st_pdh == 1, color.rgb(80, 215, 150), select(st_pdh == -1, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdh == 1, "FLIP↑SUP ", select(st_pdh == -1, "FLIP↓RES ", select(st_pdh == 3, "FALSE-BRK ", ""))) + "PD-HIGH" + select(st_pdh == 0, " wait-brk", "") + " " + str.fixed(pdh, 2) + select(nt_pdh >= 1, "  x" + str.tostring(nt_pdh), "") + select(nz(od_pdh, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_pdh, 0) / 1000) - 1000 * math.floor(nz(od_pdh, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_pdh, 0) - 1000 * math.floor(nz(od_pdh, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_pdh, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = pdl, end_value = pdl, start_index = start, end_index = bar_index, id = "pdl", title = "PD low", color_slot = "pdl", width = 1, visible = gold_set && show_pd && !na(pdl), color = select(st_pdl == 1, color.rgb(80, 215, 150), select(st_pdl == -1, color.rgb(240, 95, 95), c_pd)), text = "◆ " + select(st_pdl == 1, "FLIP↑SUP ", select(st_pdl == -1, "FLIP↓RES ", select(st_pdl == 3, "FALSE-BRK ", ""))) + "PD-LOW" + select(st_pdl == 0, " wait-brk", "") + " " + str.fixed(pdl, 2) + select(nt_pdl >= 1, "  x" + str.tostring(nt_pdl), "") + select(nz(od_pdl, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_pdl, 0) / 1000) - 1000 * math.floor(nz(od_pdl, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_pdl, 0) - 1000 * math.floor(nz(od_pdl, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_pdl, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = pdc, end_value = pdc, start_index = start, end_index = bar_index, id = "pdc", title = "PD close", color_slot = "pdc", width = 1, visible = gold_set && show_pd && !na(pdc), color = c_pdc, text = "◆ PD-CLOSE " + str.fixed(pdc, 2) + select(nt_pdc >= 1, "  x" + str.tostring(nt_pdc), ""))
 st_pmh = 0
 nt_pmh = 0
 st_pml = 0
 nt_pml = 0
 if gold_set {
-    st_pmh := flip(pmh, 1)
-    st_pml := flip(pml, -1)
+    r_pmh = since_formed(pmh, 1, month_t)
+    st_pmh := state_of(r_pmh, pmh, 1)
+    nt_pmh := touches_of(r_pmh, pmh)
+    r_pml = since_formed(pml, -1, month_t)
+    st_pml := state_of(r_pml, pml, -1)
+    nt_pml := touches_of(r_pml, pml)
 }
 c_pm = color.rgb(190, 110, 255)
-segment(start_value = pmh, end_value = pmh, start_index = start, end_index = bar_index, id = "pmh", title = "PM high", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pmh), color = select(st_pmh > 0, color.rgb(80, 215, 150), select(st_pmh < 0, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pmh > 0, "FLIP↑SUP ", select(st_pmh < 0, "FLIP↓RES⚠ ", "")) + "PM-HIGH" + select(st_pmh == 0, " wait-brk", "") + " " + str.fixed(pmh, 2) + select(nt_pmh >= 2, "  x" + str.tostring(nt_pmh) + " tested", ""))
-segment(start_value = pml, end_value = pml, start_index = start, end_index = bar_index, id = "pml", title = "PM low", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pml), color = select(st_pml > 0, color.rgb(80, 215, 150), select(st_pml < 0, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pml > 0, "FLIP↑SUP ", select(st_pml < 0, "FLIP↓RES⚠ ", "")) + "PM-LOW" + select(st_pml == 0, " wait-brk", "") + " " + str.fixed(pml, 2) + select(nt_pml >= 2, "  x" + str.tostring(nt_pml) + " tested", ""))
+segment(start_value = pmh, end_value = pmh, start_index = start, end_index = bar_index, id = "pmh", title = "PM high", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pmh), color = select(st_pmh == 1, color.rgb(80, 215, 150), select(st_pmh == -1, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pmh == 1, "FLIP↑SUP ", select(st_pmh == -1, "FLIP↓RES ", select(st_pmh == 3, "FALSE-BRK ", ""))) + "PM-HIGH" + select(st_pmh == 0, " wait-brk", "") + " " + str.fixed(pmh, 2) + select(nt_pmh >= 1, "  x" + str.tostring(nt_pmh), "") + select(nz(od_pmh, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_pmh, 0) / 1000) - 1000 * math.floor(nz(od_pmh, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_pmh, 0) - 1000 * math.floor(nz(od_pmh, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_pmh, 0) / 1000000), 0) + " touches)", ""))
+segment(start_value = pml, end_value = pml, start_index = start, end_index = bar_index, id = "pml", title = "PM low", color_slot = "pm", width = 3, visible = gold_set && show_pm && !na(pml), color = select(st_pml == 1, color.rgb(80, 215, 150), select(st_pml == -1, color.rgb(240, 95, 95), c_pm)), text = "◆ " + select(st_pml == 1, "FLIP↑SUP ", select(st_pml == -1, "FLIP↓RES ", select(st_pml == 3, "FALSE-BRK ", ""))) + "PM-LOW" + select(st_pml == 0, " wait-brk", "") + " " + str.fixed(pml, 2) + select(nt_pml >= 1, "  x" + str.tostring(nt_pml), "") + select(nz(od_pml, 0) >= 20000000, " · held " + str.fixed(math.floor(nz(od_pml, 0) / 1000) - 1000 * math.floor(nz(od_pml, 0) / 1000000), 0) + "% (random " + str.fixed(nz(od_pml, 0) - 1000 * math.floor(nz(od_pml, 0) / 1000), 0) + "%, " + str.fixed(math.floor(nz(od_pml, 0) / 1000000), 0) + " touches)", ""))
 // -- BTC (BTCFlow DrawDailyZones): weekly / monthly hierarchy ranked by measured with-trend
 // pullback EV (vs +0.22R for a random level); the gold daily set is noise on BTC.
 b_pwh = na
@@ -269,14 +354,14 @@ bt_lv_dn = 0
 bt_b_ma200 = 0
 bt_b_ma50 = 0
 if btc_set {
-    bt_b_pwmid := tests(b_pwmid)
-    bt_b_pwl := tests(b_pwl)
-    bt_b_pwh := tests(b_pwh)
-    bt_b_wopen := tests(b_wopen)
-    bt_b_pmh := tests(b_pmh)
-    bt_b_pml := tests(b_pml)
-    bt_b_pmmid := tests(b_pmmid)
-    bt_b_mopen := tests(b_mopen)
+    bt_b_pwmid := touches_of(since_formed(b_pwmid, 0, week_t), b_pwmid)
+    bt_b_pwl := touches_of(since_formed(b_pwl, 0, week_t), b_pwl)
+    bt_b_pwh := touches_of(since_formed(b_pwh, 0, week_t), b_pwh)
+    bt_b_wopen := touches_of(since_formed(b_wopen, 0, week_t), b_wopen)
+    bt_b_pmh := touches_of(since_formed(b_pmh, 0, month_t), b_pmh)
+    bt_b_pml := touches_of(since_formed(b_pml, 0, month_t), b_pml)
+    bt_b_pmmid := touches_of(since_formed(b_pmmid, 0, month_t), b_pmmid)
+    bt_b_mopen := touches_of(since_formed(b_mopen, 0, month_t), b_mopen)
     bt_lv_up := tests(lv_up)
     bt_lv_dn := tests(lv_dn)
     bt_b_ma200 := tests(b_ma200)

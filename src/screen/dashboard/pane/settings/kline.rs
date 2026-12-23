@@ -129,7 +129,7 @@ pub fn kline_cfg_view(
                     .label("Economic events on the chart")
                     .on_toggle(Message::EventsVisible),
                 checkbox(crate::widget::chart::kline::sync::short_labels())
-                    .label("Short labels on the candles (Bull Engulfing -> BE)")
+                    .label("Short names on the candles (Bullish Engulfing -> BE)")
                     .on_toggle(Message::ShortLabels),
                 text("For every chart.").size(crate::style::text_size::SMALL),
             ]

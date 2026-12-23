@@ -13,6 +13,7 @@ mod goldflow_bias;
 mod goldflow_ob;
 mod goldflow_profiles;
 mod interaction;
+mod labels;
 mod layout;
 mod liquidation_map;
 mod mtf_divergence;
@@ -20,6 +21,7 @@ pub mod options_em;
 mod order_flow;
 mod overlay;
 mod painting;
+mod harmonic;
 mod patterns;
 mod presentation;
 mod scene;
@@ -116,13 +118,14 @@ pub(crate) fn profile_live_price() -> bool {
 ///
 /// Keep plot, widget, and legend passes separate because `iced_wgpu` renders
 /// quads before meshes and text within each renderer layer.
-const PAINT_ORDER: [PaintStep; 19] = [
+const PAINT_ORDER: [PaintStep; 20] = [
     PaintStep::Canvas(CanvasLayer::PlotUnderlay),
     PaintStep::Canvas(CanvasLayer::StudyUnderlay),
     PaintStep::Canvas(CanvasLayer::SeriesPlots),
     PaintStep::Canvas(CanvasLayer::LivePriceLine),
     PaintStep::Canvas(CanvasLayer::SavedDrawings),
     PaintStep::Canvas(CanvasLayer::PriceBars),
+    PaintStep::Canvas(CanvasLayer::Notes),
     PaintStep::Canvas(CanvasLayer::YAxisLabels),
     PaintStep::Canvas(CanvasLayer::XAxisLabels),
     PaintStep::Canvas(CanvasLayer::MarketOverlay),
@@ -195,6 +198,16 @@ struct State {
     indicator_level_tags: Vec<(f64, iced::Color)>,
     /// Level labels of the last plot paint, laid out together in the overlay.
     level_labels: Vec<painting::marks::LevelLabelOut>,
+    /// The names and mouse-overs the plot layers asked for, and the boxes of the labels they
+    /// painted themselves; placed in the overlay with the others.
+    names: (Vec<labels::Request>, Vec<labels::Tip>),
+    label_slots: Vec<Rectangle>,
+    /// The boxes the footprint wrote over and under its bars.
+    bar_boxes: Vec<Rectangle>,
+    /// Order Flow's marks, for its panel and mouse-over.
+    order_flow_marks: order_flow::Marks,
+    /// Every mouse-over of the last overlay paint.
+    tips: Vec<labels::Tip>,
     dom_hover: Option<dom_histogram::DomHover>,
     /// The mouse was last seen over this chart (keyboard shortcuts: Windows hides the cursor
     /// position from the key after Alt).
@@ -211,8 +224,6 @@ struct State {
     footprint_hints: Vec<footprint::BehaviorHint>,
     /// The Order Flow summary panel's size button, where it was last painted.
     order_flow_button: Option<iced::Rectangle>,
-    /// The Order Flow summary panel, where it was last painted.
-    order_flow_panel: Option<iced::Rectangle>,
 }
 
 impl Default for State {
@@ -246,8 +257,12 @@ impl Default for State {
             pointer_inside: false,
             sync_seen: 0,
             order_flow_button: None,
-            order_flow_panel: None,
             level_labels: Vec::new(),
+            names: Default::default(),
+            label_slots: Vec::new(),
+            bar_boxes: Vec::new(),
+            order_flow_marks: Default::default(),
+            tips: Vec::new(),
             dom_hover: None,
         }
     }
@@ -859,6 +874,8 @@ impl<'a> KlineWidget<'a> {
                     if layer == CanvasLayer::PlotUnderlay {
                         state.indicator_level_tags.clear();
                         state.level_labels.clear();
+                        state.names = Default::default();
+                        let _ = labels::take();
                         painting::marks::LEVEL_LABELS.with(|list| list.borrow_mut().clear());
                         painting::marks::clear_label_slots();
                         if sync::grid_visible() {
@@ -874,6 +891,12 @@ impl<'a> KlineWidget<'a> {
                     painting::marks::LEVEL_TAGS.with(|tags| tags.borrow_mut().clear());
                     if layer == CanvasLayer::PriceBars {
                         footprint::BEHAVIOR_HINTS.with(|hints| hints.borrow_mut().clear());
+                        footprint::BAR_BOXES.with(|boxes| boxes.borrow_mut().clear());
+                    }
+                    // Order Flow's lines and dots go behind the candles
+                    let footprint = self.trade_data_enabled && self.footprint.visible;
+                    if layer == CanvasLayer::SeriesPlots && !footprint {
+                        state.order_flow_marks = self.paint_order_flow_marks(&mut inputs, scene);
                     }
                     self.plot_renderer().paint(
                         &mut inputs,
@@ -885,8 +908,17 @@ impl<'a> KlineWidget<'a> {
                         layer,
                     );
                     if layer == CanvasLayer::PriceBars {
+                        // (over the footprint's cells, which would hide them)
+                        if footprint {
+                            painting::set_dim(true);
+                            state.order_flow_marks =
+                                self.paint_order_flow_marks(&mut inputs, scene);
+                            painting::set_dim(false);
+                        }
                         state.footprint_hints = footprint::BEHAVIOR_HINTS
                             .with(|hints| std::mem::take(&mut *hints.borrow_mut()));
+                        state.bar_boxes = footprint::BAR_BOXES
+                            .with(|boxes| std::mem::take(&mut *boxes.borrow_mut()));
                     }
                     state.indicator_level_tags.extend(
                         painting::marks::LEVEL_TAGS
@@ -927,10 +959,17 @@ impl<'a> KlineWidget<'a> {
                         painting::marks::LEVEL_LABELS
                             .with(|list| std::mem::take(&mut *list.borrow_mut())),
                     );
+                    let (names, tips) = labels::take();
+                    state.names.0.extend(names);
+                    state.names.1.extend(tips);
+                    state.label_slots = painting::marks::label_slots();
                 }
                 CanvasLayer::SavedDrawings => self
                     .drawing_view_at(scene, None, state.interaction.modifiers())
-                    .fill_drawing_objects(&mut inputs, palette, accents, pixels),
+                    .fill_drawing_objects(&mut inputs, palette, accents, pixels, false),
+                CanvasLayer::Notes => self
+                    .drawing_view_at(scene, None, state.interaction.modifiers())
+                    .fill_drawing_objects(&mut inputs, palette, accents, pixels, true),
                 CanvasLayer::YAxisLabels => self.fill_y_axis_labels(
                     &mut inputs,
                     scene,
@@ -958,18 +997,55 @@ impl<'a> KlineWidget<'a> {
                     // the order flow panel is solid: marks behind a see-through panel printed
                     // through its text
                     painting::set_dim(false);
-                    let order_flow =
-                        self.paint_order_flow(&mut inputs, scene, state.order_flow_panel);
+                    let _ = labels::take();
+                    painting::marks::LEVEL_LABELS.with(|list| list.borrow_mut().clear());
+                    let order_flow = self.paint_order_flow_summary(
+                        &mut inputs,
+                        scene,
+                        &state.order_flow_marks,
+                    );
                     state.order_flow_button = order_flow.map(|o| o.0);
-                    state.order_flow_panel = order_flow.map(|o| o.1);
                     painting::set_dim(true);
                     self.paint_trend_bias(&mut inputs, scene);
                     painting::set_dim(false);
-                    painting::marks::layout_level_labels(
-                        &mut inputs,
-                        *scene.primary_plot(),
-                        state.level_labels.clone(),
+                    // every label of the chart in one place: the level column first, then the
+                    // names on the candles around it
+                    let plot = *scene.primary_plot();
+                    let mut levels = state.level_labels.clone();
+                    levels.extend(
+                        painting::marks::LEVEL_LABELS
+                            .with(|list| std::mem::take(&mut *list.borrow_mut())),
                     );
+                    let mut room = self.label_room(scene, plot);
+                    let candles_end = self.newest_candle_end(scene).unwrap_or(plot.x);
+                    for rect in painting::marks::layout_level_labels(
+                        &mut inputs,
+                        plot,
+                        candles_end,
+                        &state.label_slots,
+                        levels,
+                    ) {
+                        room.take(rect);
+                    }
+                    for rect in chrome::legend::footprint_summary_legend_rects(scene)
+                        .into_iter()
+                        .chain(state.label_slots.iter().copied())
+                        .chain(state.bar_boxes.iter().copied())
+                        .chain(order_flow.map(|o| o.1))
+                    {
+                        room.take(rect);
+                    }
+                    let (mut names, mut tips) = labels::take();
+                    names.extend(state.names.0.iter().cloned());
+                    // past the footprint's own boxes, which stand next to the bars
+                    if !state.bar_boxes.is_empty() {
+                        for name in &mut names {
+                            name.reach += 34.0;
+                        }
+                    }
+                    tips.extend(state.names.1.iter().cloned());
+                    labels::paint(&mut inputs, plot, &mut room, names);
+                    state.tips = tips;
                     self.paint_level_tags(&mut inputs, scene, &state.indicator_level_tags);
                     self.overlay_view(scene).paint(
                         &mut inputs,
@@ -1025,12 +1101,21 @@ impl<'a> KlineWidget<'a> {
                             state.footprint_pin.as_ref(),
                         );
                     }
-                    if self
-                        .instances_shown()
-                        .any(|instance| instance.kind.as_str() == order_flow::ID)
+                    painting::set_dim(false);
+                    let shown = scene
+                        .interaction
+                        .cursor
+                        .map(|cursor| Point::new(cursor.x_plot, cursor.y_plot))
+                        .or_else(labels::debug_cursor)
+                        .is_some_and(|at| {
+                            labels::paint_tip(&mut inputs, *scene.primary_plot(), at, &state.tips)
+                        });
+                    if !shown
+                        && self
+                            .instances_shown()
+                            .any(|instance| instance.kind.as_str() == order_flow::ID)
                     {
                         let _full = painting::AlphaScope::new(1.0);
-                        painting::set_dim(false);
                         order_flow::paint_tooltip(&mut inputs, scene);
                     }
                     if let Some(marquee) = state.marquee()
@@ -1324,6 +1409,14 @@ impl<'a> KlineWidget<'a> {
         modifiers: keyboard::Modifiers,
     ) -> Option<data::chart::kline::drawing::DrawingAnchor> {
         let view = self.drawing_view(scene);
+        if self
+            .drawing_snapshot
+            .active_tool
+            .points_kind()
+            .is_some_and(|kind| kind.is_freehand())
+        {
+            return view.freehand_anchor(panel_id, cursor_pos);
+        }
         if modifiers.shift()
             && let Some((origin, square)) = self
                 .drawing_snapshot
@@ -2827,6 +2920,30 @@ where
                         _ => {}
                     }
                 }
+                // a brush stroke ends where the button is let go
+                if matches!(
+                    mouse_event,
+                    mouse::Event::ButtonReleased(mouse::Button::Left)
+                ) && self
+                    .drawing_snapshot
+                    .active_tool
+                    .points_kind()
+                    .is_some_and(|kind| kind.is_freehand())
+                    && let Some(panel_id) = self.drawing_snapshot.draft_panel_id()
+                    && let Some(position) = cursor.position_in(layout.bounds())
+                    && let Some(scene) = self.cached_scene(state, layout, cursor)
+                    && let Some(anchor) = self.draft_anchor(
+                        &scene,
+                        panel_id,
+                        position,
+                        state.interaction.modifiers(),
+                    )
+                {
+                    shell.publish(M::from(KlineWidgetEvent::from(
+                        KlineWidgetDrawingEvent::AnchorPressed(anchor),
+                    )));
+                    state.scheduler.request(RenderRequest::All);
+                }
                 // Zoom to area (right click menu): drag a box, the chart zooms into it
                 if state.zoom_box.is_some() || sync::zoom_box_armed() {
                     let bounds = layout.bounds();
@@ -3641,7 +3758,10 @@ where
                                 })
                             }
                             LayerPlacement::Widget(size) => {
-                                let clip = if layer_kind == CanvasLayer::SavedDrawings {
+                                let clip = if matches!(
+                                    layer_kind,
+                                    CanvasLayer::SavedDrawings | CanvasLayer::Notes
+                                ) {
                                     let Some(environment) = state.scheduler.presentation() else {
                                         return;
                                     };
@@ -4268,9 +4388,9 @@ impl KlineWidget<'_> {
                 "patterns: {} bars, zigzag5 {} pivots, harmonics {:?}, zigzag8 {} pivots, elliott {:?}",
                 bars.len(),
                 z5.len(),
-                patterns::harmonics(&z5)
+                harmonic::patterns(&bars, &[harmonic::MEDIUM], &harmonic::Options::default())
                     .iter()
-                    .map(|h| (h.name, h.points[4].0))
+                    .map(|h| (h.name, h.d().0, h.reached, h.end))
                     .collect::<Vec<_>>(),
                 z8.len(),
                 patterns::elliott(&z8).map(|e| (
@@ -4323,33 +4443,66 @@ impl KlineWidget<'_> {
         let mut notes: Vec<String> = Vec::new();
         frame.with_clip(plot, |frame| {
             if harmonic {
-                let _alpha = self.indicator_alpha("core.harmonic-patterns");
-                // two swing sizes, the newest patterns first
-                let small_swings = self.input_bool("core.harmonic-patterns", "small_swings", true);
-                let mut found = patterns::harmonics(&patterns::zigzag(&bars, 5, 1.0));
-                if small_swings {
-                    found.extend(patterns::harmonics(&patterns::zigzag(&bars, 3, 0.8)));
+                const HA: &str = "core.harmonic-patterns";
+                let _alpha = self.indicator_alpha(HA);
+                let options = harmonic::Options {
+                    tolerance: self.input_f64(HA, "tolerance", 10.0).clamp(1.0, 30.0) / 100.0,
+                    on: harmonic::NAMES.map(|(_, id)| self.input_bool(HA, id, true)),
+                    abcd: self.input_bool(HA, "abcd", false),
+                };
+                let mut sizes = vec![harmonic::MEDIUM];
+                if self.input_bool(HA, "small_swings", true) {
+                    sizes.push(harmonic::SMALL);
                 }
-                found.sort_by_key(|h| h.points[4].0);
-                found.dedup_by_key(|h| h.points[4].0);
-                for pattern in found.iter().rev().take(3) {
-                    let color = if pattern.bullish {
+                if self.input_bool(HA, "large_swings", true) {
+                    sizes.push(harmonic::LARGE);
+                }
+                let found = harmonic::patterns(&bars, &sizes, &options);
+                let show_levels = self.input_bool(HA, "show_levels", true);
+                let count = self.input_f64(HA, "show_last", 1.0).clamp(1.0, 5.0) as usize;
+                let side = |bullish: bool| {
+                    if bullish {
                         iced::Color::from_rgb8(38, 200, 140)
                     } else {
                         iced::Color::from_rgb8(240, 80, 90)
-                    };
+                    }
+                };
+                let dashed = |color: iced::Color, segments: &'static [f32]| {
+                    canvas::Stroke {
+                        line_dash: canvas::LineDash { segments, offset: 0 },
+                        ..Default::default()
+                    }
+                    .with_color(color)
+                    .with_width(1.0)
+                };
+                let bar_px = scene.logical_bar_spacing().max(1.0);
+                let x_end = (scene.map_x_plot(0) + 8.0 * bar_px).min(plot.x + plot.width);
+                let map_y = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+                let forming = self
+                    .input_bool(HA, "show_forming", true)
+                    .then(|| harmonic::forming(&bars, harmonic::MEDIUM, &options))
+                    .flatten();
+                for pattern in found.iter().rev().take(count) {
+                    // the next one grows out of a finished one's swings: their letters collide
+                    if count == 1 && pattern.end.is_some() && forming.is_some() {
+                        continue;
+                    }
+                    // over: still there to look back at, but out of the way
+                    let over = pattern.end.is_some();
+                    let color = side(pattern.bullish).scale_alpha(if over { 0.55 } else { 1.0 });
                     let pts: Vec<Point> = pattern.points.iter().map(at).collect();
                     if pts.iter().any(|p| !p.x.is_finite()) {
                         continue;
                     }
-                    for tri in [[0usize, 1, 2], [2, 3, 4]] {
+                    let five = pts.len() == 5;
+                    for tri in pts.windows(3).step_by(2).filter(|_| five) {
                         let path = canvas::Path::new(|b| {
-                            b.move_to(pts[tri[0]]);
-                            b.line_to(pts[tri[1]]);
-                            b.line_to(pts[tri[2]]);
+                            b.move_to(tri[0]);
+                            b.line_to(tri[1]);
+                            b.line_to(tri[2]);
                             b.close();
                         });
-                        frame.fill(&path, color.scale_alpha(0.12));
+                        frame.fill(&path, color.scale_alpha(if over { 0.05 } else { 0.1 }));
                     }
                     for pair in pts.windows(2) {
                         frame.stroke(
@@ -4357,110 +4510,116 @@ impl KlineWidget<'_> {
                             canvas::Stroke::default().with_color(color).with_width(1.6),
                         );
                     }
-                    for (a, b) in [(0usize, 2usize), (2, 4), (1, 3)] {
+                    let ties: &[(usize, usize)] = if five { &[(0, 2), (2, 4), (1, 3)] } else { &[(0, 2), (1, 3)] };
+                    for (a, b) in ties {
                         frame.stroke(
-                            &canvas::Path::line(pts[a], pts[b]),
-                            canvas::Stroke {
-                                line_dash: canvas::LineDash { segments: &[3.0, 3.0], offset: 0 },
-                                ..Default::default()
-                            }
-                            .with_color(color.scale_alpha(0.6))
-                            .with_width(1.0),
+                            &canvas::Path::line(pts[*a], pts[*b]),
+                            dashed(color.scale_alpha(0.5), &[3.0, 3.0]),
                         );
                     }
-                    for (i, name) in ["X", "A", "B", "C", "D"].iter().enumerate() {
+                    let names: &[&str] = if five { &["X", "A", "B", "C", "D"] } else { &["A", "B", "C", "D"] };
+                    for (i, name) in names.iter().enumerate() {
                         label(frame, pts[i], pattern.points[i].2 > 0, (*name).to_owned(), color, 11.0);
                     }
-                    let d = pts[4];
-                    let high = pattern.points[4].2 > 0;
-                    let text_point = Point::new(d.x, if high { d.y - 16.0 } else { d.y + 16.0 });
+                    let d = pts[pts.len() - 1];
+                    let high = !pattern.bullish;
+                    let state = match (pattern.end, pattern.reached) {
+                        (Some((_, harmonic::End::Stopped)), 0) => "failed".to_owned(),
+                        (Some((_, harmonic::End::Stopped)), n) => format!("T{n}, then back"),
+                        (Some((_, harmonic::End::Target)), _) => "all targets".to_owned(),
+                        (Some((_, harmonic::End::Expired)), 0) => "no result".to_owned(),
+                        (_, 0) => "D confirmed".to_owned(),
+                        (_, n) => format!("T{n} reached"),
+                    };
                     label(
                         frame,
-                        text_point,
+                        Point::new(d.x, if high { d.y - 16.0 } else { d.y + 16.0 }),
                         high,
                         format!(
-                            "{} {} · AD {:.2} XA",
+                            "{} {} · {state} · {:.0}% off",
                             if pattern.bullish { "Bullish" } else { "Bearish" },
                             pattern.name,
-                            pattern.ad_xa
+                            pattern.deviation * 100.0
                         ),
                         color,
                         10.5,
                     );
+                    if over || !show_levels {
+                        continue;
+                    }
+                    let levels = [
+                        (pattern.stop, "invalid".to_owned(), iced::Color::from_rgb8(200, 150, 70)),
+                        (pattern.targets[0], "T1".to_owned(), color),
+                        (pattern.targets[1], "T2".to_owned(), color),
+                        (pattern.targets[2], "T3".to_owned(), color),
+                    ];
+                    for (i, (price, name, line)) in levels.into_iter().enumerate() {
+                        let done = i > 0 && i <= usize::from(pattern.reached);
+                        let y = map_y(price);
+                        if y < plot.y || y > plot.y + plot.height {
+                            continue;
+                        }
+                        let line = line.scale_alpha(if done { 0.35 } else { 0.8 });
+                        frame.stroke(
+                            &canvas::Path::line(Point::new(d.x, y), Point::new(x_end, y)),
+                            dashed(line, &[5.0, 3.0]),
+                        );
+                        painting::marks::push_level_label(painting::marks::LevelLabelOut {
+                            price,
+                            y,
+                            end_x: x_end,
+                            text: format!("{} {name} {price:.2}{}", pattern.name, if done { " ✓" } else { "" }),
+                            color: line,
+                        });
+                    }
                 }
-            }
-            if harmonic {
-                let _alpha = self.indicator_alpha("core.harmonic-patterns");
-                // the pattern still forming: X-A-B-C fit, D's potential reversal zone projected
-                let pivots = patterns::zigzag(&bars, 5, 1.0);
-                let forming = if self.input_bool("core.harmonic-patterns", "show_forming", true) {
-                    patterns::developing(&pivots)
-                } else {
-                    Vec::new()
-                };
-                let completed_any = !patterns::harmonics(&pivots).is_empty()
-                    || !patterns::harmonics(&patterns::zigzag(&bars, 3, 0.8)).is_empty();
-                if forming.is_empty() && !completed_any {
-                    notes.push("Harmonic: no completed or forming XABCD fits the ratio tables in the loaded bars".to_owned());
-                }
-                if let Some(first) = forming.first() {
-                    let color = if first.bullish {
-                        iced::Color::from_rgb8(38, 200, 140)
-                    } else {
-                        iced::Color::from_rgb8(240, 80, 90)
-                    };
-                    let pts: Vec<Point> = first.points.iter().map(at).collect();
+                if let Some(next) = &forming {
+                    let color = side(next.bullish).scale_alpha(0.75);
+                    let pts: Vec<Point> = next.points.iter().map(at).collect();
                     if pts.iter().all(|p| p.x.is_finite()) {
                         for pair in pts.windows(2) {
                             frame.stroke(
                                 &canvas::Path::line(pair[0], pair[1]),
-                                canvas::Stroke::default().with_color(color.scale_alpha(0.8)).with_width(1.4),
+                                canvas::Stroke::default().with_color(color).with_width(1.2),
                             );
                         }
                         for (i, name) in ["X", "A", "B", "C"].iter().enumerate() {
-                            label(frame, pts[i], first.points[i].2 > 0, (*name).to_owned(), color, 11.0);
+                            label(frame, pts[i], next.points[i].2 > 0, (*name).to_owned(), color, 11.0);
                         }
-                        let bar_px = scene.logical_bar_spacing().max(1.0);
-                        let x_end = (scene.map_x_plot(0) + 8.0 * bar_px).min(plot.x + plot.width);
-                        let names = forming.iter().map(|d| d.name).collect::<Vec<_>>().join(" / ");
-                        let lo = forming.iter().map(|d| d.prz.0).fold(f64::MAX, f64::min);
-                        let hi = forming.iter().map(|d| d.prz.1).fold(f64::MIN, f64::max);
+                        let (lo, hi) = next.zone;
                         let mid = (lo + hi) / 2.0;
-                        let y_mid = scene.map_primary_plot_with_anchor_f32(mid as f32, anchor);
+                        let (y_lo, y_hi, y_mid) = (map_y(lo), map_y(hi), map_y(mid));
                         frame.stroke(
                             &canvas::Path::line(pts[3], Point::new(x_end, y_mid)),
-                            canvas::Stroke {
-                                line_dash: canvas::LineDash { segments: &[4.0, 4.0], offset: 0 },
-                                ..Default::default()
-                            }
-                            .with_color(color.scale_alpha(0.7))
-                            .with_width(1.2),
+                            dashed(color, &[4.0, 4.0]),
                         );
-                        for price in [lo, hi] {
-                            let y = scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
-                            frame.stroke(
-                                &canvas::Path::line(Point::new(pts[3].x, y), Point::new(x_end, y)),
-                                canvas::Stroke {
-                                    line_dash: canvas::LineDash { segments: &[2.0, 3.0], offset: 0 },
-                                    ..Default::default()
-                                }
-                                .with_color(color)
-                                .with_width(1.0),
-                            );
-                        }
+                        frame.fill_rectangle(
+                            Point::new(pts[3].x, y_hi),
+                            Size::new((x_end - pts[3].x).max(1.0), (y_lo - y_hi).max(1.0)),
+                            color.scale_alpha(0.1),
+                        );
                         painting::marks::push_level_label(painting::marks::LevelLabelOut {
                             price: mid,
                             y: y_mid,
                             end_x: x_end,
                             text: format!(
-                                "D? {} {names} PRZ {:.2}-{:.2}",
-                                if first.bullish { "bullish" } else { "bearish" },
-                                lo,
-                                hi
+                                "{} D? {lo:.1}-{hi:.1}",
+                                next.name
                             ),
                             color,
-                            keep_zone_separate: false,
                         });
+                    }
+                }
+                if found.is_empty() && forming.is_none() {
+                    notes.push("Harmonic: no pattern within the tolerance in the loaded bars".to_owned());
+                } else if self.input_bool(HA, "show_record", true) {
+                    let (n, won, fair) = harmonic::record(&found, &bars);
+                    if n > 0 {
+                        notes.push(format!(
+                            "Harmonic, loaded bars: T1 before the stop in {won} of {n} ({:.0}%), {:.0}% by chance alone",
+                            100.0 * won as f64 / n as f64,
+                            100.0 * fair / n as f64
+                        ));
                     }
                 }
             }
@@ -4588,7 +4747,6 @@ impl KlineWidget<'_> {
                             end_x: x_end,
                             text: format!("CRITICAL {:.2} · {} turns", zone.price, zone.touches),
                             color,
-                            keep_zone_separate: false,
                         });
                     }
                     if show_tags {
@@ -4607,11 +4765,18 @@ impl KlineWidget<'_> {
                         volume: k.volume.total().to_f64(),
                     })
                     .collect();
-                match wyckoff::detect(&series) {
-                    None => notes.push(
-                        "Wyckoff: no active trading range - none started by a climax (heavy volume at the end of a trend), or the last one broke long ago"
-                            .to_owned(),
-                    ),
+                let rules = match self.input_str("core.vaynex-wyckoff", "strictness", "Strict").as_str() {
+                    "Loose" => wyckoff::LOOSE,
+                    "Normal" => wyckoff::NORMAL,
+                    _ => wyckoff::STRICT,
+                };
+                match wyckoff::detect(&series, &rules) {
+                    None => notes.push("Wyckoff: no trading range in play by these rules".to_owned()),
+                    Some(schematic) if schematic.waiting => notes.push(format!(
+                        "Wyckoff: {} at {:.2}, waiting for its range to be tested",
+                        if schematic.accumulation { "selling climax" } else { "buying climax" },
+                        if schematic.accumulation { schematic.bottom } else { schematic.top },
+                    )),
                     Some(schematic) => {
                         const WY: &str = "core.vaynex-wyckoff";
                         let color = if schematic.accumulation {
@@ -4678,7 +4843,7 @@ impl KlineWidget<'_> {
                                 });
                             }
                             // phases A-E along the bottom of the range
-                            let band_y = y_bottom + 14.0;
+                            let band_y = y_bottom + 38.0;
                             for (i, (phase, start)) in schematic.phases.iter().enumerate().filter(|_| show_phases) {
                                 let from = x_of(*start);
                                 let to = schematic.phases.get(i + 1).map_or(x1, |(_, next)| x_of(*next));
@@ -5626,7 +5791,6 @@ impl KlineWidget<'_> {
                         end_x: x_end,
                         text: format!("◆ UNTOUCHED {name} {ago}{unit} ago {price:.2}"),
                         color,
-                        keep_zone_separate: false,
                     });
                     tags.push((*price, color));
                 }
@@ -5636,16 +5800,26 @@ impl KlineWidget<'_> {
                 let Some((price, name, color)) = level else {
                     continue;
                 };
+                let content = format!("{} {name} {price:.2}", if above { "▲" } else { "▼" });
+                let at = Point::new(
+                    plot.x + plot.width - 8.0,
+                    if above {
+                        plot.y + 38.0
+                    } else {
+                        plot.y + plot.height - 40.0
+                    },
+                );
+                // over the order book's bars: a dark backing keeps it readable
+                let width = labels::text_width(&content, 10.5);
+                painting::marks::reserve_label_slot(at.x - width - 3.0, at.x + 3.0, at.y, 14.0);
+                frame.fill_rectangle(
+                    Point::new(at.x - width - 3.0, at.y - 7.0),
+                    Size::new(width + 6.0, 14.0),
+                    iced::Color::from_rgba8(13, 14, 18, 0.86),
+                );
                 frame.fill_text(canvas::Text {
-                    content: format!("{} {name} {price:.2}", if above { "▲" } else { "▼" }),
-                    position: Point::new(
-                        plot.x + plot.width - 8.0,
-                        if above {
-                            plot.y + 38.0
-                        } else {
-                            plot.y + plot.height - 40.0
-                        },
-                    ),
+                    content,
+                    position: at,
                     color,
                     size: 10.5.into(),
                     align_x: iced::Alignment::End.into(),
@@ -5827,13 +6001,18 @@ impl KlineWidget<'_> {
             }
             _ => return tags,
         };
-        let blocks = goldflow_ob::order_blocks(
+        let mut blocks = goldflow_ob::order_blocks(
             &klines,
             timeframe.to_milliseconds(),
             settings,
             data::htf_key(&series.ticker_info),
             data::asset_code(&series.ticker_info) == 2,
         );
+        if config.get("show_odds").and_then(|v| v.as_bool()) == Some(false) {
+            for block in &mut blocks {
+                block.odds = None;
+            }
+        }
         if std::env::var_os("VAYNEX_DEBUG_SEGMENTS").is_some() {
             log::info!(
                 "order blocks: {} klines, {} blocks: {:?}",
@@ -5906,7 +6085,9 @@ impl KlineWidget<'_> {
                     2 => 0.78,
                     _ => 0.55,
                 };
-                let color = ranked_color(picked, default, block.color(), factor);
+                let color = ranked_color(picked, default, block.color(), factor)
+                    // price came back into it once: weaker, and seen to be
+                    .scale_alpha(if block.fresh { 1.0 } else { 0.45 });
                 frame.stroke(
                     &canvas::Path::line(Point::new(x0, y), Point::new(x_end, y)),
                     canvas::Stroke::default()
@@ -5920,7 +6101,6 @@ impl KlineWidget<'_> {
                         end_x: x_end,
                         text: block.label(),
                         color,
-                        keep_zone_separate: false,
                     });
                 }
                 if show_tags && block.rank >= 2 {
@@ -6449,7 +6629,6 @@ impl KlineWidget<'_> {
                                 end_x: right_edge.min(x_newest.max(x1 + 60.0)),
                                 text: format!("{name} {}", if is_high { "HIGH" } else { "LOW" }),
                                 color,
-                                keep_zone_separate: false,
                             });
                         }
                     }
@@ -6670,6 +6849,52 @@ impl KlineWidget<'_> {
 }
 
 impl KlineWidget<'_> {
+    /// The candles on screen as what a name must not cover.
+    fn label_room(&self, scene: &Scene, plot: Rectangle) -> labels::Room {
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let y_of =
+            |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+        let coordinates = self.coordinates();
+        let points: Vec<_> = match coordinates.series.first().map(|s| s.points()) {
+            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => points
+                .filter_map(|(_, point)| {
+                    let unit = scene.x.axis.unit_from_time_f32(point.kline.time)?;
+                    let x = scene.map_x_plot_f32(unit);
+                    (x > plot.x - 20.0 && x < plot.x + plot.width + 20.0).then(|| {
+                        (
+                            x,
+                            y_of(point.kline.high.to_f64()),
+                            y_of(point.kline.low.to_f64()),
+                        )
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        // the footprint's table under the bars is no place for a name
+        let mut area = plot;
+        if self.trade_data_enabled && self.footprint.visible {
+            area.height -= footprint::stats_band_px(&self.footprint);
+        }
+        labels::Room::new(
+            area,
+            points.into_iter(),
+            (scene.logical_bar_spacing() * 0.4).max(1.0),
+        )
+    }
+
+    /// The right edge of the newest candle.
+    fn newest_candle_end(&self, scene: &Scene) -> Option<f32> {
+        let base = self.series.first()?;
+        let unit = scene.x_unit_for_time(base.latest_point()?.kline.time)?;
+        Some(scene.map_x_plot(unit) + scene.logical_bar_spacing() * 0.5)
+    }
+
     /// Price-axis tags of the levels that matter: OI confluence / heavy walls, gamma flip,
     /// alerts and indicator key levels. Drawn under the last-price tag.
     fn paint_level_tags(
@@ -6751,11 +6976,24 @@ impl KlineWidget<'_> {
         let text_size = TEXT_SIZE * scale;
         let height = text_size + 4.0;
         let map_price = |price| scene.map_primary_plot_with_anchor_f32(price, anchor);
+        // tags step aside for each other and for the last price's (two lines high); one with no
+        // room next to its price is left out: its level's label names the price
+        let mut taken: Vec<(f32, f32)> = self
+            .series
+            .first()
+            .and_then(|base| base.latest_point())
+            .map(|point| (map_price(point.kline.close.to_f64() as f32), height * 1.5))
+            .into_iter()
+            .collect();
         for tag in tags {
             let y = map_price(tag.price as f32);
-            let Some(y) = visible_axis_tag_center(y, plot) else {
+            let Some(y) = visible_axis_tag_center(y, plot)
+                .and_then(|y| free_tag_center(y, height, &taken))
+                .filter(|y| visible_axis_tag_center(*y, plot).is_some())
+            else {
                 continue;
             };
+            taken.push((y, height));
             let content = scene.format_primary_cursor_label(tag.price as f32);
             let rect = scene.layout.y_axis_badge_bounds(
                 y - height * 0.5,
@@ -6774,6 +7012,37 @@ impl KlineWidget<'_> {
                 ..Default::default()
             });
         }
+    }
+}
+
+/// The free centre nearest to `y` for a tag `height` high among `taken` (centre, height), at
+/// most a tag's height away; None when there is none, or another tag already shows this spot.
+fn free_tag_center(y: f32, height: f32, taken: &[(f32, f32)]) -> Option<f32> {
+    let gap = |other: f32| (height + other) * 0.5 + 1.0;
+    let free = |c: f32| taken.iter().all(|(t, h)| (c - t).abs() >= gap(*h) - 0.01);
+    if taken.iter().any(|(t, _)| (y - t).abs() < 1.5) {
+        return None;
+    }
+    std::iter::once(y)
+        .chain(taken.iter().flat_map(|(t, h)| [t - gap(*h), t + gap(*h)]))
+        .filter(|c| (c - y).abs() <= height && free(*c))
+        .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::free_tag_center;
+
+    #[test]
+    fn tags_step_aside_or_are_left_out() {
+        assert_eq!(free_tag_center(100.0, 14.0, &[]), Some(100.0));
+        // half over another: right under it
+        assert_eq!(free_tag_center(106.0, 14.0, &[(100.0, 14.0)]), Some(115.0));
+        assert_eq!(free_tag_center(94.0, 14.0, &[(100.0, 14.0)]), Some(85.0));
+        // the same price twice, and no room near
+        assert_eq!(free_tag_center(100.5, 14.0, &[(100.0, 14.0)]), None);
+        let full = [(85.0, 14.0), (100.0, 14.0), (115.0, 14.0), (130.0, 14.0)];
+        assert_eq!(free_tag_center(106.0, 14.0, &full), None);
     }
 }
 

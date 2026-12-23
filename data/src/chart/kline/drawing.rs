@@ -71,6 +71,15 @@ pub enum DrawingTool {
     FibWedge,
     GannSquareFixed,
     InsidePitchfork,
+    Ellipse,
+    TriangleShape,
+    Arc,
+    Brush,
+    Highlighter,
+    Callout,
+    PriceLabel,
+    ArrowUp,
+    ArrowDown,
 }
 
 /// Groups of the drawing sidebar (TradingView keeps related tools under one button).
@@ -148,7 +157,20 @@ impl ToolGroup {
                 T::Pitchfan,
             ],
             Self::Gann => &[T::GannBox, T::GannSquareFixed, T::GannSquare, T::GannFan],
-            Self::Shapes => &[T::Box, T::Path, T::Text],
+            Self::Shapes => &[
+                T::Box,
+                T::Ellipse,
+                T::TriangleShape,
+                T::Arc,
+                T::Path,
+                T::Brush,
+                T::Highlighter,
+                T::Text,
+                T::Callout,
+                T::PriceLabel,
+                T::ArrowUp,
+                T::ArrowDown,
+            ],
             Self::Patterns => &[
                 T::XabcdPattern,
                 T::CypherPattern,
@@ -250,6 +272,15 @@ pub enum PointsKind {
     FibWedge,
     GannSquareFixed,
     InsidePitchfork,
+    Ellipse,
+    TriangleShape,
+    Arc,
+    Brush,
+    Highlighter,
+    Callout,
+    PriceLabel,
+    ArrowUp,
+    ArrowDown,
 }
 
 impl PointsKind {
@@ -296,7 +327,14 @@ impl PointsKind {
             Self::ThreeDrives => Some(7),
             Self::FibSpiral | Self::GannSquareFixed => Some(2),
             Self::FibWedge | Self::InsidePitchfork => Some(3),
-            Self::Path | Self::WyckoffAccumulation | Self::WyckoffDistribution => None,
+            Self::PriceLabel | Self::ArrowUp | Self::ArrowDown => Some(1),
+            Self::Ellipse | Self::Callout => Some(2),
+            Self::TriangleShape | Self::Arc => Some(3),
+            Self::Path
+            | Self::Brush
+            | Self::Highlighter
+            | Self::WyckoffAccumulation
+            | Self::WyckoffDistribution => None,
         }
     }
 
@@ -305,6 +343,7 @@ impl PointsKind {
             Some(n) => n,
             None => match self {
                 Self::Path => 24,
+                Self::Brush | Self::Highlighter => FREEHAND_POINTS,
                 _ => 9,
             },
         }
@@ -313,8 +352,36 @@ impl PointsKind {
     pub const fn min_points(self) -> usize {
         match self.required() {
             Some(n) => n,
+            // a click that only shook a little is no stroke yet
+            None if self.is_freehand() => 5,
             None => 2,
         }
+    }
+
+    /// Drawn with the mouse held (or between two clicks): every move adds a point.
+    pub const fn is_freehand(self) -> bool {
+        matches!(self, Self::Brush | Self::Highlighter)
+    }
+
+    /// Carries a text the trader writes.
+    pub const fn has_text(self) -> bool {
+        matches!(
+            self,
+            Self::Text | Self::Callout | Self::ArrowUp | Self::ArrowDown
+        )
+    }
+
+    /// The text a new one starts with.
+    fn first_text(self) -> String {
+        match self {
+            Self::Text | Self::Callout => "Text".to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// A closed shape whose inside is tinted in the line's colour.
+    pub const fn is_filled_shape(self) -> bool {
+        matches!(self, Self::Ellipse | Self::TriangleShape)
     }
 
     /// Labels written at the points.
@@ -365,7 +432,16 @@ impl PointsKind {
             | Self::GannFan
             | Self::CyclicLines
             | Self::TimeCycles
-            | Self::SineLine => &[],
+            | Self::SineLine
+            | Self::Ellipse
+            | Self::TriangleShape
+            | Self::Arc
+            | Self::Brush
+            | Self::Highlighter
+            | Self::Callout
+            | Self::PriceLabel
+            | Self::ArrowUp
+            | Self::ArrowDown => &[],
         }
     }
 
@@ -391,6 +467,15 @@ impl PointsKind {
             Self::FibWedge => DrawingTool::FibWedge,
             Self::GannSquareFixed => DrawingTool::GannSquareFixed,
             Self::InsidePitchfork => DrawingTool::InsidePitchfork,
+            Self::Ellipse => DrawingTool::Ellipse,
+            Self::TriangleShape => DrawingTool::TriangleShape,
+            Self::Arc => DrawingTool::Arc,
+            Self::Brush => DrawingTool::Brush,
+            Self::Highlighter => DrawingTool::Highlighter,
+            Self::Callout => DrawingTool::Callout,
+            Self::PriceLabel => DrawingTool::PriceLabel,
+            Self::ArrowUp => DrawingTool::ArrowUp,
+            Self::ArrowDown => DrawingTool::ArrowDown,
             Self::InfoLine => DrawingTool::InfoLine,
             Self::TrendAngle => DrawingTool::TrendAngle,
             Self::Crossline => DrawingTool::Crossline,
@@ -424,6 +509,9 @@ impl PointsKind {
         self.tool().label()
     }
 }
+
+/// The most points a brush stroke keeps.
+pub const FREEHAND_POINTS: usize = 400;
 
 /// Line pattern of a drawing's strokes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -649,6 +737,15 @@ impl DrawingTool {
             Self::FibWedge => PointsKind::FibWedge,
             Self::GannSquareFixed => PointsKind::GannSquareFixed,
             Self::InsidePitchfork => PointsKind::InsidePitchfork,
+            Self::Ellipse => PointsKind::Ellipse,
+            Self::TriangleShape => PointsKind::TriangleShape,
+            Self::Arc => PointsKind::Arc,
+            Self::Brush => PointsKind::Brush,
+            Self::Highlighter => PointsKind::Highlighter,
+            Self::Callout => PointsKind::Callout,
+            Self::PriceLabel => PointsKind::PriceLabel,
+            Self::ArrowUp => PointsKind::ArrowUp,
+            Self::ArrowDown => PointsKind::ArrowDown,
             Self::InfoLine => PointsKind::InfoLine,
             Self::TrendAngle => PointsKind::TrendAngle,
             Self::Crossline => PointsKind::Crossline,
@@ -684,7 +781,7 @@ impl DrawingTool {
     }
 
     pub const fn supports_magnet(self) -> bool {
-        !matches!(self, Self::Cursor | Self::Measure | Self::Text)
+        !matches!(self, Self::Cursor | Self::Measure | Self::Text | Self::Brush | Self::Highlighter)
     }
 
     pub const fn label(self) -> &'static str {
@@ -729,6 +826,15 @@ impl DrawingTool {
             Self::FibWedge => "Fib wedge (apex, then the two edges)",
             Self::GannSquareFixed => "Gann square fixed (square on screen)",
             Self::InsidePitchfork => "Inside pitchfork (3 clicks)",
+            Self::Ellipse => "Circle / ellipse (corner to corner, Shift = circle)",
+            Self::TriangleShape => "Triangle (3 clicks)",
+            Self::Arc => "Curve (start, end, then the bend)",
+            Self::Brush => "Brush (hold and draw)",
+            Self::Highlighter => "Highlighter (hold and draw)",
+            Self::Callout => "Callout (the spot, then the text box)",
+            Self::PriceLabel => "Price label",
+            Self::ArrowUp => "Arrow up",
+            Self::ArrowDown => "Arrow down",
             Self::InfoLine => "Info line (price, %, bars, time, angle)",
             Self::TrendAngle => "Trend angle",
             Self::Crossline => "Cross line (Alt+C)",
@@ -788,7 +894,7 @@ impl DrawingTool {
                 style.stroke_width = 1.5;
                 style.fill_color = Some(DrawingColor::accent(ThemeAccent::One, 0.14));
             }
-            Self::Arrow | Self::Path | Self::Text => {
+            Self::Arrow | Self::Path | Self::Text | Self::Arc | Self::Brush => {
                 style.stroke_width = 1.5;
             }
             Self::ElliottImpulse | Self::ElliottCorrection | Self::ElliottTriangle => {
@@ -797,7 +903,19 @@ impl DrawingTool {
             Self::WyckoffAccumulation | Self::WyckoffDistribution => {
                 style.stroke_width = 1.0;
             }
-            Self::HorizontalRay => {
+            Self::Ellipse | Self::TriangleShape => {
+                style.stroke_width = 1.2;
+                style.fill_color = Some(DrawingColor::accent(ThemeAccent::One, 0.14));
+            }
+            Self::Highlighter => {
+                style.stroke_width = 12.0;
+                style.opacity = 30;
+            }
+            Self::HorizontalRay
+            | Self::Callout
+            | Self::PriceLabel
+            | Self::ArrowUp
+            | Self::ArrowDown => {
                 style.stroke_width = 1.0;
             }
             Self::FibChannel
@@ -1163,6 +1281,9 @@ pub struct DrawingStyle {
     /// Fixed range volume profile (TradingView's FRVP inputs).
     #[serde(default)]
     pub profile: ProfileOptions,
+    /// The time frames it shows on (all unless the trader narrows them).
+    #[serde(default, skip_serializing_if = "ShownOn::is_all")]
+    pub shown_on: ShownOn,
 }
 
 /// How a fixed range volume profile splits its range into rows.
@@ -1238,7 +1359,35 @@ impl Default for DrawingStyle {
             text_size: default_text_size(),
             opacity: super::full_opacity(),
             profile: ProfileOptions::default(),
+            shown_on: ShownOn::default(),
         }
+    }
+}
+
+/// The time frames a drawing shows on: from one bar length to another, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownOn {
+    pub from_ms: u64,
+    pub to_ms: u64,
+}
+
+impl Default for ShownOn {
+    fn default() -> Self {
+        Self {
+            from_ms: 0,
+            to_ms: u64::MAX,
+        }
+    }
+}
+
+impl ShownOn {
+    pub fn is_all(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `None`: a chart without a time frame (tick bars) shows every drawing.
+    pub fn includes(self, timeframe_ms: Option<u64>) -> bool {
+        timeframe_ms.is_none_or(|ms| (self.from_ms..=self.to_ms).contains(&ms))
     }
 }
 
@@ -1324,6 +1473,11 @@ impl DrawingStyleDefaults {
             _ => return false,
         };
 
+        // a new drawing shows on every time frame, whatever the last one was narrowed to
+        let style = DrawingStyle {
+            shown_on: ShownOn::default(),
+            ..style
+        };
         if *stored_style == style {
             return false;
         }
@@ -1442,7 +1596,9 @@ impl DrawingDraft {
             Self::Levels { start, kind, .. } => {
                 matches!(kind, LevelsKind::Fib).then_some((*start, false))
             }
-            Self::Points { points, .. } => points.last().map(|point| (*point, false)),
+            Self::Points { kind, points, .. } => points
+                .last()
+                .map(|point| (*point, matches!(kind, PointsKind::Ellipse))),
         }
     }
 
@@ -1460,6 +1616,10 @@ impl DrawingDraft {
         };
         if anchor.panel_id != current.panel_id {
             return Some(false);
+        }
+        if kind.is_freehand() {
+            // the button let go, or the second click
+            return Some(points.len() >= kind.min_points());
         }
         // a click on the same spot as the last point (double click) finishes a free-length tool
         if kind.required().is_none()
@@ -1493,11 +1653,7 @@ impl DrawingDraft {
                 DrawingObject::Points {
                     kind,
                     points,
-                    text: if kind == PointsKind::Text {
-                        "Text".to_owned()
-                    } else {
-                        String::new()
-                    },
+                    text: kind.first_text(),
                 },
                 style,
             )),
@@ -1506,11 +1662,28 @@ impl DrawingDraft {
     }
 
     pub fn update_anchor(&mut self, anchor: DrawingAnchor) -> bool {
-        if let Self::Points { current, .. } = self {
+        if let Self::Points {
+            kind,
+            points,
+            current,
+            ..
+        } = self
+        {
             if anchor.panel_id != current.panel_id {
                 return false;
             }
             *current = anchor;
+            if kind.is_freehand() && points.last() != Some(&anchor) {
+                if points.len() + 1 >= kind.max_points() {
+                    // a very long stroke: every other point goes, the shape stays
+                    let mut odd = false;
+                    points.retain(|_| {
+                        odd = !odd;
+                        odd
+                    });
+                }
+                points.push(anchor);
+            }
             return true;
         }
         match self {
@@ -1583,11 +1756,7 @@ impl DrawingDraft {
                 DrawingObject::Points {
                     kind: *kind,
                     points,
-                    text: if *kind == PointsKind::Text {
-                        "Text".to_owned()
-                    } else {
-                        String::new()
-                    },
+                    text: kind.first_text(),
                 }
             }
         }
@@ -1780,6 +1949,15 @@ impl DrawingObject {
                 PointsKind::FibWedge => "Fib Wedge",
                 PointsKind::GannSquareFixed => "Gann Square Fixed",
                 PointsKind::InsidePitchfork => "Inside Pitchfork",
+                PointsKind::Ellipse => "Ellipse",
+                PointsKind::TriangleShape => "Triangle",
+                PointsKind::Arc => "Curve",
+                PointsKind::Brush => "Brush",
+                PointsKind::Highlighter => "Highlighter",
+                PointsKind::Callout => "Callout",
+                PointsKind::PriceLabel => "Price Label",
+                PointsKind::ArrowUp => "Arrow Up",
+                PointsKind::ArrowDown => "Arrow Down",
                 PointsKind::InfoLine => "Info Line",
                 PointsKind::TrendAngle => "Trend Angle",
                 PointsKind::Crossline => "Cross Line",
@@ -2577,5 +2755,37 @@ mod position_drag_tests {
             side(&long, DrawingHandleKind::PositionTarget, at(44, 140)),
             (LevelsKind::Long, YUnit(90), Some(YUnit(140)))
         );
+    }
+}
+
+#[cfg(test)]
+mod shown_on_tests {
+    use super::*;
+
+    #[test]
+    fn a_drawing_shows_on_its_time_frames_and_old_styles_on_all() {
+        let hours = ShownOn {
+            from_ms: 3_600_000,
+            to_ms: 14_400_000,
+        };
+        assert!(!hours.includes(Some(900_000)));
+        assert!(hours.includes(Some(3_600_000)));
+        assert!(hours.includes(Some(14_400_000)));
+        assert!(!hours.includes(Some(86_400_000)));
+        assert!(hours.includes(None));
+
+        // styles saved before the setting existed have no such field
+        let saved = serde_json::to_value(DrawingStyle::default()).unwrap();
+        assert!(saved.get("shown_on").is_none());
+        let back: DrawingStyle = serde_json::from_value(saved).unwrap();
+        assert!(back.shown_on.is_all());
+
+        let limited = DrawingStyle {
+            shown_on: hours,
+            ..DrawingStyle::default()
+        };
+        let text = serde_json::to_string(&limited).unwrap();
+        let back: DrawingStyle = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.shown_on, hours);
     }
 }

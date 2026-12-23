@@ -90,6 +90,8 @@ pub enum Message {
     SyncCharts(bool),
     /// History: show only one tag's trades ("All tags" = every trade).
     TagFilter(String),
+    /// Statistics by group: every account's trades, not the active one's only.
+    AllAccounts(bool),
     /// Close half of one position at the current price.
     CloseHalf(u32),
     Mode(&'static str),
@@ -165,6 +167,16 @@ enum OrderKind {
     Stop,
 }
 
+impl OrderKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Market => "Market",
+            Self::Limit => "Limit",
+            Self::Stop => "Stop",
+        }
+    }
+}
+
 /// What an order carries to its position beyond the stop and the target: a trailing stop, a
 /// partial take profit and the setup's tag.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -181,6 +193,9 @@ pub(super) struct Exits {
     /// The setup's name, for the journal and the statistics ("" = none).
     #[serde(default)]
     pub tag: String,
+    /// How it got in: "Market", "Limit" or "Stop" ("" = not known).
+    #[serde(default)]
+    pub order: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,6 +357,27 @@ pub struct ClosedTrade {
     /// average exit price.
     #[serde(default)]
     pub partial: bool,
+    /// The chart it was made on ("XAUUSDT 5m"), the replay it belongs to (when that was started,
+    /// ms) and its order ("Market", "Limit", "Stop"). Empty / 0 on trades from before 0.12.113.
+    #[serde(default)]
+    pub market: String,
+    #[serde(default)]
+    pub run: u64,
+    #[serde(default)]
+    pub order: String,
+    /// What random entries with its side, stop and target made on the bars seen then.
+    #[serde(default)]
+    pub chance: Option<Chance>,
+}
+
+/// Random entries' results for one trade.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Chance {
+    /// Mean and standard deviation, in R.
+    pub r: f64,
+    pub sd: f64,
+    /// Share that ended in profit, %.
+    pub win: f64,
 }
 
 /// A practice account kept across replays (data folder, `replay-accounts.json`).
@@ -566,6 +602,9 @@ pub struct Replay {
     pub(super) random_range: &'static str,
     /// History: only trades with this tag ("" = all).
     tag_filter: String,
+    all_accounts: bool,
+    /// When this replay was started (ms): its trades' `run`.
+    run: u64,
     /// The account's trades before this replay started (the baseline uses this replay's).
     pub(super) first_trade: usize,
     /// The random baseline, kept until a trade closes or the replay moves.
@@ -1194,6 +1233,8 @@ impl Replay {
             partial_choice: "Off",
             tag_text: String::new(),
             tag_filter: String::new(),
+            all_accounts: false,
+            run: exchange::UnixMs::now().as_u64(),
             random_range: RANDOM_RANGES[0],
             first_trade: 0,
             baseline_cache: Default::default(),
@@ -1863,6 +1904,18 @@ impl Replay {
         let r = if p.risk > 0.0 { pnl / p.risk } else { 0.0 };
         let price = exit_price;
         let p = Position { units, ..p };
+        let chance = (p.risk > 0.0 && !cfg!(test))
+            .then(|| {
+                let seen = &self.full[..=self.pos.min(self.full.len().saturating_sub(1))];
+                chance_of(
+                    seen,
+                    p.long,
+                    (p.entry - p.first_stop).abs(),
+                    (p.target - p.entry).abs(),
+                    closed_at ^ u64::from(p.id),
+                )
+            })
+            .flatten();
         self.closed.push(ClosedTrade {
             entry_source: p.entry_source,
             long: p.long,
@@ -1892,6 +1945,10 @@ impl Replay {
             bars: p.bars,
             tag: p.exits.tag.clone(),
             partial,
+            market: self.label.clone(),
+            run: self.run,
+            order: p.exits.order.clone(),
+            chance,
         });
         journal(
             &self.label,
@@ -2159,6 +2216,7 @@ impl Replay {
             partial_r,
             partial_frac,
             tag: self.tag_text.trim().to_owned(),
+            order: self.kind.label().to_owned(),
         }
     }
 
@@ -2707,6 +2765,7 @@ impl Replay {
             Message::RandomRange(range) => self.random_range = range,
             Message::StepInterval(label) => self.interval = interval_of(label),
             Message::SyncCharts(on) => self.sync_charts = *on,
+            Message::AllAccounts(on) => self.all_accounts = *on,
             Message::TagFilter(tag) => {
                 self.tag_filter = if tag == ALL_TAGS {
                     String::new()
@@ -4812,51 +4871,164 @@ impl Replay {
         Self::section("VS RANDOM ENTRIES (THIS REPLAY)", body)
     }
 
+    /// The trades the group statistics count: the active account's, or every account's.
+    fn counted(&self) -> Vec<&ClosedTrade> {
+        let others = self
+            .other_accounts
+            .iter()
+            .filter(|_| self.all_accounts)
+            .flat_map(|a| &a.closed);
+        self.closed.iter().chain(others).collect()
+    }
+
     fn groups_view(&self) -> Element<'_, Message> {
-        let rows = |groups: Vec<(String, usize, usize, f64)>| {
-            let mut col = column![].spacing(2);
-            for (name, n, won, r) in groups {
-                col = col.push(Self::kv_owned(
-                    name,
-                    format!(
-                        "{n} trade{}  {:.0}% won  {r:+.1}R",
-                        if n == 1 { "" } else { "s" },
-                        won as f64 / n.max(1) as f64 * 100.0
-                    ),
-                    Some(pnl_color(r)),
-                ));
+        let trades = self.counted();
+        let line = |g: &Group| {
+            let chance = g.chance().map_or_else(String::new, |(r, _)| {
+                format!("  (random {r:+.2}R)")
+            });
+            column![
+                row![
+                    text(g.name.clone()).size(12).width(Length::Fill),
+                    text(format!("{:+.2}R a trade", g.mean_r()))
+                        .size(12)
+                        .color(pnl_color(g.r)),
+                ],
+                text(format!(
+                    "{} trade{}, {:.0}% won, {:+.1}R{chance}{}",
+                    g.trades,
+                    if g.trades == 1 { "" } else { "s" },
+                    g.won as f64 / g.trades.max(1) as f64 * 100.0,
+                    g.r,
+                    g.verdict().map_or_else(String::new, |v| format!(" \u{00B7} {v}"))
+                ))
+                .size(10)
+                .color(DIM),
+            ]
+            .spacing(0)
+        };
+        let block = |title: &'static str, groups: Vec<Group>| {
+            let mut col = column![text(title).size(11).color(DIM)].spacing(4);
+            for g in &groups {
+                col = col.push(line(g));
             }
             col
         };
-        let mut sessions = grouped(&self.closed, |t| session_of(t.opened_at).to_owned());
+        let or = |value: &str, none: &str| {
+            if value.is_empty() { none } else { value }.to_owned()
+        };
+        let mut sessions = grouped(&trades, |t| session_of(t.opened_at).to_owned());
         let order = ["Asia 00-07", "London 07-13", "New York 13-21", "Late 21-24"];
-        sessions.sort_by_key(|g| order.iter().position(|o| *o == g.0));
-        let mut days = grouped(&self.closed, |t| weekday_of(t.opened_at).to_owned());
+        sessions.sort_by_key(|g| order.iter().position(|o| *o == g.name));
+        let mut days = grouped(&trades, |t| weekday_of(t.opened_at).to_owned());
         let week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        days.sort_by_key(|g| week.iter().position(|o| *o == g.0));
-        let mut col = column![
-            text("By session (UTC, when opened)").size(11).color(DIM),
-            rows(sessions),
-            text("By weekday").size(11).color(DIM),
-            rows(days),
-        ]
-        .spacing(4);
-        let tagged = grouped(&self.closed, |t| {
-            if t.tag.is_empty() {
-                "(no tag)".to_owned()
-            } else {
-                t.tag.clone()
-            }
-        });
-        if tagged.len() > 1 || tagged.first().is_some_and(|g| g.0 != "(no tag)") {
-            col = col
-                .push(text("By setup tag").size(11).color(DIM))
-                .push(rows(tagged));
+        days.sort_by_key(|g| week.iter().position(|o| *o == g.name));
+        let mut col = column![].spacing(8);
+        if !self.other_accounts.is_empty() {
+            col = col.push(
+                iced::widget::checkbox(self.all_accounts)
+                    .label("Count every account's trades")
+                    .text_size(12)
+                    .size(14)
+                    .on_toggle(Message::AllAccounts),
+            );
         }
+        // a split with one unnamed part tells nothing
+        let named = |groups: &[Group], none: &str| groups.iter().any(|g| g.name != none);
+        let by_order = grouped(&trades, |t| or(&t.order, "(not noted)"));
+        let by_market = grouped(&trades, |t| or(&t.market, "(not noted)"));
+        let by_tag = grouped(&trades, |t| or(&t.tag, "(no tag)"));
+        col = col
+            .push(block("By session (UTC, when opened)", sessions))
+            .push(block("By weekday", days))
+            .push(block(
+                "By side",
+                grouped(&trades, |t| if t.long { "Long" } else { "Short" }.to_owned()),
+            ));
+        if named(&by_order, "(not noted)") {
+            col = col.push(block("By order", by_order));
+        }
+        if named(&by_market, "(not noted)") {
+            col = col.push(block("By chart", by_market));
+        }
+        if named(&by_tag, "(no tag)") {
+            col = col.push(block("By setup tag", by_tag));
+        }
+        col = col.push(
+            text(format!(
+                "Random = random entries with each trade's side, stop and target, on the bars that replay had shown. Under {GROUP_MIN_TRADES} trades a group says little; with many groups one can look good by luck."
+            ))
+            .size(10)
+            .color(DIM),
+        );
         Self::section("WHEN AND WHAT WORKS", col.into())
     }
 
+    /// Every replay with trades, the newest first.
+    fn runs_view(&self) -> Element<'_, Message> {
+        const SHOWN: usize = 12;
+        let trades = self.counted();
+        let mut runs = grouped(&trades, |t| t.run.to_string());
+        runs.retain(|g| g.name != "0");
+        runs.sort_by_key(|g| std::cmp::Reverse(g.name.parse::<u64>().unwrap_or(0)));
+        let mut col = column![].spacing(5);
+        if runs.is_empty() {
+            col = col.push(
+                text("Each replay you trade in gets a line here from now on.")
+                    .size(11)
+                    .color(DIM),
+            );
+        }
+        for g in runs.iter().take(SHOWN) {
+            let run = g.name.parse::<u64>().unwrap_or(0);
+            let started = chrono::DateTime::from_timestamp_millis(run as i64)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%d %b %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let now = if run == self.run { " (now)" } else { "" };
+            col = col.push(
+                column![
+                    row![
+                        text(format!("{started}{now}")).size(12).width(Length::Fill),
+                        text(format!("{:+.1}R", g.r)).size(12).color(pnl_color(g.r)),
+                    ],
+                    text(format!(
+                        "{} \u{00B7} {} trade{}, {:.0}% won{}",
+                        g.market,
+                        g.trades,
+                        if g.trades == 1 { "" } else { "s" },
+                        g.won as f64 / g.trades.max(1) as f64 * 100.0,
+                        g.chance().map_or_else(String::new, |(r, _)| format!(
+                            ", random {:+.1}R",
+                            r * g.trades as f64
+                        ))
+                    ))
+                    .size(10)
+                    .color(DIM),
+                ]
+                .spacing(0),
+            );
+        }
+        if runs.len() > SHOWN {
+            col = col.push(
+                text(format!("and {} older", runs.len() - SHOWN))
+                    .size(10)
+                    .color(DIM),
+            );
+        }
+        Self::section("YOUR REPLAYS", col.into())
+    }
+
     fn stats_view(&self) -> Element<'_, Message> {
+        // Test hook: only the lower part of the panel, for captures without scrolling
+        if std::env::var_os("VAYNEX_DEBUG_REPLAY_GROUPS").is_some() {
+            return column![self.baseline_view(), self.runs_view(), self.groups_view()]
+                .spacing(8)
+                .into();
+        }
         let s = Stats::of(&self.closed, self.start_balance);
         let ret = if self.start_balance > 0.0 {
             s.net / self.start_balance * 100.0
@@ -4992,6 +5164,7 @@ impl Replay {
                 .into()
             ),
             self.baseline_view(),
+            self.runs_view(),
             self.groups_view(),
             Self::section(
                 "HABITS",
@@ -5051,27 +5224,112 @@ fn weekday_of(ms: u64) -> &'static str {
     ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][((ms / 86_400_000) % 7) as usize]
 }
 
-/// Trades grouped by `key`: (group, trades, won, total R), in `order`'s order.
-fn grouped(
-    closed: &[ClosedTrade],
-    key: impl Fn(&ClosedTrade) -> String,
-) -> Vec<(String, usize, usize, f64)> {
-    let mut groups: Vec<(String, usize, usize, f64)> = Vec::new();
+/// Trades that share something, and what random entries made of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Group {
+    name: String,
+    trades: usize,
+    won: usize,
+    r: f64,
+    /// The chart of its first trade.
+    market: String,
+    /// Trades with a `chance`: how many, their R, the random entries' mean R and variance.
+    known: usize,
+    known_r: f64,
+    chance_r: f64,
+    chance_var: f64,
+}
+
+/// Fewer trades than this get no verdict.
+const GROUP_MIN_TRADES: usize = 20;
+
+impl Group {
+    fn mean_r(&self) -> f64 {
+        self.r / self.trades.max(1) as f64
+    }
+
+    /// Random entries' mean R a trade, and how many standard deviations the trades are above
+    /// it. Only when every trade of the group has one.
+    fn chance(&self) -> Option<(f64, f64)> {
+        (self.known > 0 && self.known == self.trades).then(|| {
+            let z = if self.chance_var > 0.0 {
+                (self.known_r - self.chance_r) / self.chance_var.sqrt()
+            } else {
+                0.0
+            };
+            (self.chance_r / self.known as f64, z)
+        })
+    }
+
+    fn verdict(&self) -> Option<&'static str> {
+        if self.trades < GROUP_MIN_TRADES {
+            return Some("too few to tell");
+        }
+        let (_, z) = self.chance()?;
+        Some(if z >= 2.0 {
+            "better than random"
+        } else if z <= -2.0 {
+            "worse than random"
+        } else {
+            "like random"
+        })
+    }
+}
+
+/// Trades grouped by `key`, in the order the groups first appear.
+fn grouped(closed: &[&ClosedTrade], key: impl Fn(&ClosedTrade) -> String) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
     for t in closed.iter().filter(|t| t.opened_at > 0) {
-        let k = key(t);
-        let at = match groups.iter().position(|g| g.0 == k) {
-            Some(at) => at,
-            None => {
-                groups.push((k, 0, 0, 0.0));
-                groups.len() - 1
-            }
-        };
+        let name = key(t);
+        let at = groups.iter().position(|g| g.name == name).unwrap_or_else(|| {
+            groups.push(Group {
+                name,
+                market: t.market.clone(),
+                ..Default::default()
+            });
+            groups.len() - 1
+        });
         let g = &mut groups[at];
-        g.1 += 1;
-        g.2 += usize::from(t.pnl > 0.0);
-        g.3 += t.r;
+        g.trades += 1;
+        g.won += usize::from(t.pnl > 0.0);
+        g.r += t.r;
+        if let Some(chance) = t.chance {
+            g.known += 1;
+            g.known_r += t.r;
+            g.chance_r += chance.r;
+            g.chance_var += chance.sd * chance.sd;
+        }
     }
     groups
+}
+
+/// Random entries on `bars` with one trade's side, stop and target.
+fn chance_of(bars: &[Kline], long: bool, stop: f64, target: f64, seed: u64) -> Option<Chance> {
+    if bars.len() < 30 || stop <= 0.0 {
+        return None;
+    }
+    let mut seed = seed ^ 0x9E37_79B9_7F4A_7C15;
+    if seed == 0 {
+        seed = 1;
+    }
+    let last = bars.len() - 1;
+    let results: Vec<f64> = (0..BASELINE_SAMPLES)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let at = (seed % last as u64) as usize;
+            random_trade(bars, at, long, stop, target.max(f64::MIN_POSITIVE))
+        })
+        .collect();
+    let n = results.len() as f64;
+    let r = results.iter().sum::<f64>() / n;
+    let var = results.iter().map(|x| (x - r) * (x - r)).sum::<f64>() / n;
+    Some(Chance {
+        r,
+        sd: var.sqrt(),
+        win: results.iter().filter(|x| **x > 0.0).count() as f64 / n * 100.0,
+    })
 }
 
 /// How this replay's trades compare with random entries that use the same side, stop and
@@ -5779,6 +6037,40 @@ mod tests {
         assert_eq!(baseline(&bars, &plain), Some(b));
         // too few trades: no verdict
         assert!(baseline(&bars, &plain[..3]).is_none());
+    }
+
+    #[test]
+    fn groups_compare_their_trades_with_random_entries() {
+        let bars = walk();
+        let chance = chance_of(&bars, true, 5.0, 10.0, 7).unwrap();
+        assert!(chance.r.abs() < 0.4 && chance.sd > 1.0, "{chance:?}");
+        assert_eq!(chance_of(&bars, true, 5.0, 10.0, 7), Some(chance));
+        assert!(chance_of(&bars[..10], true, 5.0, 10.0, 7).is_none());
+
+        let trades = |n: usize, r: f64, order: &str| -> Vec<ClosedTrade> {
+            (0..n)
+                .map(|_| ClosedTrade {
+                    order: order.to_owned(),
+                    chance: Some(chance),
+                    ..trade_with(r, true)
+                })
+                .collect()
+        };
+        let mut all = trades(25, 2.0, "Limit");
+        all.extend(trades(5, 2.0, "Market"));
+        // trades from before random entries were noted
+        all.push(trade_with(-1.0, true));
+        let groups = grouped(&all.iter().collect::<Vec<_>>(), |t| t.order.clone());
+        let names: Vec<_> = groups.iter().map(|g| (g.name.as_str(), g.trades)).collect();
+        assert_eq!(names, [("Limit", 25), ("Market", 5), ("", 1)]);
+        assert_eq!(groups[0].verdict(), Some("better than random"));
+        assert_eq!(groups[1].verdict(), Some("too few to tell"));
+        assert_eq!(groups[2].chance(), None);
+
+        // trades saved by an older version still load
+        let old: ClosedTrade =
+            serde_json::from_str(r#"{"long":true,"pnl":1.0,"r":0.1,"closed_at":5}"#).unwrap();
+        assert_eq!((old.run, old.chance), (0, None));
     }
 
     #[test]

@@ -940,6 +940,433 @@ pub fn absorption_zones(
     out
 }
 
+/// What price did at a level on the bars opening at or after `since`: how often it came to it (within
+/// `tol`; a stay counts once, and not the one it formed in), and whether a closed bar broke it -
+/// 0 not yet, 1 broken, 2 broken and closed back since. `up`: a high, broken upwards. Closes within
+/// `buf` of the level decide nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn level_state(
+    bars: &[HtfBar],
+    time: i64,
+    level: f64,
+    up: bool,
+    tol: f64,
+    buf: f64,
+    since: i64,
+) -> (u32, u8) {
+    let end = bars.partition_point(|bar| bar.time <= time);
+    let first = bars[..end].partition_point(|bar| bar.time < since);
+    let (mut touches, mut state, mut inside) = (0, 0u8, true);
+    for (index, bar) in bars[first..end].iter().enumerate() {
+        let touch = bar.low <= level + tol && bar.high >= level - tol;
+        touches += u32::from(touch && !inside);
+        inside = touch;
+        // the newest bar is still forming: its close is not one yet
+        if first + index + 1 < end {
+            let past = if up { bar.close - level } else { level - bar.close };
+            if past > buf {
+                state = 1;
+            } else if past < -buf && state == 1 {
+                state = 2;
+            }
+        }
+    }
+    (touches, state)
+}
+
+/// What price did after coming to a kind of level, against other prices on the same days.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LevelOdds {
+    /// First touches with a result, and those where the level held.
+    pub touches: u32,
+    pub held: u32,
+    /// The same for prices near the level (0.7 to 1.3 of the way to it).
+    pub other_touches: u32,
+    pub other_held: u32,
+}
+
+impl LevelOdds {
+    pub fn held_pct(&self) -> f64 {
+        f64::from(self.held) / f64::from(self.touches.max(1)) * 100.0
+    }
+
+    pub fn chance_pct(&self) -> f64 {
+        f64::from(self.other_held) / f64::from(self.other_touches.max(1)) * 100.0
+    }
+}
+
+/// A level to be measured: known from bar `from` on, looked for until bar `to`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OddsLevel {
+    pub level: f64,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Bars a touch has to be decided within.
+const ODDS_BARS: usize = 48;
+
+/// How often levels held. Price starts at bar `from`'s open; the first bar in `from..to` that
+/// reaches the level is the touch. From the bar AFTER it (the touch bar's own wick would count as a
+/// turn), one average bar range x `reach` back = held, as far past the level = broken (checked
+/// first). Only closed bars may be passed. The same is done for prices near the level, so what the
+/// market did anyway on those days is known too.
+pub fn level_odds(bars: &[HtfBar], levels: &[OddsLevel], reach: f64) -> LevelOdds {
+    let mut sums = Vec::with_capacity(bars.len() + 1);
+    sums.push(0.0);
+    for bar in bars {
+        sums.push(sums[sums.len() - 1] + bar.high - bar.low);
+    }
+    let result = |level: f64, start: f64, from: usize, to: usize| -> Option<bool> {
+        let up = level > start;
+        let touch = (from..to).find(|&i| {
+            if up {
+                bars[i].high >= level
+            } else {
+                bars[i].low <= level
+            }
+        })?;
+        let step = (sums[touch] - sums[touch.checked_sub(24)?]) / 24.0 * reach;
+        if step <= 0.0 {
+            return None;
+        }
+        let end = (touch + 1 + ODDS_BARS).min(bars.len());
+        bars[touch + 1..end].iter().find_map(|bar| {
+            let (past, back) = if up {
+                (bar.high - level, level - bar.low)
+            } else {
+                (level - bar.low, bar.high - level)
+            };
+            if past >= step {
+                Some(false)
+            } else {
+                (back >= step).then_some(true)
+            }
+        })
+    };
+    let mut odds = LevelOdds::default();
+    for &OddsLevel { level, from, to } in levels {
+        let to = to.min(bars.len());
+        if from >= to || from < 24 {
+            continue;
+        }
+        let start = bars[from].open;
+        let range = (sums[from] - sums[from - 24]) / 24.0;
+        // already there: no coming to it
+        if (level - start).abs() < range * 0.5 {
+            continue;
+        }
+        if let Some(held) = result(level, start, from, to) {
+            odds.touches += 1;
+            odds.held += u32::from(held);
+        }
+        for part in [0.7, 0.8, 0.9, 1.1, 1.2, 1.3] {
+            if let Some(held) = result(start + part * (level - start), start, from, to) {
+                odds.other_touches += 1;
+                odds.other_held += u32::from(held);
+            }
+        }
+    }
+    odds
+}
+
+/// The highest high (`up`) or lowest low of the `back` periods before each one, as levels for
+/// `level_odds` on `bars` (closed ones, at most `time` old). The period containing `time` counts.
+pub fn period_levels(bars: &[HtfBar], periods: &[HtfBar], back: usize, up: bool) -> Vec<OddsLevel> {
+    let index = |time: i64| bars.partition_point(|bar| bar.time < time);
+    (back.max(1)..periods.len())
+        .filter(|&i| bars.first().is_some_and(|bar| bar.time <= periods[i].time))
+        .filter_map(|i| {
+            let before = &periods[i - back.max(1)..i];
+            let level = if up {
+                before.iter().map(|p| p.high).fold(f64::MIN, f64::max)
+            } else {
+                before.iter().map(|p| p.low).fold(f64::MAX, f64::min)
+            };
+            let from = index(periods[i].time);
+            let to = periods.get(i + 1).map_or(bars.len(), |next| index(next.time));
+            // a high below the open (or a low above it) was left behind over the break
+            let ahead = from < to && (level > bars[from].open) == up;
+            ahead.then_some(OddsLevel { level, from, to })
+        })
+        .collect()
+}
+
+/// Bars after a swing within which price's return to it is looked for.
+const SWING_LIFE: usize = 400;
+
+/// Swing highs and lows (not exceeded `side` bars either side) as levels for `level_odds`, known
+/// from the bar after the last one that confirms them.
+pub fn swing_levels(bars: &[HtfBar], side: usize) -> Vec<OddsLevel> {
+    let side = side.max(1);
+    (side..bars.len().saturating_sub(side + 1))
+        .flat_map(|i| {
+            let near = &bars[i - side..=i + side];
+            let from = i + side + 1;
+            let open = bars[from].open;
+            let level = |level: f64, swing: bool| {
+                swing.then_some(OddsLevel {
+                    level,
+                    from,
+                    to: from + SWING_LIFE,
+                })
+            };
+            let (high, low) = (bars[i].high, bars[i].low);
+            [
+                level(high, open < high && near.iter().all(|b| b.high <= high)),
+                level(low, open > low && near.iter().all(|b| b.low >= low)),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// `odds` for this name until `stamp` changes.
+fn kept_odds(
+    name: String,
+    stamp: (i64, u64),
+    odds: impl FnOnce() -> LevelOdds,
+) -> Option<LevelOdds> {
+    type Kept = HashMap<String, ((i64, u64), LevelOdds)>;
+    static KEPT: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some((at, odds)) = kept.lock().ok()?.get(&name)
+        && *at == stamp
+    {
+        return Some(*odds);
+    }
+    let odds = odds();
+    kept.lock().ok()?.insert(name, (stamp, odds));
+    Some(odds)
+}
+
+/// The fullest `count` nodes at least `need` strong of each period's profile, as levels for the next
+/// period. `spans`: a profile's start and end, and the end of the period its nodes are looked at in.
+/// `relative`: `bin` is a fraction of the profile's last close.
+pub fn node_levels(
+    profile: &[HtfBar],
+    bars: &[HtfBar],
+    spans: &[(i64, i64, i64)],
+    bin: f64,
+    relative: bool,
+    count: usize,
+    need: f64,
+) -> Vec<OddsLevel> {
+    let index = |bars: &[HtfBar], time: i64| bars.partition_point(|bar| bar.time < time);
+    let mut out = Vec::new();
+    for &(start, end, until) in spans {
+        // (a period before the bars known is cut short: no profile of it)
+        if profile.first().is_none_or(|bar| bar.time > start) {
+            continue;
+        }
+        let part = &profile[index(profile, start)..index(profile, end)];
+        let Some(last) = part.last() else { continue };
+        let bin = if relative { bin * last.close } else { bin };
+        let (from, to) = (index(bars, end), index(bars, until));
+        out.extend(
+            hvn_nodes(part, start, end, bin)
+                .into_iter()
+                .take(count)
+                .filter(|node| node.strength >= need)
+                .map(|node| OddsLevel {
+                    level: node.price,
+                    from,
+                    to,
+                }),
+        );
+    }
+    out
+}
+
+/// Each UTC session (Asia 00-07, London 07-13, New York 13-21) from `first` to `last` with the end of
+/// the next one.
+fn session_spans(first: i64, last: i64) -> Vec<(i64, i64, i64)> {
+    let day = DAY_MS as i64;
+    (first / day..=last / day)
+        .flat_map(|d| {
+            let at = |hour: i64| d * day + hour * H1_MS;
+            [
+                (at(0), at(7), at(13)),
+                (at(7), at(13), at(21)),
+                (at(13), at(21), at(31)),
+            ]
+        })
+        .collect()
+}
+
+/// How often the previous period's volume nodes held in the next one, up to `time`. `period`: D / W /
+/// M / H4 / H1, or S for the UTC sessions; the profiles are of `tf` bars.
+#[allow(clippy::too_many_arguments)]
+pub fn node_odds(
+    instrument_key: u64,
+    period: &str,
+    tf: &str,
+    bin: f64,
+    relative: bool,
+    count: usize,
+    need: f64,
+    time: i64,
+) -> Option<LevelOdds> {
+    let profile = bars_for(instrument_key, tf)?;
+    // days and longer are judged on hours, shorter ones on the profile's own bars
+    let long = matches!(period, "D" | "W" | "M");
+    let (bars, bar_ms) = if long {
+        (bars(instrument_key, H1_MS as u64)?, H1_MS)
+    } else {
+        (Arc::clone(&profile), timeframe_ms(tf)? as i64)
+    };
+    let end = bars.partition_point(|bar| bar.time + bar_ms <= time);
+    let newest = bars.get(end.checked_sub(1)?)?.time;
+    let spans: Vec<(i64, i64, i64)> = if period == "S" {
+        session_spans(profile.first()?.time, time)
+    } else {
+        bars_for(instrument_key, period)?
+            .windows(3)
+            .map(|p| (p[0].time, p[1].time, p[2].time))
+            .collect()
+    };
+    let name = format!("node {instrument_key} {period} {tf} {bin} {relative} {count} {need}");
+    kept_odds(name, (newest, version(instrument_key)), || {
+        let levels = node_levels(&profile, &bars[..end], &spans, bin, relative, count, need);
+        level_odds(&bars[..end], &levels, 1.0)
+    })
+}
+
+/// The absorption zones that got their retest, as levels for `level_odds` on `h1`: looked for once
+/// price had left them, for as long as they are kept.
+pub fn absorption_levels(
+    zones: &[AbsorptionZone],
+    abs_ms: i64,
+    h1: &[HtfBar],
+    life_h1: usize,
+) -> Vec<OddsLevel> {
+    zones
+        .iter()
+        .filter(|zone| zone.touch.is_some())
+        .filter_map(|zone| {
+            let known = h1.partition_point(|bar| bar.time + H1_MS <= zone.time + abs_ms);
+            let atr = h1[known.checked_sub(23)?..=known]
+                .iter()
+                .map(|b| b.high - b.low)
+                .sum::<f64>()
+                / 24.0;
+            let to = (known + life_h1).min(h1.len());
+            let away =
+                (known..to).find(|&i| (h1[i].close - zone.price).abs() >= 0.6 * atr)?;
+            Some(OddsLevel {
+                level: zone.price,
+                from: away + 1,
+                to,
+            })
+        })
+        .collect()
+}
+
+/// How long an absorption level waits for its first touch, in H1 bars (as measured).
+pub fn absorption_life(abs_ms: i64) -> usize {
+    match abs_ms {
+        60_000 | 300_000 => 24,
+        14_400_000 => 240,
+        _ => 120,
+    }
+}
+
+/// How often absorption zones held at their first retest since `oldest`, up to `time`: `tf` zones
+/// for M1 and M5, all of M15 to H4 together for the others (few each).
+pub fn absorption_odds(
+    instrument_key: u64,
+    tf: &str,
+    bin: f64,
+    oldest: i64,
+    time: i64,
+) -> Option<LevelOdds> {
+    let tfs: &[&str] = match tf {
+        "M1" => &["M1"],
+        "M5" => &["M5"],
+        _ => &["M15", "M30", "H1", "H4"],
+    };
+    let hours = bars_for(instrument_key, "H1")?;
+    let nodes = bars_for(instrument_key, "M15")?;
+    let days = bars_for(instrument_key, "D")?;
+    let end = hours.partition_point(|bar| bar.time + H1_MS <= time);
+    let hours = &hours[..end];
+    let newest = hours.last()?.time;
+    let name = format!("absorb {instrument_key} {} {bin} {oldest}", tfs[0]);
+    kept_odds(name, (newest, version(instrument_key)), || {
+        let mut levels: Vec<OddsLevel> = Vec::new();
+        for tf in tfs {
+            let (Some(bars), Some(ms)) = (bars_for(instrument_key, tf), timeframe_ms(tf)) else {
+                continue;
+            };
+            let life = absorption_life(ms as i64);
+            let zones = absorption_zones(
+                &bars, ms as i64, hours, &days, &nodes, newest, oldest, bin, life, 0.0, 0.0,
+            );
+            for level in absorption_levels(&zones, ms as i64, hours, life) {
+                // the same stop of price seen on two time frames counts once
+                let near = 0.25 * (hours[level.from - 1].high - hours[level.from - 1].low);
+                let seen = levels.iter().any(|l| {
+                    l.from.abs_diff(level.from) <= 4 && (l.level - level.level).abs() <= near
+                });
+                if !seen {
+                    levels.push(level);
+                }
+            }
+        }
+        level_odds(hours, &levels, 1.0)
+    })
+}
+
+/// `level_odds` of an instrument's swings on its closed `tf_ms` bars up to `time`, kept until a bar
+/// closes.
+pub fn swing_odds(instrument_key: u64, tf_ms: u64, side: usize, time: i64) -> Option<LevelOdds> {
+    type Kept = HashMap<(u64, u64, usize), ((i64, usize), LevelOdds)>;
+    static KEPT: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
+    let bars = bars(instrument_key, tf_ms)?;
+    let end = bars.partition_point(|bar| bar.time + tf_ms as i64 <= time);
+    let stamp = (bars.get(end.checked_sub(1)?)?.time, end);
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some((at, odds)) = kept.lock().ok()?.get(&(instrument_key, tf_ms, side))
+        && *at == stamp
+    {
+        return Some(*odds);
+    }
+    let odds = level_odds(&bars[..end], &swing_levels(&bars[..end], side), 1.0);
+    kept.lock()
+        .ok()?
+        .insert((instrument_key, tf_ms, side), (stamp, odds));
+    Some(odds)
+}
+
+/// `level_odds` of an instrument's period highs / lows on its H1 bars up to `time`, kept until an
+/// hour closes.
+pub fn period_odds(
+    instrument_key: u64,
+    code: &str,
+    back: usize,
+    up: bool,
+    time: i64,
+) -> Option<LevelOdds> {
+    type Kept = HashMap<(u64, String, usize, bool), ((i64, usize, usize), LevelOdds)>;
+    static KEPT: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
+    let hours = bars(instrument_key, H1_MS as u64)?;
+    let periods = bars_for(instrument_key, code)?;
+    let end = hours.partition_point(|bar| bar.time + H1_MS <= time);
+    let last = periods.partition_point(|bar| bar.time <= time);
+    let stamp = (hours.get(end.checked_sub(1)?)?.time, end, last);
+    let name = (instrument_key, code.to_owned(), back, up);
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some((at, odds)) = kept.lock().ok()?.get(&name)
+        && *at == stamp
+    {
+        return Some(*odds);
+    }
+    let levels = period_levels(&hours[..end], &periods[..last], back, up);
+    let odds = level_odds(&hours[..end], &levels, 1.0);
+    kept.lock().ok()?.insert(name, (stamp, odds));
+    Some(odds)
+}
+
 /// Heavy bars' points of control, newest first: closed bars of `bars` (length `bar_ms`) before the
 /// one containing `time`, opening at or after `oldest`, with volume >= 2 x the mean of the 20 bars
 /// before; the POC is the middle of the fullest `sub` bar inside it. (open time, POC).
@@ -1182,5 +1609,171 @@ mod tests {
         assert_eq!(timeframe_ms("D"), Some(86_400_000));
         assert_eq!(timeframe_ms("h4"), Some(14_400_000));
         assert_eq!(timeframe_ms("x"), None);
+    }
+
+    #[test]
+    fn a_broken_level_stays_broken_until_a_close_back() {
+        let bar = |i: i64, low: f64, high: f64, close: f64| HtfBar {
+            time: i,
+            open: close,
+            high,
+            low,
+            close,
+            volume: 1.0,
+        };
+        let mut bars = vec![
+            bar(0, 99.0, 100.0, 99.5),   // formed here: not a touch
+            bar(1, 95.0, 97.0, 96.0),    // left
+            bar(2, 97.0, 99.9, 98.0),    // first touch
+            bar(3, 98.0, 103.0, 102.5),  // still there, closes above
+            bar(4, 101.5, 104.0, 103.0), // left upwards
+            bar(5, 99.8, 103.0, 100.2),  // second touch, close decides nothing
+            bar(6, 99.0, 100.5, 100.1),
+        ];
+        let read = |bars: &[HtfBar]| level_state(bars, 99, 100.0, true, 0.5, 1.0, 0);
+        assert_eq!(read(&bars), (2, 1));
+        bars.push(bar(7, 96.0, 100.0, 97.0));
+        assert_eq!(read(&bars), (2, 1), "the forming bar's close does not count");
+        bars.push(bar(8, 96.0, 97.0, 96.5));
+        assert_eq!(read(&bars), (2, 2));
+        assert_eq!(level_state(&bars, 99, 100.0, true, 0.5, 1.0, 8), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod odds_tests {
+    use super::*;
+
+    /// A random walk in hours: no level can matter on it.
+    fn walk(hours: usize, mut seed: u64) -> Vec<HtfBar> {
+        let mut price = 4000.0;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 20_001) as f64 / 10_000.0 - 1.0
+        };
+        (0..hours)
+            .map(|i| {
+                let open = price;
+                let (mut high, mut low) = (open, open);
+                for _ in 0..30 {
+                    price += next();
+                    high = high.max(price);
+                    low = low.min(price);
+                }
+                HtfBar {
+                    time: i as i64 * H1_MS,
+                    open,
+                    high,
+                    low,
+                    close: price,
+                    volume: 1.0,
+                }
+            })
+            .collect()
+    }
+
+    fn days(hours: &[HtfBar]) -> Vec<HtfBar> {
+        hours
+            .chunks(24)
+            .map(|day| HtfBar {
+                time: day[0].time,
+                open: day[0].open,
+                high: day.iter().map(|b| b.high).fold(f64::MIN, f64::max),
+                low: day.iter().map(|b| b.low).fold(f64::MAX, f64::min),
+                close: day[day.len() - 1].close,
+                volume: 1.0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn on_a_random_walk_levels_hold_as_often_as_other_prices() {
+        let hours = walk(24 * 4000, 42);
+        let days = days(&hours);
+        for up in [true, false] {
+            let odds = level_odds(&hours, &period_levels(&hours, &days, 1, up), 1.0);
+            assert!(odds.touches > 1000, "{odds:?}");
+            assert!(
+                (odds.held_pct() - odds.chance_pct()).abs() < 5.0,
+                "{odds:?} {} {}",
+                odds.held_pct(),
+                odds.chance_pct()
+            );
+        }
+    }
+
+    #[test]
+    fn a_periods_nodes_are_looked_at_in_the_next_one() {
+        let hours = walk(24 * 1500, 9);
+        let days = days(&hours);
+        let spans: Vec<_> = days
+            .windows(3)
+            .map(|d| (d[0].time, d[1].time, d[2].time))
+            .collect();
+        let levels = node_levels(&hours, &hours, &spans, 1.0, false, 3, 0.0);
+        assert!(levels.iter().all(|l| l.from % 24 == 0 && l.to == l.from + 24));
+        // the profile of the day before, nothing newer
+        let l = levels[10];
+        let before = &hours[l.from - 24..l.from];
+        assert!(before.iter().any(|b| b.low <= l.level && l.level <= b.high));
+        let odds = level_odds(&hours, &levels, 1.0);
+        assert!(odds.touches > 500, "{odds:?}");
+        assert!(
+            (odds.held_pct() - odds.chance_pct()).abs() < 6.0,
+            "{} {}",
+            odds.held_pct(),
+            odds.chance_pct()
+        );
+        let sessions = session_spans(0, DAY_MS as i64 * 2);
+        assert!(sessions.windows(2).all(|s| s[0].2 >= s[1].1 || s[1].0 > s[0].1));
+        assert_eq!(sessions[2].2, sessions[3].1, "New York's nodes last through Asia");
+    }
+
+    #[test]
+    fn swings_are_known_only_after_the_bars_that_confirm_them() {
+        let hours = walk(24 * 2000, 7);
+        let swings = swing_levels(&hours, 5);
+        assert!(swings.iter().all(|s| {
+            let i = s.from - 6;
+            hours[i].high == s.level || hours[i].low == s.level
+        }));
+        let odds = level_odds(&hours, &swings, 1.0);
+        assert!(odds.touches > 1000, "{odds:?}");
+        assert!(
+            (odds.held_pct() - odds.chance_pct()).abs() < 5.0,
+            "{} {}",
+            odds.held_pct(),
+            odds.chance_pct()
+        );
+    }
+
+    #[test]
+    fn the_touch_bar_itself_decides_nothing() {
+        let bar = |i: i64, open: f64, high: f64, low: f64| HtfBar {
+            time: i * H1_MS,
+            open,
+            high,
+            low,
+            close: open,
+            volume: 1.0,
+        };
+        let mut bars: Vec<HtfBar> = (0..24).map(|i| bar(i, 100.0, 101.0, 99.0)).collect();
+        // comes to 105 and falls far back within one bar, then goes through
+        bars.push(bar(24, 100.0, 105.0, 90.0));
+        bars.push(bar(25, 104.0, 104.5, 103.5));
+        bars.push(bar(26, 104.0, 108.0, 103.8));
+        let level = OddsLevel {
+            level: 105.0,
+            from: 24,
+            to: 27,
+        };
+        let odds = level_odds(&bars, &[level], 1.0);
+        assert_eq!((odds.touches, odds.held), (1, 0));
+        // back by one average range (2) from the next bar on: held
+        bars[25].low = 103.0;
+        let odds = level_odds(&bars, &[level], 1.0);
+        assert_eq!((odds.touches, odds.held), (1, 1));
     }
 }

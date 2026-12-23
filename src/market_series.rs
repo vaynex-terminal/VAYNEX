@@ -72,6 +72,13 @@ fn perp_symbol(symbol: &str) -> Option<String> {
         .then(|| plain.to_owned())
 }
 
+/// The Binance perpetual of a Binance or converted market.
+pub fn binance_perp(ticker: &exchange::Ticker) -> Option<String> {
+    (ticker.exchange == exchange::adapter::Exchange::BinanceLinear)
+        .then(|| perp_symbol(&ticker.to_string()))
+        .flatten()
+}
+
 /// Series that come in one download.
 fn group_of(name: &str) -> Option<String> {
     let mut parts = name.split(':');

@@ -1,5 +1,5 @@
-//! Swing-structure tools from the user's MT5 set: harmonic XABCD patterns, an automatic Elliott
-//! impulse count, and critical zones (prices many swings turned at). All work on the swing pivots
+//! Swing-structure tools from the user's MT5 set: an automatic Elliott impulse count and
+//! critical zones (prices many swings turned at); `harmonic` has the harmonic patterns. All work on the swing pivots
 //! of the chart's candles; they describe structure, they are not entry signals.
 
 use exchange::Kline;
@@ -7,7 +7,7 @@ use exchange::Kline;
 /// Alternating swing pivots: (bar index, price, +1 high / -1 low), oldest first.
 pub type Pivot = (usize, f64, i8);
 
-fn range14(bars: &[Kline], i: usize) -> f64 {
+pub(super) fn range14(bars: &[Kline], i: usize) -> f64 {
     let from = i.saturating_sub(13);
     bars[from..=i]
         .iter()
@@ -19,198 +19,6 @@ fn range14(bars: &[Kline], i: usize) -> f64 {
 /// Zig-zag of pivots `p` bars each side, alternating, each leg at least `k` x range14.
 pub fn zigzag(bars: &[Kline], p: usize, k: f64) -> Vec<Pivot> {
     super::goldflow_profiles::pivots(bars, p, k, bars.len())
-}
-
-// ── harmonic patterns ──
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Harmonic {
-    pub name: &'static str,
-    pub bullish: bool,
-    /// X, A, B, C, D
-    pub points: [Pivot; 5],
-    pub ab_xa: f64,
-    pub ad_xa: f64,
-}
-
-/// (name, AB/XA range, BC/AB range, CD/BC range, AD/XA range): Scott Carney's ratios with the
-/// ~5 % tolerance harmonic scanners use. The Cypher is measured differently (see `fit`).
-const HARMONICS: [(&str, (f64, f64), (f64, f64), (f64, f64), (f64, f64)); 7] = [
-    (
-        "Gartley",
-        (0.58, 0.66),
-        (0.35, 0.92),
-        (1.10, 1.70),
-        (0.75, 0.82),
-    ),
-    (
-        "Bat",
-        (0.35, 0.52),
-        (0.35, 0.92),
-        (1.55, 2.70),
-        (0.85, 0.92),
-    ),
-    (
-        "Alt Bat",
-        (0.30, 0.40),
-        (0.35, 0.92),
-        (1.95, 3.70),
-        (1.09, 1.17),
-    ),
-    (
-        "Butterfly",
-        (0.75, 0.82),
-        (0.35, 0.92),
-        (1.55, 2.30),
-        (1.22, 1.45),
-    ),
-    (
-        "Crab",
-        (0.35, 0.66),
-        (0.35, 0.92),
-        (2.10, 3.70),
-        (1.55, 1.70),
-    ),
-    (
-        "Deep Crab",
-        (0.85, 0.92),
-        (0.35, 0.92),
-        (1.95, 3.70),
-        (1.55, 1.70),
-    ),
-    (
-        "Shark",
-        (0.0, 99.0),
-        (1.10, 1.65),
-        (1.55, 2.30),
-        (0.85, 1.15),
-    ),
-];
-
-/// Cypher: B 0.382-0.618 of XA, C beyond A at 1.13-1.414 of XA (from X), D 0.786 of XC.
-const CYPHER_AB: (f64, f64) = (0.35, 0.66);
-const CYPHER_XC: (f64, f64) = (1.10, 1.45);
-const CYPHER_D_XC: (f64, f64) = (0.75, 0.82);
-
-fn within(v: f64, (lo, hi): (f64, f64)) -> bool {
-    v >= lo && v <= hi
-}
-
-/// The first pattern X, A, B, C, D (prices) fit: (name, AB/XA, AD/XA).
-fn fit(p: [f64; 5]) -> Option<(&'static str, f64, f64)> {
-    let [x, a, b, c, d] = p;
-    let xa = (a - x).abs();
-    let ab = (b - a).abs();
-    let bc = (c - b).abs();
-    let cd = (d - c).abs();
-    let ad = (d - a).abs();
-    if xa <= 0.0 || ab <= 0.0 || bc <= 0.0 {
-        return None;
-    }
-    let (r_ab, r_bc, r_cd, r_ad) = (ab / xa, bc / ab, cd / bc, ad / xa);
-    // the legs must alternate: X-A, A-B, B-C, C-D each reverse the previous one
-    let alternates = (a - x) * (b - a) < 0.0 && (b - a) * (c - b) < 0.0 && (c - b) * (d - c) < 0.0;
-    if !alternates {
-        return None;
-    }
-    for (name, ab_r, bc_r, cd_r, ad_r) in HARMONICS {
-        if within(r_ab, ab_r) && within(r_bc, bc_r) && within(r_cd, cd_r) && within(r_ad, ad_r) {
-            return Some((name, r_ab, r_ad));
-        }
-    }
-    let xc = (c - x).abs();
-    let c_beyond_a = (c - a) * (a - x) > 0.0;
-    if c_beyond_a
-        && within(r_ab, CYPHER_AB)
-        && within(xc / xa, CYPHER_XC)
-        && xc > 0.0
-        && within(cd / xc, CYPHER_D_XC)
-    {
-        return Some(("Cypher", r_ab, r_ad));
-    }
-    None
-}
-
-/// The harmonic a drawn X, A, B, C, D (prices) fits, if any (used by the XABCD drawing tool).
-pub fn classify(prices: &[f64]) -> Option<&'static str> {
-    let p: [f64; 5] = prices.try_into().ok()?;
-    fit(p).map(|(name, _, _)| name)
-}
-
-/// Every five consecutive alternating pivots checked against the ratio tables; the first match
-/// per window. Bullish = D is a low (X low too): the pattern completes at a potential low.
-pub fn harmonics(pivots: &[Pivot]) -> Vec<Harmonic> {
-    let mut found = Vec::new();
-    for w in pivots.windows(5) {
-        let [x, a, b, c, d] = [w[0], w[1], w[2], w[3], w[4]];
-        if let Some((name, ab_xa, ad_xa)) = fit([x.1, a.1, b.1, c.1, d.1]) {
-            found.push(Harmonic {
-                name,
-                bullish: d.2 < 0,
-                points: [x, a, b, c, d],
-                ab_xa,
-                ad_xa,
-            });
-        }
-    }
-    found
-}
-
-/// A pattern whose X, A, B, C already fit: where D would complete it (the potential reversal
-/// zone from the AD / XA band).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Developing {
-    pub name: &'static str,
-    pub bullish: bool,
-    pub points: [Pivot; 4],
-    /// PRZ price band (low, high)
-    pub prz: (f64, f64),
-}
-
-/// The newest X-A-B-C (the last four pivots) checked against every pattern's AB and BC bands;
-/// for each that fits, D's zone = A -+ AD band x XA, in the direction away from C (the Cypher:
-/// 0.786 of XC back from C).
-pub fn developing(pivots: &[Pivot]) -> Vec<Developing> {
-    let Some(w) = pivots.len().checked_sub(4).map(|i| &pivots[i..]) else {
-        return Vec::new();
-    };
-    let [x, a, b, c] = [w[0], w[1], w[2], w[3]];
-    let xa = (a.1 - x.1).abs();
-    let ab = (b.1 - a.1).abs();
-    let bc = (c.1 - b.1).abs();
-    if xa <= 0.0 || ab <= 0.0 {
-        return Vec::new();
-    }
-    let (r_ab, r_bc) = (ab / xa, bc / ab);
-    // D comes after C, so D is the opposite type of C: a low when C is a high (bullish)
-    let bullish = c.2 > 0;
-    let dir = if bullish { -1.0 } else { 1.0 };
-    let mut out: Vec<Developing> = HARMONICS
-        .iter()
-        .filter(|(_, ab_r, bc_r, _, _)| within(r_ab, *ab_r) && within(r_bc, *bc_r))
-        .map(|(name, _, _, _, (ad_lo, ad_hi))| {
-            let p1 = a.1 + dir * ad_lo * xa;
-            let p2 = a.1 + dir * ad_hi * xa;
-            Developing {
-                name,
-                bullish,
-                points: [x, a, b, c],
-                prz: (p1.min(p2), p1.max(p2)),
-            }
-        })
-        .collect();
-    let xc = (c.1 - x.1).abs();
-    if (c.1 - a.1) * (a.1 - x.1) > 0.0 && within(r_ab, CYPHER_AB) && within(xc / xa, CYPHER_XC) {
-        let p1 = c.1 + (x.1 - c.1) * CYPHER_D_XC.0;
-        let p2 = c.1 + (x.1 - c.1) * CYPHER_D_XC.1;
-        out.push(Developing {
-            name: "Cypher",
-            bullish,
-            points: [x, a, b, c],
-            prz: (p1.min(p2), p1.max(p2)),
-        });
-    }
-    out
 }
 
 // ── Elliott ──
@@ -358,49 +166,6 @@ pub fn critical_zones(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bullish_gartley_is_found() {
-        // X=100 (low), A=200, B=138.2 (0.618), C=176.4 (0.618 of AB), D=121.4 (0.786 XA)
-        let p = [
-            (0, 100.0, -1),
-            (10, 200.0, 1),
-            (20, 138.2, -1),
-            (30, 176.4, 1),
-            (40, 121.4, -1),
-        ];
-        let h = harmonics(&p);
-        assert_eq!(h.len(), 1, "{h:?}");
-        assert_eq!(h[0].name, "Gartley");
-        assert!(h[0].bullish);
-    }
-
-    #[test]
-    fn cypher_is_measured_from_xc() {
-        // X=100, A=200, B=150 (0.5 XA), C=230 (1.3 XA from X), D=230-0.786*130=127.8
-        let p = [
-            (0, 100.0, -1),
-            (10, 200.0, 1),
-            (20, 150.0, -1),
-            (30, 230.0, 1),
-            (40, 127.8, -1),
-        ];
-        let h = harmonics(&p);
-        assert_eq!(h.len(), 1, "{h:?}");
-        assert_eq!(h[0].name, "Cypher");
-        // the developing Cypher's D zone sits at 0.75-0.82 of XC back from C
-        let d = developing(&p[..4]);
-        let cypher = d.iter().find(|d| d.name == "Cypher").unwrap();
-        assert!(cypher.prz.0 < 127.8 && cypher.prz.1 > 127.8, "{cypher:?}");
-    }
-
-    #[test]
-    fn bat_and_classify() {
-        // X=100, A=200, B=155 (0.45), C=185 (0.667 AB), D=111.4 (0.886 XA)
-        assert_eq!(classify(&[100.0, 200.0, 155.0, 185.0, 111.4]), Some("Bat"));
-        // not alternating -> nothing
-        assert_eq!(classify(&[100.0, 200.0, 250.0, 185.0, 111.4]), None);
-    }
 
     #[test]
     fn elliott_impulse_rules() {

@@ -106,6 +106,10 @@ fn main() {
     // reading the system's fonts takes ~0.4 s: done while the graphics start, not after them
     std::thread::spawn(|| {
         iced::advanced::graphics::text::font_system();
+        log::info!(
+            "perf: start: fonts read at {} ms",
+            started().elapsed().as_millis()
+        );
     });
     logger::install_panic_hook();
     // a restore picked in Settings > Data is applied before anything reads the files
@@ -128,6 +132,10 @@ fn main() {
         logger::report_stderr(&format!("Failed to initialize logger: {err}"));
     }
 
+    let stage = |name: &str| {
+        log::info!("perf: start: {name} at {} ms", started().elapsed().as_millis());
+    };
+    stage("log open");
     exchange::adapter::convert::start();
 
     if let Err(error) = data::initialize_indicator_catalog() {
@@ -135,6 +143,7 @@ fn main() {
         std::process::exit(1);
     }
 
+    stage("indicators read");
     std::thread::spawn(data::cleanup_old_market_data);
     std::thread::spawn(backup::auto_backup_if_due);
 
@@ -217,7 +226,7 @@ struct Flowsurface {
     window_scale_factors: window::WindowScaleFactors,
     network: Deferred<data::Network>,
     symbol_search: Option<screen::symbol_search::State>,
-    screener: Option<screen::screener::State>,
+    screener: screen::screener::State,
     /// The OI Zones settings panel is open.
     oi_settings_open: bool,
     /// The top bar's Templates menu, while open.
@@ -316,7 +325,12 @@ enum Message {
 
 impl Flowsurface {
     fn new(boot: data::BootSettings) -> (Self, Task<Message>) {
+        let stage = |name: &str| {
+            log::info!("perf: start: {name} at {} ms", started().elapsed().as_millis());
+        };
+        stage("app begins");
         let saved_state = layout::load_saved_state();
+        stage("layouts read");
         dashboard::bookmap_worker::initialize(
             saved_state.network.proxy.as_ref(),
             saved_state.volume_size_unit,
@@ -346,7 +360,9 @@ impl Flowsurface {
             data_sources.exchange.clone(),
         );
 
+        stage("sidebar");
         let (audio_stream, audio_init_err) = AudioStream::new(saved_state.audio_cfg);
+        stage("sound");
 
         let settings = modal::settings::Settings::new(
             saved_state.timezone,
@@ -376,7 +392,7 @@ impl Flowsurface {
             network_editor: NetworkEditor::new(&network),
             network,
             symbol_search: None,
-            screener: None,
+            screener: screen::screener::State::load(),
             oi_settings_open: false,
             templates_menu: None,
             updater: updater::State::default(),
@@ -455,6 +471,7 @@ impl Flowsurface {
                     // OI Zones on without their settings panel, for a clean chart shot
                     "oilines" => Message::TopBar(Top::OiZones),
                     "alert" => Message::TopBar(Top::Alert),
+                    "screener" => Message::TopBar(Top::Screener),
                     "orderflow" => template(Template::OrderFlow),
                     "four" => template(Template::Four),
                     "scalper" => template(Template::Scalper),
@@ -993,6 +1010,10 @@ impl Flowsurface {
                 return task;
             }
             Message::WindowHandle(window, handle) => {
+                log::info!(
+                    "perf: start: window handle at {} ms",
+                    started().elapsed().as_millis()
+                );
                 self.window_handles.insert(window, handle);
                 window::recover_window_position(handle);
                 window::cloak(handle);
@@ -1020,6 +1041,10 @@ impl Flowsurface {
                 // the third paint begins: two frames are on the window
                 if let Some(paints) = self.unpainted_windows.get_mut(&window) {
                     *paints += 1;
+                    log::info!(
+                        "perf: start: paint {paints} begins at {} ms",
+                        started().elapsed().as_millis()
+                    );
                     if *paints >= 3 {
                         self.unpainted_windows.remove(&window);
                         if let Some(&handle) = self.window_handles.get(&window) {
@@ -1122,7 +1147,9 @@ impl Flowsurface {
             Message::GoBack => {
                 let main_window = self.main_window.id;
 
-                if let Some(menu) = &mut self.templates_menu {
+                if self.screener.open {
+                    self.screener.open = false;
+                } else if let Some(menu) = &mut self.templates_menu {
                     if menu.escape() {
                         self.templates_menu = None;
                     }
@@ -1798,32 +1825,42 @@ impl Flowsurface {
             }
             Message::Screener(message) => {
                 use screen::screener::Message as S;
-                let Some(state) = &mut self.screener else {
-                    return Task::none();
-                };
+                let state = &mut self.screener;
+                let settings = !matches!(
+                    message,
+                    S::Scan | S::Tick | S::Scanned(..) | S::Close | S::Select(_)
+                );
                 match message {
                     S::Universe(universe) => state.universe = universe,
                     S::Timeframe(timeframe) => state.timeframe = timeframe,
-                    S::Preset(preset) => state.preset = preset,
+                    S::Preset(preset) => state.toggle(preset),
+                    S::ShowAll => state.presets.clear(),
                     S::Sort(sort) => state.sort = sort,
-                    S::Scan => {
+                    S::Auto(on) => state.auto = on,
+                    S::Alerts(on) => state.alerts = on,
+                    S::Tick if !state.due(exchange::UnixMs::now().as_u64()) => {}
+                    S::Scan | S::Tick => {
+                        let by_itself = matches!(message, S::Tick);
                         let table = &self.sidebar.tickers_table;
                         let markets = table.screener_markets(
                             state.universe == screen::screener::Universe::Watchlist,
                             screen::screener::MAX_MARKETS,
                         );
                         return state
-                            .scan(table.adapter_handles(), markets)
+                            .scan(table.adapter_handles(), markets, by_itself)
                             .map(Message::Screener);
                     }
                     S::Scanned(rows, failed) => {
-                        state.rows = rows;
-                        state.failed = failed;
-                        state.scanning = false;
+                        if let Some(text) = state.finish(rows, failed) {
+                            log::info!("screener alert: {text}");
+                            self.notifications
+                                .push(Toast::warn(format!("ALERT  {text}")));
+                            alert_channels::alert(&format!("🔔 {text}"), "");
+                        }
                     }
-                    S::Close => self.screener = None,
+                    S::Close => state.open = false,
                     S::Select(ticker) => {
-                        self.screener = None;
+                        state.open = false;
                         return self.update(Message::Sidebar(
                             screen::sidebar::Message::TickersTable(
                                 screen::sidebar::tickers_table::Message::TickerSelected(
@@ -1832,6 +1869,9 @@ impl Flowsurface {
                             ),
                         ));
                     }
+                }
+                if settings {
+                    self.screener.save();
                 }
             }
             Message::SymbolSearch(message) => {
@@ -2294,12 +2334,14 @@ impl Flowsurface {
                 .into(),
                 _ => base,
             };
-            let base: Element<'_, Message> = match &self.screener {
-                Some(state) => {
-                    iced::widget::stack![base, screen::screener::view(state).map(Message::Screener)]
-                        .into()
-                }
-                None => base,
+            let base: Element<'_, Message> = if self.screener.open {
+                iced::widget::stack![
+                    base,
+                    screen::screener::view(&self.screener).map(Message::Screener)
+                ]
+                .into()
+            } else {
+                base
             };
             let base: Element<'_, Message> = match &self.symbol_search {
                 Some(state) => iced::widget::stack![
@@ -2820,7 +2862,15 @@ impl Flowsurface {
                 }),
         );
 
+        let screener = if self.screener.auto {
+            iced::time::every(std::time::Duration::from_secs(10))
+                .map(|_| Message::Screener(screen::screener::Message::Tick))
+        } else {
+            Subscription::none()
+        };
+
         Subscription::batch(vec![
+            screener,
             gold_venues,
             market_flows,
             venue_books,
@@ -3048,9 +3098,7 @@ impl Flowsurface {
             }
             Top::SymbolSearch => self.open_symbol_search(),
             Top::Screener => {
-                if self.screener.is_none() {
-                    self.screener = Some(screen::screener::State::new());
-                }
+                self.screener.open = true;
                 Task::none()
             }
             Top::Alert => self.open_alert_settings(),
