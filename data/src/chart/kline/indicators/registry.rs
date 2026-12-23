@@ -88,6 +88,32 @@ pub(crate) fn replace_installed_registration(
     Ok(())
 }
 
+/// Counts the scripts deleted while running: a chart that sees it change drops their instances.
+static REMOVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn removed_scripts() -> u64 {
+    REMOVED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Take an installed indicator out of the running catalog (a deleted Pine script).
+pub(crate) fn remove_installed_registration(id: &IndicatorId) {
+    let mut slot = CATALOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current: &IndicatorCatalog = slot.unwrap_or(&EMPTY_CATALOG);
+    let catalog = IndicatorCatalog::from_registrations_with_diagnostics(
+        current
+            .registrations()
+            .filter(|r| r.id != *id)
+            .cloned()
+            .collect(),
+        current.diagnostics.clone(),
+    );
+    *slot = Some(Box::leak(Box::new(catalog)));
+    drop(slot);
+    REMOVED.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
 /// Stable identity independent of how a source is distributed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IndicatorId(indicator_engine::IndicatorId);

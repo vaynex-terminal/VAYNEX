@@ -1941,10 +1941,26 @@ impl Flowsurface {
                             .map(Browser::ToggleIndicator),
                     })
                     .collect::<Vec<_>>();
+                // "pine:open=Title" / "pine:ask" / "pine:keep" / "pine:delete" = the Pine Editor's
+                // buttons
+                let messages = messages.into_iter().chain(ids.iter().filter_map(|id| {
+                    use dashboard::pane::content::kline::indicator_browser::pine::SavedScript;
+                    Some(match id.strip_prefix("pine:")? {
+                        "ask" => Browser::PineAskDelete,
+                        "keep" => Browser::PineKeep,
+                        "delete" => Browser::PineDelete,
+                        other => {
+                            let title = other.strip_prefix("open=")?;
+                            let (id, title) = data::chart::kline::indicators::pine_scripts()
+                                .into_iter()
+                                .find(|(_, t)| t == title)?;
+                            Browser::PineOpen(SavedScript { id, title })
+                        }
+                    })
+                }));
                 // "draw:N" = a set of sample drawings (drawing tool test runs)
                 // "replay:step" / "replay:ten" / "replay:back" = the replay bar's buttons
                 let messages = messages
-                    .into_iter()
                     .map(dashboard::pane::content::kline::Message::IndicatorBrowser)
                     .chain(ids.iter().filter_map(|id| {
                         id.strip_prefix("draw:")

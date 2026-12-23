@@ -228,6 +228,35 @@ pub fn update_pine_script(id: &super::IndicatorId, source: &str) -> Result<(), S
     super::registry::replace_installed_registration(registration)
 }
 
+/// Delete an imported Pine script: out of the running catalog, its file set aside as
+/// `<name>.deleted` next to the others (never loaded again), so a slip can be undone by hand.
+/// Returns the name of that copy.
+pub fn delete_pine_script(id: &super::IndicatorId) -> Result<String, String> {
+    let (namespace, name) = id.as_str().rsplit_once('.').ok_or("not a Pine script id")?;
+    if namespace != "pine" {
+        return Err("Only imported Pine scripts can be deleted here".to_owned());
+    }
+    let kept = set_aside(&installed_directory()?.join("pine"), name)?;
+    super::registry::remove_installed_registration(id);
+    Ok(kept)
+}
+
+fn set_aside(directory: &Path, name: &str) -> Result<String, String> {
+    let kept = (1..)
+        .map(|n| match n {
+            1 => format!("{name}.deleted"),
+            n => format!("{name}-{n}.deleted"),
+        })
+        .find(|kept| !directory.join(kept).exists())
+        .expect("an unused file name");
+    fs::rename(
+        directory.join(format!("{name}.ind")),
+        directory.join(&kept),
+    )
+    .map_err(|error| format!("The script's file could not be removed: {error}"))?;
+    Ok(kept)
+}
+
 /// The imported Pine scripts (id, title), by title.
 pub fn pine_scripts() -> Vec<(super::IndicatorId, String)> {
     let mut out: Vec<(super::IndicatorId, String)> = super::catalog()
@@ -424,6 +453,22 @@ mod tests {
         format!(
             "language(1)\nindicator(\"Example\", id = {id:?})\nformat(precision = \"base_ticker_min_tick\")\nplot(chart.close)"
         )
+    }
+
+    #[test]
+    fn a_deleted_script_is_kept_aside_and_never_loaded() {
+        let root =
+            std::env::temp_dir().join(format!("vaynex-pine-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for expected in ["sma.deleted", "sma-2.deleted"] {
+            std::fs::write(root.join("sma.ind"), expected).unwrap();
+            assert_eq!(set_aside(&root, "sma").unwrap(), expected);
+            assert_eq!(std::fs::read_to_string(root.join(expected)).unwrap(), expected);
+        }
+        assert!(set_aside(&root, "sma").is_err());
+        let (files, _) = language::indicator_files_in_directory(&root).unwrap();
+        assert!(files.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

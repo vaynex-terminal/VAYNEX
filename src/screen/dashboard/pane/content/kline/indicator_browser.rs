@@ -37,6 +37,10 @@ pub enum Message {
     PineNew,
     PineOpen(pine::SavedScript),
     PineSave,
+    /// Delete the opened script: asks first, then deletes it, or keeps it.
+    PineAskDelete,
+    PineDelete,
+    PineKeep,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,16 @@ impl State {
 
     pub(super) fn pine_save(&mut self) -> Option<(IndicatorId, bool)> {
         self.pine.save()
+    }
+
+    pub(super) fn pine_ask_delete(&mut self, ask: bool) {
+        self.pine.ask_delete(ask);
+    }
+
+    pub(super) fn pine_delete(&mut self) {
+        if let Some(id) = self.pine.delete() {
+            installed::forget_favorite(&id);
+        }
     }
 
     pub(super) fn go_back(&mut self) -> bool {

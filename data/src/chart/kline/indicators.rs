@@ -26,7 +26,7 @@ pub use core::runtime::IndicatorHost;
 
 pub use loader::{
     IndicatorCatalogPaths, import_pine_script, initialize_indicator_catalog,
-    initialize_indicator_catalog_with_paths, pine_scripts, pine_source, remove_indicator_source,
+    initialize_indicator_catalog_with_paths, delete_pine_script, pine_scripts, pine_source, remove_indicator_source,
     update_pine_script, write_indicator_source,
 };
 pub(crate) use registry::install_catalog_with_bundled_diagnostics;
@@ -34,7 +34,7 @@ pub use registry::{
     CatalogInstallError, IndicatorCatalog, IndicatorConfig, IndicatorConfigError, IndicatorId,
     IndicatorIdError, IndicatorRegistration, all_indicators, availability, catalog,
     declared_input_requirements, display_name, indicator_definition, panel_recipe,
-    requires_trade_data, table_columns, unsupported_reason,
+    removed_scripts, requires_trade_data, table_columns, unsupported_reason,
 };
 
 pub(crate) fn region_intersects_source_range(

@@ -240,6 +240,8 @@ pub struct KlineChart {
     last_maintenance_at: Instant,
     /// The OI Zones walls version last drawn: new walls (a CME file, a refresh) redraw it.
     oi_version: u64,
+    /// Deleted Pine scripts seen so far: a new one takes its instances off this chart.
+    removed_scripts: u64,
     /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
     /// price-chart point under the click (for "Add alert at …").
     context_menu: Option<(
@@ -444,6 +446,7 @@ impl KlineChart {
             drawing_sidebar_visible: true,
             last_maintenance_at: Instant::now(),
             oi_version: 0,
+            removed_scripts: data::chart::kline::indicators::removed_scripts(),
             basis_switch_started: None,
             prefetch: KlinePrefetch::default(),
             render_invalidation: RenderInvalidation::new(),
@@ -1220,6 +1223,16 @@ impl KlineChart {
                     if let Some((indicator, existed)) = self.indicator_browser.pine_save() {
                         let _ = self.reload_pine_instances(&indicator, existed);
                     }
+                }
+                indicator_browser::Message::PineAskDelete => {
+                    self.indicator_browser.pine_ask_delete(true)
+                }
+                indicator_browser::Message::PineKeep => {
+                    self.indicator_browser.pine_ask_delete(false)
+                }
+                indicator_browser::Message::PineDelete => {
+                    self.indicator_browser.pine_delete();
+                    self.drop_deleted_scripts();
                 }
                 indicator_browser::Message::ToggleStudy(study) => {
                     // the template's recurring profile (15m) means "AUTO period" (GoldFlow)
@@ -2547,6 +2560,8 @@ impl KlineChart {
             if self.flush_settings_update() {
                 self.render_invalidation.invalidate();
             }
+
+            self.drop_deleted_scripts();
 
             // new OI walls reach the chart even while no trades arrive (market closed)
             let oi_version = crate::oi_zones::version();
@@ -3955,6 +3970,28 @@ impl KlineChart {
             let _ = self.apply_command(ChartCommand::AddIndicator(indicator.clone()));
         }
         true
+    }
+
+    /// A Pine script was deleted (here or on another chart): its instances leave this chart.
+    fn drop_deleted_scripts(&mut self) {
+        let removed = data::chart::kline::indicators::removed_scripts();
+        if removed == self.removed_scripts {
+            return;
+        }
+        self.removed_scripts = removed;
+        let gone: Vec<_> = self
+            .indicators
+            .composition
+            .selected_indicators()
+            .into_iter()
+            .filter(|id| {
+                self.indicator_kind(*id)
+                    .is_some_and(|kind| kind.as_str().starts_with("pine.") && !kind.is_registered())
+            })
+            .collect();
+        for id in gone {
+            let _ = self.apply_command(ChartCommand::RemoveIndicator(id));
+        }
     }
 
     /// Every loaded bar of the base series, oldest first.

@@ -401,6 +401,13 @@ pub(super) fn toggle_favorite(id: &data::chart::kline::IndicatorId) {
     let _ = std::fs::write(data::data_path(Some("indicator-favorites.txt")), text);
 }
 
+/// A deleted indicator leaves the favourites too.
+pub(super) fn forget_favorite(id: &data::chart::kline::IndicatorId) {
+    if is_favorite(id) {
+        toggle_favorite(id);
+    }
+}
+
 /// Sections open by default ("Favorites"; "On chart" starts folded): the set holds the folded ones.
 const OPEN_BY_DEFAULT: [&str; 1] = ["Favorites"];
 

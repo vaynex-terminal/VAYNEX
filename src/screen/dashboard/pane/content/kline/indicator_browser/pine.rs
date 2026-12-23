@@ -20,6 +20,8 @@ pub(super) struct Draft {
     info: Option<String>,
     /// The saved script being edited (Save writes a new version of it).
     editing: Option<(IndicatorId, String)>,
+    /// Delete was pressed: the question shows until it is answered.
+    confirm_delete: bool,
 }
 
 impl Default for Draft {
@@ -29,6 +31,7 @@ impl Default for Draft {
             error: None,
             info: None,
             editing: None,
+            confirm_delete: false,
         }
     }
 }
@@ -40,6 +43,7 @@ impl Clone for Draft {
             error: self.error.clone(),
             info: self.info.clone(),
             editing: self.editing.clone(),
+            confirm_delete: self.confirm_delete,
         }
     }
 }
@@ -94,6 +98,7 @@ impl Draft {
             Some(source) => {
                 self.content = text_editor::Content::with_text(&source);
                 self.editing = Some((script.id.clone(), script.title.clone()));
+                self.confirm_delete = false;
                 self.error = None;
                 self.info = Some(format!(
                     "Opened \"{}\": Save writes a new version of it.",
@@ -101,6 +106,29 @@ impl Draft {
                 ));
             }
             None => self.error = Some(format!("\"{}\" could not be read.", script.title)),
+        }
+    }
+
+    pub(super) fn ask_delete(&mut self, ask: bool) {
+        self.confirm_delete = ask && self.editing.is_some();
+    }
+
+    /// Delete the opened script; the editor is empty afterwards. Returns its id.
+    pub(super) fn delete(&mut self) -> Option<IndicatorId> {
+        self.confirm_delete = false;
+        let (id, title) = self.editing.clone()?;
+        match data::chart::kline::indicators::delete_pine_script(&id) {
+            Ok(kept) => {
+                *self = Self::default();
+                self.info = Some(format!(
+                    "Deleted \"{title}\". A copy stays in the data folder: indicators/pine/{kept}"
+                ));
+                Some(id)
+            }
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
         }
     }
 
@@ -191,6 +219,39 @@ impl Draft {
         })
         .size(12)
         .font(style::UI_BOLD);
+        let small = |label: &'static str, danger: bool, msg: Message| {
+            button(text(label).size(12))
+                .padding([2, 8])
+                .style(move |theme: &iced::Theme, status| {
+                    if danger {
+                        let color = theme.extended_palette().danger.base.color;
+                        style::button::tint(theme, status, color, true)
+                    } else {
+                        style::button::soft(theme, status)
+                    }
+                })
+                .on_press(msg)
+        };
+        let title: Element<'_, Message> = match &self.editing {
+            None => title.into(),
+            Some((_, name)) if self.confirm_delete => column![
+                text(format!("Delete \"{name}\"? It also comes off the charts using it.")).size(12),
+                row![
+                    small("Delete", true, Message::PineDelete),
+                    small("Keep", false, Message::PineKeep)
+                ]
+                .spacing(6),
+            ]
+            .spacing(6)
+            .into(),
+            Some(_) => row![
+                title.width(Length::Fill),
+                small("Delete", false, Message::PineAskDelete)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        };
 
         let mut body = column![
             row![tool("New", Message::PineNew), open]
@@ -211,7 +272,7 @@ impl Draft {
         if let Some(error) = &self.error {
             let message = container(
                 column![
-                    text("Not saved").size(12.5).font(style::UI_BOLD),
+                    text("Not done").size(12.5).font(style::UI_BOLD),
                     text(error.clone()).size(12).font(style::MONO)
                 ]
                 .spacing(4),
