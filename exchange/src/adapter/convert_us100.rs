@@ -69,6 +69,10 @@ pub fn ratio() -> f64 {
         .unwrap_or(DEFAULT_RATIO)
 }
 
+pub fn is_calibrated() -> bool {
+    RATIO_BITS.load(Ordering::Relaxed) != 0
+}
+
 /// Whether the ratio came from a live sample in the last minute.
 pub fn live_at(time_ms: u64) -> bool {
     let at = LIVE_MS.load(Ordering::Acquire);
@@ -137,18 +141,14 @@ fn record(time: u64, value: f64) {
     append(&[(time, value)]);
 }
 
-/// The ratio a CFD price of `time` carries: the logged one in force then (the first one before
-/// the log starts), the live one after the newest entry.
+/// The ratio a CFD price of `time` carries, from the noted ones around it (see
+/// `convert::level_in`).
 pub fn ratio_at(time_ms: u64) -> f64 {
     let now = ratio();
     let Ok(l) = log().read() else {
         return now;
     };
-    match l.partition_point(|e| e.0 <= time_ms) {
-        0 => l.first().map_or(now, |e| e.1),
-        at if at == l.len() => now,
-        at => l[at - 1].1,
-    }
+    super::convert::level_in(&l, time_ms, (crate::clock::now_ms(), now))
 }
 
 fn scale(p: Price, ratio: f64, info: &TickerInfo) -> Price {
@@ -157,13 +157,13 @@ fn scale(p: Price, ratio: f64, info: &TickerInfo) -> Price {
 pub fn scale_price(p: Price, time_ms: u64, info: &TickerInfo) -> Price {
     scale(p, ratio_at(time_ms), info)
 }
-pub fn scale_kline(mut k: Kline, level_time: u64, info: &TickerInfo) -> Kline {
-    let r = ratio_at(level_time);
-    k.open = scale(k.open, r, info);
-    k.high = scale(k.high, r, info);
-    k.low = scale(k.low, r, info);
-    k.close = scale(k.close, r, info);
-    k
+pub fn scale_kline(mut k: Kline, level_times: [u64; 3], info: &TickerInfo) -> Kline {
+    let [open, middle, close] = level_times.map(ratio_at);
+    k.open = scale(k.open, open, info);
+    k.high = scale(k.high, middle, info);
+    k.low = scale(k.low, middle, info);
+    k.close = scale(k.close, close, info);
+    super::convert::around_body(k)
 }
 pub fn scale_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> Vec<Trade> {
     let mut last: Option<(u64, f64)> = None;
@@ -387,7 +387,8 @@ pub fn start() {
                     {
                         let sample = index / mid;
                         if (sample - DEFAULT_RATIO).abs() < RATIO_BAND * DEFAULT_RATIO {
-                            let previous = (!take_direct).then(ratio);
+                            let jump = take_direct && super::convert::may_jump(true);
+                            let previous = (!jump).then(ratio);
                             let next = next_ratio(previous, sample);
                             if RATIO_BITS.load(Ordering::Relaxed) == 0 {
                                 log::info!(

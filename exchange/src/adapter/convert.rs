@@ -206,13 +206,65 @@ fn record_offset(time: u64, value: f64) {
     }
 }
 
-/// The offset in force at `time` from `log` (the entry at or before it; before the first entry
-/// the first one), or `now` after the last entry.
-fn offset_in(log: &[(u64, f64)], time: u64, now: f64) -> f64 {
-    match log.partition_point(|entry| entry.0 <= time) {
-        0 => log.first().map_or(now, |entry| entry.1),
-        at if at == log.len() => now,
-        at => log[at - 1].1,
+/// The level at `time` from the noted ones: on a straight line between the two around it, so the
+/// hours the app was closed lead from the level it had to the one it found again (held at the old
+/// one, the chart broke by the difference at every start). Before the first entry the first one;
+/// after the last, on the way to the level of `now` (time, value).
+pub(super) fn level_in(log: &[(u64, f64)], time: u64, now: (u64, f64)) -> f64 {
+    let at = log.partition_point(|entry| entry.0 <= time);
+    if at == 0 {
+        return log.first().map_or(now.1, |entry| entry.1);
+    }
+    let from = log[at - 1];
+    let to = log.get(at).copied().unwrap_or(now);
+    if time >= to.0 || to.0 <= from.0 {
+        return to.1;
+    }
+    from.1 + (to.1 - from.1) * ((time - from.0) as f64 / (to.0 - from.0) as f64)
+}
+
+/// The level of the first look after a start: the middle one of a few quick samples (a single
+/// one is up to half a dollar off, and the whole chart would take that over).
+pub(super) fn middle(mut samples: Vec<f64>) -> Option<f64> {
+    samples.sort_by(f64::total_cmp);
+    samples.get(samples.len() / 2).copied()
+}
+
+pub(super) const FIRST_SAMPLES: usize = 5;
+pub(super) const FIRST_SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// Bars asked for in the first moments wait this long for the live level at most.
+const LEVEL_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+/// Bars were shown before a live level was known: it is then eased in, not jumped to.
+static SHOWN_UNSETTLED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Whether the first live level of a market (0 gold, 1 US100) may be taken at once: not when
+/// charts already show bars on the old one.
+pub(super) fn may_jump(us: bool) -> bool {
+    !SHOWN_UNSETTLED[usize::from(us)].swap(false, Ordering::Relaxed)
+}
+
+/// Waits for the live level before bars since the last run are put on it.
+async fn settle_level(ticker: &Ticker) {
+    static SINCE: [OnceLock<std::time::Instant>; 2] = [OnceLock::new(), OnceLock::new()];
+    let us = US::is_convert(ticker);
+    let settled = || {
+        if us {
+            US::is_calibrated()
+        } else {
+            CALIBRATED.load(Ordering::Relaxed)
+        }
+    };
+    if us {
+        US::start();
+    }
+    let since = SINCE[usize::from(us)].get_or_init(std::time::Instant::now);
+    while !settled() && !cfd_closed(crate::clock::now_ms()) {
+        if since.elapsed() >= LEVEL_WAIT {
+            SHOWN_UNSETTLED[usize::from(us)].store(true, Ordering::Relaxed);
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
 
@@ -220,9 +272,9 @@ fn offset_in(log: &[(u64, f64)], time: u64, now: f64) -> f64 {
 /// newest minutes.
 pub fn offset_at(time_ms: u64) -> f64 {
     let now = offset();
-    offset_log()
-        .read()
-        .map_or(now, |log| offset_in(&log, time_ms, now))
+    offset_log().read().map_or(now, |log| {
+        level_in(&log, time_ms, (crate::clock::now_ms(), now))
+    })
 }
 
 fn save_offset(value: f64) {
@@ -471,6 +523,12 @@ pub fn start() {
                         let gap = bid - mid;
                         // a gap far from every broker's is a bad print, not a recalibration
                         if (gap - DEFAULT_OFFSET).abs() < 15.0 {
+                            let gap = if take_direct {
+                                runtime.block_on(first_gap(&client, gap))
+                            } else {
+                                gap
+                            };
+                            take_direct &= may_jump(false) || (gap - offset()).abs() > 2.0;
                             // just reopened (Monday): the premium after a weekend is its own,
                             // take it at once instead of easing over from Friday's
                             let known = CALIBRATED.load(Ordering::Relaxed) || saved_offset().is_some();
@@ -513,6 +571,34 @@ pub fn start() {
                 }
             });
     });
+}
+
+/// The middle of a few quick samples, `gap` being the first.
+async fn first_gap(client: &reqwest::Client, gap: f64) -> f64 {
+    let mut gaps = vec![gap];
+    for _ in 1..FIRST_SAMPLES {
+        tokio::time::sleep(FIRST_SAMPLE_EVERY).await;
+        let quote = async |url| {
+            client
+                .get(url)
+                .timeout(std::time::Duration::from_secs(1))
+                .send()
+                .await
+                .ok()?
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+        };
+        let (reference, book) = futures::join!(quote(REFERENCE_URL), quote(BINANCE_BOOK_URL));
+        if let Some((bid, mid, _)) = reference
+            .as_ref()
+            .zip(book.as_ref())
+            .and_then(|(reference, book)| sample(reference, book, crate::clock::now_ms()))
+        {
+            gaps.push(bid - mid);
+        }
+    }
+    middle(gaps).unwrap_or(gap)
 }
 
 /// Whether the offset last noted at `last` still holds at `now` (it moves about 0.1 USD in this
@@ -706,24 +792,36 @@ pub fn bars_from(ticker: &Ticker) -> u64 {
     }
 }
 
+type Held = std::collections::HashMap<(bool, Timeframe), std::collections::BTreeMap<u64, HeldBar>>;
+static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+
 /// A source kline on the CFD's level of its own time. A bar seen while it formed keeps each
 /// price on the level of when it traded (`HeldBar`), also when it is read again later.
 fn level_kline(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
-    type Held =
-        std::collections::HashMap<(bool, Timeframe), std::collections::BTreeMap<u64, HeldBar>>;
     /// Bars remembered per time frame.
     const KEEP: usize = 300;
-    static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
 
     let us = US::is_convert(&info.ticker);
+    let settled = if us {
+        US::is_calibrated()
+    } else {
+        CALIBRATED.load(Ordering::Relaxed)
+    };
     let start = k.time.as_u64();
     let end = bar_level_time(start, timeframe);
     let ended = end < crate::clock::now_ms();
+    let times = price_level_times(start, timeframe);
     let leveled = if us {
-        US::scale_kline(k, end, info)
+        US::scale_kline(k, times, info)
     } else {
-        let by = offset_units_at(info, end);
-        on_every_price(k, |price| shift(price, by))
+        let [open, middle, close] = times.map(|time| offset_units_at(info, time));
+        around_body(Kline {
+            open: shift(k.open, open),
+            high: shift(k.high, middle),
+            low: shift(k.low, middle),
+            close: shift(k.close, close),
+            ..k
+        })
     };
     let out = match HELD.lock() {
         Ok(mut held) => {
@@ -732,10 +830,16 @@ fn level_kline(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
                 .entry((us, timeframe))
                 .or_default();
             match bars.get_mut(&start) {
-                Some(bar) => bar.update(k, leveled, ended),
+                Some(bar) => {
+                    // seen before the first live level: the whole bar takes the right one
+                    if settled && !bar.settled && !ended {
+                        *bar = HeldBar::new(k, leveled, true);
+                    }
+                    bar.update(k, leveled, ended)
+                }
                 None => {
                     if !ended {
-                        bars.insert(start, HeldBar::new(k, leveled));
+                        bars.insert(start, HeldBar::new(k, leveled, settled));
                         while bars.len() > KEEP {
                             bars.pop_first();
                         }
@@ -749,6 +853,34 @@ fn level_kline(info: &TickerInfo, k: Kline, timeframe: Timeframe) -> Kline {
     if us { out } else { cap_wicks(out, timeframe) }
 }
 
+/// When a bar's open, its high and low, and its close take their level (the forming bar's close:
+/// now). The level moves on without a step, so a close and the open after it stay together.
+pub fn price_level_times(start_ms: u64, timeframe: Timeframe) -> [u64; 3] {
+    let end = bar_level_time(start_ms, timeframe)
+        .min(crate::clock::now_ms())
+        .max(start_ms);
+    [start_ms, start_ms + (end - start_ms) / 2, end]
+}
+
+/// The high and low reach around the open and close, which were put on other levels.
+pub fn around_body(mut k: Kline) -> Kline {
+    k.high = k.high.max(k.open).max(k.close);
+    k.low = k.low.min(k.open).min(k.close);
+    k
+}
+
+/// The source market's own bar behind a CFD bar that was seen forming, if it is still known and
+/// `shown` is that bar.
+pub fn source_bar(info: &TickerInfo, timeframe: Timeframe, shown: &Kline) -> Option<Kline> {
+    let held = HELD.lock().ok()?;
+    let bar = held
+        .as_ref()?
+        .get(&(US::is_convert(&info.ticker), timeframe))?
+        .get(&shown.time.as_u64())?;
+    (bar.shown.open == shown.open && bar.shown.close == shown.close).then_some(bar.source)
+}
+
+#[cfg(test)]
 fn on_every_price(mut k: Kline, map: impl Fn(crate::Price) -> crate::Price) -> Kline {
     k.open = map(k.open);
     k.high = map(k.high);
@@ -766,11 +898,14 @@ struct HeldBar {
     shown: Kline,
     /// How far the level was from the source at the last update.
     level: i64,
+    /// Whether a live level was known when it was put on one.
+    settled: bool,
 }
 
 impl HeldBar {
-    fn new(source: Kline, leveled: Kline) -> Self {
+    fn new(source: Kline, leveled: Kline, settled: bool) -> Self {
         Self {
+            settled,
             source,
             shown: leveled,
             level: leveled.close.units - source.close.units,
@@ -784,7 +919,7 @@ impl HeldBar {
         // what was shown before was wrong
         let replaced = (level - self.level).abs() > source.close.units.abs() / 5_000;
         if !ended && replaced {
-            *self = Self::new(source, leveled);
+            *self = Self::new(source, leveled, self.settled);
             return leveled;
         }
         // an older copy of the bar: shown on what is known, not kept
@@ -804,10 +939,10 @@ impl HeldBar {
             ..source
         };
         if source.high > self.source.high {
-            shown.high = shown.high.max(leveled.high);
+            shown.high = shown.high.max(shift(source.high, level));
         }
         if source.low < self.source.low {
-            shown.low = shown.low.min(leveled.low);
+            shown.low = shown.low.min(shift(source.low, level));
         }
         shown.high = shown.high.max(shown.close);
         shown.low = shown.low.min(shown.close);
@@ -827,6 +962,7 @@ impl HeldBar {
             source,
             shown,
             level,
+            settled: self.settled,
         };
         shown
     }
@@ -1132,6 +1268,7 @@ pub fn shift_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> V
     }
     let log = offset_log().read().ok();
     let now = offset();
+    let now_ms = crate::clock::now_ms();
     let mut last: Option<(u64, i64)> = None;
     trades
         .filter(|t| !cfd_closed(t.time.as_u64()))
@@ -1143,7 +1280,7 @@ pub fn shift_trades(info: &TickerInfo, trades: impl Iterator<Item = Trade>) -> V
                 _ => {
                     let value = log
                         .as_ref()
-                        .map_or(now, |log| offset_in(log, t.time.as_u64(), now));
+                        .map_or(now, |log| level_in(log, t.time.as_u64(), (now_ms, now)));
                     let by = offset_units_for(info, value);
                     last = Some((minute, by));
                     by
@@ -1633,6 +1770,9 @@ impl AdapterHandles {
         if is_gold(&ticker_info.ticker) {
             calibrate_if_closed().await;
         }
+        if converted {
+            settle_level(&ticker_info.ticker).await;
+        }
         let primary_ticker = if converted {
             to_source(ticker_info)
         } else {
@@ -1698,6 +1838,9 @@ impl AdapterHandles {
         let converted = is_convert(&ticker_info.ticker);
         if is_gold(&ticker_info.ticker) {
             calibrate_if_closed().await;
+        }
+        if converted {
+            settle_level(&ticker_info.ticker).await;
         }
         let primary_ticker = if converted {
             to_source(ticker_info)
@@ -1800,14 +1943,37 @@ bad
         );
         assert_eq!(log, vec![(1000, -5.0), (2000, -5.5), (3000, -6.0)]);
         // before the first entry: the first; between: the one at or before; after: today's
-        assert_eq!(offset_in(&log, 10, -7.0), -5.0);
-        assert_eq!(offset_in(&log, 1000, -7.0), -5.0);
-        assert_eq!(offset_in(&log, 2999, -7.0), -5.5);
-        assert_eq!(offset_in(&log, 3000, -7.0), -7.0);
-        assert_eq!(offset_in(&log, 9000, -7.0), -7.0);
-        assert_eq!(offset_in(&[], 9000, -7.0), -7.0);
+        let at = |time| level_in(&log, time, (5000, -7.0));
+        assert_eq!(at(10), -5.0);
+        assert_eq!(at(1000), -5.0);
+        assert_eq!(at(2500), -5.75);
+        assert_eq!(at(3000), -6.0);
+        assert_eq!(at(4000), -6.5);
+        assert_eq!(at(9000), -7.0);
+        assert_eq!(level_in(&[], 9000, (5000, -7.0)), -7.0);
         // a bar takes the level of its last millisecond
         assert_eq!(bar_level_time(60_000, Timeframe::M1), 119_999);
+    }
+
+    #[test]
+    fn the_hours_the_app_was_closed_join_both_levels() {
+        use super::*;
+        const MIN: u64 = 60_000;
+        // closed at minute 5 on -6.61, opened again at minute 70 on -6.10
+        let log = [(0, -6.80), (5 * MIN, -6.61), (70 * MIN, -6.10)];
+        let level = |minute: u64| {
+            level_in(
+                &log,
+                bar_level_time(minute * MIN, Timeframe::M1),
+                (75 * MIN, -6.12),
+            )
+        };
+        for minute in 1..75 {
+            let step = (level(minute) - level(minute - 1)).abs();
+            assert!(step < 0.05, "minute {minute}: {step}");
+        }
+        assert_eq!(middle(vec![-6.0, -6.45, -6.2, -6.25, -6.1]), Some(-6.2));
+        assert_eq!(middle(Vec::new()), None);
     }
 
     #[test]
@@ -1830,7 +1996,7 @@ bad
             [k.open, k.high, k.low, k.close].map(|p| (p.to_f64() * 100.0).round() / 100.0)
         };
         let first = source(3601.0, 3599.0, 3600.5);
-        let mut bar = HeldBar::new(first, on(first, -6.0));
+        let mut bar = HeldBar::new(first, on(first, -6.0), true);
         let mut update = |k: Kline, offset: f64, ended| prices(bar.update(k, on(k, offset), ended));
         // a new level: only the close follows
         assert_eq!(update(first, -6.1, false), [3594.0, 3595.0, 3593.0, 3594.4]);

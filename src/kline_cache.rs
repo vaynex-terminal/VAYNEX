@@ -40,36 +40,55 @@ fn path(info: &TickerInfo, timeframe: Timeframe) -> PathBuf {
 
 /// The CFD offset a cached bar carries (0 for every other symbol and for the bars before the
 /// Binance listing).
-fn bar_offset(info: &TickerInfo, timeframe: Timeframe, time: u64) -> f64 {
+/// - for its open, high, low and close.
+fn bar_offsets(info: &TickerInfo, timeframe: Timeframe, time: u64) -> [f64; 4] {
     if convert::is_gold(&info.ticker) && time >= convert::binance_bars_from() {
-        convert::offset_at(convert::bar_level_time(time, timeframe))
+        let [open, middle, close] =
+            convert::price_level_times(time, timeframe).map(convert::offset_at);
+        [open, middle, middle, close]
     } else {
-        0.0
+        [0.0; 4]
     }
 }
 
 /// US100 CFD bars are kept on the QQQUSDT level and scaled by the ratio of their own time when
 /// read (1 for every other bar).
-fn us100_ratio(info: &TickerInfo, timeframe: Timeframe, time: u64) -> f64 {
+fn us100_ratios(info: &TickerInfo, timeframe: Timeframe, time: u64) -> [f64; 4] {
     use exchange::adapter::convert_us100 as us;
     if us::is_convert(&info.ticker) && time >= us::LISTED_MS {
-        us::ratio_at(convert::bar_level_time(time, timeframe))
+        let [open, middle, close] = convert::price_level_times(time, timeframe).map(us::ratio_at);
+        [open, middle, middle, close]
     } else {
-        1.0
+        [1.0; 4]
     }
 }
 
 fn encode(info: &TickerInfo, timeframe: Timeframe, klines: &[Kline]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + klines.len() * 50);
+    let converted = convert::is_convert(&info.ticker);
     out.extend_from_slice(MAGIC_RAW);
     out.extend_from_slice(&0.0f64.to_le_bytes());
     out.extend_from_slice(&(klines.len() as u32).to_le_bytes());
     for k in klines {
         out.extend_from_slice(&k.time.as_u64().to_le_bytes());
-        let level = bar_offset(info, timeframe, k.time.as_u64());
-        let ratio = us100_ratio(info, timeframe, k.time.as_u64());
-        for p in [k.open, k.high, k.low, k.close] {
-            out.extend_from_slice(&((p.to_f64() - level) / ratio).to_le_bytes());
+        // a bar seen live kept each price on the level of its moment: its source is known exactly
+        let source = converted
+            .then(|| convert::source_bar(info, timeframe, k))
+            .flatten();
+        let (levels, ratios) = if source.is_some() {
+            ([0.0; 4], [1.0; 4])
+        } else {
+            (
+                bar_offsets(info, timeframe, k.time.as_u64()),
+                us100_ratios(info, timeframe, k.time.as_u64()),
+            )
+        };
+        let bar = source.as_ref().unwrap_or(k);
+        for (at, p) in [bar.open, bar.high, bar.low, bar.close]
+            .into_iter()
+            .enumerate()
+        {
+            out.extend_from_slice(&((p.to_f64() - levels[at]) / ratios[at]).to_le_bytes());
         }
         match k.volume {
             Volume::TotalOnly(q) => {
@@ -117,14 +136,19 @@ fn decode(info: &TickerInfo, timeframe: Timeframe, bytes: &[u8]) -> Option<Vec<K
         previous = Some(time);
         // stored on the offset of the save (old files) or without it: back on the bar's own
         let by = if converted && time >= shift_from {
-            bar_offset(info, timeframe, time) - if raw { 0.0 } else { saved_offset }
+            bar_offsets(info, timeframe, time).map(|by| by - if raw { 0.0 } else { saved_offset })
         } else {
-            0.0
+            [0.0; 4]
         };
-        let ratio = us100_ratio(info, timeframe, time);
-        let mut price =
-            || f64_at(&mut at).map(|p| Price::from_f64(p * ratio + by).round_to_min_tick(tick));
-        let (open, high, low, close) = (price()?, price()?, price()?, price()?);
+        let ratios = us100_ratios(info, timeframe, time);
+        let mut price = |i: usize| {
+            f64_at(&mut at).map(|p| Price::from_f64(p * ratios[i] + by[i]).round_to_min_tick(tick))
+        };
+        let (open, mut high, mut low, close) = (price(0)?, price(1)?, price(2)?, price(3)?);
+        if converted {
+            high = high.max(open).max(close);
+            low = low.min(open).min(close);
+        }
         let tag = *bytes.get(at)?;
         at += 1;
         // The venue uses zero for a candle without traded volume.

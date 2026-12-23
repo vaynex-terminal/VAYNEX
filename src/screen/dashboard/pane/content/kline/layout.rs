@@ -938,15 +938,29 @@ impl IndicatorState {
         profile: bool,
     ) -> Option<impl std::future::Future<Output = u64> + Send + 'static + use<>> {
         let active_ids = self.selected_indicators();
+        let candle_only = self.hidden_candle_only_ids(data);
         if let Some(snapshot) = self.rebuild.snapshot_mut() {
             let epochs_changed = snapshot.plan.validated_epochs.iter().any(|(id, epoch)| {
                 self.dirty_epochs.get(id).copied().unwrap_or_default() != *epoch
             });
+            let frames =
+                epochs_changed.then(|| data.committed_indicator_frames(trade_data_enabled));
+            let changed = frames
+                .as_ref()
+                .is_some_and(|frames| !snapshot.accepts_prefix(frames));
+            let usable = changed
+                && frames
+                    .as_ref()
+                    .is_some_and(|frames| snapshot.has_candles_of(frames))
+                && !candle_only.is_empty();
             let obsolete = !snapshot.matches_calculation(data, &self.instances, &active_ids)
-                || (epochs_changed
-                    && !snapshot
-                        .accepts_prefix(&data.committed_indicator_frames(trade_data_enabled)));
-            if obsolete {
+                || (changed && !usable);
+            if usable && !obsolete {
+                // only trades came in: what needs no trades is shown from this run
+            } else if obsolete {
+                if profile {
+                    log::info!("perf: indicator rebuild dropped, its bars or settings changed");
+                }
                 self.rebuild.cancel();
             } else if epochs_changed {
                 for (id, epoch) in &mut snapshot.plan.validated_epochs {
@@ -956,6 +970,18 @@ impl IndicatorState {
         }
         if self.pending_rebuild_job().is_none() {
             let plan = self.full_rebuild_plan(data, fetch)?;
+            if profile {
+                log::info!(
+                    "perf: indicator rebuild starts: {} of {} indicators, {} still wait, pending {:?}",
+                    plan.replay_ids.len(),
+                    active_ids.len(),
+                    self.dirty_reasons.len() - plan.dirty_ids.len().min(self.dirty_reasons.len()),
+                    fetch
+                        .pending_requests()
+                        .map(|(_, range)| range)
+                        .collect::<Vec<_>>(),
+                );
+            }
             self.rebuild.prepare(RebuildSnapshot {
                 plan,
                 active_ids,
@@ -987,6 +1013,27 @@ impl IndicatorState {
         }
         let frames = data.committed_indicator_frames(trade_data_enabled);
         if !completed.snapshot.accepts_prefix(&frames) {
+            let ids: Vec<_> = self
+                .hidden_candle_only_ids(data)
+                .into_iter()
+                .filter(|id| completed.snapshot.plan.replay_ids.contains(id))
+                .collect();
+            if !ids.is_empty() && completed.snapshot.has_candles_of(&frames) {
+                self.show_candle_only(data, completed, &ids, trade_data_enabled);
+                return true;
+            }
+            if completed.snapshot.profile {
+                let same = frames
+                    .iter()
+                    .zip(completed.snapshot.frames.iter())
+                    .take_while(|(now, then)| now == then)
+                    .count();
+                log::info!(
+                    "perf: indicator rebuild thrown away: bar {same} of {} changed ({} now)",
+                    completed.snapshot.frames.len(),
+                    frames.len()
+                );
+            }
             return false;
         }
         if frames.len() > completed.snapshot.frames.len() {
@@ -1025,6 +1072,57 @@ impl IndicatorState {
         );
         data.preview_indicator_open_for(&snapshot.plan.replay_ids, trade_data_enabled);
         true
+    }
+
+    /// Blank indicators that read the candles alone. After a new time frame every batch of the
+    /// trade history changes the bars' trades and with them the run under way; these do not have
+    /// to stay blank until the last batch. (The Gold Plans wait: a plan from half the trades
+    /// would be a wrong one.)
+    fn hidden_candle_only_ids(&self, data: &KlineData) -> Vec<IndicatorInstanceId> {
+        let selected = self.selected_indicators();
+        let hidden: Vec<_> = selected
+            .iter()
+            .copied()
+            .filter(|id| self.hides_rebuild_output(*id))
+            .collect();
+        if hidden.is_empty() {
+            return hidden;
+        }
+        let trades: Vec<_> = selected
+            .into_iter()
+            .filter(|id| {
+                self.trade_request_affects(*id)
+                    || self.indicator_kind(*id).is_some_and(|kind| {
+                        kind.as_str() == data::chart::kline::indicators::scripting::GOLD_PLANS
+                    })
+            })
+            .collect();
+        let waiting = data.dependent_indicator_ids(&trades);
+        hidden
+            .into_iter()
+            .filter(|id| !trades.contains(id) && !waiting.contains(id))
+            .collect()
+    }
+
+    /// Shows `ids` from a run whose candles still hold. They stay marked, no longer hidden, so
+    /// the run over the final bars replaces them.
+    fn show_candle_only(
+        &mut self,
+        data: &mut KlineData,
+        completed: super::rebuild::CompletedRebuild,
+        ids: &[IndicatorInstanceId],
+        trade_data_enabled: bool,
+    ) {
+        let active_ids = self.selected_indicators();
+        data.merge_indicator_host(completed.output, ids, &active_ids, &self.instances);
+        for id in ids {
+            self.dirty_reasons
+                .insert(*id, IndicatorRebuildReason::InputFetch);
+        }
+        if completed.snapshot.profile {
+            log::info!("perf: {} indicators shown while the trades load", ids.len());
+        }
+        data.preview_indicator_open_for(ids, trade_data_enabled);
     }
 
     fn ready_rebuild_groups(

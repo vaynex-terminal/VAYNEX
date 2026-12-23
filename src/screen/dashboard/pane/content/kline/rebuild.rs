@@ -44,6 +44,22 @@ impl RebuildSnapshot {
     pub(super) fn accepts_prefix(&self, frames: &[IndicatorFrame]) -> bool {
         frames.starts_with(&self.frames)
     }
+
+    /// The same candles, whatever trades or venue volume came in for them meanwhile.
+    pub(super) fn has_candles_of(&self, frames: &[IndicatorFrame]) -> bool {
+        same_candles(&self.frames, frames)
+    }
+}
+
+fn same_candles(then: &[IndicatorFrame], now: &[IndicatorFrame]) -> bool {
+    then.len() == now.len()
+        && then.iter().zip(now).all(|(then, now)| {
+            then.time == now.time
+                && then.chart.open == now.chart.open
+                && then.chart.high == now.chart.high
+                && then.chart.low == now.chart.low
+                && then.chart.close == now.chart.close
+        })
 }
 
 struct RebuildWork {
@@ -133,5 +149,43 @@ impl RebuildCoordinator {
 
     pub(super) fn poll(&mut self, job_id: u64) -> Option<CompletedRebuild> {
         self.job.poll(job_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_candles;
+
+    #[test]
+    fn trades_that_come_in_leave_the_candles_as_they_were() {
+        let bar = |time, close, venue| {
+            let mut frame = crate::gold_history::frame(
+                data::htf::HtfBar {
+                    time,
+                    open: 3600.0,
+                    high: 3605.0,
+                    low: 3599.0,
+                    close,
+                    volume: 10.0,
+                },
+                None,
+            );
+            frame.venue = venue;
+            frame
+        };
+        let then = [bar(0, 3601.0, [0.0; 2]), bar(60_000, 3602.0, [0.0; 2])];
+        let traded = [bar(0, 3601.0, [4.0, 5.0]), bar(60_000, 3602.0, [1.0, 2.0])];
+        assert_ne!(then[0], traded[0]);
+        assert!(same_candles(&then, &traded));
+        // another close, another time or one more bar: not the same candles
+        assert!(!same_candles(
+            &then,
+            &[then[0].clone(), bar(60_000, 3603.0, [0.0; 2])]
+        ));
+        assert!(!same_candles(
+            &then,
+            &[then[0].clone(), bar(120_000, 3602.0, [0.0; 2])]
+        ));
+        assert!(!same_candles(&then, &then[..1]));
     }
 }

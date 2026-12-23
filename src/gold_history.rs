@@ -210,21 +210,22 @@ fn read_bars(tf: Timeframe, k: u64, now: u64) -> Result<Vec<HtfBar>, String> {
     for _ in 0..count {
         let t = u64::from_le_bytes(b.get(i..i + 8).ok_or(bad)?.try_into().unwrap());
         let off = if t >= convert::binance_bars_from() {
-            convert::offset_at(convert::bar_level_time(t, tf)) - if raw { 0. } else { saved }
+            convert::price_level_times(t, tf)
+                .map(|time| convert::offset_at(time) - if raw { 0. } else { saved })
         } else {
-            0.
+            [0.; 3]
         };
-        let x = |j: usize| num(i + j).map(|p| cents(p + off));
+        let x = |j: usize, off: f64| num(i + j).map(|p| cents(p + off));
         let tag = *b.get(i + 40).ok_or(bad)?;
         if tag > 1 {
             return Err(bad.into());
         }
         let a = HtfBar {
             time: t as i64,
-            open: x(8)?,
-            high: x(16)?,
-            low: x(24)?,
-            close: x(32)?,
+            open: x(8, off[0])?,
+            high: x(16, off[1])?.max(x(8, off[0])?).max(x(32, off[2])?),
+            low: x(24, off[1])?.min(x(8, off[0])?).min(x(32, off[2])?),
+            close: x(32, off[2])?,
             volume: num(i + 41)? + if tag == 1 { num(i + 49)? } else { 0. },
         };
         if t.saturating_add(k * MIN) <= now
@@ -241,7 +242,7 @@ fn read_bars(tf: Timeframe, k: u64, now: u64) -> Result<Vec<HtfBar>, String> {
 fn corners(bar: &HtfBar) -> [Price; 4] {
     [bar.open, bar.high, bar.low, bar.close].map(Price::from_f64)
 }
-fn frame(bar: HtfBar, trade: Option<TradeAggregate>) -> IndicatorFrame {
+pub(crate) fn frame(bar: HtfBar, trade: Option<TradeAggregate>) -> IndicatorFrame {
     IndicatorFrame {
         gold_flow: None,
         gold_levels: None,

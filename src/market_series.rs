@@ -600,4 +600,35 @@ mod tests {
             vec![(400_000, 99.0), (800_000, 98.5)]
         );
     }
+
+    /// Reads every source over the network: cargo test -p vaynex every_source -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "network"]
+    async fn every_source_answers() {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(25))
+            .user_agent("Mozilla/5.0")
+            .build()
+            .unwrap();
+        for group in [
+            "yahoo:^TNX",
+            "yahoo:^VIX",
+            "treasury",
+            "cot:209742",
+            "cot:13874+",
+            "cot:133741",
+            "cot:099741",
+            "funding:QQQUSDT",
+            "ls:BTCUSDT",
+        ] {
+            match fetch(&client, group, false).await {
+                Ok(series) => {
+                    for (name, points) in series {
+                        println!("{name}: {} points, last {:?}", points.len(), points.last());
+                    }
+                }
+                Err(error) => println!("{group}: FAILED {error}"),
+            }
+        }
+    }
 }
