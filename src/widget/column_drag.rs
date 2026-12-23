@@ -19,6 +19,8 @@ use iced::mouse;
 use iced::{Element, Length, Padding, Pixels, Point, Rectangle, Size, Theme, Vector};
 
 const DRAG_HANDLE_WIDTH: f32 = 14.0;
+/// How far the mouse moves before a row dragged from anywhere leaves its place.
+const DRAG_THRESHOLD: f32 = 5.0;
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -34,7 +36,7 @@ pub enum Action {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DragEvent {
     Picked { index: usize },
     Dropped { index: usize, target_index: usize },
@@ -52,6 +54,9 @@ pub struct Column<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
     clip: bool,
     children: Vec<Element<'a, Message, Theme, Renderer>>,
     on_drag: Option<Box<dyn Fn(DragEvent) -> Message + 'a>>,
+    /// The rows are buttons: dragged from anywhere on them, once the mouse has moved a little
+    /// (a click is still the row's own), not from a handle at their left.
+    anywhere: bool,
 }
 
 impl<'a, Message, Theme, Renderer> Column<'a, Message, Theme, Renderer>
@@ -95,6 +100,7 @@ where
             clip: false,
             children,
             on_drag: None,
+            anywhere: false,
         }
     }
 
@@ -181,6 +187,20 @@ where
     pub fn on_drag(mut self, on_reorder: impl Fn(DragEvent) -> Message + 'a) -> Self {
         self.on_drag = Some(Box::new(on_reorder));
         self
+    }
+
+    /// Drag the rows from anywhere on them; a click without moving stays theirs.
+    pub fn drag_anywhere(mut self) -> Self {
+        self.anywhere = true;
+        self
+    }
+
+    fn handle_width(&self, bounds: Rectangle) -> f32 {
+        if self.anywhere {
+            bounds.width
+        } else {
+            DRAG_HANDLE_WIDTH
+        }
     }
 
     fn compute_target_index(
@@ -331,6 +351,7 @@ where
         viewport: &Rectangle,
     ) {
         let action = tree.state.downcast_mut::<Action>();
+        let mut cursor_for_rows = cursor;
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -340,7 +361,7 @@ where
                     let drag_handle_bounds = Rectangle {
                         x: bounds.x,
                         y: bounds.y,
-                        width: DRAG_HANDLE_WIDTH,
+                        width: self.handle_width(bounds),
                         height: bounds.height,
                     };
 
@@ -360,7 +381,10 @@ where
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 match *action {
                     Action::Picking { index, origin } => {
-                        if let Some(cursor_position) = cursor.position() {
+                        if let Some(cursor_position) = cursor.position()
+                            && (!self.anywhere
+                                || cursor_position.distance(origin) >= DRAG_THRESHOLD)
+                        {
                             *action = Action::Dragging {
                                 index,
                                 origin,
@@ -400,6 +424,10 @@ where
                         index, last_cursor, ..
                     } => {
                         let target_index = self.compute_target_index(last_cursor, layout, index);
+                        // the drop is not a click on the row under it
+                        if self.anywhere {
+                            cursor_for_rows = mouse::Cursor::Unavailable;
+                        }
 
                         if let Some(on_reorder) = &self.on_drag {
                             shell.publish(on_reorder(DragEvent::Dropped {
@@ -425,7 +453,14 @@ where
             .zip(layout.children())
             .for_each(|((child, tree), layout)| {
                 child.as_widget_mut().update(
-                    tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+                    tree,
+                    event,
+                    layout,
+                    cursor_for_rows,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
                 );
             });
     }
@@ -441,15 +476,17 @@ where
         let action = tree.state.downcast_ref::<Action>();
 
         match action {
+            Action::Picking { .. } if self.anywhere => {}
             Action::Dragging { .. } | Action::Picking { .. } => {
                 return mouse::Interaction::Grabbing;
             }
+            _ if self.anywhere => {}
             _ => {
                 let bounds = layout.bounds();
                 let drag_handle_bounds = Rectangle {
                     x: bounds.x,
                     y: bounds.y,
-                    width: DRAG_HANDLE_WIDTH,
+                    width: self.handle_width(bounds),
                     height: bounds.height,
                 };
 
@@ -594,5 +631,92 @@ where
 {
     fn from(column: Column<'a, Message, Theme, Renderer>) -> Self {
         Self::new(column)
+    }
+}
+
+// iced has its null renderer `()` in debug builds only.
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use iced::advanced::clipboard;
+    use iced::widget::{button, space};
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Message {
+        Pressed(usize),
+        Drag(DragEvent),
+    }
+
+    /// Six buttons of 30 px, 3 px apart, 36 px wide: the mouse goes down at the first height,
+    /// through the others, and up at the last one.
+    fn run(heights: &[f32]) -> Vec<Message> {
+        let rows = (0..6).map(|i| {
+            button(space())
+                .width(Length::Fill)
+                .height(30)
+                .on_press(Message::Pressed(i))
+                .into()
+        });
+        let mut column: Column<'_, Message, Theme, ()> = Column::with_children(rows)
+            .width(Length::Fill)
+            .spacing(3)
+            .drag_anywhere()
+            .on_drag(Message::Drag);
+        let mut tree = Tree::new(&column as &dyn Widget<Message, Theme, ()>);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(36.0, 1000.0));
+        let node = column.layout(&mut tree, &(), &limits);
+        let mut messages = Vec::new();
+        let mut send = |event: mouse::Event, y: f32| {
+            let mut shell = Shell::new(&mut messages);
+            column.update(
+                &mut tree,
+                &Event::Mouse(event),
+                Layout::new(&node),
+                mouse::Cursor::Available(Point::new(28.0, y)),
+                &(),
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(Size::new(36.0, 1000.0)),
+            );
+        };
+        send(mouse::Event::ButtonPressed(mouse::Button::Left), heights[0]);
+        for y in heights {
+            let position = Point::new(28.0, *y);
+            send(mouse::Event::CursorMoved { position }, *y);
+        }
+        let last = heights[heights.len() - 1];
+        send(mouse::Event::ButtonReleased(mouse::Button::Left), last);
+        messages
+    }
+
+    fn dropped(messages: &[Message]) -> Option<(usize, usize)> {
+        messages.iter().find_map(|message| match message {
+            Message::Drag(DragEvent::Dropped {
+                index,
+                target_index,
+            }) => Some((*index, *target_index)),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_click_with_a_small_shake_is_the_buttons() {
+        assert_eq!(run(&[15.0]), [Message::Pressed(0)]);
+        assert_eq!(run(&[48.0, 50.0, 51.0]), [Message::Pressed(1)]);
+    }
+
+    #[test]
+    fn a_drag_moves_the_row_and_presses_nothing() {
+        for (heights, moved) in [
+            // the first below the third, the fourth to the top, past the end, past the start
+            (vec![15.0, 40.0, 92.0], (0, 3)),
+            (vec![114.0, 60.0, 5.0], (3, 0)),
+            (vec![15.0, 100.0, 400.0], (0, 6)),
+            (vec![180.0, 100.0, -20.0], (5, 0)),
+        ] {
+            let messages = run(&heights);
+            assert_eq!(dropped(&messages), Some(moved), "{heights:?}");
+            assert!(!messages.iter().any(|m| matches!(m, Message::Pressed(_))));
+        }
     }
 }

@@ -46,6 +46,13 @@ pub(super) fn toggle_open() {
     change(|f| f.folded = !f.folded);
 }
 
+/// A favorite dragged from one place to another.
+pub(super) fn reorder(index: usize, target: usize) {
+    change(|f| {
+        let _ = data::util::reorder_vec(&mut f.tools, index, target);
+    });
+}
+
 /// Star / unstar a tool, on every chart.
 pub(super) fn toggle(tool: DrawingTool) {
     change(|f| f.toggle(tool));

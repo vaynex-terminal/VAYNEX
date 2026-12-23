@@ -356,6 +356,8 @@ pub enum KlineWidgetEvent {
     DeletePressed,
     /// TradingView's drawing shortcuts (Alt + T / H / J / V / C / F / R / P).
     ToolShortcut(data::chart::kline::DrawingTool),
+    /// Alt + 1..9: a favorite drawing tool by its place in the bar, from 0.
+    FavoriteShortcut(usize),
     /// Ctrl + Alt + H: hide every drawing (or show them again), as in TradingView.
     ToggleHideDrawings,
     /// Ctrl+C / Ctrl+V / Ctrl+D on the chart: copy, paste, clone drawings.
@@ -2773,6 +2775,12 @@ where
                     return;
                 }
 
+                if pointer_here && let Some(index) = favorite_shortcut(*physical_key, *modifiers) {
+                    shell.publish(M::from(KlineWidgetEvent::FavoriteShortcut(index)));
+                    shell.capture_event();
+                    return;
+                }
+
                 if pointer_here && primary_scale_inversion_shortcut(*physical_key, *modifiers) {
                     shell.publish(M::from(KlineWidgetEvent::PrimaryScaleInversionRequested));
                     shell.capture_event();
@@ -3939,30 +3947,78 @@ fn history_shortcut(
 }
 
 /// Alt + letter picks a drawing tool, as in TradingView.
+const TOOL_KEYS: [(
+    keyboard::key::Code,
+    &str,
+    data::chart::kline::DrawingTool,
+); 9] = {
+    use data::chart::kline::DrawingTool as T;
+    use keyboard::key::Code;
+    [
+        (Code::KeyT, "T", T::Trendline),
+        (Code::KeyH, "H", T::HorizontalLine),
+        (Code::KeyJ, "J", T::HorizontalRay),
+        (Code::KeyV, "V", T::VerticalLine),
+        (Code::KeyC, "C", T::Crossline),
+        (Code::KeyF, "F", T::FibRetracement),
+        (Code::KeyR, "R", T::Box),
+        (Code::KeyP, "P", T::Path),
+        (Code::KeyM, "M", T::Measure),
+    ]
+};
+
+/// The letter that picks a tool with Alt.
+pub fn tool_key(tool: data::chart::kline::DrawingTool) -> Option<&'static str> {
+    TOOL_KEYS
+        .iter()
+        .find(|(_, _, t)| *t == tool)
+        .map(|(_, key, _)| *key)
+}
+
+fn alt_code(
+    physical_key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<keyboard::key::Code> {
+    if !modifiers.alt() || modifiers.control() || modifiers.shift() || modifiers.logo() {
+        return None;
+    }
+    match physical_key {
+        keyboard::key::Physical::Code(code) => Some(code),
+        keyboard::key::Physical::Unidentified(_) => None,
+    }
+}
+
 fn drawing_tool_shortcut(
     physical_key: keyboard::key::Physical,
     modifiers: keyboard::Modifiers,
 ) -> Option<data::chart::kline::DrawingTool> {
-    use data::chart::kline::DrawingTool as T;
+    let code = alt_code(physical_key, modifiers)?;
+    TOOL_KEYS
+        .iter()
+        .find(|(key, _, _)| *key == code)
+        .map(|(_, _, tool)| *tool)
+}
+
+/// Alt + 1..9 (the row above the letters): the favorite's place in the bar, from 0.
+fn favorite_shortcut(
+    physical_key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<usize> {
     use keyboard::key::Code;
-    if !modifiers.alt() || modifiers.control() || modifiers.shift() || modifiers.logo() {
-        return None;
-    }
-    let keyboard::key::Physical::Code(code) = physical_key else {
-        return None;
-    };
-    Some(match code {
-        Code::KeyT => T::Trendline,
-        Code::KeyH => T::HorizontalLine,
-        Code::KeyJ => T::HorizontalRay,
-        Code::KeyV => T::VerticalLine,
-        Code::KeyC => T::Crossline,
-        Code::KeyF => T::FibRetracement,
-        Code::KeyR => T::Box,
-        Code::KeyP => T::Path,
-        Code::KeyM => T::Measure,
-        _ => return None,
-    })
+    let code = alt_code(physical_key, modifiers)?;
+    [
+        Code::Digit1,
+        Code::Digit2,
+        Code::Digit3,
+        Code::Digit4,
+        Code::Digit5,
+        Code::Digit6,
+        Code::Digit7,
+        Code::Digit8,
+        Code::Digit9,
+    ]
+    .iter()
+    .position(|digit| *digit == code)
 }
 
 fn primary_scale_inversion_shortcut(
@@ -7944,5 +8000,34 @@ impl KlineWidget<'_> {
                 ..Default::default()
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use data::chart::kline::DrawingTool;
+    use keyboard::Modifiers;
+    use keyboard::key::{Code, Physical};
+
+    #[test]
+    fn alt_digits_pick_favorites_and_alt_letters_tools() {
+        let alt = Modifiers::ALT;
+        assert_eq!(favorite_shortcut(Physical::Code(Code::Digit1), alt), Some(0));
+        assert_eq!(favorite_shortcut(Physical::Code(Code::Digit9), alt), Some(8));
+        assert_eq!(favorite_shortcut(Physical::Code(Code::Digit0), alt), None);
+        assert_eq!(
+            favorite_shortcut(Physical::Code(Code::Digit1), alt | Modifiers::CTRL),
+            None
+        );
+        assert_eq!(
+            favorite_shortcut(Physical::Code(Code::Digit1), Modifiers::empty()),
+            None
+        );
+        assert_eq!(
+            drawing_tool_shortcut(Physical::Code(Code::KeyT), alt),
+            Some(DrawingTool::Trendline)
+        );
+        assert_eq!(tool_key(DrawingTool::Box), Some("R"));
     }
 }

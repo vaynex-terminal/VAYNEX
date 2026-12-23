@@ -1973,6 +1973,14 @@ impl Flowsurface {
                             "star" => D::ToggleFavorite(tool()?),
                             "tool" => D::SelectTool(tool()?),
                             "favorites" => D::ToggleFavoritesBar,
+                            "favorite" => D::SelectFavorite(name.parse().ok()?),
+                            "select" => D::OpenDrawingToolbar(data::chart::kline::drawing::DrawingId(
+                                name.parse().ok()?,
+                            )),
+                            "settings" => D::OpenSettings,
+                            "name" => D::StyleNameInput(name.to_owned()),
+                            "save" => D::SaveStyle,
+                            "apply" => D::ApplyStyle(name.to_owned()),
                             "group" => D::GroupMenu(
                                 *data::chart::kline::drawing::ToolGroup::ALL
                                     .get(name.parse::<usize>().ok()?)?,

@@ -27,6 +27,7 @@ const FILES: &[&str] = &[
     "order-flow-panel",
     "indicator-favorites.txt",
     "drawing-favorites.txt",
+    "drawing-styles.json",
     "bookmap-source-path.txt",
     "replay-accounts.json",
     "replay-journal.csv",

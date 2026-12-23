@@ -1866,6 +1866,13 @@ impl KlineChart {
                         );
                         self.apply_drawing_update(update);
                     }
+                    KlineWidgetEvent::FavoriteShortcut(index) => {
+                        let update = self.drawings.update(
+                            drawing::Event::Tools(DrawingMessage::SelectFavorite(index)),
+                            &mut chart_settings.drawing,
+                        );
+                        self.apply_drawing_update(update);
+                    }
                     KlineWidgetEvent::DrawingClipboard(key) => {
                         use crate::widget::chart::kline::DrawingClipboardKey as Key;
                         let panel = self.indicators.composition.panels.first().map(|p| p.id);
@@ -2472,6 +2479,17 @@ impl KlineChart {
         } else {
             None
         };
+        // the open drawing group's tools, beside the sidebar (always a stack: the chart below
+        // keeps its state when the list opens)
+        let group_list = (self.drawing_sidebar_visible && !self.has_settings_target())
+            .then(|| self.drawings.group_list_view())
+            .flatten()
+            .map(|list| list.map(Message::Drawing));
+        let chart: iced::Element<'_, Message> = iced::widget::stack![chart]
+            .push(group_list)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .into();
         // Bar Replay's controls over the chart
         let chart: iced::Element<'_, Message> = match &self.replay {
             Some(replay) if replay.follower => {

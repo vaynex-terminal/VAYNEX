@@ -9,6 +9,7 @@ use crate::widget::chart::kline::drawing::{
     DrawingTool, DrawingX, KlineWidgetDrawingEvent, MAX_DRAWING_STROKE_WIDTH,
     MIN_DRAWING_STROKE_WIDTH, MeasureState,
 };
+use crate::widget::column_drag::{self, DragEvent};
 use crate::widget::{color_swatch_button, tooltip};
 use data::chart::kline::DrawingSettings;
 use data::chart::kline::composition::{ChartComposition, PanelId};
@@ -23,6 +24,11 @@ use iced::widget::{checkbox, pick_list, row, text, tooltip::Position as TooltipP
 use iced::{Element, Length};
 
 mod favorites;
+mod group_list;
+mod styles;
+
+/// A favorite's star.
+const STAR: iced::Color = iced::Color::from_rgb8(230, 180, 60);
 
 const SIDEBAR_WIDTH: f32 = 36.0;
 /// The favorites bar beside it, open and folded.
@@ -305,6 +311,7 @@ impl DrawingState {
                 | DrawingMessage::SetTextSize(_)
                 | DrawingMessage::SetOpacity(_)
                 | DrawingMessage::SetShownOn(_)
+                | DrawingMessage::ApplyStyle(_)
                 | DrawingMessage::ToggleSelectedLock
                 | DrawingMessage::ToggleSelectedVisible
                 | DrawingMessage::ToggleSelectedAlert
@@ -321,6 +328,12 @@ impl DrawingState {
                 message @ (DrawingMessage::SelectTool(_)
                 | DrawingMessage::ToggleFavorite(_)
                 | DrawingMessage::ToggleFavoritesBar
+                | DrawingMessage::SelectFavorite(_)
+                | DrawingMessage::MoveFavorite(_)
+                | DrawingMessage::CloseGroup
+                | DrawingMessage::StyleNameInput(_)
+                | DrawingMessage::SaveStyle
+                | DrawingMessage::DeleteStyle(_)
                 | DrawingMessage::ToggleMagnet
                 | DrawingMessage::ShowToolsPage
                 | DrawingMessage::ShowObjectListPage
@@ -464,6 +477,10 @@ impl DrawingState {
             .sidebar_view(composition, Event::Tools)
             .padding(DRAWING_SIDEBAR_PADDING)
             .into()
+    }
+
+    pub(super) fn group_list_view(&self) -> Option<iced::Element<'_, Event>> {
+        self.tools.group_list_view(Event::Tools)
     }
 
     fn empty_floating_toolbar_content<'a>(&self) -> iced::Element<'a, Event> {
@@ -755,6 +772,22 @@ enum DrawingStyleChange {
     ShownOn(ShownOn),
 }
 
+/// The toolbar's "Styles" menu.
+#[derive(Debug, Clone, PartialEq)]
+enum StyleChoice {
+    Saved(String),
+    SaveThis,
+}
+
+impl std::fmt::Display for StyleChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Saved(name) => f.write_str(name),
+            Self::SaveThis => f.write_str("+ Save..."),
+        }
+    }
+}
+
 impl DrawingStyleChange {
     fn applies_to(self, object: &DrawingObject) -> bool {
         match self {
@@ -934,6 +967,17 @@ pub enum DrawingMessage {
     SelectTool(DrawingTool),
     /// Star / unstar a tool (the favorites bar beside the tools, on every chart).
     ToggleFavorite(DrawingTool),
+    /// The Nth favorite (Alt + 1..9).
+    SelectFavorite(usize),
+    /// A favorite dragged to another place in the bar.
+    MoveFavorite(DragEvent),
+    /// Close the open group's list.
+    CloseGroup,
+    /// Typing a saved style's name; save the selected drawing's style under it.
+    StyleNameInput(String),
+    SaveStyle,
+    ApplyStyle(String),
+    DeleteStyle(String),
     /// Fold the favorites bar to a strip / open it again.
     ToggleFavoritesBar,
     ToggleMagnet,
@@ -1051,6 +1095,8 @@ pub struct DrawingTools {
     settings_open: bool,
     /// A fib level value being typed: (slot, text).
     fib_input: Option<(usize, String)>,
+    /// The name being typed for a new saved style.
+    style_name: String,
     /// Mirror of the chart setting, for the sidebar button.
     stay_in_drawing_mode: bool,
 }
@@ -1094,6 +1140,7 @@ impl Default for DrawingTools {
             box_style_target: BoxStyleTarget::default(),
             measure: None,
             open_group: None,
+            style_name: String::new(),
             group_press: None,
             group_choice: default_group_choice(),
             settings_open: false,
@@ -1171,6 +1218,7 @@ impl DrawingTools {
             box_style_target: BoxStyleTarget::default(),
             measure: None,
             open_group: None,
+            style_name: String::new(),
             group_press: None,
             group_choice: default_group_choice(),
             settings_open: false,
@@ -1419,6 +1467,48 @@ impl DrawingTools {
                 self.open_group = None;
                 self.select_tool(tool);
                 DrawingUpdate::Visual
+            }
+            DrawingMessage::SelectFavorite(index) => match favorites::all().get(index) {
+                Some(tool) => self.update(DrawingMessage::SelectTool(*tool), settings),
+                None => DrawingUpdate::None,
+            },
+            DrawingMessage::MoveFavorite(event) => {
+                if let DragEvent::Dropped {
+                    index,
+                    target_index,
+                } = event
+                {
+                    favorites::reorder(index, target_index);
+                }
+                DrawingUpdate::StateOnly
+            }
+            DrawingMessage::CloseGroup => {
+                self.open_group = None;
+                DrawingUpdate::Visual
+            }
+            DrawingMessage::StyleNameInput(name) => {
+                self.style_name = name.chars().take(styles::NAME_LENGTH).collect();
+                DrawingUpdate::StateOnly
+            }
+            DrawingMessage::SaveStyle => {
+                let first = self.selected_editable_indices().into_iter().next();
+                if let Some(drawing) = first.map(|index| &self.drawings[index])
+                    && styles::save(&self.style_name, drawing.object.tool(), drawing.style)
+                {
+                    self.style_name.clear();
+                }
+                DrawingUpdate::StateOnly
+            }
+            DrawingMessage::ApplyStyle(name) => {
+                if self.apply_saved_style(&name, settings) {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
+            }
+            DrawingMessage::DeleteStyle(name) => {
+                styles::delete(&name);
+                DrawingUpdate::StateOnly
             }
             DrawingMessage::ToggleFavoritesBar => {
                 favorites::toggle_open();
@@ -1932,6 +2022,26 @@ impl DrawingTools {
                     .on_press(on_sidebar_message(DrawingMessage::DeleteSelectedDrawing)),
             );
         }
+        if selection.capabilities.has_editable() {
+            let choices: Vec<StyleChoice> = styles::all()
+                .into_iter()
+                .map(|style| StyleChoice::Saved(style.name))
+                .chain([StyleChoice::SaveThis])
+                .collect();
+            controls = controls.push(
+                pick_list(choices, None::<StyleChoice>, move |choice| {
+                    on_sidebar_message(match choice {
+                        StyleChoice::Saved(name) => DrawingMessage::ApplyStyle(name),
+                        StyleChoice::SaveThis => DrawingMessage::OpenSettings,
+                    })
+                })
+                .placeholder("Styles")
+                .text_size(12)
+                .padding(4)
+                .menu_height(260)
+                .width(78),
+            );
+        }
         controls = controls.push(drawing_toolbar_divider());
 
         if selection.capabilities.has_editable() {
@@ -2146,6 +2256,9 @@ impl DrawingTools {
             ));
         }
         panel = panel.push(style_row);
+        panel = panel
+            .push(heading("Saved styles"))
+            .push(self.saved_styles_view(theme_accents, on_sidebar_message));
         if let Some(current) = selection.text {
             panel = panel.push(
                 iced::widget::text_input("Text", current)
@@ -2453,6 +2566,94 @@ impl DrawingTools {
         Some(self.settings_frame(panel))
     }
 
+    /// The styles saved under a name: a click puts one on the selected drawings.
+    fn saved_styles_view<'a, Message>(
+        &self,
+        theme_accents: ThemeAccents,
+        on_sidebar_message: fn(DrawingMessage) -> Message,
+    ) -> Element<'a, Message>
+    where
+        Message: Clone + 'a + 'static,
+    {
+        let saved = styles::all();
+        let mut list = iced::widget::Column::new().spacing(2);
+        let any = !saved.is_empty();
+        for style in saved {
+            let look = style.style;
+            let dash: &'static [f32] = match look.line_style {
+                LineStyle::Solid => &[26.0],
+                LineStyle::Dashed => &[7.0, 7.0, 7.0],
+                LineStyle::Dotted => &[2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
+            };
+            let sample = iced::widget::Row::with_children(dash.iter().map(|width| {
+                iced::widget::container(iced::widget::space())
+                    .width(*width)
+                    .height(look.normalized_stroke_width().clamp(1.0, 6.0))
+                    .style(move |theme: &iced::Theme| {
+                        let color = crate::widget::resolve_theme_color(
+                            ThemeColor::with_accent(
+                                ThemeColorRole::Primary,
+                                Some(look.stroke_color.accent),
+                                look.stroke_color.shade,
+                            ),
+                            theme.extended_palette(),
+                            theme_accents.as_array(),
+                        );
+                        iced::widget::container::Style::default().background(color)
+                    })
+                    .into()
+            }))
+            .spacing(2.8)
+            .width(28);
+            list = list.push(
+                row![
+                    iced::widget::button(
+                        row![sample, text(style.name.clone()).size(12)]
+                            .spacing(10)
+                            .align_y(iced::Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(|theme, status| style::button::transparent(theme, status, false))
+                    .on_press(on_sidebar_message(DrawingMessage::ApplyStyle(
+                        style.name.clone()
+                    ))),
+                    tooltip(
+                        iced::widget::button(style::icon_text(style::Icon::Close, 10))
+                            .padding([5, 6])
+                            .style(|theme, status| style::button::transparent(theme, status, false))
+                            .on_press(on_sidebar_message(DrawingMessage::DeleteStyle(style.name))),
+                        Some("Delete this saved style (drawings keep their look)"),
+                        TooltipPosition::Right,
+                    ),
+                ]
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        let can_save = !self.style_name.trim().is_empty();
+        let new = row![
+            iced::widget::text_input("Name, e.g. Support", &self.style_name)
+                .on_input(move |name| on_sidebar_message(DrawingMessage::StyleNameInput(name)))
+                .on_submit_maybe(can_save.then(|| on_sidebar_message(DrawingMessage::SaveStyle)))
+                .size(12)
+                .padding(4)
+                .width(Length::Fill),
+            iced::widget::button(text("Save").size(12))
+                .padding([4, 10])
+                .style(|theme, status| style::button::transparent(theme, status, true))
+                .on_press_maybe(can_save.then(|| on_sidebar_message(DrawingMessage::SaveStyle))),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+        let mut view = iced::widget::Column::new().spacing(6).width(250);
+        if any {
+            view = view.push(
+                iced::widget::container(iced::widget::scrollable(list)).max_height(132),
+            );
+        }
+        view.push(new).into()
+    }
+
     fn settings_frame<'a, Message: 'a>(
         &self,
         panel: iced::widget::Column<'a, Message>,
@@ -2640,7 +2841,8 @@ impl DrawingTools {
         let starred = favorites::all();
         for (slot, group) in ToolGroup::ALL.into_iter().enumerate() {
             let shown = self.group_choice[slot];
-            let in_group = group.tools().contains(&self.active_tool);
+            let in_group =
+                group.tools().contains(&self.active_tool) || self.open_group == Some(group);
             let many = group.tools().len() > 1;
             let icon = if many {
                 tool_icon::view_group(ToolIcon::of(shown), in_group, 22.0)
@@ -2683,56 +2885,6 @@ impl DrawingTools {
             };
             tools = tools.push(tooltip(button, Some(tip), TooltipPosition::Right));
 
-            if many && self.open_group == Some(group) {
-                // the group's tools, listed under its button
-                let mut list = iced::widget::Column::new().spacing(2);
-                for tool in group.tools().iter().copied() {
-                    let selected = self.active_tool == tool;
-                    let button = icon_button(
-                        tool_icon::view(ToolIcon::of(tool), selected, 17.0),
-                        selected,
-                        Some(on_sidebar_message(DrawingMessage::SelectTool(tool))),
-                    );
-                    let is_starred = starred.contains(&tool);
-                    let star = iced::widget::button(style::icon_text(
-                        if is_starred {
-                            style::Icon::StarFilled
-                        } else {
-                            style::Icon::Star
-                        },
-                        9,
-                    ))
-                    .padding([8, 1])
-                    .style(move |theme, status| {
-                        let mut look = style::button::transparent(theme, status, false);
-                        if is_starred {
-                            look.text_color = iced::Color::from_rgb8(230, 180, 60);
-                        }
-                        look
-                    })
-                    .on_press(on_sidebar_message(DrawingMessage::ToggleFavorite(tool)));
-                    list = list.push(
-                        iced::widget::row![
-                            tooltip(button, Some(tool.label()), TooltipPosition::Right),
-                            tooltip(
-                                star,
-                                Some(if is_starred {
-                                    "Remove from favorites"
-                                } else {
-                                    "Add to favorites (the bar beside this one)"
-                                }),
-                                TooltipPosition::Right,
-                            ),
-                        ]
-                        .align_y(iced::Alignment::Center),
-                    );
-                }
-                tools = tools.push(
-                    iced::widget::container(list)
-                        .padding([3, 0])
-                        .style(style::chart_toolbar),
-                );
-            }
         }
 
         let mut bottom = iced::widget::Column::new().spacing(3);
@@ -2864,7 +3016,6 @@ impl DrawingTools {
 
         // the starred tools in a bar of their own beside the groups, one click each: nothing in
         // the first bar moves when one is added. It folds to a slim strip.
-        let gold = iced::Color::from_rgb8(230, 180, 60);
         let open = favorites::open();
         let fold = |face: Element<'a, Message>, tip: &'static str| {
             tooltip(
@@ -2880,7 +3031,7 @@ impl DrawingTools {
             let star = if starred.is_empty() {
                 style::icon_text(style::Icon::Star, 11)
             } else {
-                style::icon_text(style::Icon::StarFilled, 11).color(gold)
+                style::icon_text(style::Icon::StarFilled, 11).color(STAR)
             };
             let head = fold(
                 iced::widget::container(
@@ -2897,8 +3048,7 @@ impl DrawingTools {
                     "Favorites  (click: fold)"
                 },
             );
-            let mut list = iced::widget::Column::new().spacing(3);
-            for tool in starred {
+            let tools = starred.into_iter().enumerate().map(|(index, tool)| {
                 let selected = self.active_tool == tool;
                 let button = iced::widget::mouse_area(icon_button(
                     tool_icon::view(ToolIcon::of(tool), selected, 22.0),
@@ -2906,12 +3056,25 @@ impl DrawingTools {
                     Some(on_sidebar_message(DrawingMessage::SelectTool(tool))),
                 ))
                 .on_right_press(on_sidebar_message(DrawingMessage::ToggleFavorite(tool)));
-                list = list.push(crate::widget::tooltip_text(
+                let key = if index < 9 {
+                    format!("  Alt+{}", index + 1)
+                } else {
+                    String::new()
+                };
+                crate::widget::tooltip_text(
                     button,
-                    format!("{}  (right-click: remove from favorites)", tool.label()),
+                    format!(
+                        "{}{key}  (drag: move, right-click: remove from favorites)",
+                        tool.label()
+                    ),
                     TooltipPosition::Right,
-                ));
-            }
+                )
+            });
+            let list = column_drag::Column::with_children(tools)
+                .width(iced::Length::Fill)
+                .spacing(3)
+                .drag_anywhere()
+                .on_drag(move |event| on_sidebar_message(DrawingMessage::MoveFavorite(event)));
             // more tools than fit: the wheel scrolls them, the star stays
             let list = iced::widget::scrollable(list)
                 .direction(iced::widget::scrollable::Direction::Vertical(
@@ -3260,6 +3423,23 @@ impl DrawingTools {
             }
         }
 
+        changed
+    }
+
+    /// A saved style on the selected drawings, and on the next ones of the same tools.
+    fn apply_saved_style(&mut self, name: &str, settings: &mut DrawingSettings) -> bool {
+        let Some(saved) = styles::find(name) else {
+            return false;
+        };
+        let indices: Vec<usize> = self.selected_editable_indices().into_iter().collect();
+        let mut changed = false;
+        for index in indices {
+            let drawing = &mut self.drawings[index];
+            let (tool, before) = (drawing.object.tool(), drawing.style);
+            saved.apply(tool, &mut drawing.style);
+            changed |= drawing.style != before;
+            settings.style_defaults.set_style(tool, drawing.style);
+        }
         changed
     }
 
