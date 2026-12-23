@@ -1958,6 +1958,30 @@ impl Flowsurface {
                         }
                     })
                 }));
+                // "star:Tool" / "tool:Tool" / "group:N" = the drawing sidebar: star a tool, pick
+                // it, open the list of the Nth group
+                let sidebar = ids
+                    .iter()
+                    .filter_map(|id| {
+                        use dashboard::pane::content::kline::{Message as K, drawing};
+                        use drawing::DrawingMessage as D;
+                        let (what, name) = id.split_once(':')?;
+                        let tool = || {
+                            serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+                        };
+                        let message = match what {
+                            "star" => D::ToggleFavorite(tool()?),
+                            "tool" => D::SelectTool(tool()?),
+                            "favorites" => D::ToggleFavoritesBar,
+                            "group" => D::GroupMenu(
+                                *data::chart::kline::drawing::ToolGroup::ALL
+                                    .get(name.parse::<usize>().ok()?)?,
+                            ),
+                            _ => return None,
+                        };
+                        Some(K::Drawing(drawing::Event::Tools(message)))
+                    })
+                    .collect::<Vec<_>>();
                 // "draw:N" = a set of sample drawings (drawing tool test runs)
                 // "replay:step" / "replay:ten" / "replay:back" = the replay bar's buttons
                 let messages = messages
@@ -2005,6 +2029,7 @@ impl Flowsurface {
                         };
                         Some(dashboard::pane::content::kline::Message::Replay(step))
                     }))
+                    .chain(sidebar)
                     .collect::<Vec<_>>();
                 let tasks = messages
                     .into_iter()

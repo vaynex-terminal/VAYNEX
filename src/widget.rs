@@ -80,6 +80,22 @@ pub fn tooltip<'a, Message: 'a>(
     tooltip_with_delay(content, tooltip, position, std::time::Duration::ZERO)
 }
 
+/// A tooltip whose text is made for it.
+pub fn tooltip_text<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    tooltip: String,
+    position: Position,
+) -> Element<'a, Message> {
+    iced::widget::tooltip(
+        content,
+        container(iced_text(tooltip))
+            .style(style::tooltip)
+            .padding(8),
+        position,
+    )
+    .into()
+}
+
 pub fn tooltip_with_delay<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     tooltip: Option<&'a str>,

@@ -1,6 +1,6 @@
 mod calendar_footprint;
 mod data_status;
-mod drawing;
+pub(crate) mod drawing;
 mod export;
 mod fetch;
 mod history;

@@ -22,7 +22,12 @@ use data::config::theme::{ThemeAccent, ThemeColor, ThemeColorRole, ThemeColorSha
 use iced::widget::{checkbox, pick_list, row, text, tooltip::Position as TooltipPosition};
 use iced::{Element, Length};
 
+mod favorites;
+
 const SIDEBAR_WIDTH: f32 = 36.0;
+/// The favorites bar beside it, open and folded.
+const FAVORITES_WIDTH: f32 = 36.0;
+const FAVORITES_FOLDED_WIDTH: f32 = 17.0;
 const OBJECT_LIST_SIDEBAR_WIDTH: f32 = 240.0;
 const DRAWING_SIDEBAR_PADDING: f32 = 4.0;
 const DRAWING_STROKE_WIDTH_STEP: f32 = 0.5;
@@ -314,6 +319,8 @@ impl DrawingState {
             }
             Event::Tools(
                 message @ (DrawingMessage::SelectTool(_)
+                | DrawingMessage::ToggleFavorite(_)
+                | DrawingMessage::ToggleFavoritesBar
                 | DrawingMessage::ToggleMagnet
                 | DrawingMessage::ShowToolsPage
                 | DrawingMessage::ShowObjectListPage
@@ -925,6 +932,10 @@ pub enum DrawingMessage {
     /// The time frames the selected drawings show on.
     SetShownOn(ShownOn),
     SelectTool(DrawingTool),
+    /// Star / unstar a tool (the favorites bar beside the tools, on every chart).
+    ToggleFavorite(DrawingTool),
+    /// Fold the favorites bar to a strip / open it again.
+    ToggleFavoritesBar,
     ToggleMagnet,
     ShowToolsPage,
     ShowObjectListPage,
@@ -1408,6 +1419,14 @@ impl DrawingTools {
                 self.open_group = None;
                 self.select_tool(tool);
                 DrawingUpdate::Visual
+            }
+            DrawingMessage::ToggleFavoritesBar => {
+                favorites::toggle_open();
+                DrawingUpdate::Visual
+            }
+            DrawingMessage::ToggleFavorite(tool) => {
+                favorites::toggle(tool);
+                DrawingUpdate::StateOnly
             }
             DrawingMessage::SelectGroup(group) => {
                 let slot = ToolGroup::ALL.iter().position(|g| *g == group).unwrap_or(0);
@@ -2618,6 +2637,7 @@ impl DrawingTools {
                 .on_press_maybe(message)
         };
 
+        let starred = favorites::all();
         for (slot, group) in ToolGroup::ALL.into_iter().enumerate() {
             let shown = self.group_choice[slot];
             let in_group = group.tools().contains(&self.active_tool);
@@ -2669,11 +2689,43 @@ impl DrawingTools {
                 for tool in group.tools().iter().copied() {
                     let selected = self.active_tool == tool;
                     let button = icon_button(
-                        tool_icon::view(ToolIcon::of(tool), selected, 20.0),
+                        tool_icon::view(ToolIcon::of(tool), selected, 17.0),
                         selected,
                         Some(on_sidebar_message(DrawingMessage::SelectTool(tool))),
                     );
-                    list = list.push(tooltip(button, Some(tool.label()), TooltipPosition::Right));
+                    let is_starred = starred.contains(&tool);
+                    let star = iced::widget::button(style::icon_text(
+                        if is_starred {
+                            style::Icon::StarFilled
+                        } else {
+                            style::Icon::Star
+                        },
+                        9,
+                    ))
+                    .padding([8, 1])
+                    .style(move |theme, status| {
+                        let mut look = style::button::transparent(theme, status, false);
+                        if is_starred {
+                            look.text_color = iced::Color::from_rgb8(230, 180, 60);
+                        }
+                        look
+                    })
+                    .on_press(on_sidebar_message(DrawingMessage::ToggleFavorite(tool)));
+                    list = list.push(
+                        iced::widget::row![
+                            tooltip(button, Some(tool.label()), TooltipPosition::Right),
+                            tooltip(
+                                star,
+                                Some(if is_starred {
+                                    "Remove from favorites"
+                                } else {
+                                    "Add to favorites (the bar beside this one)"
+                                }),
+                                TooltipPosition::Right,
+                            ),
+                        ]
+                        .align_y(iced::Alignment::Center),
+                    );
                 }
                 tools = tools.push(
                     iced::widget::container(list)
@@ -2810,11 +2862,94 @@ impl DrawingTools {
         .spacing(6)
         .height(iced::Length::Fill);
 
-        iced::widget::container(column)
-            .style(style::chart_sidebar_container)
-            .width(SIDEBAR_WIDTH)
-            .height(iced::Length::Fill)
-            .padding([4, 2])
+        // the starred tools in a bar of their own beside the groups, one click each: nothing in
+        // the first bar moves when one is added. It folds to a slim strip.
+        let gold = iced::Color::from_rgb8(230, 180, 60);
+        let open = favorites::open();
+        let fold = |face: Element<'a, Message>, tip: &'static str| {
+            tooltip(
+                iced::widget::button(face)
+                    .padding(0)
+                    .style(|theme, status| style::button::transparent(theme, status, false))
+                    .on_press(on_sidebar_message(DrawingMessage::ToggleFavoritesBar)),
+                Some(tip),
+                TooltipPosition::Right,
+            )
+        };
+        let (bar, width): (Element<'a, Message>, f32) = if open {
+            let star = if starred.is_empty() {
+                style::icon_text(style::Icon::Star, 11)
+            } else {
+                style::icon_text(style::Icon::StarFilled, 11).color(gold)
+            };
+            let head = fold(
+                iced::widget::container(
+                    iced::widget::row![star, iced::widget::text("\u{2039}").size(15)]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                )
+                .center_x(iced::Length::Fill)
+                .center_y(30)
+                .into(),
+                if starred.is_empty() {
+                    "Favorites: hold a group's button, then click the star beside a tool  (click here: fold)"
+                } else {
+                    "Favorites  (click: fold)"
+                },
+            );
+            let mut list = iced::widget::Column::new().spacing(3);
+            for tool in starred {
+                let selected = self.active_tool == tool;
+                let button = iced::widget::mouse_area(icon_button(
+                    tool_icon::view(ToolIcon::of(tool), selected, 22.0),
+                    selected,
+                    Some(on_sidebar_message(DrawingMessage::SelectTool(tool))),
+                ))
+                .on_right_press(on_sidebar_message(DrawingMessage::ToggleFavorite(tool)));
+                list = list.push(crate::widget::tooltip_text(
+                    button,
+                    format!("{}  (right-click: remove from favorites)", tool.label()),
+                    TooltipPosition::Right,
+                ));
+            }
+            // more tools than fit: the wheel scrolls them, the star stays
+            let list = iced::widget::scrollable(list)
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    iced::widget::scrollable::Scrollbar::new()
+                        .width(2)
+                        .scroller_width(2),
+                ))
+                .height(iced::Length::Fill);
+            (
+                iced::widget::column![head, list].spacing(3).into(),
+                FAVORITES_WIDTH,
+            )
+        } else {
+            let strip = fold(
+                iced::widget::container(iced::widget::text("\u{203a}").size(15))
+                    .center_x(iced::Length::Fill)
+                    .center_y(iced::Length::Fill)
+                    .into(),
+                "Show the favorite tools",
+            );
+            (strip, FAVORITES_FOLDED_WIDTH)
+        };
+
+        // the caller's padding goes around both bars
+        let inner = SIDEBAR_WIDTH - 2.0 * DRAWING_SIDEBAR_PADDING;
+        iced::widget::container(
+            iced::widget::row![
+                iced::widget::container(column).width(inner),
+                iced::widget::rule::vertical(1.0).style(style::split_ruler),
+                iced::widget::container(bar)
+                    .width(iced::Length::Fill)
+                    .height(iced::Length::Fill),
+            ]
+            .spacing(3),
+        )
+        .style(style::chart_sidebar_container)
+        .width(SIDEBAR_WIDTH + width)
+        .height(iced::Length::Fill)
     }
 
     pub fn snapshot(&self) -> DrawingSnapshot<'_> {
@@ -3956,12 +4091,13 @@ impl DrawingTools {
 
 impl DrawingTools {
     pub(super) const fn compact_sidebar_width() -> f32 {
-        SIDEBAR_WIDTH
+        SIDEBAR_WIDTH + FAVORITES_FOLDED_WIDTH
     }
 
     pub(super) fn sidebar_width(&self) -> f32 {
         match self.sidebar_page {
-            SidebarPage::Tools => SIDEBAR_WIDTH,
+            SidebarPage::Tools if favorites::open() => SIDEBAR_WIDTH + FAVORITES_WIDTH,
+            SidebarPage::Tools => SIDEBAR_WIDTH + FAVORITES_FOLDED_WIDTH,
             SidebarPage::ObjectList => OBJECT_LIST_SIDEBAR_WIDTH,
         }
     }
