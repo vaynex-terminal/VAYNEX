@@ -164,12 +164,14 @@ impl Room {
 }
 
 /// Places and paints the names; the ones without room are left to their mark's mouse-over.
+/// The boxes of the painted ones.
 pub(super) fn paint(
     frame: &mut PaintInputs,
     plot: Rectangle,
     room: &mut Room,
     mut requests: Vec<Request>,
-) {
+) -> Vec<Rectangle> {
+    let mut boxes = Vec::new();
     requests.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.x.total_cmp(&a.x)));
     frame.with_clip(plot, |frame| {
         for request in requests {
@@ -182,6 +184,7 @@ pub(super) fn paint(
                 continue;
             };
             room.take(rect);
+            boxes.push(rect);
             let edge = if request.below {
                 rect.y
             } else {
@@ -196,10 +199,6 @@ pub(super) fn paint(
                         .with_width(1.0),
                 );
             }
-            frame.fill(
-                &canvas::Path::rounded_rectangle(rect.position(), rect.size(), 3.0.into()),
-                Color::from_rgba8(14, 16, 22, 0.78),
-            );
             frame.fill_text(canvas::Text {
                 content: request.text,
                 position: rect.center(),
@@ -212,6 +211,7 @@ pub(super) fn paint(
             });
         }
     });
+    boxes
 }
 
 /// Test hook: VAYNEX_DEBUG_CURSOR="700,300" shows the mouse-over of that spot of the plot.
@@ -289,6 +289,40 @@ mod tests {
             candles,
             4.0,
         )
+    }
+
+    #[test]
+    fn drawings_come_again_in_front_of_the_labels_they_cross() {
+        let plot = Rectangle::new(Point::ORIGIN, Size::new(500.0, 300.0));
+        let mut drawings = PaintInputs::default();
+        drawings.with_clip(plot, |frame| {
+            for y in [100.0, 200.0] {
+                frame.stroke(
+                    &canvas::Path::line(Point::new(0.0, y), Point::new(480.0, y)),
+                    canvas::Stroke::default().with_width(1.0),
+                );
+                frame.fill_text(canvas::Text {
+                    content: "0.786 (3600.07)".to_owned(),
+                    position: Point::new(100.0, y),
+                    size: 12.0.into(),
+                    align_y: iced::Alignment::Center.into(),
+                    ..Default::default()
+                });
+            }
+            frame.fill_rectangle(Point::ORIGIN, Size::new(400.0, 250.0), Color::WHITE);
+        });
+        let marks = drawings.drawn_marks();
+        assert_eq!(marks.len(), 4);
+        let in_front = |x: f32, y: f32| {
+            let mut front = PaintInputs::default();
+            let label = Rectangle::new(Point::new(x, y), Size::new(150.0, 14.5));
+            front.drawings_in_front(&marks, &[label]);
+            front.drawn_marks().len()
+        };
+        // over the text and the line, over the line alone, over neither
+        assert_eq!(in_front(140.0, 95.0), 2);
+        assert_eq!(in_front(300.0, 95.0), 1);
+        assert_eq!(in_front(140.0, 140.0), 0);
     }
 
     #[test]

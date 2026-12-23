@@ -127,22 +127,6 @@ impl canvas::Program<Message> for IndicatorCanvas<'_> {
         frame.with_clip(
             Rectangle::new(Point::ORIGIN, Size::new(self.plot_width, bounds.height)),
             |frame| {
-                let background = chart::legend_row_background(
-                    Rectangle {
-                        x: 0.0,
-                        y: chart::LEGEND_TOP_PAD,
-                        width: self.plot_width,
-                        height: chart::LEGEND_ROW_HEIGHT,
-                    },
-                    end_x,
-                );
-
-                frame.fill_rectangle(
-                    background.position(),
-                    background.size(),
-                    chart::legend_background_color(palette),
-                );
-
                 for (content, x, color) in text {
                     frame.fill_text(canvas::Text {
                         content,

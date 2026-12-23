@@ -1094,11 +1094,13 @@ impl<'a> LegendView<'a> {
                     ..row_rect
                 }
             };
-            frame.fill_rectangle(
-                background.position(),
-                background.size(),
-                legend_background_color(palette),
-            );
+            if show_buttons {
+                frame.fill_rectangle(
+                    background.position(),
+                    background.size(),
+                    legend_background_color(palette),
+                );
+            }
 
             if show_buttons {
                 let highlight = Rectangle {
@@ -1191,11 +1193,13 @@ impl<'a> LegendView<'a> {
             row_rect.x + TOOLTIP_ROW_LEFT_PAD + label.chars().count() as f32 * CHAR_W
         };
         let background = legend_row_background(row_rect, content_end_x);
-        frame.fill_rectangle(
-            background.position(),
-            background.size(),
-            legend_background_color(palette),
-        );
+        if hovered_row {
+            frame.fill_rectangle(
+                background.position(),
+                background.size(),
+                legend_background_color(palette),
+            );
+        }
 
         if hovered_row {
             frame.fill_rectangle(
@@ -1292,11 +1296,13 @@ impl<'a> LegendView<'a> {
         };
         let category_background = legend_row_background(category_rect, category_content_end_x);
 
-        frame.fill_rectangle(
-            category_background.position(),
-            category_background.size(),
-            legend_background_color(palette),
-        );
+        if category_hovered {
+            frame.fill_rectangle(
+                category_background.position(),
+                category_background.size(),
+                legend_background_color(palette),
+            );
+        }
 
         if category_hovered {
             let highlight = Rectangle {
@@ -1409,11 +1415,13 @@ impl<'a> LegendView<'a> {
             };
             let background = legend_row_background(row_rect, content_end_x);
 
-            frame.fill_rectangle(
-                background.position(),
-                background.size(),
-                legend_background_color(palette),
-            );
+            if hovered_row {
+                frame.fill_rectangle(
+                    background.position(),
+                    background.size(),
+                    legend_background_color(palette),
+                );
+            }
 
             if hovered_row {
                 let highlight = Rectangle {
@@ -1509,11 +1517,13 @@ impl<'a> LegendView<'a> {
             };
             let background = legend_row_background(row_rect, content_end_x);
 
-            frame.fill_rectangle(
-                background.position(),
-                background.size(),
-                legend_background_color(palette),
-            );
+            if show_buttons {
+                frame.fill_rectangle(
+                    background.position(),
+                    background.size(),
+                    legend_background_color(palette),
+                );
+            }
 
             if show_buttons {
                 let highlight = Rectangle {

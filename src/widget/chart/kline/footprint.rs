@@ -2215,7 +2215,6 @@ impl FootprintRenderer<'_> {
         &self,
         frame: &mut PaintInputs,
         scene: &Scene,
-        palette: &Extended,
         text: &str,
         x: f32,
         high: f64,
@@ -2276,11 +2275,6 @@ impl FootprintRenderer<'_> {
                 hint,
             ))
         });
-        frame.fill_rectangle(
-            Point::new(x - width * 0.5, y),
-            Size::new(width, 14.0),
-            palette.background.base.color,
-        );
         frame.fill_text(canvas::Text {
             content: text.to_owned(),
             position: Point::new(x, y + 7.0),
@@ -2352,7 +2346,7 @@ impl FootprintRenderer<'_> {
                      lane: usize,
                      color: iced::Color| {
             self.behavior_tag(
-                frame, scene, palette, text, x, high, low, below, lane, color,
+                frame, scene, text, x, high, low, below, lane, color,
             );
         };
         if reads.poc_migration {
@@ -2480,7 +2474,6 @@ impl FootprintRenderer<'_> {
             self.behavior_tag(
                 frame,
                 scene,
-                palette,
                 if buy_stops { "Buy stops" } else { "Sell stops" },
                 x,
                 high,
@@ -2723,11 +2716,6 @@ impl FootprintRenderer<'_> {
                 } else {
                     palette.background.strong.color
                 };
-                frame.fill_rectangle(
-                    Point::new(x - w * 0.5, box_top),
-                    Size::new(w, h),
-                    palette.background.base.color.scale_alpha(0.85),
-                );
                 frame.stroke(
                     &canvas::Path::rectangle(Point::new(x - w * 0.5, box_top), Size::new(w, h)),
                     canvas::Stroke::default()
@@ -3225,13 +3213,13 @@ impl FootprintRenderer<'_> {
                             let low = point.kline.low.to_f64();
                             if edges.exhaustion_low {
                                 self.behavior_tag(
-                                    frame, scene, palette, "EX", x_center, high, low, true, 0,
+                                    frame, scene, "EX", x_center, high, low, true, 0,
                                     buy_color,
                                 );
                             }
                             if edges.exhaustion_high {
                                 self.behavior_tag(
-                                    frame, scene, palette, "EX", x_center, high, low, false, 0,
+                                    frame, scene, "EX", x_center, high, low, false, 0,
                                     sell_color,
                                 );
                             }
@@ -3296,11 +3284,6 @@ impl FootprintRenderer<'_> {
                         {
                             let box_top = rect.y;
                             let bx = rect.x;
-                            frame.fill_rectangle(
-                                Point::new(bx, box_top),
-                                Size::new(w, h),
-                                palette.background.base.color.scale_alpha(0.9),
-                            );
                             frame.stroke(
                                 &canvas::Path::rectangle(Point::new(bx, box_top), Size::new(w, h)),
                                 canvas::Stroke::default()
@@ -3601,7 +3584,6 @@ impl FootprintRenderer<'_> {
             self.behavior_tag(
                 frame,
                 scene,
-                palette,
                 &label,
                 x,
                 Price::from_units((bar.high * step as f64).round() as i64).to_f64(),

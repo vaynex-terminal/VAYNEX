@@ -34,6 +34,9 @@ pub(super) enum CanvasLayer {
     MarketOverlay,
     /// Crosshair, drawing/study interactions, series-end labels, and unavailable notices.
     Overlay,
+    /// The drawings' lines and texts once more where an indicator's label lies over them: the
+    /// user's drawings are always in front of the indicators.
+    DrawingsInFront,
     /// The plot-clipped rectangle used to select saved drawings.
     SelectionMarquee,
     /// Active replay entry prices above chart text and indicator legends.
@@ -44,7 +47,10 @@ impl CanvasLayer {
     pub(super) fn is_interaction(self) -> bool {
         matches!(
             self,
-            Self::Overlay | Self::SelectionMarquee | Self::ReplayEntries
+            Self::Overlay
+                | Self::DrawingsInFront
+                | Self::SelectionMarquee
+                | Self::ReplayEntries
         )
     }
 }
@@ -507,7 +513,117 @@ pub(super) struct PaintInputs {
     operations: Vec<PaintOperation>,
 }
 
+/// A line or a text of the user's drawings and the box it lies in.
+#[derive(Clone)]
+pub(super) struct DrawnMark {
+    operation: PaintOperation,
+    area: Rectangle,
+}
+
+/// The box of a path (its curves' control points included).
+fn path_box(path: &canvas::Path, pad: f32) -> Option<Rectangle> {
+    use canvas::path::lyon_path::Event;
+    let mut low = Point::new(f32::MAX, f32::MAX);
+    let mut high = Point::new(f32::MIN, f32::MIN);
+    let mut add = |x: f32, y: f32| {
+        low = Point::new(low.x.min(x), low.y.min(y));
+        high = Point::new(high.x.max(x), high.y.max(y));
+    };
+    for event in path.raw() {
+        match event {
+            Event::Begin { at } => add(at.x, at.y),
+            Event::Line { to, .. } => add(to.x, to.y),
+            Event::Quadratic { ctrl, to, .. } => {
+                add(ctrl.x, ctrl.y);
+                add(to.x, to.y);
+            }
+            Event::Cubic {
+                ctrl1, ctrl2, to, ..
+            } => {
+                add(ctrl1.x, ctrl1.y);
+                add(ctrl2.x, ctrl2.y);
+                add(to.x, to.y);
+            }
+            Event::End { .. } => {}
+        }
+    }
+    (low.x <= high.x && low.y <= high.y).then(|| {
+        Rectangle::new(
+            Point::new(low.x - pad, low.y - pad),
+            Size::new(high.x - low.x + 2.0 * pad, high.y - low.y + 2.0 * pad),
+        )
+    })
+}
+
+fn text_box(text: &canvas::Text) -> Rectangle {
+    let size = text.size.0;
+    let width = text
+        .content
+        .lines()
+        .map(|line| super::labels::text_width(line, size))
+        .fold(0.0, f32::max);
+    let height = text.content.lines().count() as f32 * size * 1.3;
+    let left = match text.align_x {
+        iced::advanced::text::Alignment::Center => width * 0.5,
+        iced::advanced::text::Alignment::Right => width,
+        _ => 0.0,
+    };
+    let up = match text.align_y {
+        iced::alignment::Vertical::Top => 0.0,
+        iced::alignment::Vertical::Center => height * 0.5,
+        iced::alignment::Vertical::Bottom => height,
+    };
+    Rectangle::new(
+        Point::new(text.position.x - left, text.position.y - up),
+        Size::new(width, height),
+    )
+}
+
 impl PaintInputs {
+    /// The lines and texts painted so far (no fills: a see-through one twice would be denser).
+    pub(super) fn drawn_marks(&self) -> Vec<DrawnMark> {
+        let mut marks = Vec::new();
+        for operation in &self.operations {
+            let area = match operation {
+                PaintOperation::Text(text) => Some(text_box(&text.0)),
+                PaintOperation::Stroke { path, stroke } => {
+                    path_box(&path.0, stroke.width.max(1.0) * 0.5 + 0.5)
+                }
+                PaintOperation::Clip { bounds, inputs } => {
+                    marks.extend(inputs.drawn_marks().into_iter().filter_map(|mark| {
+                        Some(DrawnMark {
+                            area: mark.area.intersection(bounds)?,
+                            ..mark
+                        })
+                    }));
+                    None
+                }
+                _ => None,
+            };
+            if let Some(area) = area {
+                marks.push(DrawnMark {
+                    operation: operation.clone(),
+                    area,
+                });
+            }
+        }
+        marks
+    }
+
+    /// Paints the drawings' `marks` again inside each of the indicators' `labels` they cross.
+    pub(super) fn drawings_in_front(&mut self, marks: &[DrawnMark], labels: &[Rectangle]) {
+        for label in labels {
+            let crossing: Vec<PaintOperation> = marks
+                .iter()
+                .filter(|mark| mark.area.intersects(label))
+                .map(|mark| mark.operation.clone())
+                .collect();
+            if !crossing.is_empty() {
+                self.with_clip(*label, |frame| frame.operations.extend(crossing));
+            }
+        }
+    }
+
     pub(super) fn fill_text(&mut self, text: impl Into<canvas::Text>) {
         let mut text = text.into();
         text.color = adapt(text.color, true);

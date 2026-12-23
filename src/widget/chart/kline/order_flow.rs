@@ -1407,13 +1407,14 @@ impl KlineWidget<'_> {
             + 44.0;
         let width = width.min(plot.width - 16.0);
         let height = lines.len() as f32 * row_h + 24.0;
+        // many lines over the candles: unreadable without a backing
         frame.fill(
             &canvas::Path::rounded_rectangle(
                 Point::new(left, top),
                 Size::new(width, height),
                 4.0.into(),
             ),
-            iced::Color::from_rgb8(14, 16, 22),
+            iced::Color::from_rgba8(14, 16, 22, 0.88),
         );
         frame.fill_text(canvas::Text {
             content: "ORDER FLOW".to_string(),

@@ -118,7 +118,7 @@ pub(crate) fn profile_live_price() -> bool {
 ///
 /// Keep plot, widget, and legend passes separate because `iced_wgpu` renders
 /// quads before meshes and text within each renderer layer.
-const PAINT_ORDER: [PaintStep; 20] = [
+const PAINT_ORDER: [PaintStep; 21] = [
     PaintStep::Canvas(CanvasLayer::PlotUnderlay),
     PaintStep::Canvas(CanvasLayer::StudyUnderlay),
     PaintStep::Canvas(CanvasLayer::SeriesPlots),
@@ -130,6 +130,7 @@ const PAINT_ORDER: [PaintStep; 20] = [
     PaintStep::Canvas(CanvasLayer::XAxisLabels),
     PaintStep::Canvas(CanvasLayer::MarketOverlay),
     PaintStep::Canvas(CanvasLayer::Overlay),
+    PaintStep::Canvas(CanvasLayer::DrawingsInFront),
     PaintStep::Canvas(CanvasLayer::SelectionMarquee),
     PaintStep::AxisBadges,
     PaintStep::StudyChrome,
@@ -202,6 +203,10 @@ struct State {
     /// painted themselves; placed in the overlay with the others.
     names: (Vec<labels::Request>, Vec<labels::Tip>),
     label_slots: Vec<Rectangle>,
+    /// Lines and texts of the drawings (below the candles, notes above).
+    drawn_marks: [Vec<painting::DrawnMark>; 2],
+    /// The boxes of the labels in the current Overlay.
+    label_boxes: Vec<Rectangle>,
     /// The boxes the footprint wrote over and under its bars.
     bar_boxes: Vec<Rectangle>,
     /// Order Flow's marks, for its panel and mouse-over.
@@ -260,6 +265,8 @@ impl Default for State {
             level_labels: Vec::new(),
             names: Default::default(),
             label_slots: Vec::new(),
+            drawn_marks: Default::default(),
+            label_boxes: Vec::new(),
             bar_boxes: Vec::new(),
             order_flow_marks: Default::default(),
             tips: Vec::new(),
@@ -966,12 +973,17 @@ impl<'a> KlineWidget<'a> {
                     state.names.1.extend(tips);
                     state.label_slots = painting::marks::label_slots();
                 }
-                CanvasLayer::SavedDrawings => self
-                    .drawing_view_at(scene, None, state.interaction.modifiers())
-                    .fill_drawing_objects(&mut inputs, palette, accents, pixels, false),
-                CanvasLayer::Notes => self
-                    .drawing_view_at(scene, None, state.interaction.modifiers())
-                    .fill_drawing_objects(&mut inputs, palette, accents, pixels, true),
+                CanvasLayer::SavedDrawings | CanvasLayer::Notes => {
+                    let notes = layer == CanvasLayer::Notes;
+                    self.drawing_view_at(scene, None, state.interaction.modifiers())
+                        .fill_drawing_objects(&mut inputs, palette, accents, pixels, notes);
+                    state.drawn_marks[usize::from(notes)] = inputs.drawn_marks();
+                }
+                CanvasLayer::DrawingsInFront => {
+                    for marks in &state.drawn_marks {
+                        inputs.drawings_in_front(marks, &state.label_boxes);
+                    }
+                }
                 CanvasLayer::YAxisLabels => self.fill_y_axis_labels(
                     &mut inputs,
                     scene,
@@ -1020,14 +1032,15 @@ impl<'a> KlineWidget<'a> {
                     );
                     let mut room = self.label_room(scene, plot);
                     let candles_end = self.newest_candle_end(scene).unwrap_or(plot.x);
-                    for rect in painting::marks::layout_level_labels(
+                    let mut boxes = painting::marks::layout_level_labels(
                         &mut inputs,
                         plot,
                         candles_end,
                         &state.label_slots,
                         levels,
-                    ) {
-                        room.take(rect);
+                    );
+                    for rect in &boxes {
+                        room.take(*rect);
                     }
                     for rect in chrome::legend::footprint_summary_legend_rects(scene)
                         .into_iter()
@@ -1046,7 +1059,8 @@ impl<'a> KlineWidget<'a> {
                         }
                     }
                     tips.extend(state.names.1.iter().cloned());
-                    labels::paint(&mut inputs, plot, &mut room, names);
+                    boxes.extend(labels::paint(&mut inputs, plot, &mut room, names));
+                    state.label_boxes = boxes;
                     state.tips = tips;
                     self.paint_level_tags(&mut inputs, scene, &state.indicator_level_tags);
                     self.overlay_view(scene).paint(
@@ -5267,14 +5281,6 @@ fn paint_bubble_labels(
         }
         taken.push(rect);
         let color = if bubble.buy { labels.buy } else { labels.sell };
-        if !labels.inside {
-            // a faint plate keeps the text readable over candles
-            frame.fill_rectangle(
-                rect.position(),
-                rect.size(),
-                iced::Color::from_rgba8(12, 14, 20, 0.55),
-            );
-        }
         frame.fill_text(canvas::Text {
             content,
             position: Point::new(
@@ -5685,7 +5691,7 @@ impl KlineWidget<'_> {
         if left < plot.x || top < plot.y {
             return;
         }
-        let background = self.input_f64(TB, "background", 90.0).clamp(0.0, 100.0) as f32 / 100.0;
+        let background = self.input_f64(TB, "background", 0.0).clamp(0.0, 100.0) as f32 / 100.0;
         frame.fill_rectangle(
             Point::new(left, top),
             Size::new(width, height),
@@ -5865,14 +5871,8 @@ impl KlineWidget<'_> {
                         plot.y + plot.height - 40.0
                     },
                 );
-                // over the order book's bars: a dark backing keeps it readable
                 let width = labels::text_width(&content, 10.5);
                 painting::marks::reserve_label_slot(at.x - width - 3.0, at.x + 3.0, at.y, 14.0);
-                frame.fill_rectangle(
-                    Point::new(at.x - width - 3.0, at.y - 7.0),
-                    Size::new(width + 6.0, 14.0),
-                    iced::Color::from_rgba8(13, 14, 18, 0.86),
-                );
                 frame.fill_text(canvas::Text {
                     content,
                     position: at,
@@ -5978,11 +5978,6 @@ impl KlineWidget<'_> {
                 }
                 taken_left = left;
                 let top = plot.y + plot.height - 18.0;
-                frame.fill_rectangle(
-                    Point::new(left, top),
-                    Size::new(w, 15.0),
-                    palette.background.base.color.scale_alpha(0.9),
-                );
                 let bar_x = if left < x - 2.0 { left + w - 3.0 } else { left };
                 frame.fill_rectangle(Point::new(bar_x, top), Size::new(3.0, 15.0), color);
                 frame.fill_text(canvas::Text {

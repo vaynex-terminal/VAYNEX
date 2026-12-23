@@ -3,7 +3,7 @@ indicator("VAYNEX Order Blocks", id = "core.vaynex-order-blocks", max_bars_back 
 display(view = "primary_overlay", layer_name = "Order blocks")
 only_fresh = input.bool(true, "Fresh only", tooltip = "On (as the MT5 indicator, InpOBFresh): only blocks price never came back into. Off: every block price has not broken, 'fresh' in the label when it was never touched.")
 max_dist = input.float(8.0, "Max distance from price (%)", min = 0.5, max = 30.0, step = 0.5)
-show_odds = input.bool(true, "How often blocks held", tooltip = "On the bars of the block's longest time frame: after price first came back to a block, it turned back one average bar range before going as far past it, counted from the next bar on. Random = other prices nearby at the same times. Close to random means the block by itself says little. Shown when there is room, and when the mouse is over the name. Needs 20 touches.")
+show_odds = input.bool(true, "How often blocks held", tooltip = "On the bars of the block's longest time frame: after price first came back to a block, it turned back one average bar range before going as far past it, counted from the next bar on. Random = other prices nearby at the same times. Close to random means the block by itself says little. Shown when the mouse is over the name. Needs 20 touches.")
 bull_color = input.color(color.rgb(90, 230, 140), "Bullish blocks", group = "Style", tooltip = "D1 / H4 blocks in this colour, H1 a little darker, M5 / M15 darker still.")
 bear_color = input.color(color.rgb(255, 120, 120), "Bearish blocks", group = "Style")
 line_width = input.float(1.0, "Line width (x)", min = 0.5, max = 4.0, step = 0.5, group = "Style")

@@ -117,24 +117,10 @@ fn info_box(
     plot: iced::Rectangle,
     lift: f32,
     lines: &[(String, Color)],
-    background: Color,
 ) {
     let line_h = 14.0;
-    let width = lines
-        .iter()
-        .map(|(t, _)| t.chars().count())
-        .max()
-        .unwrap_or(0) as f32
-        * 11.0
-        * 0.6
-        + 14.0;
     let height = lines.len() as f32 * line_h + 8.0;
     let top = plot.y + plot.height - lift - height;
-    frame.fill_rectangle(
-        Point::new(plot.x + 6.0, top),
-        Size::new(width, height),
-        background,
-    );
     for (i, (content, color)) in lines.iter().enumerate() {
         text(
             frame,
@@ -221,7 +207,6 @@ impl KlineWidget<'_> {
         let plot = *scene.primary_plot();
         let (flow_h, cvd_h) = self.bottom_bands(plot);
         let box_lift = flow_h + cvd_h + 6.0;
-        let background = palette.background.weak.color.scale_alpha(0.85);
         let Some(walls) = self.oi_walls.as_deref() else {
             frame.with_clip(plot, |frame| {
                 info_box(
@@ -232,7 +217,6 @@ impl KlineWidget<'_> {
                         "Expected move: options data for BTC and gold only".into(),
                         palette.background.strong.text,
                     )],
-                    background,
                 );
             });
             return;
@@ -251,7 +235,6 @@ impl KlineWidget<'_> {
                         format!("Expected move: {note}"),
                         palette.background.strong.text,
                     )],
-                    background,
                 );
             });
             return;
@@ -613,7 +596,6 @@ impl KlineWidget<'_> {
                             0.0
                         },
                     &lines,
-                    background,
                 );
             }
         });

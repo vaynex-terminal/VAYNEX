@@ -2846,6 +2846,15 @@ const LEVEL_JOIN: &str = " + ";
 /// Levels named in one row; the rest are counted ("+2") and listed on mouse-over.
 const LEVEL_PARTS: usize = 3;
 
+/// A level's text as the chart writes it: how often such levels held is for the mouse-over
+/// ("S/R sup 3592.25 \u{b7} held 44% (random 46%, 1245 touches)" -> "S/R sup 3592.25").
+fn without_odds(text: &str) -> String {
+    text.split(" \u{b7} ")
+        .filter(|part| !(part.starts_with("held ") && part.contains("(random ")))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
 /// A level's text without its price ("S/R res 3606.10" -> "S/R res").
 fn level_name(text: &str, price: f64) -> String {
     let price = format!("{price:.2}");
@@ -2900,8 +2909,9 @@ fn row_names(levels: &[(f64, String, iced::Color)]) -> Vec<(String, iced::Color)
 fn level_parts(levels: &[(f64, String, iced::Color)], room: usize) -> Vec<(String, iced::Color)> {
     if let [(price, text, color)] = levels {
         let fits = |text: &String| text.chars().count() <= room;
-        let name = level_name(text, *price);
-        return [text.clone(), name.clone(), short_level_name(&name)]
+        let text = without_odds(text);
+        let name = level_name(&text, *price);
+        return [text, name.clone(), short_level_name(&name)]
             .into_iter()
             .find(fits)
             .map(|text| (text, *color))
@@ -2977,7 +2987,8 @@ fn level_rows(
     for label in labels {
         let x = label.end_x + ZONE_LABEL_GAP;
         let level = (label.price, label.text, label.color);
-        let width = labels::text_width(&level.1, LEVEL_SIZE);
+        let text = without_odds(&level.1);
+        let width = labels::text_width(&text, LEVEL_SIZE);
         // a row close above whose text this one would run into (lines end at different places)
         let near = rows.iter_mut().rev().find(|row| {
             label.y - row.top < LEVEL_ROW * 0.95
@@ -2996,7 +3007,7 @@ fn level_rows(
                 center: label.y,
                 x,
                 width,
-                parts: vec![(level.1.clone(), level.2)],
+                parts: vec![(text, level.2)],
                 levels: vec![level],
             });
         }
@@ -3074,12 +3085,6 @@ pub(in crate::widget::chart::kline) fn layout_level_labels(
         .collect();
     frame.with_clip(plot, |frame| {
         for (row, area) in rows.into_iter().zip(&boxes) {
-            // a dark backing: the row may sit over lines, the order book or a zone
-            frame.fill_rectangle(
-                area.position(),
-                area.size(),
-                iced::Color::from_rgba8(13, 14, 18, 0.86),
-            );
             if row.levels.len() > 1 || row.parts[0].0 != row.levels[0].1 {
                 labels::tip(labels::Tip {
                     area: *area,
@@ -3207,6 +3212,16 @@ mod level_row_tests {
                 assert!((a.center - b.center).abs() >= LEVEL_ROW - 0.01);
             }
         }
+    }
+
+    #[test]
+    fn how_often_a_level_held_is_left_to_the_mouse_over() {
+        let full = "S/R sup 3592.25 \u{b7} held 44% (random 46%, 1245 touches)";
+        let rows = level_rows(plot(), 500.0, &[], vec![label(3592.25, 100.0, 545.0, full)]);
+        assert_eq!(text(&rows[0]), "S/R sup 3592.25");
+        assert_eq!(rows[0].levels[0].1, full);
+        let other = "HVN Month \u{b7} Strong 3.2x \u{b7} 12% vol";
+        assert_eq!(without_odds(other), other);
     }
 
     #[test]
