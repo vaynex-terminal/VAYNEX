@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.102</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.115</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -88,9 +88,9 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  <ol class="toc">
   <li><a href="#install">ติดตั้ง สเปคเครื่อง และอัปเดต</a></li>
   <li><a href="#screen">รู้จักหน้าจอ (17 จุด)</a></li>
-  <li><a href="#symbols">เลือกสัญลักษณ์: XAUUSD CFD และ BTCUSDT</a></li>
+  <li><a href="#symbols">เลือกสัญลักษณ์: XAUUSD CFD และ BTCUSDT</a> และ <a href="#screener">Screener</a></li>
   <li><a href="#chart">เลื่อน ซูม และเมนูคลิกขวาบนกราฟ</a></li>
-  <li><a href="#draw">เครื่องมือวาด (ไม่จำกัดจำนวน)</a></li>
+  <li><a href="#draw">เครื่องมือวาด (ไม่จำกัดจำนวน)</a>: <a href="#favorites">Favorites</a>, <a href="#styles">สไตล์เส้นที่บันทึกไว้</a></li>
   <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
@@ -163,7 +163,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  <div class="grid">
   <div class="card"><h4>XAUUSD CFD (แนะนำสำหรับเทรดทอง)</h4><ul>
    <li>ราคาปรับให้ตรงกับกราฟทองของโบรกเกอร์ MT5</li>
-   <li>วอลุ่ม Footprint และ Order Flow มาจากการเทรดจริงของ XAUUSDT บน Binance แล้วเลื่อนราคาให้ตรงกับ CFD</li>
+   <li>Footprint รวมการเทรดทองฟิวเจอร์บนกระดานคริปโต 5 แห่ง: <b>Binance, Gate, Bitget, OKX และ Bybit</b> แล้วเลื่อนราคาให้ตรงกับ CFD ไม่ใช่วอลุ่มของ CME (ดู<a href="#goldvenues">หัวข้อ 8</a>)</li>
    <li>เปิดตามเวลาตลาดทองจริง วันเสาร์-อาทิตย์จะขึ้น <b>Market closed</b></li>
    <li>ตั้งเวลาเปิดวันของโบรกเกอร์ได้ที่ Settings › Data &amp; network › <b>Gold CFD days</b> (ดู<a href="#settings">หัวข้อ 16</a>)</li></ul></div>
   <div class="card"><h4>BTCUSDT</h4><ul>
@@ -176,6 +176,33 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>หุ้น NVDA, TSLA, AAPL ฯลฯ และน้ำมัน USOIL, UKOIL</li></ul></div>
  </div>
  <div class="tip"><b>เคล็ดลับ</b>ถ้าเทรดทองกับโบรกเกอร์ MT5 ให้ใช้ XAUUSD CFD เป็นหลัก เพราะราคาและเส้นรายวัน (High/Low เมื่อวาน) จะตรงกับ MT5 มากที่สุด</div>
+ <h3 id="screener">Screener: สแกนหาตลาดที่เข้าเงื่อนไข</h3>
+ <p class="what">สแกนหลายตลาดพร้อมกัน แล้วแสดงเฉพาะตัวที่เข้าเงื่อนไขที่เลือก เปิดจากปุ่ม <b>Screener</b> บนแถบบน</p>
+ <figure><img src="img/m28.jpg" alt="หน้าต่าง Screener แสดงผลสแกน 26 ตลาดบนแท่ง 1 ชั่วโมง" loading="lazy"><figcaption>ผลสแกน My watchlist บนแท่ง 1 ชั่วโมง ตัวเลขหลังชื่อเงื่อนไขคือจำนวนตลาดที่เข้า</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>สแกน</h4><ol>
+   <li><b>Markets</b>: เลือก My watchlist (รายการของคุณ) หรือ 60 busiest (60 ตลาดที่ซื้อขายมากที่สุด)</li>
+   <li><b>Bars</b>: เลือกขนาดแท่ง 15m, 1h, 4h หรือ 1D แล้วกด <b>Scan</b></li>
+   <li><b>Show</b>: คลิกเงื่อนไขที่ต้องการ เลือกได้หลายข้อ ตลาดต้องเข้า<b>ครบทุกข้อ</b>จึงจะแสดง กด <b>All</b> เพื่อล้างเงื่อนไข</li>
+   <li>คลิกหัวคอลัมน์เพื่อเรียงลำดับ คลิกแถวเพื่อเปิดกราฟตัวนั้น</li>
+  </ol></div>
+  <div class="steps"><h4>สแกนเองและแจ้งเตือน</h4><ol>
+   <li>ติ๊ก <b>Scan after every closed bar</b> ให้สแกนใหม่เองทุกครั้งที่แท่งปิด</li>
+   <li>เลือกเงื่อนไขในช่อง Show อย่างน้อย 1 ข้อ</li>
+   <li>ติ๊ก <b>Alert when a market newly matches</b> จะเตือนเมื่อมีตลาดที่<b>เพิ่งเข้า</b>เงื่อนไข ส่งไปช่องทางที่ตั้งไว้ใน<a href="#alert-where">หัวข้อ 13</a></li>
+  </ol><p class="note">ทั้งสองช่องปิดอยู่เป็นค่าเริ่มต้น และทำงานเมื่อเปิด VAYNEX อยู่เท่านั้น</p></div>
+ </div>
+ <div class="tbl"><table>
+  <tr><th>เงื่อนไข</th><th>ความหมาย</th></tr>
+  <tr><td>Uptrend / Downtrend</td><td>ราคาเหนือ EMA 20 และ EMA 20 เหนือ EMA 50 / กลับกัน</td></tr>
+  <tr><td>Oversold / Overbought</td><td>RSI 14 ไม่เกิน 30 / ตั้งแต่ 70 ขึ้นไป</td></tr>
+  <tr><td>Volume spike</td><td>วอลุ่มแท่งที่ปิดล่าสุดอย่างน้อย 2 เท่าของค่าเฉลี่ย 20 แท่ง</td></tr>
+  <tr><td>20-bar high / low</td><td>แท่งล่าสุดปิดเหนือ High / ใต้ Low ของ 20 แท่งก่อนหน้า</td></tr>
+  <tr><td>Near a key level</td><td>ราคาอยู่ใกล้ High/Low ของวันก่อนหรือสัปดาห์ก่อน (ห่างไม่เกิน 0.1 เท่าของระยะวิ่งเฉลี่ยต่อวัน)</td></tr>
+  <tr><td>CVD against price</td><td>ใน 20 แท่ง ราคาไปทางหนึ่ง แต่แรงซื้อขายส่วนใหญ่อยู่อีกทาง</td></tr>
+  <tr><td>High funding</td><td>Funding ตั้งแต่ 0.03% ต่อ 8 ชม. ทั้งฝั่งบวกและลบ (เฉพาะ Perpetual ของ Binance)</td></tr>
+ </table></div>
+ <div class="warn"><b>ไม่ใช่สัญญาณซื้อขาย</b>Screener บอกแค่ว่าตลาดไหนเข้าเงื่อนไขตอนนี้ เช่น Oversold แปลว่าลงมาแรง ไม่ได้แปลว่าจะเด้ง ให้เปิดกราฟดูก่อนเสมอ</div>
 </section>
 
 <section id="chart">
@@ -216,7 +243,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  <h2><span>5</span>เครื่องมือวาด</h2>
  <p class="what">มีเครื่องมือวาดมากกว่า 60 แบบ แบ่งเป็น 13 กลุ่มในแถบซ้าย วาดได้ไม่จำกัดจำนวน ไม่มีแพ็กเกจ เส้นทุกเส้นบันทึกในเครื่องอัตโนมัติ เปิดโปรแกรมใหม่ก็ยังอยู่</p>
  <div class="two">
-  <figure><img src="img/m03.jpg" alt="แถบเครื่องมือวาดด้านซ้ายพร้อมชื่อแต่ละไอคอน" loading="lazy"><figcaption>ไอคอนที่มีสามเหลี่ยมเล็กมุมล่างขวา: คลิกขวา (หรือคลิกค้าง) เพื่อเลือกเครื่องมืออื่นในกลุ่ม</figcaption></figure>
+  <figure><img src="img/m03.jpg" alt="แถบเครื่องมือวาดด้านซ้ายพร้อมชื่อแต่ละไอคอน" loading="lazy"><figcaption>ไอคอนที่มีสามเหลี่ยมเล็กมุมล่างขวา: คลิกขวา (หรือคลิกค้าง) เพื่อเลือกเครื่องมืออื่นในกลุ่ม รายการจะกางออกด้านข้าง</figcaption></figure>
   <div>
    <div class="steps"><h4>วาดเส้นเทรนด์ (ตัวอย่าง)</h4><ol>
     <li>กด <kbd>Alt</kbd>+<kbd>T</kbd> หรือคลิกไอคอน Lines</li>
@@ -237,6 +264,32 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   </div>
  </div>
  <figure><img src="img/m04.jpg" alt="ตัวอย่างการวาดบนกราฟ XAUUSD CFD: Fib, ช่องขนาน, Position, Volume Profile และโลโก้ V จากเส้นแนวนอน 261 เส้น" loading="lazy"><figcaption>ตัวอย่างบน XAUUSD CFD: Fib, Parallel channel, Long position, Fixed range volume profile ส่วนโลโก้ V วาดจากเส้นแนวนอน 261 เส้น</figcaption></figure>
+ <h3 id="favorites">แถบ Favorites และปุ่ม Alt+1 ถึง Alt+9</h3>
+ <p class="what">แถบที่มีรูปดาวข้างเครื่องมือวาด ไว้เก็บเครื่องมือที่ใช้บ่อย ใช้ร่วมกันทุกกราฟ</p>
+ <div class="two">
+  <figure><img src="img/m29.jpg" alt="รายการเครื่องมือกลุ่ม Lines กางด้านข้าง พร้อมชื่อ ปุ่มลัด และดาว และแถบ Favorites" loading="lazy"><figcaption>รายการเครื่องมือของกลุ่ม Lines ดาวสีทอง = อยู่ใน Favorites แล้ว</figcaption></figure>
+  <div class="steps"><h4>ใช้ Favorites</h4><ol>
+   <li>คลิกขวา (หรือคลิกค้าง) ที่ไอคอนกลุ่ม แล้วกด <b>ดาว</b> หลังชื่อเครื่องมือ</li>
+   <li>คลิกไอคอนในแถบ Favorites เพื่อวาด หรือวางเมาส์บนกราฟแล้วกด <kbd>Alt</kbd>+<kbd>1</kbd> ถึง <kbd>Alt</kbd>+<kbd>9</kbd>: เลขคือลำดับในแถบ นับจากบนลงล่าง</li>
+   <li>ลากไอคอนขึ้นหรือลงเพื่อเปลี่ยนลำดับ เลขปุ่มลัดจะเปลี่ยนตามตำแหน่งใหม่</li>
+   <li>คลิกขวาที่ไอคอนเพื่อเอาออก เครื่องมือเยอะเกินจอให้หมุนลูกกลิ้ง กดลูกศรข้างดาวเพื่อย่อแถบ</li>
+  </ol><p class="note">ปุ่มชุดนี้ไม่ชนกับปุ่มลัดอื่นของกราฟ · Alt+1–9, การลากเปลี่ยนลำดับ และรายการที่กางด้านข้าง มีตั้งแต่เวอร์ชัน 0.12.116</p></div>
+ </div>
+ <h3 id="styles">บันทึกสไตล์เส้นไว้ใช้ซ้ำ (Saved styles)</h3>
+ <p class="what">ตั้งชื่อให้หน้าตาเส้นที่ใช้ประจำ เช่น แนวรับ แนวต้าน แล้วเรียกใช้กับเส้นอื่นได้ทันที (ตั้งแต่เวอร์ชัน 0.12.116)</p>
+ <div class="two">
+  <figure><img src="img/m30.jpg" alt="หน้าตั้งค่าเส้นเทรนด์ ส่วน Saved styles มีสไตล์ แนวรับ และ Resistance" loading="lazy"><figcaption>ส่วน Saved styles ในหน้าตั้งค่าเส้น และเมนู Styles บนแถบลอย</figcaption></figure>
+  <div><div class="steps"><h4>บันทึก</h4><ol>
+   <li>แต่งเส้นให้ได้สี ความหนา และชนิดเส้นที่ต้องการ</li>
+   <li>คลิกเส้น › กด <b>เฟือง</b> บนแถบลอย</li>
+   <li>พิมพ์ชื่อในช่องใต้ <b>Saved styles</b> แล้วกด <b>Save</b></li>
+  </ol></div>
+  <div class="steps"><h4>เรียกใช้</h4><ol>
+   <li>คลิกเส้นที่ต้องการเปลี่ยน</li>
+   <li>เลือกชื่อจากเมนู <b>Styles</b> บนแถบลอย (ลบสไตล์ได้ด้วย × ในหน้าเฟือง)</li>
+  </ol></div>
+  <p class="note">เครื่องมือชนิดเดียวกันได้การตั้งค่าของเส้นมาด้วย ยกเว้นไทม์เฟรมที่ให้แสดง ถ้าเป็นเครื่องมือชนิดอื่น จะได้เฉพาะสี ความหนา ชนิดเส้น และความทึบ</p></div>
+ </div>
  <h3>ปุ่มช่วยระหว่างวาด</h3>
  <div class="tbl"><table>
   <tr><th>ปุ่ม</th><th>ผล</th></tr>
@@ -303,7 +356,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 
 <section id="fp">
  <h2><span>8</span>Footprint</h2>
- <p class="what">Footprint แตกแท่งเทียนแต่ละแท่งออกเป็นราคาย่อย บอกว่าแต่ละราคามีคนขายเข้า (Bid) และซื้อเข้า (Ask) เท่าไร ใช้วอลุ่มจากการเทรดจริง ไม่ใช่ tick volume</p>
+ <p class="what">Footprint แตกแท่งเทียนแต่ละแท่งออกเป็นราคาย่อย บอกว่าแต่ละราคามีคนขายเข้า (Bid) และซื้อเข้า (Ask) เท่าไร นับจากรายการซื้อขายบนกระดานที่เชื่อมต่อ ไม่ใช่ tick volume ของ MT5</p>
  <figure><img src="img/m09.jpg" alt="Footprint บน XAUUSD CFD ไทม์เฟรม 15 นาที" loading="lazy"><figcaption>XAUUSD CFD 15 นาที โหมด Custom (ค่าเริ่มต้น)</figcaption></figure>
  <div class="two">
   <div class="steps"><h4>เปิด Footprint</h4><ol>
@@ -327,6 +380,13 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <tr><td>Institutional</td><td>ทุกอย่าง: Session POC / Value area, Naked POC, Stop run, Big cluster, POC migration, Delta flip และตารางสถิติเต็ม</td></tr>
   <tr><td>Custom</td><td>เปิด/ปิดแต่ละอย่างเองใน Chart settings</td></tr>
  </table></div>
+ <h3 id="goldvenues">วอลุ่มทองมาจากไหน</h3>
+ <p>Footprint ของ XAUUSD CFD รวมการเทรดทองฟิวเจอร์ (Perpetual) ของ <b>Binance, Gate, Bitget, OKX และ Bybit</b> แล้วเลื่อนราคาของทุกกระดานให้ตรงกับ CFD ข้อมูลที่รวมนี้ใช้ใน Bookmap และใน Volume, RVOL, CVD (ไทม์เฟรมไม่เกิน 1 ชั่วโมง) ด้วย</p>
+ <ul>
+  <li>เลือกกระดานได้ที่ ⚙ Settings › Data &amp; network › <b>Gold and US100 footprint and Bookmap: other exchanges</b> ในนั้นเปิด Hyperliquid และ PAXG เพิ่มได้</li>
+  <li>ย้อนหลังของ Gate, Bitget, OKX และ Bybit โหลดได้สูงสุด 14 วัน (ของ Bybit มาในวันถัดไป) เก่ากว่านั้น Footprint มีเฉพาะ Binance</li>
+ </ul>
+ <div class="warn"><b>ไม่ใช่วอลุ่มของ CME</b>ตัวเลขนี้คือการเทรดทองบนกระดานคริปโต ซึ่งเล็กกว่าทองฟิวเจอร์ของ CME มาก (รวมกันราว 7% ของ CME จากที่วัดในเดือนธันวาคม 2026) ตัวเลขจึงไม่เท่ากับ Footprint ที่ใช้ข้อมูล CME</div>
  <div class="tip"><b>แถว LIQ (Liquidation)</b>ในตารางใต้กราฟ (Chart settings › Footprint stats) รวมการล้างพอร์ตของ <b>Binance, Bybit และ OKX</b> (สัญญา USDT) แดง = Long โดนล้างมากกว่า เขียว = Short โดนล้างมากกว่า กระดานอาจส่งให้ไม่ครบทุกรายการ (Binance ส่งสูงสุดวินาทีละ 1 รายการต่อเหรียญ) ตัวเลขจึงเป็น “อย่างน้อย” และนับเฉพาะช่วงที่ VAYNEX เปิดอยู่ (เก็บ 7 วัน)</div>
  <div class="tip"><b>หน่วยของตัวเลข</b>ค่าเริ่มต้นแสดงเป็นจำนวนเหรียญ/ออนซ์ (BTC, oz) เปลี่ยนเป็น Lot หรือ USD ได้ที่ Settings › Data &amp; network › <b>Show sizes as</b></div>
 </section>
@@ -339,7 +399,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="steps"><h4>เปิด Bookmap</h4><ol>
    <li>เปิดกราฟ BTCUSDT (หรือ XAUUSD CFD ในเวลาตลาดเปิด)</li>
    <li>กดปุ่ม <b>Bookmap</b> บนแถบบน หน้าจอจะแบ่งเป็น Heatmap, DOM และ Time &amp; Sales ให้เอง</li>
-   <li>Heatmap จะเติมเต็มจอหลังเปิดไว้สักพัก (ประมาณ 5–7 นาที) เพราะเก็บข้อมูล Order Book ตั้งแต่เปิด</li>
+   <li>ถ้าเปิดกราฟแท่งเทียนของตัวนั้นไว้ก่อน VAYNEX จะบันทึก Order Book ให้เบื้องหลัง พอเปิด Bookmap ก็เห็นช่วงที่บันทึกไว้เลย ถ้าเพิ่งเปิดครั้งแรก Heatmap จะค่อยๆ เติมเต็มจอในประมาณ 5–7 นาที</li>
   </ol></div>
   <div class="steps"><h4>อ่าน Bookmap</h4><ul>
    <li>เส้นแนวนอนยิ่งสว่าง (เหลือง/ส้ม) = คำสั่งรอยิ่งเยอะ ราคามักชะลอหรือเด้งตรงนั้น</li>
@@ -347,6 +407,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>วงกลมเขียว = ซื้อเข้า แดง = ขายเข้า ขนาดวงกลมบอกปริมาณ</li>
    <li>DOM: Bid (ซ้าย) / Ask (ขวา) แต่ละราคา แท่งยาว = คำสั่งรอมาก</li>
    <li>Time &amp; Sales: Trade flow ด้านบน และรายการเทรดทีละรายการ</li>
+   <li>ทอง: Heatmap และ DOM รวม Order Book ของ <b>Binance, OKX และ Bybit</b> ส่วน Time &amp; Sales รวมการเทรดของหลายกระดาน และมีโลโก้บอกว่ามาจากกระดานไหน ปิดการรวมได้ในการตั้งค่าของแต่ละช่อง (Other exchanges)</li>
   </ul></div>
  </div>
  <div class="tip"><b>หน่วยของ Order Book</b>DOM, Order depth และ Time &amp; Sales มีการตั้งค่าของตัวเองแยกจากกราฟ ค่าเริ่มต้นเป็น <b>USD</b> เปลี่ยนได้ที่ ⚙ Settings › Data &amp; network › <b>Order book and tape sizes</b></div>
@@ -368,7 +429,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>DOM เปลี่ยนตลอด: กำแพงอาจถูกถอนก่อนราคาจะไปถึง ใช้ประกอบการตัดสินใจ ไม่ใช่สัญญาณเข้าเทรด</li>
   </ul></div>
  </div>
- <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), บุ๊กแบบ<b>รายออเดอร์ (Level 3)</b> ของ <b>Bitstamp</b> และ <b>Bitfinex</b> (ดู<a href="#doml3">หัวข้อถัดไป</a>), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เลื่อนเป็นราคา CFD และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
+ <div class="tip"><b>ปรับ DOM</b>ชี้เมาส์ที่ชื่อ VAYNEX DOM มุมซ้ายบนของกราฟ แล้วกด ⚙: ความกว้าง (Width % of the chart), รวม Order Book ของ OKX / Bybit และบุ๊กฝั่ง Spot ของ <b>Binance</b> กับ <b>Coinbase</b> (Add Binance spot book / Add Coinbase spot book: ทุกระดับในช่วง ±10% ของราคา ทองใช้ PAXG), บุ๊กแบบ<b>รายออเดอร์ (Level 3)</b> ของ <b>Bitstamp</b> และ <b>Bitfinex</b> (ดู<a href="#doml3">หัวข้อถัดไป</a>), ขนาดแถว (Sum of orders / Biggest order) และ <b>Explain the row under the mouse</b> (ชี้เมาส์แล้วบอกขนาดแยกตามตลาด) · ตัวเลขข้างแท่ง DOM ใช้หน่วยเดียวกับกราฟ ตั้งที่ ⚙ Settings › Data &amp; network › <b>Show sizes as</b> (ค่าเริ่มต้นเป็นจำนวนเหรียญ/ออนซ์) · XAUUSD CFD ใช้ Order Book ของ Binance XAUUSDT เป็นหลัก รวมกับกระดานอื่นที่ติ๊กไว้ (OKX และ Bybit เปิดอยู่แล้ว) เลื่อนเป็นราคา CFD ทั้งหมด และจะหยุด (paused) เมื่อตลาด CFD ปิด เช่นเสาร์-อาทิตย์</div>
 
 
  <h3 id="doml3">DOM Level 3: ดูรายออเดอร์ (Bitstamp, Bitfinex)</h3>
@@ -612,7 +673,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>Telegram มีสวิตช์ของตัวเอง: <b>News reminders</b> ในส่วน Telegram</li>
   </ol></div>
  </div>
- <p>ดูหรือลบแจ้งเตือนทั้งหมดได้ที่ปุ่ม <b>Alert</b> › <b>Active alerts</b></p>
+ <p>ดูหรือลบแจ้งเตือนทั้งหมดได้ที่ปุ่ม <b>Alert</b> › <b>Active alerts</b> ส่วนแจ้งเตือนเมื่อมีตลาดเข้าเงื่อนไข ตั้งใน <a href="#screener">Screener</a></p>
 
  <h3 id="alert-where">เลือกช่องทาง: ปุ่ม Alert › Where alerts go</h3>
  <p>แต่ละช่องทางมีปุ่ม <b>▸ How to set it up</b> อธิบายในโปรแกรม และปุ่ม <b>Send test</b> ส่งข้อความทดสอบ เปิดได้หลายช่องทางพร้อมกัน</p>
@@ -719,6 +780,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <tr><td>Data &amp; network</td><td>Show sizes as</td><td>หน่วยวอลุ่มบนกราฟ: Coins / ounces (BTC, oz), Lots หรือ USD value</td></tr>
   <tr><td></td><td>Order book and tape sizes</td><td>หน่วยของ DOM, Order depth และ Time &amp; Sales ในหน้า Bookmap แยกจากด้านบน ค่าเริ่มต้น USD</td></tr>
   <tr><td></td><td>Gold CFD days</td><td>เลือกโบรกเกอร์ MT5 ของคุณ ให้ High/Low รายวันและรายสัปดาห์ของ XAUUSD CFD ตรงกับ MT5 (ส่วนใหญ่เป็น 17:00 New York)</td></tr>
+  <tr><td></td><td>Gold and US100 footprint and Bookmap: other exchanges</td><td>เลือกกระดานที่นำการเทรดมารวม (ดู<a href="#goldvenues">หัวข้อ 8</a>)</td></tr>
   <tr><td></td><td>Footprint: opening candle</td><td>จำนวนเทรดที่โหลดให้แท่งที่ยังไม่ปิด (เช่น Footprint รายเดือน)</td></tr>
   <tr><td></td><td>Backup</td><td>สำรองและกู้คืนเส้นที่วาด เลย์เอาต์ และบัญชีฝึก</td></tr>
   <tr><td>Updates</td><td>Updates</td><td>ตรวจและติดตั้งเวอร์ชันใหม่</td></tr>
@@ -737,6 +799,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <tr><td><kbd>Alt</kbd>+<kbd>R</kbd></td><td>Rectangle</td></tr>
   <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>Path (คลิกขวาหรือ Esc เพื่อจบ)</td></tr>
   <tr><td><kbd>Alt</kbd>+<kbd>M</kbd></td><td>Measure วัดราคาและเวลา</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>9</kbd></td><td>เครื่องมือลำดับที่ 1–9 ในแถบ <a href="#favorites">Favorites</a> (วางเมาส์บนกราฟก่อนกด)</td></tr>
   <tr><td><kbd>Alt</kbd>+<kbd>I</kbd></td><td>กลับด้านแกนราคา</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>ย้อนกลับ / ทำซ้ำ (หรือ <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>)</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>V</kbd> / <kbd>D</kbd></td><td>คัดลอก / วาง / Clone เส้นที่เลือก</td></tr>
@@ -754,7 +817,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="card"><h4>XAUUSD CFD ขึ้น Market closed / กราฟไม่ขยับ</h4><p>ตลาดทองปิดวันเสาร์-อาทิตย์และช่วงพักรายวัน เป็นเรื่องปกติ ระหว่างนี้ใช้ Bar Replay ฝึกได้ หรือดู BTCUSDT ที่เปิด 24 ชม.</p></div>
   <div class="card"><h4>ขึ้น “Fetching Klines…” นาน</h4><p>กำลังโหลดข้อมูลย้อนหลัง ครั้งแรกอาจใช้เวลา ถ้าค้างนานให้เช็กอินเทอร์เน็ต แล้วเปลี่ยนไทม์เฟรมไปมาหนึ่งครั้ง</p></div>
   <div class="card"><h4>DOM ขึ้น “paused, CFD reference not fresh”</h4><p>DOM ของ CFD รอราคาอ้างอิงล่าสุด (มักเกิดตอนตลาดปิด) จะกลับมาเองเมื่อตลาดเปิด</p></div>
-  <div class="card"><h4>Heatmap ใน Bookmap แหว่ง</h4><p>Heatmap เก็บ Order Book ตั้งแต่เปิดหน้าจอ เปิดทิ้งไว้ 5–7 นาทีจะเต็มจอ</p></div>
+  <div class="card"><h4>Heatmap ใน Bookmap แหว่ง</h4><p>ช่วงที่ว่างคือช่วงที่ไม่ได้เปิด VAYNEX หรือไม่ได้เปิดกราฟตัวนั้น จึงไม่มี Order Book บันทึกไว้ และโหลดย้อนหลังไม่ได้ เปิดทิ้งไว้ 5–7 นาทีจอจะเต็มเอง</p></div>
   <div class="card"><h4>High/Low เมื่อวานไม่ตรงกับ MT5</h4><p>ตั้ง Settings › Data &amp; network › Gold CFD days ให้ตรงกับโบรกเกอร์ ถ้าไม่มีในรายการ ดูเวลาเซิร์ฟเวอร์ใน Market Watch ของ MT5 (GMT+2/+3 = 17:00 New York)</p></div>
   <div class="card"><h4>เปิดโปรแกรมไม่ขึ้น / จอดำ</h4><p>อัปเดตไดรเวอร์การ์ดจอ การ์ดจอต้องรองรับ DirectX 12 หรือ Vulkan เครื่องเก่ามากหรือ Remote Desktop บางแบบอาจเปิดไม่ได้</p></div>
   <div class="card"><h4>ตัวเลข Footprint ย่อเป็น 12.4k</h4><p>ปิด/เปิด “Short numbers” ได้ที่ Settings › Data &amp; network › Show sizes as</p></div>
@@ -766,7 +829,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 </main>
 <footer><div class="wrap">
  อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
- VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.102
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.116 หน้าจอบางภาพอาจต่างจากเวอร์ชันล่าสุดเล็กน้อย
 </div></footer>
 <div id="box"><img alt=""></div>
 <script>
