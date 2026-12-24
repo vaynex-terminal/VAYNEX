@@ -9,6 +9,7 @@
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Task};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const REPO: &str = "vaynex-terminal/VAYNEX";
@@ -70,7 +71,15 @@ fn marker(name: &str) -> PathBuf {
 }
 
 pub fn auto_enabled() -> bool {
-    !marker("update-auto-off").exists()
+    // asked on every tick: the file is looked at once
+    AUTO.load(Ordering::Relaxed)
+}
+
+static AUTO: AtomicBool = AtomicBool::new(true);
+
+/// Reads the switch (off when the marker file exists).
+pub fn init() {
+    AUTO.store(!marker("update-auto-off").exists(), Ordering::Relaxed);
 }
 
 fn skipped() -> Option<String> {
@@ -213,6 +222,7 @@ impl State {
                 }
             }
             Message::Auto(on) => {
+                AUTO.store(on, Ordering::Relaxed);
                 let path = marker("update-auto-off");
                 if on {
                     let _ = std::fs::remove_file(path);

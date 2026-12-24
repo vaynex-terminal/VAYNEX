@@ -225,10 +225,9 @@ pub(crate) fn load_bounded(
         if metadata.len() > 8 * 1024 * 1024 {
             // Busy days can be larger than the shared RAM cache. Decode one frame
             // at a time and keep only the requested time interval.
-            let mut bytes = Vec::with_capacity(metadata.len() as usize);
-            if file.take(metadata.len()).read_to_end(&mut bytes).is_err() {
+            let Ok(bytes) = data::background::read_stored(file, metadata.len()) else {
                 continue;
-            }
+            };
             let mut fits = true;
             let damaged = walk(&bytes, Some(from..to), |frame| {
                 fits = out.len().saturating_add(frame.len()) <= limit;
@@ -304,10 +303,9 @@ pub(crate) fn load_newest(ticker: &Ticker, from: u64, to: u64, keep: usize) -> V
         }
     };
     for (path, file, len) in files {
-        let mut bytes = Vec::with_capacity(len as usize);
-        if file.take(len).read_to_end(&mut bytes).is_err() {
+        let Ok(bytes) = data::background::read_stored(file, len) else {
             continue;
-        }
+        };
         let damaged = walk(&bytes, Some(from..to), |frame| {
             out.extend_from_slice(frame);
             if out.len() > keep + slack {
@@ -346,8 +344,7 @@ fn decoded_day(
         return Some(Arc::clone(items));
     }
 
-    let mut bytes = Vec::with_capacity(stamp.0 as usize);
-    file.take(stamp.0).read_to_end(&mut bytes).ok()?;
+    let bytes = data::background::read_stored(file, stamp.0).ok()?;
     let mut trades = Vec::new();
     if decode_frames(&bytes, &mut trades) {
         note_damage(path);

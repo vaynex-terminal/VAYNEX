@@ -15,7 +15,7 @@ use exchange::unit::price::Price;
 use exchange::unit::qty::Qty;
 use exchange::{Ticker, TickerInfo, Trade, UnixMs};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -267,11 +267,11 @@ pub fn days_newest_first(ticker: &Ticker, from: UnixMs, to: UnixMs) -> Vec<Vec<T
     let mut day = (to - 1) - (to - 1) % DAY_MS;
     loop {
         let path = dir.join(format!("{}.bin", day_name(day)));
-        let mut bytes = Vec::new();
-        if std::fs::File::open(&path)
-            .and_then(|mut f| f.read_to_end(&mut bytes))
-            .is_ok()
-        {
+        let read = std::fs::File::open(&path).and_then(|file| {
+            let len = file.metadata()?.len();
+            data::background::read_stored(file, len)
+        });
+        if let Ok(bytes) = read {
             let mut trades: Vec<Trade> = bytes
                 .chunks_exact(RECORD_BYTES)
                 .filter_map(decode)

@@ -187,6 +187,11 @@ pub fn init() {
         data::data_path(Some(DATA_WINDOW_MARKER)).exists(),
         Ordering::Relaxed,
     );
+    // the others are otherwise read while a chart draws
+    grid_visible();
+    events_visible();
+    short_labels();
+    indicator_opacity();
 }
 
 pub fn data_window() -> bool {

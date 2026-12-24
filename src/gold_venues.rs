@@ -24,7 +24,7 @@ use exchange::adapter::Venue;
 use exchange::adapter::extra_venues::{self, ExtraEvent, ExtraTrade, ExtraVenue};
 use exchange::unit::{Price, Qty};
 use exchange::{Trade, UnixMs};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -502,12 +502,12 @@ pub fn load_in(
     for &index in venues {
         for day in from / DAY_MS..=to / DAY_MS {
             let (history, held) = crate::gold_venue_archive::read_day(root, index, day);
-            let mut recorded = Vec::new();
-            if let Ok(mut file) = std::fs::File::open(venue_dir(root, index).join(day_name(day)))
-                && file.read_to_end(&mut recorded).is_err()
-            {
-                recorded.clear();
-            }
+            let recorded = std::fs::File::open(venue_dir(root, index).join(day_name(day)))
+                .and_then(|file| {
+                    let len = file.metadata()?.len();
+                    data::background::read_stored(file, len)
+                })
+                .unwrap_or_default();
             for (rows, live) in [(&history, false), (&recorded, true)] {
                 if from.max(detail_from) <= day * DAY_MS && to >= (day + 1) * DAY_MS - 1 {
                     // a whole day in detail: exactly as many as can come

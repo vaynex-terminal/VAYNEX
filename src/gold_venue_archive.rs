@@ -199,13 +199,12 @@ pub fn read_day(root: &Path, index: usize, day: u64) -> (Vec<u8>, Vec<Span>) {
     if spans.is_empty() {
         return (Vec::new(), spans);
     }
-    let mut rows = Vec::new();
     let read = std::fs::File::open(hist_dir(root, index).join(gold_venues::day_name(day)))
-        .and_then(|file| file.take(bytes).read_to_end(&mut rows));
-    if read.is_err() || rows.len() as u64 != bytes {
-        return (Vec::new(), Vec::new());
+        .and_then(|file| data::background::read_stored(file, bytes));
+    match read {
+        Ok(rows) if rows.len() as u64 == bytes => (rows, spans),
+        _ => (Vec::new(), Vec::new()),
     }
-    (rows, spans)
 }
 
 /// The spans of the day the venue itself gave.

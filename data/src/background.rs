@@ -32,31 +32,99 @@ fn allowed() -> Option<usize> {
     None
 }
 
-static RUNNING: Mutex<usize> = Mutex::new(0);
-static FREE: Condvar = Condvar::new();
+/// Reads `len` bytes of a stored day of trades, at most two such files at once. Fifty at once
+/// (every tab loads its weeks) made a hard disk answer in a second or more, and everything
+/// else that needed it waited as long, the program's own code included.
+pub fn read_stored(file: std::fs::File, len: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    static READING: Turns = Turns::new();
+    let _turn = READING.take(2);
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Reads the whole program file into memory. Windows reads each part of it from the disk only
+/// when it first runs: opening a Bookmap while tabs loaded then waited for a busy disk.
+#[cfg(windows)]
+pub fn read_program_in() {
+    #[repr(C)]
+    struct Range {
+        start: *const u8,
+        len: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetModuleHandleW(name: *const u16) -> *const u8;
+        fn PrefetchVirtualMemory(process: isize, count: usize, ranges: *const Range, flags: u32)
+        -> i32;
+    }
+    // SAFETY: without a name this is the program's own image, mapped as long as it runs. Its
+    // size is read from its PE header; all of the image is readable, and only read here.
+    unsafe {
+        let start = GetModuleHandleW(std::ptr::null());
+        if start.is_null() {
+            return;
+        }
+        let header = start.add(start.add(0x3c).cast::<u32>().read_unaligned() as usize);
+        let len = header.add(0x50).cast::<u32>().read_unaligned() as usize;
+        let range = Range { start, len };
+        // it only asks for the pages; touching them waits until they are there
+        PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
+        for page in (0..len).step_by(4096) {
+            start.add(page).read_volatile();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn read_program_in() {}
+
+static WORKING: Turns = Turns::new();
+
+/// How many threads are at it, and the wait for one to finish.
+struct Turns {
+    running: Mutex<usize>,
+    free: Condvar,
+}
+
+impl Turns {
+    const fn new() -> Self {
+        Self {
+            running: Mutex::new(0),
+            free: Condvar::new(),
+        }
+    }
+
+    fn take(&'static self, at_once: usize) -> Turn {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        while *running >= at_once {
+            running = self
+                .free
+                .wait(running)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *running += 1;
+        Turn(self)
+    }
+}
 
 /// Runs `work` when it is its turn: a chart asks for two weeks of stored trades at once, and on
 /// a PC with few cores reading all days together held up the frames. (Threads of a lower
 /// priority are worse: the window then waits for a lock one of them holds.) `work` must not
 /// call this again.
 pub fn in_turn<T>(work: impl FnOnce() -> T) -> T {
-    let at_once = (cores() / 2).clamp(1, 8);
-    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    while *running >= at_once {
-        running = FREE.wait(running).unwrap_or_else(PoisonError::into_inner);
-    }
-    *running += 1;
-    drop(running);
-    let _turn = Turn;
+    let _turn = WORKING.take((cores() / 2).clamp(1, 8));
     work()
 }
 
-struct Turn;
+struct Turn(&'static Turns);
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        FREE.notify_one();
+        *self.0.running.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.free.notify_one();
     }
 }
 
@@ -64,6 +132,17 @@ impl Drop for Turn {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn the_program_file_reads_in_and_a_stored_file_keeps_its_length() {
+        read_program_in();
+        let path = std::env::temp_dir().join(format!("vaynex-read-{}", std::process::id()));
+        std::fs::write(&path, [7_u8; 5000]).unwrap();
+        let open = || std::fs::File::open(&path).unwrap();
+        assert_eq!(read_stored(open(), 4000).unwrap(), [7_u8; 4000]);
+        assert_eq!(read_stored(open(), 9000).unwrap().len(), 5000);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn work_in_turn_all_runs_and_never_too_much_at_once() {

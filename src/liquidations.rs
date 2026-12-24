@@ -35,8 +35,9 @@ fn other_index(key: &str) -> Option<usize> {
     OtherVenue::ALL.iter().position(|v| v.key() == key)
 }
 
+static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+
 fn store() -> &'static Mutex<Store> {
-    static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(|| {
         let mut store = Store::default();
         load(&mut store, exchange::clock::now_ms());
@@ -242,7 +243,19 @@ fn start_other(venue: OtherVenue) {
 /// None when the Binance stream was not running over that whole span. Bybit and OKX are added
 /// for the bars their streams covered.
 pub fn totals(symbol: &str, from: u64, to: u64) -> Option<(f64, f64)> {
-    let store = store().lock().ok()?;
+    // asked while the chart draws: the files of the last days are read beside it
+    let Some(store) = STORE.get() else {
+        static READING: std::sync::Once = std::sync::Once::new();
+        READING.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("vaynex-liquidations-start".into())
+                .spawn(|| {
+                    store();
+                });
+        });
+        return None;
+    };
+    let store = store.lock().ok()?;
     let now = exchange::clock::now_ms();
     if !covered(&store.alive, from, to, now) {
         return None;

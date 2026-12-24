@@ -103,6 +103,14 @@ fn main() {
     #[cfg(windows)]
     let fast_renderer = renderer_startup::enable_fast_renderer();
     let _ = started(); // first use sets it
+    // all of the program from the disk before the tabs' data keeps it busy
+    std::thread::spawn(|| {
+        data::background::read_program_in();
+        log::info!(
+            "perf: start: program read in at {} ms",
+            started().elapsed().as_millis()
+        );
+    });
     // reading the system's fonts takes ~0.4 s: done while the graphics start, not after them
     std::thread::spawn(|| {
         iced::advanced::graphics::text::font_system();
@@ -126,6 +134,11 @@ fn main() {
     trade_recorder::init();
     htf_feed::init_broker_day();
     widget::chart::kline::sync::init();
+    updater::init();
+    // small settings that are otherwise read while a chart draws
+    data::util::size_display();
+    data::util::book_size_display();
+    data::util::size_short_numbers();
     oi_zones::start();
     market_series::start();
     if let Err(err) = logger::setup(cfg!(debug_assertions)) {

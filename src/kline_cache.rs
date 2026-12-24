@@ -51,10 +51,45 @@ pub fn repair_from(
     timeframe: Timeframe,
     from: exchange::UnixMs,
 ) -> exchange::UnixMs {
-    if !convert::is_convert(&info.ticker) || repaired_mark(info, timeframe).exists() {
+    if !convert::is_convert(&info.ticker) {
         return from;
     }
-    first_exchange_bar(info, timeframe).map_or(from, |first| first.min(from))
+    let known = repairs()
+        .lock()
+        .ok()
+        .and_then(|known| known.get(&path(info, timeframe)).copied());
+    known
+        .unwrap_or_else(|| look_up_repair(info, timeframe))
+        .map_or(from, |first| first.min(from))
+}
+
+/// Per cache file: the bar a repair has to start at, `None` once there is nothing to repair.
+/// Kept here because the window asks with every batch of bars it takes, and a look at a busy
+/// disk can take a second.
+fn repairs() -> &'static Mutex<HashMap<PathBuf, Option<exchange::UnixMs>>> {
+    static REPAIRS: OnceLock<Mutex<HashMap<PathBuf, Option<exchange::UnixMs>>>> = OnceLock::new();
+    REPAIRS.get_or_init(Default::default)
+}
+
+/// Whether `repair_from` answers without reading the disk.
+fn repair_is_known(info: &TickerInfo, timeframe: Timeframe) -> bool {
+    !convert::is_convert(&info.ticker)
+        || repairs()
+            .lock()
+            .is_ok_and(|known| known.contains_key(&path(info, timeframe)))
+}
+
+/// Reads the disk (without holding the lock the window takes) and notes what it found.
+fn look_up_repair(info: &TickerInfo, timeframe: Timeframe) -> Option<exchange::UnixMs> {
+    let first = if repaired_mark(info, timeframe).exists() {
+        None
+    } else {
+        first_exchange_bar(info, timeframe)
+    };
+    if let Ok(mut known) = repairs().lock() {
+        return *known.entry(path(info, timeframe)).or_insert(first);
+    }
+    first
 }
 
 fn first_exchange_bar(info: &TickerInfo, timeframe: Timeframe) -> Option<exchange::UnixMs> {
@@ -75,6 +110,9 @@ pub fn note_repair(info: &TickerInfo, timeframe: Timeframe, from: exchange::Unix
         return;
     }
     if std::fs::write(&mark, b"1").is_ok() {
+        if let Ok(mut known) = repairs().lock() {
+            known.insert(path(info, timeframe), None);
+        }
         log::info!(
             "kline cache {} {timeframe}: every cached exchange bar read again",
             info.ticker
@@ -328,7 +366,7 @@ pub fn claim_background_prefetch(
             },
         )
     };
-    if latest_in_memory.is_some() {
+    if latest_in_memory.is_some() && repair_is_known(&info, timeframe) {
         return Some((timeframe, start(latest_in_memory), lease));
     }
     // the window waits for nothing here: asked again once it is read
@@ -501,6 +539,10 @@ pub fn remember_confirmed(info: &TickerInfo, timeframe: Timeframe, kline: Kline)
 
 /// The cached bars of a chart, oldest first.
 pub fn load(info: &TickerInfo, timeframe: Timeframe) -> Option<Vec<Kline>> {
+    // the window asks for it as soon as it has the bars
+    if !repair_is_known(info, timeframe) {
+        look_up_repair(info, timeframe);
+    }
     let mut bars = load_saved(info, timeframe);
     if convert::is_convert(&info.ticker) && convert::cfd_uses_session_hours(timeframe) {
         let hours = load_saved(info, Timeframe::H1);
