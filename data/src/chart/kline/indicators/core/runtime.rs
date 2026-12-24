@@ -335,9 +335,8 @@ impl IndicatorHost {
                         .is_some_and(|entry| entry.source_bindings.is_empty())
             })
             .collect();
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .saturating_sub(1)
+        let threads = crate::background::cores()
+            .saturating_sub(2)
             .clamp(1, 8);
         if independent.len() < 2 || threads < 2 {
             return self.replay_closed_serial(frames, &self.execution_order.clone(), control);

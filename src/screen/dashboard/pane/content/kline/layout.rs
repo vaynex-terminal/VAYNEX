@@ -948,16 +948,13 @@ impl IndicatorState {
             let epochs_changed = snapshot.plan.validated_epochs.iter().any(|(id, epoch)| {
                 self.dirty_epochs.get(id).copied().unwrap_or_default() != *epoch
             });
-            let frames =
-                epochs_changed.then(|| data.committed_indicator_frames(trade_data_enabled));
-            let changed = frames
-                .as_ref()
-                .is_some_and(|frames| !snapshot.accepts_prefix(frames));
+            let changed = epochs_changed
+                && data
+                    .committed_frames_follow(&snapshot.frames, trade_data_enabled)
+                    .is_none();
             let usable = changed
-                && frames
-                    .as_ref()
-                    .is_some_and(|frames| snapshot.has_candles_of(frames))
-                && !candle_only.is_empty();
+                && !candle_only.is_empty()
+                && snapshot.has_candles_of(&data.committed_indicator_frames(trade_data_enabled));
             let obsolete = !snapshot.matches_calculation(data, &self.instances, &active_ids)
                 || (changed && !usable);
             if usable && !obsolete {
@@ -978,6 +975,14 @@ impl IndicatorState {
             if self.waits_for_more_data(fetch) {
                 return None;
             }
+            // (a run dropped above took its bars along: new ones are made over some frames)
+            if !data.grow_indicator_frames(
+                self.rebuild.spare_frames(),
+                trade_data_enabled,
+                std::time::Duration::from_millis(3),
+            ) {
+                return None;
+            }
             let plan = self.full_rebuild_plan(data, fetch)?;
             self.last_rebuild_start = Some(std::time::Instant::now());
             if profile {
@@ -992,10 +997,12 @@ impl IndicatorState {
                         .collect::<Vec<_>>(),
                 );
             }
+            let mut frames = std::mem::take(self.rebuild.spare_frames());
+            data.refresh_indicator_frames(&mut frames, trade_data_enabled);
             self.rebuild.prepare(RebuildSnapshot {
                 plan,
                 active_ids,
-                frames: data.committed_indicator_frames(trade_data_enabled),
+                frames: std::sync::Arc::new(frames),
                 instances: std::sync::Arc::new(self.instances.clone()),
                 basis: data.base_series().map(|series| series.basis()),
                 base_ticker: data.base_ticker(),
@@ -1003,6 +1010,17 @@ impl IndicatorState {
             });
         }
         self.rebuild.launch()
+    }
+
+    /// Makes room for the bars of the next run, some a frame; whether there is.
+    pub(super) fn make_frames(
+        &mut self,
+        data: &KlineData,
+        trade_data_enabled: bool,
+        budget: std::time::Duration,
+    ) -> bool {
+        self.pending_rebuild_job().is_some()
+            || data.grow_indicator_frames(self.rebuild.spare_frames(), trade_data_enabled, budget)
     }
 
     pub(super) fn complete_full_rebuild(
@@ -1021,8 +1039,10 @@ impl IndicatorState {
         ) {
             return false;
         }
-        let frames = data.committed_indicator_frames(trade_data_enabled);
-        if !completed.snapshot.accepts_prefix(&frames) {
+        let Some(bars) =
+            data.committed_frames_follow(&completed.snapshot.frames, trade_data_enabled)
+        else {
+            let frames = data.committed_indicator_frames(trade_data_enabled);
             self.overtaken += 1;
             let ids: Vec<_> = self
                 .hidden_candle_only_ids(data)
@@ -1045,10 +1065,13 @@ impl IndicatorState {
                     frames.len()
                 );
             }
+            self.rebuild.keep_frames(completed.snapshot.frames);
             return false;
-        }
-        if frames.len() > completed.snapshot.frames.len() {
-            self.rebuild.prepare_catchup(completed, frames);
+        };
+        if bars > completed.snapshot.frames.len() {
+            let frames = data.committed_indicator_frames(trade_data_enabled);
+            self.rebuild
+                .prepare_catchup(completed, std::sync::Arc::new(frames));
             return false;
         }
         self.overtaken = 0;
@@ -1083,6 +1106,7 @@ impl IndicatorState {
             trade_data_enabled,
         );
         data.preview_indicator_open_for(&snapshot.plan.replay_ids, trade_data_enabled);
+        self.rebuild.keep_frames(snapshot.frames);
         true
     }
 

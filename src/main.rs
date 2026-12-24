@@ -209,6 +209,8 @@ struct Flowsurface {
     dock: Option<docking::Drag>,
     /// Native handles of our windows, to tell which one the cursor is over during a drag.
     window_handles: HashMap<window::Id, u64>,
+    /// When the live work last ran (`Message::Tick`).
+    last_tick: std::time::Instant,
     /// New windows not on the screen yet, with the paints seen so far.
     unpainted_windows: HashMap<window::Id, u8>,
     /// The main window opens maximized.
@@ -272,6 +274,8 @@ enum Message {
         event: dashboard::Message,
     },
     Tick(std::time::Instant),
+    /// The same work from a timer, for when no frames are painted.
+    TimerTick(std::time::Instant),
     Updater(updater::Message),
     /// A backup / restore finished: Ok(what happened) or Err(why not).
     BackupResult(Result<String, String>),
@@ -318,6 +322,8 @@ enum Message {
     TabSelect(uuid::Uuid),
     /// Test hook: the tab at this place in the row, from 1.
     DebugTab(usize),
+    /// Ctrl+1..8 (the tab at that place, from 1), Ctrl+9 (0: the last tab).
+    TabShortcut(usize),
     TabAdd,
     TabClose(uuid::Uuid),
     /// A tab pressed: a click selects it, a drag moves it (docking.rs).
@@ -392,6 +398,7 @@ impl Flowsurface {
             window_geometry: HashMap::from([(main_window_id, saved_geometry.unwrap_or_default())]),
             dock: None,
             window_handles: HashMap::new(),
+            last_tick: std::time::Instant::now(),
             unpainted_windows: HashMap::new(),
             start_maximized,
             layout_manager: saved_state.layout_manager,
@@ -697,6 +704,7 @@ impl Flowsurface {
             })
             .unwrap_or_else(Task::none);
         // Test hook: VAYNEX_DEBUG_TAB_STEPS="2@30,1@40" goes to the 2nd tab 30 s after start, ...
+        // Step "0@90": every tab logs its charts' last footprints against the bar volumes.
         let debug_tab_steps = Task::batch(
             std::env::var("VAYNEX_DEBUG_TAB_STEPS")
                 .unwrap_or_default()
@@ -962,7 +970,15 @@ impl Flowsurface {
                     }
                 }
             }
+            Message::TimerTick(now) => {
+                // the painted frames do this work while there are any
+                if now.saturating_duration_since(self.last_tick) >= TIMER_TICK_AFTER {
+                    return self.update(Message::Tick(now));
+                }
+            }
             Message::Tick(now) => {
+                self.last_tick = now;
+                connector::fetcher::frame_drawn();
                 self.sidebar.tickers_table.flush_last_trades(now);
                 self.take_venue_loads();
                 if let Some(task) = self.gold_venue_history(now) {
@@ -1155,10 +1171,27 @@ impl Flowsurface {
                 }
             }
             Message::TabCopyApply => return self.apply_tab_settings_copy(),
+            Message::DebugTab(0) => {
+                let main = self.main_window.id;
+                for (place, layout) in self.layout_manager.layouts.iter_mut().enumerate() {
+                    log::info!("debug: footprints of tab {}", place + 1);
+                    layout.dashboard.debug_footprint_check(main);
+                }
+            }
             Message::DebugTab(tab) => {
                 let id = self.layout_manager.layouts.get(tab.saturating_sub(1));
                 if let Some(id) = id.map(|layout| layout.id.unique) {
                     log::info!("debug: tab {tab}");
+                    return self.update(Message::TabSelect(id));
+                }
+            }
+            Message::TabShortcut(tab) => {
+                let layouts = &self.layout_manager.layouts;
+                let layout = match tab {
+                    0 => layouts.last(),
+                    place => layouts.get(place - 1),
+                };
+                if let Some(id) = layout.map(|layout| layout.id.unique) {
                     return self.update(Message::TabSelect(id));
                 }
             }
@@ -2822,7 +2855,17 @@ impl Flowsurface {
 
         let exchange_streams = self.market_subscriptions().map(Message::MarketWsEvent);
 
-        let tick = iced::window::frames().map(Message::Tick);
+        // Windows paints no frames of a minimized window, so the live work (alerts, charts, the
+        // tabs in the background) needs a timer there: 20 times a second. The slow timer keeps
+        // it going when frames stop for another reason (locked screen, display off).
+        let tick = if self.all_minimized() {
+            iced::time::every(MINIMIZED_ROUND).map(Message::TimerTick)
+        } else {
+            Subscription::batch([
+                iced::window::frames().map(Message::Tick),
+                iced::time::every(FALLBACK_ROUND).map(Message::TimerTick),
+            ])
+        };
         let paints = if self.unpainted_windows.is_empty() {
             Subscription::none()
         } else {
@@ -2830,9 +2873,18 @@ impl Flowsurface {
         };
 
         let hotkeys = keyboard::listen().filter_map(|event| {
-            let keyboard::Event::KeyPressed { key, .. } = event else {
+            let keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                modifiers,
+                ..
+            } = event
+            else {
                 return None;
             };
+            if let Some(tab) = tab_shortcut(physical_key, modifiers) {
+                return Some(Message::TabShortcut(tab));
+            }
             match key {
                 keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
                 _ => None,
@@ -2934,8 +2986,19 @@ impl Flowsurface {
         // the release is always listened for: a quick click ends before a new subscription would
         // be running, and the drag it started would hang
         let dock_release = iced::event::listen_with(|event, _status, _window| match event {
-            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                Some(Message::DockReleased)
+            iced::Event::Mouse(
+                iced::mouse::Event::WheelScrolled { .. } | iced::mouse::Event::ButtonPressed(_),
+            )
+            | iced::Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
+                hands_on::used(matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+                ));
+                None
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(button)) => {
+                hands_on::used(false);
+                (button == iced::mouse::Button::Left).then_some(Message::DockReleased)
             }
             _ => None,
         });
@@ -3034,15 +3097,24 @@ impl Flowsurface {
     fn take_venue_loads(&mut self) {
         let started = std::time::Instant::now();
         let main = self.main_window.id;
-        while let Some((pane, sequence, load)) = self.venue_loads.pop_front() {
+        while started.elapsed() < std::time::Duration::from_millis(4) {
+            // (a load is a day, taken in parts)
+            if self
+                .layout_manager
+                .layouts
+                .iter_mut()
+                .any(|layout| layout.dashboard.take_venue_part(main))
+            {
+                continue;
+            }
+            let Some((pane, sequence, load)) = self.venue_loads.pop_front() else {
+                break;
+            };
             let mut load = Some(std::sync::Arc::unwrap_or_clone(load));
             for layout in self.layout_manager.layouts.iter_mut() {
                 layout
                     .dashboard
                     .ingest_gold_venue_history(pane, sequence, &mut load, main);
-            }
-            if started.elapsed() >= std::time::Duration::from_millis(4) {
-                break;
             }
         }
     }
@@ -3074,7 +3146,9 @@ impl Flowsurface {
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            gold_venues::load_for(market, from, to, detail_from, shape)
+                            data::background::in_turn(|| {
+                                gold_venues::load_for(market, from, to, detail_from, shape)
+                            })
                         })
                         .await
                         .unwrap_or_else(|_| (0, gold_venues::Load::Trades(Vec::new())))
@@ -3126,6 +3200,9 @@ impl Flowsurface {
             return Task::none();
         };
         let active_busy = self.active_dashboard().is_busy(main);
+        // the open tab comes first: nothing new begins behind it while it calculates, or while
+        // the user drags, scrolls or types
+        let after_active = self.active_dashboard().is_calculating(main) || hands_on::now();
         let hidden = || {
             self.layout_manager
                 .layouts
@@ -3140,7 +3217,7 @@ impl Flowsurface {
             .collect();
         // few calculate at a time (one on a small PC), the others' turn comes after
         static AT_ONCE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let threads = data::background::cores();
             if threads >= 8 { 2 } else { 1 }
         });
         let calculating: Vec<_> = hidden()
@@ -3153,6 +3230,7 @@ impl Flowsurface {
         // others up for a while only)
         let opened = self.hidden_opened.unwrap_or_else(started).elapsed();
         let next = (opened >= OPEN_PAUSE
+            && !hands_on::now()
             && ((free && !loading && !active_busy) || opened >= OPEN_ANYWAY)
             && window::memory_to_spare())
             .then(|| {
@@ -3191,7 +3269,7 @@ impl Flowsurface {
         let task = self.layout_manager.mut_dashboard(id).map(|dashboard| {
             let how = dashboard::Hidden {
                 open: Some(id) == next,
-                wait_turn: !free && !calculating.contains(&id),
+                wait_turn: (!free || after_active) && !calculating.contains(&id),
             };
             dashboard.tick_hidden(now, &data_sources, main, how)
         });
@@ -3254,6 +3332,15 @@ impl Flowsurface {
             update: self.updater.badge().is_some(),
             footprint_mode: state.footprint_mode(),
         }
+    }
+
+    /// Nothing is painted, so nobody looks at the charts.
+    fn all_minimized(&self) -> bool {
+        !self.window_handles.is_empty()
+            && self
+                .window_handles
+                .values()
+                .all(|handle| window::placement(Some(*handle)) == window::Placement::Minimized)
     }
 
     fn check_alerts(&mut self) {
@@ -4283,6 +4370,67 @@ impl Flowsurface {
     }
 }
 
+/// Whether the user is working with the program right now: a mouse button held, or a click, a
+/// turn of the wheel or a key a moment ago.
+mod hands_on {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const A_MOMENT: Duration = Duration::from_millis(700);
+    /// A release outside our windows is not told: a button counts as held this long at most.
+    const HELD: Duration = Duration::from_secs(15);
+
+    /// The last use, and whether it left a button held.
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+    pub fn used(held: bool) {
+        if let Ok(mut last) = LAST.lock() {
+            *last = Some((Instant::now(), held));
+        }
+    }
+
+    pub fn now() -> bool {
+        LAST.lock().is_ok_and(|last| {
+            last.is_some_and(|(at, held)| at.elapsed() < if held { HELD } else { A_MOMENT })
+        })
+    }
+}
+
+/// The live work's pace while every window is minimized.
+const MINIMIZED_ROUND: std::time::Duration = std::time::Duration::from_millis(50);
+/// The pace when frames stop although a window is not minimized.
+const FALLBACK_ROUND: std::time::Duration = std::time::Duration::from_millis(500);
+/// A timer round is skipped when a frame did the work this recently.
+const TIMER_TICK_AFTER: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Ctrl+1..8: the tab at that place in the row (from 1). Ctrl+9: the last tab (0), as in
+/// browsers. Physical keys, so it works on a Thai keyboard layout too.
+fn tab_shortcut(
+    key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<usize> {
+    use keyboard::key::{Code, Physical};
+    // exactly Ctrl: AltGr arrives as Ctrl+Alt
+    if modifiers != keyboard::Modifiers::COMMAND {
+        return None;
+    }
+    let Physical::Code(code) = key else {
+        return None;
+    };
+    Some(match code {
+        Code::Digit1 => 1,
+        Code::Digit2 => 2,
+        Code::Digit3 => 3,
+        Code::Digit4 => 4,
+        Code::Digit5 => 5,
+        Code::Digit6 => 6,
+        Code::Digit7 => 7,
+        Code::Digit8 => 8,
+        Code::Digit9 => 0,
+        _ => return None,
+    })
+}
+
 /// Test hook (VAYNEX_DEBUG_DROP="start:secs"): one live trade stream is dropped for `secs` from `start`
 /// seconds after launch, as a broken connection would; then the reconnect path runs, and 60 s
 /// later each chart logs its last bars' footprint volume against the bar volume.
@@ -4356,5 +4504,24 @@ mod debug_drop {
         } else {
             Phase::Normal
         }
+    }
+}
+
+#[cfg(test)]
+mod tab_shortcut_tests {
+    use super::tab_shortcut;
+    use iced::keyboard::Modifiers;
+    use iced::keyboard::key::{Code, Physical};
+
+    #[test]
+    fn ctrl_digits_pick_tabs_and_leave_alt_digits_to_the_favorites() {
+        let key = |code, modifiers| tab_shortcut(Physical::Code(code), modifiers);
+        assert_eq!(key(Code::Digit1, Modifiers::COMMAND), Some(1));
+        assert_eq!(key(Code::Digit8, Modifiers::COMMAND), Some(8));
+        assert_eq!(key(Code::Digit9, Modifiers::COMMAND), Some(0));
+        assert_eq!(key(Code::Digit0, Modifiers::COMMAND), None);
+        assert_eq!(key(Code::Digit1, Modifiers::ALT), None);
+        assert_eq!(key(Code::Digit1, Modifiers::empty()), None);
+        assert_eq!(key(Code::Digit1, Modifiers::COMMAND | Modifiers::ALT), None);
     }
 }

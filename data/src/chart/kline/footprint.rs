@@ -109,6 +109,7 @@ pub struct KlineTrades {
 /// check of a running calculation asks for it for each bar of the chart.
 #[derive(Debug, Clone, Default)]
 struct Derived {
+    summary: std::sync::OnceLock<Option<TradeSummary>>,
     wick: std::sync::OnceLock<Box<[Option<f64>; 12]>>,
     levels: std::sync::OnceLock<std::sync::Arc<[(f64, f64)]>>,
     /// With the candle it was worked out for, and whether that is a minute.
@@ -273,6 +274,27 @@ impl VenueBars {
         self.bars.is_empty()
     }
 
+    /// Takes the first bars, about `prices` traded prices of them: a day at once would hold up
+    /// the window.
+    pub fn take_part(&mut self, prices: usize) -> Self {
+        let mut taken = 0;
+        let count = self
+            .bars
+            .iter()
+            .take_while(|bar| {
+                let more = taken < prices;
+                taken += bar.trades.len();
+                more
+            })
+            .count();
+        let rest = self.bars.split_off(count);
+        Self {
+            interval: self.interval,
+            step: self.step,
+            bars: std::mem::replace(&mut self.bars, rest),
+        }
+    }
+
     /// The bars, if they were put together for this time frame: each to `take` with its start.
     pub(super) fn into_bars(
         self,
@@ -423,7 +445,16 @@ impl KlineTrades {
 
     /// Totals of the market's own trades: what the indicators read.
     pub fn trade_summary(&self) -> Option<TradeSummary> {
-        Self::summary_of(&self.trades)
+        *self
+            .derived
+            .summary
+            .get_or_init(|| Self::summary_of(&self.trades))
+    }
+
+    /// Whether what the indicators read of this bar is worked out (`Derived`).
+    pub(super) fn is_worked_out(&self) -> bool {
+        self.derived.summary.get().is_some()
+            && (self.edges.is_none() || self.derived.wick.get().is_some())
     }
 
     /// Totals of the rows as shown, other venues' trades included.
@@ -451,6 +482,7 @@ impl KlineTrades {
     /// Intended for order-book ladder/quotes; Floor for sells, ceil for buys.
     /// Introduces side bias at bin edges and should not be used for OHLC/footprint aggregation
     pub fn add_trade_to_side_bin(&mut self, trade: &Trade, step: PriceStep) {
+        self.derived = Derived::default();
         let price = trade.price.round_to_side_step(trade.is_sell, step);
 
         self.trades
@@ -760,6 +792,7 @@ impl KlineTrades {
 
     /// Rebins retained exact-price trades without replaying individual trades.
     pub fn regroup(&mut self, step: PriceStep) {
+        self.derived.summary = Default::default();
         self.trades.clear();
         self.poc = None;
         for (price, group) in self.exact_trades.iter() {

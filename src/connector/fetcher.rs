@@ -1197,6 +1197,7 @@ fn fetch_klines_paged(
     background_warmup: bool,
 ) -> impl Straw<bool, Vec<Kline>, AdapterError> {
     sipper(async move |mut progress| {
+        off_the_window().await;
         // A stale cache may need several provider pages. Refresh its live edge before
         // filling the middle so opening the chart doesn't leave it behind the market.
         let split =
@@ -1770,6 +1771,7 @@ pub(crate) async fn bookmap_recent_trades(
     fetch: bool,
 ) -> Vec<Trade> {
     use exchange::adapter::aggtrades::{self, AggFrom, PAGE_LIMIT};
+    off_the_window().await;
     let source = aggtrades::source_info(ticker).ticker;
     let mut raw = crate::trade_recorder::agg::load(&source, from, until);
     if fetch {
@@ -2591,13 +2593,14 @@ async fn fetch_binance_kept(
     let mut last: Option<aggtrades::AggTrade> = None;
     let mut gaps = Vec::new();
     let mut early_kept = 0;
-    let mut pace = Pace::default();
     let mut ahead = None;
     let mut day = (hi - 1) - (hi - 1) % DAY_MS;
     loop {
         let read = |day: u64| {
             tokio::task::spawn_blocking(move || {
-                agg::load(&source, day.max(lo), (day + DAY_MS).min(hi))
+                data::background::in_turn(|| {
+                    agg::load(&source, day.max(lo), (day + DAY_MS).min(hi))
+                })
             })
         };
         let kept = ahead.take().unwrap_or_else(|| read(day));
@@ -2652,7 +2655,7 @@ async fn fetch_binance_kept(
                 let count = progress.send(ticker_info, chunk).await;
                 early_kept += count;
                 if count > 0 {
-                    pace.breathe().await;
+                    breathe().await;
                 }
             }
         }
@@ -2845,21 +2848,33 @@ async fn fetch_binance_kept(
     Ok(had_data)
 }
 
-/// Lets the chart draw and take input while kept trades pour in: a short rest after every few
-/// batches. One after each batch was 69 % of the time a 1 hour chart's 17 million trades took.
-#[derive(Default)]
-struct Pace(usize);
+/// iced runs a task up to its first wait on the window's thread. This waits at once, so that
+/// what follows (files to read) runs in the background: with a busy disk it held up the frames
+/// for up to 0.4 s each time a chart of another market was opened.
+pub async fn off_the_window() {
+    tokio::task::yield_now().await;
+}
 
-impl Pace {
-    const BATCHES: usize = 4;
+/// The window drew a frame: the loads may hand over some more (`breathe`).
+pub fn frame_drawn() {
+    HANDED.store(0, std::sync::atomic::Ordering::Relaxed);
+    FRAME.notify_waiters();
+}
 
-    async fn breathe(&mut self) {
-        self.0 += 1;
-        if self.0.is_multiple_of(Self::BATCHES) {
-            tokio::time::sleep(std::time::Duration::from_millis(4)).await;
-        } else {
-            tokio::task::yield_now().await;
-        }
+static HANDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FRAME: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Lets the window draw and take input while kept trades pour in: all loads together hand over a
+/// few batches a frame. (A load by itself resting some ms was not enough: several at a time took
+/// up whole frames.)
+async fn breathe() {
+    const A_FRAME: usize = 3;
+    // when no frames are drawn (minimized)
+    const ANYWAY: std::time::Duration = std::time::Duration::from_millis(16);
+    if HANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= A_FRAME {
+        let _ = tokio::time::timeout(ANYWAY, FRAME.notified()).await;
+    } else {
+        tokio::task::yield_now().await;
     }
 }
 
@@ -2879,7 +2894,6 @@ async fn send_kept(
         return 0;
     }
     let mut sent = 0;
-    let mut pace = Pace::default();
     let mut day = (to - 1) - (to - 1) % DAY_MS;
     let source = *source;
     loop {
@@ -2900,7 +2914,7 @@ async fn send_kept(
         while let Some(chunk) = chunks.next() {
             sent += progress.send(ticker_info, chunk).await;
             if chunks.peek().is_some() || day > from {
-                pace.breathe().await;
+                breathe().await;
             }
         }
         if day <= from {
@@ -2923,6 +2937,7 @@ pub fn fetch_trades_paged(
     reconnect_ids: Option<(u64, u64)>,
 ) -> impl Straw<bool, Vec<Trade>, AdapterError> {
     sipper(async move |mut progress| {
+        off_the_window().await;
         let mut cursor = from_time;
         let mut had_data = false;
 

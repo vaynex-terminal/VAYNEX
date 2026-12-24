@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub(super) struct RebuildSnapshot {
     pub(super) plan: IndicatorRebuildPlan,
     pub(super) active_ids: Vec<IndicatorInstanceId>,
-    pub(super) frames: Arc<[IndicatorFrame]>,
+    pub(super) frames: Arc<Vec<IndicatorFrame>>,
     pub(super) instances: Arc<IndicatorInstanceStore>,
     pub(super) basis: Option<Basis>,
     pub(super) base_ticker: TickerInfo,
@@ -41,10 +41,6 @@ impl RebuildSnapshot {
             })
     }
 
-    pub(super) fn accepts_prefix(&self, frames: &[IndicatorFrame]) -> bool {
-        frames.starts_with(&self.frames)
-    }
-
     /// The same candles, whatever trades or venue volume came in for them meanwhile.
     pub(super) fn has_candles_of(&self, frames: &[IndicatorFrame]) -> bool {
         same_candles(&self.frames, frames)
@@ -66,7 +62,7 @@ struct RebuildWork {
     host: Option<Box<IndicatorHost>>,
     start: usize,
     ids: Vec<IndicatorInstanceId>,
-    frames: Arc<[IndicatorFrame]>,
+    frames: Arc<Vec<IndicatorFrame>>,
     instances: Arc<IndicatorInstanceStore>,
     profile: bool,
 }
@@ -89,9 +85,21 @@ pub(super) type CompletedRebuild = Completed<RebuildSnapshot, IndicatorHost>;
 #[derive(Default)]
 pub(super) struct RebuildCoordinator {
     job: BackgroundJob<RebuildSnapshot, RebuildWork, IndicatorHost>,
+    /// The bars of the last run, written over by the next one.
+    spare: Vec<IndicatorFrame>,
 }
 
 impl RebuildCoordinator {
+    pub(super) fn spare_frames(&mut self) -> &mut Vec<IndicatorFrame> {
+        &mut self.spare
+    }
+
+    pub(super) fn keep_frames(&mut self, frames: Arc<Vec<IndicatorFrame>>) {
+        if let Ok(frames) = Arc::try_unwrap(frames) {
+            self.spare = frames;
+        }
+    }
+
     pub(super) fn pending_job(&self) -> Option<u64> {
         self.job.pending_job()
     }
@@ -118,7 +126,7 @@ impl RebuildCoordinator {
     pub(super) fn prepare_catchup(
         &mut self,
         completed: CompletedRebuild,
-        frames: Arc<[IndicatorFrame]>,
+        frames: Arc<Vec<IndicatorFrame>>,
     ) {
         let start = completed.snapshot.frames.len();
         let mut snapshot = completed.snapshot;

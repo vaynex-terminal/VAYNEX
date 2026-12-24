@@ -209,6 +209,8 @@ impl Rest {
 pub struct KlineChart {
     /// The Gold Plans replay this chart's plans have taken (`gold_live::replay_version`).
     gold_replay: u64,
+    /// Bars of a load of other venues' trades still to take, some a frame.
+    venue_parts: (uuid::Uuid, data::chart::kline::VenueBars),
     pub selected_preset: Option<uuid::Uuid>,
     basis: Basis,
     viewport: ViewportState,
@@ -450,6 +452,7 @@ impl KlineChart {
 
         let mut chart = Self {
             gold_replay: 0,
+            venue_parts: Default::default(),
             selected_preset: None,
             basis,
             viewport: ViewportState::default(),
@@ -642,28 +645,42 @@ impl KlineChart {
                 now.saturating_duration_since(at) >= std::time::Duration::from_secs(5)
             })
         {
-            self.save_disk_cache_now();
+            if let Some((ticker, timeframe, klines)) = self.disk_cache_bars() {
+                self.cache_saved_at = Some(Instant::now());
+                self.cache_save_pending = false;
+                // merging them into the cache takes a while: not on the window's thread
+                let saving = std::thread::Builder::new()
+                    .name("vaynex-cache-merge".into())
+                    .spawn(move || crate::kline_cache::save(&ticker, timeframe, &klines));
+                if let Err(error) = saving {
+                    log::warn!("Candle cache not saved: {error}");
+                }
+            }
         }
     }
 
+    /// Saves before it returns (the chart closes or shows another time frame).
     fn save_disk_cache_now(&mut self) {
+        if let Some((ticker, timeframe, klines)) = self.disk_cache_bars() {
+            crate::kline_cache::save(&ticker, timeframe, &klines);
+            self.cache_saved_at = Some(Instant::now());
+            self.cache_save_pending = false;
+        }
+    }
+
+    fn disk_cache_bars(&self) -> Option<(TickerInfo, exchange::Timeframe, Vec<exchange::Kline>)> {
         let Basis::Time(timeframe) = self.basis else {
-            return;
+            return None;
         };
         // Skip a replay's truncated series and a cache that still needs a live top-up.
         if self.replay.is_some() || self.cache_gap_since.is_some() {
-            return;
+            return None;
         }
-        let Some(series) = self.data.base_series() else {
-            return;
-        };
-        let klines = series.klines_in_range(UnixMs::new(0), UnixMs::new(u64::MAX));
-        if klines.len() < 2 {
-            return;
-        }
-        crate::kline_cache::save(&self.data.base_ticker(), timeframe, &klines);
-        self.cache_saved_at = Some(Instant::now());
-        self.cache_save_pending = false;
+        let klines = self
+            .data
+            .base_series()?
+            .klines_in_range(UnixMs::new(0), UnixMs::new(u64::MAX));
+        (klines.len() >= 2).then(|| (self.data.base_ticker(), timeframe, klines))
     }
 
     /// While a chart's history is on its way it shows a loading state, not the lone live bar
@@ -902,7 +919,10 @@ impl KlineChart {
                 ));
             }
             Message::IndicatorRebuildCompleted { job_id } => {
-                self.complete_indicator_rebuild(job_id);
+                // (else the next frames take it)
+                if self.frames_ready() {
+                    self.complete_indicator_rebuild(job_id);
+                }
             }
             Message::CloseContextMenu => {
                 self.context_menu = None;
@@ -2631,7 +2651,10 @@ impl KlineChart {
             }
             let action = (!requests.is_empty()).then_some(ChartAction::RequestFetch(requests));
             self.recalculate_indicators();
-            self.preview_clean_indicators();
+            // (nobody sees a tab in the background, and only its alerts read the forming bar)
+            if !self.rest.background || self.rest.alerts {
+                self.preview_clean_indicators();
+            }
             self.redraw_data_if_due(ts);
             self.prepare_visible_trade_profile();
             return action;
@@ -2929,6 +2952,9 @@ impl KlineChart {
                 ));
             self.render_invalidation.invalidate();
         }
+        if !self.frames_ready() {
+            return None;
+        }
         if let Some(job_id) = self.indicators.pending_rebuild_job() {
             self.complete_indicator_rebuild(job_id);
         }
@@ -2958,6 +2984,19 @@ impl KlineChart {
         Some(iced::Task::perform(worker, |job_id| {
             Message::IndicatorRebuildCompleted { job_id }
         }))
+    }
+
+    /// Whether the bars are ready to be calculated from; if not, some of the work is done now
+    /// and the rest in the next frames.
+    fn frames_ready(&mut self) -> bool {
+        const A_FRAME: std::time::Duration = std::time::Duration::from_millis(3);
+        if !self.indicators.needs_rebuild() && self.indicators.pending_rebuild_job().is_none() {
+            return true;
+        }
+        let trades = self.trade_data_enabled();
+        self.venue_parts.1.is_empty()
+            && self.data.work_out_frames(trades, A_FRAME)
+            && self.indicators.make_frames(&self.data, trades, A_FRAME)
     }
 
     fn complete_indicator_rebuild(&mut self, job_id: u64) {
@@ -8096,6 +8135,7 @@ impl KlineChart {
                 .base_series()
                 .is_none_or(|series| series.is_empty())
             || self.trades_loading()
+            || !self.venue_parts.1.is_empty()
     }
 
     /// Still loading its candles or trades, or calculating its indicators.
@@ -8243,13 +8283,35 @@ impl KlineChart {
         let Some(series) = self.data.base_series_mut() else {
             return;
         };
+        self.venue_parts = (series.venue_span.epoch(), bars);
+        self.take_venue_part();
+    }
+
+    /// Takes the next bars of the other venues' load, a ms or two of work; whether there were any.
+    pub fn take_venue_part(&mut self) -> bool {
+        const PRICES: usize = 6_000;
+        if self.venue_parts.1.is_empty() {
+            return false;
+        }
+        let Some(series) = self
+            .data
+            .base_series_mut()
+            .filter(|series| series.venue_span.epoch() == self.venue_parts.0)
+        else {
+            // for bars the chart no longer shows
+            self.venue_parts = Default::default();
+            return true;
+        };
         let started = Instant::now();
-        let (added, closed) = series.insert_venue_bars(bars);
+        let (added, closed) = series.insert_venue_bars(self.venue_parts.1.take_part(PRICES));
         self.venue_trades_in(added, closed, false, started);
+        true
     }
 
     /// Stored other-venue trades asked for by `gold_venue_history_wants`.
     pub fn insert_venue_history(&mut self, epoch: uuid::Uuid, load: crate::gold_venues::Load) {
+        // a load before this one goes in first: this one may replace some of it
+        while self.take_venue_part() {}
         let Some(series) = self.data.base_series_mut() else {
             return;
         };

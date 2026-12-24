@@ -1,5 +1,6 @@
 pub mod aggr;
 pub mod audio;
+pub mod background;
 pub mod calendar;
 pub mod chart;
 pub mod config;

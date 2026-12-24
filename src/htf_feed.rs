@@ -244,6 +244,7 @@ pub fn claim_due(info: &TickerInfo, now: Instant) -> Option<FetchClaim> {
 
 /// Fetch every time frame and store it; failures leave the previous bars in place.
 pub async fn fetch(handles: AdapterHandles, info: TickerInfo, _claim: FetchClaim) {
+    crate::connector::fetcher::off_the_window().await;
     let key = data::htf_key(&info);
     let now = UnixMs::now().as_u64();
     let cfd = exchange::adapter::convert::is_convert(&info.ticker);

@@ -44,6 +44,13 @@ pub struct KlineData {
     event_history_batch: Vec<Trade>,
 }
 
+/// How many of `bars` one thread takes when they are shared out.
+fn part_len(bars: usize) -> usize {
+    const AT_LEAST: usize = 500;
+    let threads = crate::background::cores().min(8);
+    bars.div_ceil(threads).max(AT_LEAST)
+}
+
 impl KlineData {
     pub fn new(base_ticker: TickerInfo, tick_multiplier: TickMultiplier) -> Self {
         Self {
@@ -330,15 +337,159 @@ impl KlineData {
         frames.into()
     }
 
-    pub fn committed_indicator_frames(&self, trade_data_enabled: bool) -> Arc<[IndicatorFrame]> {
-        let Some(base_series) = self.base_series() else {
-            return Arc::from([]);
+    pub fn committed_indicator_frames(&self, trade_data_enabled: bool) -> Vec<IndicatorFrame> {
+        self.indicator_frames(self.committed_bars(), trade_data_enabled)
+    }
+
+    fn committed_bars(&self) -> Vec<(usize, exchange::UnixMs)> {
+        self.base_series().map_or_else(Vec::new, |series| {
+            series
+                .committed_points()
+                .map(|point| (point.index, point.kline.time))
+                .collect()
+        })
+    }
+
+    /// Adds frames to `frames` until there is one for each closed bar, for about `budget`;
+    /// whether there is. Making them all at once (some MB) would hold up the window. What they
+    /// say is brought up to date by `refresh_indicator_frames`.
+    pub fn grow_indicator_frames(
+        &self,
+        frames: &mut Vec<IndicatorFrame>,
+        trade_data_enabled: bool,
+        budget: std::time::Duration,
+    ) -> bool {
+        const A_BATCH: usize = 128;
+        let Some(series) = self.base_series() else {
+            frames.clear();
+            return true;
         };
-        let points = base_series
+        let bars = series.committed_points().count();
+        frames.truncate(bars);
+        if frames.len() == bars {
+            return true;
+        }
+        let started = std::time::Instant::now();
+        frames.reserve_exact(bars - frames.len());
+        let shared = series.frame_shared();
+        let mut points = series
             .committed_points()
+            .skip(frames.len())
             .map(|point| (point.index, point.kline.time))
-            .collect();
-        self.indicator_frames(points, trade_data_enabled).into()
+            .peekable();
+        while points.peek().is_some() && started.elapsed() < budget {
+            frames.extend(points.by_ref().take(A_BATCH).map(|(index, time)| {
+                series.indicator_frame(&shared, index, time, None, trade_data_enabled)
+            }));
+        }
+        frames.len() == bars
+    }
+
+    /// Writes the closed bars as they are now over `frames` (one for each of them).
+    pub fn refresh_indicator_frames(
+        &self,
+        frames: &mut [IndicatorFrame],
+        trade_data_enabled: bool,
+    ) {
+        let Some(series) = self.base_series() else {
+            return;
+        };
+        let bars = self.committed_bars();
+        debug_assert_eq!(bars.len(), frames.len());
+        let shared = series.frame_shared();
+        let open_interest = series.open_interest();
+        let part_len = part_len(bars.len());
+        std::thread::scope(|scope| {
+            for (bars, frames) in bars.chunks(part_len).zip(frames.chunks_mut(part_len)) {
+                let shared = &shared;
+                scope.spawn(move || {
+                    for (&(index, time), frame) in bars.iter().zip(frames) {
+                        let oi = open_interest.and_then(|oi| oi.latest_at_or_before(time));
+                        *frame =
+                            series.indicator_frame(shared, index, time, oi, trade_data_enabled);
+                    }
+                });
+            }
+        });
+    }
+
+    /// How many closed bars there are, if the first of them still say what `then` says.
+    pub fn committed_frames_follow(
+        &self,
+        then: &[IndicatorFrame],
+        trade_data_enabled: bool,
+    ) -> Option<usize> {
+        let bars = self.committed_bars();
+        let Some(series) = self.base_series() else {
+            return then.is_empty().then_some(0);
+        };
+        if bars.len() < then.len() {
+            return None;
+        }
+        let shared = series.frame_shared();
+        let open_interest = series.open_interest();
+        let part_len = part_len(then.len());
+        let same = std::thread::scope(|scope| {
+            let parts: Vec<_> = bars
+                .chunks(part_len)
+                .zip(then.chunks(part_len))
+                .map(|(bars, then)| {
+                    let shared = &shared;
+                    scope.spawn(move || {
+                        bars.iter().zip(then).all(|(&(index, time), then)| {
+                            let oi = open_interest.and_then(|oi| oi.latest_at_or_before(time));
+                            series.indicator_frame(shared, index, time, oi, trade_data_enabled)
+                                == *then
+                        })
+                    })
+                })
+                .collect();
+            parts
+                .into_iter()
+                .all(|part| part.join().expect("indicator frames"))
+        });
+        same.then_some(bars.len())
+    }
+
+    /// Works out what `committed_indicator_frames` needs of bars whose trades changed, for about
+    /// `budget`; whether all is done. A load of trades changes thousands of bars, and all of them
+    /// at once would hold up the window for several frames.
+    pub fn work_out_frames(&self, trade_data_enabled: bool, budget: std::time::Duration) -> bool {
+        const PER_THREAD: usize = 32;
+        let Some(series) = self.base_series().filter(|_| trade_data_enabled) else {
+            return true;
+        };
+        let started = std::time::Instant::now();
+        let mut points = series
+            .committed_points()
+            .filter(|point| !point.footprint.is_worked_out())
+            .map(|point| (point.index, point.kline.time))
+            .peekable();
+        if points.peek().is_none() {
+            return true;
+        }
+        let shared = series.frame_shared();
+        let threads = crate::background::cores().min(8);
+        while started.elapsed() < budget {
+            let batch: Vec<_> = points.by_ref().take(PER_THREAD * threads).collect();
+            if batch.is_empty() {
+                return true;
+            }
+            let work = |part: &[(usize, exchange::UnixMs)]| {
+                for &(index, time) in part {
+                    drop(series.indicator_frame(&shared, index, time, None, true));
+                }
+            };
+            std::thread::scope(|scope| {
+                let mut parts = batch.chunks(PER_THREAD);
+                let own = parts.next();
+                for part in parts {
+                    scope.spawn(move || work(part));
+                }
+                own.into_iter().for_each(work);
+            });
+        }
+        points.peek().is_none()
     }
 
     /// The frames of these bars. Many bars are shared out over threads: after a load of trades
@@ -363,8 +514,8 @@ impl KlineData {
                 })
                 .collect()
         };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get().min(8))
+        let threads = crate::background::cores()
+            .min(8)
             .min(points.len() / PER_THREAD);
         if threads < 2 {
             return frames(&points);
@@ -393,15 +544,11 @@ impl KlineData {
         committed_frames: &[IndicatorFrame],
         trade_data_enabled: bool,
     ) -> IndicatorInputCoverage {
-        let mut frames = committed_frames.to_vec();
+        let mut coverage = IndicatorInputCoverage::from_frames(committed_frames);
         if let Some(latest) = self.latest_indicator_frame(trade_data_enabled) {
-            if let Some(existing) = frames.iter_mut().find(|frame| frame.index == latest.index) {
-                *existing = latest;
-            } else {
-                frames.push(latest);
-            }
+            coverage.update_frames(&[latest]);
         }
-        IndicatorInputCoverage::from_frames(&frames)
+        coverage
     }
 
     pub fn preview_indicator_open_for(
@@ -812,4 +959,100 @@ fn debug_klines(what: &str, series: &super::series::KlineSeries, n: usize) {
         }
     }
     log::info!("klines {what} (+{n}): {}", tail.join(" | "));
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use exchange::adapter::Exchange;
+    use exchange::unit::{Price, Qty};
+    use exchange::{Ticker, Volume};
+    use std::time::Duration;
+
+    /// Frames made over several window frames, and a run's bars checked against them, are what
+    /// the chart gives when asked for all at once, also after trades come in.
+    #[test]
+    fn frames_made_bit_by_bit_equal_those_made_at_once() {
+        const BARS: u64 = 1_500;
+        let info = TickerInfo::new(
+            Ticker::new("XAUUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let basis = Basis::Time(Timeframe::M5);
+        let t0 = 1_797_000_000_000 / 300_000 * 300_000;
+        let klines: Vec<Kline> = (0..BARS)
+            .map(|i| Kline {
+                time: UnixMs::new(t0 + i * 300_000),
+                open: Price::from_f64(4400.0),
+                high: Price::from_f64(4402.0),
+                low: Price::from_f64(4399.0),
+                close: Price::from_f64(4400.0 + (i % 7) as f64 / 10.0),
+                volume: Volume::empty_buy_sell(),
+            })
+            .collect();
+        let trades = |seed: u64| -> Vec<Trade> {
+            (0..4_000_u64)
+                .map(|i| Trade {
+                    aggregate_id: 0,
+                    time: UnixMs::new(t0 + (i * 7_919 + seed) % (BARS * 300) * 1_000),
+                    is_sell: i % 3 == 0,
+                    price: Price::from_f64(4400.0 + (i % 11) as f64 / 10.0),
+                    qty: Qty::from_f64(0.1 + (i % 13) as f64 / 10.0),
+                })
+                .collect()
+        };
+        let mut series = KlineSeries::new_with_basis(
+            info,
+            SeriesColor::default(),
+            basis,
+            PriceStep {
+                units: Price::from_f64(0.1).units,
+            },
+        );
+        series.insert_klines(&klines, basis);
+        let mut data = KlineData::new(info, TickMultiplier(1));
+        data.series.push(series);
+        data.series_index.insert(info, 0);
+
+        let mut kept = Vec::new();
+        let mut then: Vec<IndicatorFrame> = Vec::new();
+        for seed in 0..3 {
+            data.base_series_mut()
+                .expect("series")
+                .insert_time_trades(&trades(seed));
+            while !data.work_out_frames(true, Duration::from_micros(200)) {}
+            let mut rounds = 0;
+            while !data.grow_indicator_frames(&mut kept, true, Duration::from_micros(50)) {
+                rounds += 1;
+            }
+            assert!(seed > 0 || rounds > 0);
+            data.refresh_indicator_frames(&mut kept, true);
+            let whole = data.committed_indicator_frames(true);
+            assert!(whole.len() as u64 >= BARS - 1);
+            assert!(whole == kept);
+            // worked out before, or afresh: the same totals
+            for point in data.base_series().expect("series").committed_points() {
+                let now = point.footprint.trade_summary().map(|s| format!("{s:?}"));
+                let mut fresh = point.footprint.clone();
+                fresh.regroup(PriceStep {
+                    units: Price::from_f64(0.1).units,
+                });
+                assert_eq!(now, fresh.trade_summary().map(|s| format!("{s:?}")));
+            }
+            assert_eq!(
+                data.committed_frames_follow(&whole, true),
+                Some(whole.len())
+            );
+            assert_eq!(
+                data.committed_frames_follow(&whole[..700], true),
+                Some(whole.len())
+            );
+            if !then.is_empty() {
+                assert_eq!(data.committed_frames_follow(&then, true), None);
+            }
+            then = whole;
+        }
+    }
 }

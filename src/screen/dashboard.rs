@@ -1771,6 +1771,17 @@ impl Dashboard {
         }
     }
 
+    /// The next part of a load a chart here still takes; whether there was one.
+    pub fn take_venue_part(&mut self, main_window: window::Id) -> bool {
+        self.iter_all_panes_mut(main_window)
+            .any(|(_, _, state)| match &mut state.content {
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => chart.take_venue_part(),
+                _ => false,
+            })
+    }
+
     pub fn ingest_venue_book(
         &mut self,
         book: &exchange::adapter::venue_books::VenueBook,
@@ -2270,7 +2281,10 @@ impl Dashboard {
                 .then(move |shot| {
                     let name = name.clone();
                     Task::perform(
-                        async move { crate::chart_image::save(&shot, bounds, &name) },
+                        async move {
+                            fetcher::off_the_window().await;
+                            crate::chart_image::save(&shot, bounds, &name)
+                        },
                         |result| {
                             Message::Notification(match result {
                                 Ok(path) => {

@@ -227,7 +227,7 @@ pub struct GoldFlow {
     pub levels: Arc<[(f64, f64)]>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct IndicatorFrame {
     /// Merged flow of the bar, read by the Gold Plans only; `None` = the chart's own market alone.
     pub gold_flow: Option<Arc<GoldFlow>>,
@@ -247,6 +247,48 @@ pub struct IndicatorFrame {
     pub series_inputs: Arc<[SeriesInputValue]>,
     /// Chart facts for Pine scripts; `None` from hosts that do not provide them.
     pub context: Option<Arc<ChartContext>>,
+}
+
+/// Thousands of frames are compared at a time, and most share their lists with the one before.
+impl PartialEq for IndicatorFrame {
+    fn eq(&self, other: &Self) -> bool {
+        fn same<T: PartialEq + ?Sized>(a: &Arc<T>, b: &Arc<T>) -> bool {
+            Arc::ptr_eq(a, b) || a == b
+        }
+        fn both<T: PartialEq + ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => same(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        let Self {
+            gold_flow,
+            gold_levels,
+            gold_setup,
+            venue,
+            index,
+            time,
+            basis,
+            instrument,
+            chart,
+            open_interest,
+            series_inputs,
+            context,
+        } = self;
+        *index == other.index
+            && *time == other.time
+            && *venue == other.venue
+            && *chart == other.chart
+            && *open_interest == other.open_interest
+            && *gold_setup == other.gold_setup
+            && *basis == other.basis
+            && *instrument == other.instrument
+            && both(gold_flow, &other.gold_flow)
+            && both(gold_levels, &other.gold_levels)
+            && same(series_inputs, &other.series_inputs)
+            && both(context, &other.context)
+    }
 }
 
 impl IndicatorFrame {
