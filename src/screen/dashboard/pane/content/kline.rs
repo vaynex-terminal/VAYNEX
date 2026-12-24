@@ -177,6 +177,35 @@ pub enum Message {
     DebugDrawDemo(u8),
 }
 
+/// A chart in a background tab follows every trade and bar, but corrections of its history (they
+/// come every second or two while other venues' trades arrive, and each has everything calculated
+/// again) are taken together: one round of them at most every `PAUSE`, or `PAUSE_ALERTS` when its
+/// indicators have alerts on.
+#[derive(Default)]
+struct Rest {
+    background: bool,
+    /// Others calculate: this chart begins nothing new for now.
+    wait_turn: bool,
+    alerts: bool,
+    /// When all was last calculated, and the venues' corrections last read.
+    calculated: Option<Instant>,
+    venues: Option<Instant>,
+}
+
+impl Rest {
+    const PAUSE: std::time::Duration = std::time::Duration::from_secs(20);
+    const PAUSE_ALERTS: std::time::Duration = std::time::Duration::from_secs(3);
+
+    fn is_due_later(&self, last: Option<Instant>) -> bool {
+        let pause = if self.alerts {
+            Self::PAUSE_ALERTS
+        } else {
+            Self::PAUSE
+        };
+        self.background && last.is_some_and(|at| at.elapsed() < pause)
+    }
+}
+
 pub struct KlineChart {
     /// The Gold Plans replay this chart's plans have taken (`gold_live::replay_version`).
     gold_replay: u64,
@@ -238,6 +267,7 @@ pub struct KlineChart {
     calendar_footprint: calendar_footprint::State,
     render_invalidation: RenderInvalidation,
     last_maintenance_at: Instant,
+    rest: Rest,
     /// The OI Zones walls version last drawn: new walls (a CME file, a refresh) redraw it.
     oi_version: u64,
     /// Deleted Pine scripts seen so far: a new one takes its instances off this chart.
@@ -445,6 +475,7 @@ impl KlineChart {
             indicator_browser: indicator_browser::State::default(),
             drawing_sidebar_visible: true,
             last_maintenance_at: Instant::now(),
+            rest: Rest::default(),
             oi_version: 0,
             removed_scripts: data::chart::kline::indicators::removed_scripts(),
             basis_switch_started: None,
@@ -2886,7 +2917,9 @@ impl KlineChart {
         let htf_version = data::htf::version(htf_key) + data::feed::version(htf_key);
         // a rebuild under way may have read the old bars: it finishes first, then runs again (marked
         // now, the change would count as part of the running one and be lost)
+        // (until it is marked, the indicators go on with the live bars: a pause delays no alert)
         if htf_version != self.prefetch.htf_version
+            && !self.rest.is_due_later(self.rest.calculated)
             && self.indicators.pending_rebuild_job().is_none()
         {
             self.prefetch.htf_version = htf_version;
@@ -2900,6 +2933,15 @@ impl KlineChart {
             self.complete_indicator_rebuild(job_id);
         }
         if self.settings_reconfigure_pending {
+            return None;
+        }
+
+        // (what it shows stays until then)
+        if self.rest.is_due_later(self.rest.calculated)
+            || (self.rest.background
+                && self.rest.wait_turn
+                && self.indicators.pending_rebuild_job().is_none())
+        {
             return None;
         }
 
@@ -2925,6 +2967,7 @@ impl KlineChart {
             self.indicators
                 .complete_full_rebuild(&mut self.data, job_id, trade_data_enabled);
         if applied {
+            self.rest.calculated = Some(Instant::now());
             self.render_invalidation.invalidate();
         }
         if applied || pending != self.indicators.pending_rebuild_job() {
@@ -3045,6 +3088,10 @@ impl KlineChart {
                 .map(|p| p.to_f64());
         }
         base.latest_point().map(|point| point.kline.close.to_f64())
+    }
+
+    pub fn is_replaying(&self) -> bool {
+        self.replay.is_some()
     }
 
     pub fn alert_price(&self) -> Option<f64> {
@@ -3366,7 +3413,14 @@ impl KlineChart {
                 continue;
             }
             let mut hasher = std::hash::DefaultHasher::new();
-            ("script", format!("{:?}", instance.id), symbol.as_str()).hash(&mut hasher);
+            (
+                "script",
+                format!("{:?}", instance.id),
+                symbol.as_str(),
+                // a copied tab on another time frame is a script of its own
+                format!("{:?}", self.basis),
+            )
+                .hash(&mut hasher);
             let source = hasher.finish();
             sources.push(source);
             let name = data::chart::kline::indicators::display_name(&instance.kind);
@@ -3504,6 +3558,26 @@ impl KlineChart {
 
     pub fn selected_indicators(&self) -> Vec<IndicatorInstanceId> {
         self.indicators.selected_indicators()
+    }
+
+    /// Whether the chart's tab is in the background (`Rest`).
+    pub fn set_in_background(&mut self, background: bool, wait_turn: bool) {
+        self.rest.background = background;
+        self.rest.wait_turn = wait_turn;
+        self.rest.alerts = background && self.has_indicator_alerts();
+    }
+
+    fn has_indicator_alerts(&self) -> bool {
+        self.indicators
+            .instances
+            .instances()
+            .iter()
+            .any(|instance| instance.style_overrides.level_alerts)
+    }
+
+    /// Whether anything on this chart can raise an alert.
+    pub fn has_alerts(&self) -> bool {
+        self.has_indicator_alerts() || self.drawings.tools.alert_drawings().next().is_some()
     }
 
     pub fn last_maintenance_at(&self) -> Instant {
@@ -7702,7 +7776,7 @@ impl KlineChart {
     }
 
     /// "VAYNEX DOM (order book)" is on the chart: it streams the full book.
-    fn dom_book_wanted(&self) -> bool {
+    pub fn dom_book_wanted(&self) -> bool {
         self.indicators
             .instances
             .instances()
@@ -8014,6 +8088,27 @@ impl KlineChart {
         });
     }
 
+    /// Still loading its candles or trades.
+    pub fn is_loading(&self) -> bool {
+        self.cache_restore.is_some()
+            || self
+                .data
+                .base_series()
+                .is_none_or(|series| series.is_empty())
+            || self.trades_loading()
+    }
+
+    /// Still loading its candles or trades, or calculating its indicators.
+    pub fn is_busy(&self) -> bool {
+        self.is_loading()
+            || self.is_calculating()
+            || self.indicators.needs_rebuild()
+    }
+
+    pub fn is_calculating(&self) -> bool {
+        self.indicators.pending_rebuild_job().is_some()
+    }
+
     fn trades_loading(&self) -> bool {
         self.fetch.pending_requests().any(|(_, range)| {
             matches!(
@@ -8073,9 +8168,18 @@ impl KlineChart {
             return Vec::new();
         }
         crate::gold_venue_archive::want(market, from);
+        let resting = self.rest.is_due_later(self.rest.venues);
         let span = &mut series.venue_span;
-        let (new, seen) = crate::gold_venues::arrivals(market, span.seen);
-        span.seen = seen;
+        let new = if resting {
+            Vec::new()
+        } else {
+            let (new, seen) = crate::gold_venues::arrivals(market, span.seen);
+            span.seen = seen;
+            if !new.is_empty() {
+                self.rest.venues = Some(Instant::now());
+            }
+            new
+        };
         if span.generation != generation {
             span.restart();
             span.generation = generation;
@@ -8096,7 +8200,7 @@ impl KlineChart {
             .into_iter()
             .map(|(a, b)| (epoch, a, b, detail))
             .collect();
-        if wants.is_empty() {
+        if wants.is_empty() && !resting {
             let bar = |t: u64| {
                 let start = UnixMs::new(t).floor_to_in(timeframe, day);
                 let next = start.offset_by_timeframe(timeframe, 1).as_u64();
@@ -8107,6 +8211,9 @@ impl KlineChart {
                     .into_iter()
                     .map(|r| (r.id, r.from, r.to, detail)),
             );
+            if !wants.is_empty() {
+                self.rest.venues = Some(Instant::now());
+            }
         }
         wants
     }

@@ -509,6 +509,10 @@ pub fn load_in(
                 recorded.clear();
             }
             for (rows, live) in [(&history, false), (&recorded, true)] {
+                if from.max(detail_from) <= day * DAY_MS && to >= (day + 1) * DAY_MS - 1 {
+                    // a whole day in detail: exactly as many as can come
+                    out.reserve_exact(rows.len() / RECORD);
+                }
                 for row in rows.chunks_exact(RECORD) {
                     let (time, _, level, coin, is_sell) = unrow(row);
                     if time < from || time > to || !level.is_finite() || coin <= 0.0 {

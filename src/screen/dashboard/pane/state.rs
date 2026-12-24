@@ -1928,6 +1928,11 @@ impl State {
         self.content.invalidate(now).map(Action::Chart)
     }
 
+    /// The saved streams' markets are not looked up yet.
+    pub fn streams_waiting(&self) -> bool {
+        self.streams.ready_iter().is_none()
+    }
+
     pub fn park_for_inactive_layout(&mut self) {
         self.content.park();
     }

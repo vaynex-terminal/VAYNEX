@@ -542,6 +542,10 @@ pub(crate) fn decode_day_range(
     walk(&bytes, Some(from..to), |frame| {
         fits = out.len().saturating_add(frame.len()) <= limit;
         if fits {
+            // a day has millions: grown by a quarter, not to twice the size
+            if out.capacity() - out.len() < frame.len() {
+                out.reserve_exact(frame.len().max(out.len() / 4));
+            }
             out.extend_from_slice(frame);
         }
         fits

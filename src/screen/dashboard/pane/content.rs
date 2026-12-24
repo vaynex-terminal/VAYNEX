@@ -282,6 +282,60 @@ impl Content {
         }
     }
 
+    /// Still loading its candles or trades, or calculating its indicators.
+    pub fn is_busy(&self) -> bool {
+        match self {
+            Content::Kline {
+                chart: Some(chart), ..
+            } => chart.is_busy(),
+            // its market is still looked up, or it was not opened yet
+            Content::Kline { chart: None, .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Still loading its candles or trades.
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Content::Kline { chart: Some(chart), .. } if chart.is_loading())
+    }
+
+    /// Its indicators are being calculated on a worker.
+    pub fn is_calculating(&self) -> bool {
+        matches!(self, Content::Kline { chart: Some(chart), .. } if chart.is_calculating())
+    }
+
+    /// Reads an order book that is not kept anywhere else: a DOM pane, or the DOM on a chart.
+    /// Whether anything on this chart can raise an alert, also before the chart is made.
+    pub fn has_alerts(&self) -> bool {
+        match self {
+            Content::Kline {
+                chart: Some(chart), ..
+            } => chart.has_alerts(),
+            Content::Kline {
+                layout: Some(layout),
+                ..
+            } => {
+                layout.drawings.iter().any(|drawing| drawing.alert)
+                    || layout
+                        .settings
+                        .indicator_instances
+                        .iter()
+                        .any(|instance| instance.style_overrides.level_alerts)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn keeps_book(&self) -> bool {
+        match self {
+            Content::Kline {
+                chart: Some(chart), ..
+            } => chart.dom_book_wanted(),
+            Content::Ladder(panel) => panel.is_some(),
+            _ => false,
+        }
+    }
+
     pub(super) fn park(&mut self) {
         if let Content::ShaderHeatmap(heatmap) = self {
             heatmap.park();
@@ -358,6 +412,8 @@ impl Content {
                     panel.insert_trades(trades);
                 }
             }
+            // a tab not opened yet
+            Self::Kline { chart: None, .. } => {}
             _ => log::error!("No chart found for the stream: {stream:?}"),
         }
     }
@@ -690,7 +746,7 @@ impl Content {
         }
     }
 
-    pub(super) fn initialized(&self) -> bool {
+    pub fn initialized(&self) -> bool {
         match self {
             Content::ShaderHeatmap(heatmap) => matches!(heatmap, HeatmapContent::Active(_)),
             Content::Kline { chart, .. } => chart.is_some(),

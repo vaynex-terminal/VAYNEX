@@ -64,16 +64,54 @@ fn publish_setups() {
         .collect();
     gold_live::set_replay((first as i64, last as i64), setups);
 }
-fn save_setups(setups: &BTreeMap<i64, (TradeAggregate, [f64; 6])>) -> std::io::Result<()> {
+/// What the replay keeps of a minute: half a year of them (`IndicatorFrame`'s own form of it
+/// takes twice the memory).
+struct Minute {
+    /// Bit i: `wick[i]` is a value.
+    known: u16,
+    wick: [f64; 12],
+    qty: [f64; 2],
+    counts: [u64; 2],
+    /// None: no setup (most minutes).
+    setup: Option<Box<[f64; 6]>>,
+}
+impl Minute {
+    fn new(trade: &TradeAggregate, setup: [f64; 6]) -> Self {
+        let mut known = 0;
+        for (i, value) in trade.wick.iter().enumerate() {
+            known |= u16::from(value.is_some()) << i;
+        }
+        Self {
+            known,
+            wick: trade.wick.map(Option::unwrap_or_default),
+            qty: [trade.buy_qty, trade.sell_qty],
+            counts: [trade.buy_count, trade.sell_count],
+            setup: setup.iter().any(|v| *v != 0.).then(|| Box::new(setup)),
+        }
+    }
+    fn trade(&self) -> TradeAggregate {
+        TradeAggregate {
+            wick: std::array::from_fn(|i| (self.known >> i & 1 == 1).then_some(self.wick[i])),
+            buy_qty: self.qty[0],
+            sell_qty: self.qty[1],
+            buy_count: self.counts[0],
+            sell_count: self.counts[1],
+        }
+    }
+    fn setup(&self) -> [f64; 6] {
+        self.setup.as_deref().copied().unwrap_or_default()
+    }
+}
+fn save_setups(setups: &BTreeMap<i64, Minute>) -> std::io::Result<()> {
     let (Some(first), Some(last)) = (setups.keys().next(), setups.keys().next_back()) else {
         return Ok(());
     };
     // its own first days lack what came before, too
     let mut text = format!("{} {}\n", first + 6 * DAY as i64, last);
-    for (time, (_, setup)) in setups {
-        if setup.iter().any(|v| *v != 0.) {
+    for (time, minute) in setups {
+        if let Some(setup) = &minute.setup {
             text += &time.to_string();
-            for v in setup {
+            for v in setup.iter() {
                 text += &format!(" {v}");
             }
             text += "\n";
@@ -652,7 +690,7 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
                 native.feed(&mut f);
                 gold_live::recall(&mut f, MIN);
                 if let Some(tr) = f.chart.trade {
-                    setups.insert(bar.time, (tr, f.gold_setup));
+                    setups.insert(bar.time, Minute::new(&tr, f.gold_setup));
                 }
             }
             let start = (group[0].time / (5 * MIN) * (5 * MIN)) as i64;
@@ -747,10 +785,10 @@ fn calculate(venues: Venues) -> Result<Vec<String>, String> {
             f.index = idx;
             f.context = Some(ctx.clone());
             if k == 1
-                && let Some((tr, v)) = setups.get(&t)
+                && let Some(minute) = setups.get(&t)
             {
-                f.chart.trade = Some(*tr);
-                f.gold_setup = *v
+                f.chart.trade = Some(minute.trade());
+                f.gold_setup = minute.setup()
             }
             if k == 5
                 && let Some(wick) = wicks.get(&t)
@@ -961,6 +999,22 @@ pub fn build() -> Result<(), String> {
     crate::gold_archive::fill(usize::MAX);
     update(true)
 }
+/// This thread's work (minutes of it when a new day came) gives way to the charts'.
+fn rest_behind() {
+    #[cfg(windows)]
+    {
+        const BELOW_NORMAL: i32 = -1;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        // SAFETY: the pseudo handle of the calling thread is always valid
+        if unsafe { SetThreadPriority(GetCurrentThread(), BELOW_NORMAL) } == 0 {
+            log::debug!("gold history: thread priority not set");
+        }
+    }
+}
 fn report() -> Vec<String> {
     let lock = REPORT
         .get_or_init(|| Mutex::new((vec!["CACHE · Reading local history…".into()], None, false)));
@@ -973,6 +1027,7 @@ fn report() -> Vec<String> {
             .name("gold-history".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(|| {
+                rest_behind();
                 let done = std::panic::catch_unwind(|| {
                     // the newest two weeks first, so stats show quickly, then the rest
                     let first = update(false);

@@ -68,6 +68,15 @@ pub type VenueWant = (
     Option<crate::gold_venues::Shape>,
 );
 
+/// How a tab in the background is ticked.
+#[derive(Debug, Clone, Copy)]
+pub struct Hidden {
+    /// Its charts not made since the start are made now.
+    pub open: bool,
+    /// Its charts begin no calculation now: enough others calculate.
+    pub wait_turn: bool,
+}
+
 pub struct Dashboard {
     pub panes: pane_grid::State<pane::State>,
     pub focus: Option<(window::Id, pane_grid::Pane)>,
@@ -649,7 +658,21 @@ impl Dashboard {
         self.load_layout(main_window)
     }
 
-    /// Symbols of every candle chart in the main window (higher-time-frame feed).
+    /// The markets of the charts created so far (higher-time-frame feed).
+    pub fn open_chart_ticker_infos(&self) -> Vec<exchange::TickerInfo> {
+        self.panes
+            .iter()
+            .filter_map(|(_, state)| {
+                state
+                    .content
+                    .initialized()
+                    .then(|| state.stream_pair())
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// Symbols of every chart in the main window.
     pub fn chart_ticker_infos(&self) -> Vec<exchange::TickerInfo> {
         let mut infos: Vec<exchange::TickerInfo> = Vec::new();
         for (_, state) in self.panes.iter() {
@@ -682,44 +705,71 @@ impl Dashboard {
         out
     }
 
-    /// Last price of every chart in the main window, for price alerts.
-    /// Charts with drawings whose bell is on: (symbol, last price, where the drawings are).
-    pub fn drawing_alert_targets(
+    /// The charts of the tab, its other windows' too, each with its number (for the alerts).
+    fn numbered_charts(
         &self,
-    ) -> Vec<(exchange::Ticker, f64, Vec<crate::alerts::DrawingTarget>)> {
-        self.panes
-            .iter()
-            .filter_map(|(_, state)| match &state.content {
+        tab: uuid::Uuid,
+        main_window: window::Id,
+    ) -> impl Iterator<Item = (u64, &pane::content::kline::KlineChart)> {
+        use std::hash::{Hash, Hasher};
+        self.iter_all_panes(main_window)
+            .filter_map(move |(_, _, state)| match &state.content {
                 pane::Content::Kline {
                     chart: Some(chart), ..
                 } => {
-                    let targets = chart.drawing_alert_targets();
-                    if targets.is_empty() {
-                        return None;
-                    }
-                    chart
-                        .alert_price()
-                        .map(|p| (chart.base_ticker(), p, targets))
+                    let mut hasher = std::hash::DefaultHasher::new();
+                    (tab, state.unique_id()).hash(&mut hasher);
+                    Some((hasher.finish(), &**chart))
                 }
                 _ => None,
             })
+    }
+
+    /// Charts with drawings whose bell is on: (chart, where the drawings are).
+    pub fn drawing_alert_targets(
+        &self,
+        tab: uuid::Uuid,
+        main_window: window::Id,
+    ) -> Vec<(u64, Vec<crate::alerts::DrawingTarget>)> {
+        self.numbered_charts(tab, main_window)
+            .map(|(number, chart)| (number, chart.drawing_alert_targets()))
+            .filter(|(_, targets)| !targets.is_empty())
             .collect()
     }
 
-    /// Pine script alerts of every chart: (script sources, events).
-    pub fn script_alert_events(&self) -> (Vec<u64>, Vec<crate::alerts::ScriptEvent>) {
+    /// Pine script alerts of every chart: (script sources, events). Not of a chart that has yet to
+    /// load or calculate: what its scripts find then on the newest bars is old.
+    pub fn script_alert_events(
+        &self,
+        tab: uuid::Uuid,
+        main_window: window::Id,
+        known: impl Fn(u64) -> bool,
+    ) -> (Vec<u64>, Vec<crate::alerts::ScriptEvent>) {
         let (mut sources, mut events) = (Vec::new(), Vec::new());
-        for (_, state) in self.panes.iter() {
-            if let pane::Content::Kline {
-                chart: Some(chart), ..
-            } = &state.content
-            {
-                let (s, e) = chart.script_alert_events();
-                sources.extend(s);
-                events.extend(e);
+        for (_, chart) in self.numbered_charts(tab, main_window) {
+            let (mut s, mut e) = chart.script_alert_events();
+            if !s.is_empty() && chart.is_busy() {
+                s.retain(|source| known(*source));
+                e.retain(|event| known(event.source));
             }
+            sources.extend(s);
+            events.extend(e);
         }
         (sources, events)
+    }
+
+    /// Last price of every chart, and whether it is the live one (not a replay's).
+    pub fn chart_prices(
+        &self,
+        tab: uuid::Uuid,
+        main_window: window::Id,
+    ) -> Vec<(u64, exchange::Ticker, f64, bool)> {
+        self.numbered_charts(tab, main_window)
+            .filter_map(|(number, chart)| {
+                let live = !chart.is_replaying();
+                Some((number, chart.base_ticker(), chart.alert_price()?, live))
+            })
+            .collect()
     }
 
     /// The alert lines of every chart in the main window: (pane, drawing id, symbol, price, on).
@@ -756,18 +806,6 @@ impl Dashboard {
         {
             chart.alert_line_command(id, command);
         }
-    }
-
-    pub fn chart_prices(&self) -> Vec<(exchange::Ticker, f64)> {
-        self.panes
-            .iter()
-            .filter_map(|(_, state)| match &state.content {
-                pane::Content::Kline {
-                    chart: Some(chart), ..
-                } => chart.alert_price().map(|p| (chart.base_ticker(), p)),
-                _ => None,
-            })
-            .collect()
     }
 
     /// The pane the top bar acts on: the focused one, else the only pane in the main window.
@@ -1822,11 +1860,117 @@ impl Dashboard {
         if let Some(recorder) = &mut self.depth_recorder {
             recorder.poll_saved_history();
         }
+        self.tick_panes(now, data_sources, main_window, None)
+    }
+
+    /// A tab that is not on screen: its charts keep loading and calculating, so it is ready when
+    /// it is opened. Bookmaps wait (their book is recorded apart). `open`: charts not opened yet
+    /// may be created now.
+    pub fn tick_hidden(
+        &mut self,
+        now: Instant,
+        data_sources: &DataSources,
+        main_window: window::Id,
+        hidden: Hidden,
+    ) -> Task<Message> {
+        self.tick_panes(now, data_sources, main_window, Some(hidden))
+    }
+
+    /// Whether a chart of this tab still loads its candles or trades.
+    pub fn is_loading(&self, main_window: window::Id) -> bool {
+        self.iter_all_panes(main_window)
+            .any(|(_, _, state)| state.content.is_loading())
+    }
+
+    /// Whether a chart of this tab is still loading or calculating.
+    pub fn is_busy(&self, main_window: window::Id) -> bool {
+        self.iter_all_panes(main_window)
+            .any(|(_, _, state)| state.content.initialized() && state.content.is_busy())
+    }
+
+    /// Whether every chart here has its data and indicators.
+    pub fn is_complete(&self, main_window: window::Id) -> bool {
+        !self
+            .iter_all_panes(main_window)
+            .any(|(_, _, state)| state.content.is_busy())
+    }
+
+    pub fn is_calculating(&self, main_window: window::Id) -> bool {
+        self.iter_all_panes(main_window)
+            .any(|(_, _, state)| state.content.is_calculating())
+    }
+
+    /// Whether something in this tab can raise an alert.
+    pub fn has_alerts(&self, main_window: window::Id) -> bool {
+        self.iter_all_panes(main_window)
+            .any(|(_, _, state)| state.content.has_alerts())
+    }
+
+    /// Whether charts of this tab wait to be created, with their markets known.
+    pub fn has_unopened(&self, main_window: window::Id) -> bool {
+        let maximized = self.panes.maximized();
+        self.iter_all_panes(main_window).any(|(window, pane, state)| {
+            // the panes `tick_panes` reaches
+            (window != main_window || maximized.is_none_or(|maximized| maximized == pane))
+                && state.content.kind() != ContentKind::ShaderHeatmap
+                && !state.content.initialized()
+                && state.stream_pair_kind().is_some()
+        })
+    }
+
+    /// The order books the charts of a hidden tab go on reading.
+    pub fn hidden_depth_streams(
+        &self,
+        main_window: window::Id,
+    ) -> impl Iterator<Item = &StreamKind> {
+        self.iter_all_panes(main_window)
+            .filter(|(_, _, state)| state.content.keeps_book())
+            .flat_map(|(_, _, state)| state.streams.ready_iter().into_iter().flatten())
+            .filter(|stream| matches!(stream, StreamKind::Depth { .. }))
+    }
+
+    /// A new book for a hidden tab's charts (its recorder rests: the open tab has its own).
+    pub fn ingest_hidden_depth(
+        &mut self,
+        stream: &StreamKind,
+        update_t: UnixMs,
+        depth: &std::sync::Arc<Depth>,
+        main_window: window::Id,
+    ) {
+        self.iter_all_panes_mut(main_window)
+            .filter(|(_, _, state)| state.content.keeps_book() && state.matches_stream(stream))
+            .for_each(|(_, _, state)| state.content.ingest_live_depth(stream, depth, update_t));
+    }
+
+    /// `hidden`: None for the open tab, else whether charts may be created.
+    fn tick_panes(
+        &mut self,
+        now: Instant,
+        data_sources: &DataSources,
+        main_window: window::Id,
+        hidden: Option<Hidden>,
+    ) -> Task<Message> {
         let mut tasks = vec![];
 
         let mut tick_state = |window: window::Id,
                               pane_id: pane_grid::Pane,
                               state: &mut pane::State| {
+            if let Some(Hidden { open, .. }) = hidden
+                && !state.streams_waiting()
+                && (state.content.kind() == ContentKind::ShaderHeatmap
+                    || (!open && !state.content.initialized()))
+            {
+                return;
+            }
+            if let pane::Content::Kline {
+                chart: Some(chart), ..
+            } = &mut state.content
+            {
+                chart.set_in_background(
+                    hidden.is_some(),
+                    hidden.is_some_and(|hidden| hidden.wait_turn),
+                );
+            }
             let (action, indicator_task) = state.tick(now, pane_id, &data_sources.exchange);
             if let pane::Content::ShaderHeatmap(pane::HeatmapContent::Active(chart)) =
                 &mut state.content

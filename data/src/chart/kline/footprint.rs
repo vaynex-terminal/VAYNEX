@@ -1,3 +1,4 @@
+use super::levels::Levels;
 use super::poc::{NPoc, PointOfControl};
 use exchange::{
     Trade, UnixMs,
@@ -19,7 +20,7 @@ pub struct GroupedTrades {
 }
 
 impl GroupedTrades {
-    fn new(trade: &Trade) -> Self {
+    pub(super) fn new(trade: &Trade) -> Self {
         Self {
             buy_qty: if trade.is_sell {
                 Qty::default()
@@ -83,10 +84,10 @@ impl GroupedTrades {
 #[derive(Debug, Clone, Default)]
 pub struct KlineTrades {
     pub trades: FxHashMap<Price, GroupedTrades>,
-    exact_trades: FxHashMap<Price, GroupedTrades>,
+    exact_trades: Levels,
     /// Trades of other venues at their exact prices (merged gold footprint). Kept apart: the
     /// indicators, trade IDs and big trades of the bar stay its own market's.
-    venue_trades: FxHashMap<Price, GroupedTrades>,
+    venue_trades: Levels,
     venue_buy: Qty,
     venue_sell: Qty,
     /// Minutes (of five) the other venues traded in, as `minute_mask`.
@@ -195,7 +196,7 @@ struct VenueBar {
     sell: Qty,
     minutes: u8,
     /// At their exact prices, and in the chart's rows.
-    trades: FxHashMap<Price, GroupedTrades>,
+    trades: Levels,
     rows: FxHashMap<Price, GroupedTrades>,
 }
 
@@ -240,7 +241,7 @@ impl VenueBars {
                     buy: Qty::ZERO,
                     sell: Qty::ZERO,
                     minutes: 0,
-                    trades: FxHashMap::default(),
+                    trades: Levels::default(),
                     rows: FxHashMap::default(),
                 });
             }
@@ -254,14 +255,11 @@ impl VenueBars {
             } else {
                 bar.buy += trade.qty;
             }
-            bar.trades
-                .entry(trade.price)
-                .and_modify(|group| group.add_trade(trade))
-                .or_insert_with(|| GroupedTrades::new(trade));
+            bar.trades.add_trade(trade.price, trade);
         }
         for bar in &mut bars {
-            for (price, group) in &bar.trades {
-                merge_into(&mut bar.rows, price.round_to_step(step), group);
+            for (price, group) in bar.trades.iter() {
+                merge_into(&mut bar.rows, price.round_to_step(step), &group);
             }
         }
         Self {
@@ -327,16 +325,17 @@ impl KlineTrades {
                 merge_into(&mut self.merged, price, group);
             }
         } else {
-            for (price, group) in &bar.trades {
-                let row = (*price).max(low).min(high).round_to_step(step);
-                merge_into(&mut self.merged, row, group);
+            for (price, group) in bar.trades.iter() {
+                let row = price.max(low).min(high).round_to_step(step);
+                merge_into(&mut self.merged, row, &group);
             }
         }
         if inside && self.venue_trades.is_empty() {
             self.venue_trades = bar.trades;
         } else {
-            for (price, group) in &bar.trades {
-                merge_into(&mut self.venue_trades, (*price).max(low).min(high), group);
+            for (price, group) in bar.trades.iter() {
+                self.venue_trades
+                    .merge(price.max(low).min(high), &group);
             }
         }
     }
@@ -344,8 +343,8 @@ impl KlineTrades {
     pub fn new() -> Self {
         Self {
             trades: FxHashMap::default(),
-            exact_trades: FxHashMap::default(),
-            venue_trades: FxHashMap::default(),
+            exact_trades: Levels::default(),
+            venue_trades: Levels::default(),
             venue_buy: Qty::ZERO,
             venue_sell: Qty::ZERO,
             venue_minutes: 0,
@@ -390,14 +389,11 @@ impl KlineTrades {
         } else {
             self.venue_buy += trade.qty;
         }
-        for (rows, price) in [
-            (&mut self.venue_trades, trade.price),
-            (&mut self.merged, trade.price.round_to_step(step)),
-        ] {
-            rows.entry(price)
-                .and_modify(|group| group.add_trade(trade))
-                .or_insert_with(|| GroupedTrades::new(trade));
-        }
+        self.venue_trades.add_trade(trade.price, trade);
+        self.merged
+            .entry(trade.price.round_to_step(step))
+            .and_modify(|group| group.add_trade(trade))
+            .or_insert_with(|| GroupedTrades::new(trade));
     }
 
     /// What the other venues bought and sold.
@@ -469,19 +465,26 @@ impl KlineTrades {
     /// on the shown rows as ATAS / Sierra Chart do: on single ticks a fast market (BTC's $0.1)
     /// almost never has both sides at one exact price, so no auction would ever show.
     pub fn extremes(&self) -> Option<[(Price, bool); 2]> {
-        let levels = if self.rows().is_empty() {
-            &self.exact_trades
-        } else {
-            self.rows()
-        };
-        let two_sided = |price: &Price| {
-            levels.get(price).is_some_and(|group| {
+        let rows = self.rows();
+        let two_sided = |price: Price| {
+            let group = if rows.is_empty() {
+                self.exact_trades.get(price)
+            } else {
+                rows.get(&price).cloned()
+            };
+            group.is_some_and(|group| {
                 group.buy_qty > Qty::default() && group.sell_qty > Qty::default()
             })
         };
-        let low = levels.keys().min()?;
-        let high = levels.keys().max()?;
-        Some([(*low, two_sided(low)), (*high, two_sided(high))])
+        let (low, high) = if rows.is_empty() {
+            (
+                self.exact_trades.prices().min()?,
+                self.exact_trades.prices().max()?,
+            )
+        } else {
+            (*rows.keys().min()?, *rows.keys().max()?)
+        };
+        Some([(low, two_sided(low)), (high, two_sided(high))])
     }
 
     /// Add trade to the bin at the nearest step multiple (side-agnostic).
@@ -518,10 +521,7 @@ impl KlineTrades {
         self.id_count += u64::from(trade.aggregate_id != 0);
         self.record_edge((t, trade.aggregate_id, trade.price));
         self.big.add(trade, quote_size);
-        self.exact_trades
-            .entry(trade.price)
-            .and_modify(|group| group.add_trade(trade))
-            .or_insert_with(|| GroupedTrades::new(trade));
+        self.exact_trades.add_trade(trade.price, trade);
     }
 
     fn record_edge(&mut self, p: (u64, u64, Price)) {
@@ -566,7 +566,7 @@ impl KlineTrades {
         let (mut lo, mut hi) = (a.2, b.2);
         let mut count = 0u64;
         let (mut buy, mut sell, mut peak, mut poc) = (0.0, 0.0, 0.0, a.2);
-        for (&p, g) in &self.exact_trades {
+        for (p, g) in self.exact_trades.iter() {
             let (bid, ask) = (g.sell_qty.to_f64(), g.buy_qty.to_f64());
             buy += ask;
             sell += bid;
@@ -581,7 +581,7 @@ impl KlineTrades {
         let body = [a.2.min(b.2), a.2.max(b.2)];
         let widths = [body[0].units - lo.units, hi.units - body[1].units];
         let mut sides = [[0.0; 3]; 2];
-        for (&p, g) in &self.exact_trades {
+        for (p, g) in self.exact_trades.iter() {
             let i = if widths[0] > 0 && p.units - lo.units <= widths[0] / 2 {
                 0
             } else if widths[1] > 0 && hi.units - p.units <= widths[1] / 2 {
@@ -651,7 +651,7 @@ impl KlineTrades {
         if whole && let Some([a, b]) = self.edges {
             (lo, hi) = (a.2.min(b.2), a.2.max(b.2));
             body = [lo, hi];
-            for &price in self.exact_trades.keys() {
+            for price in self.exact_trades.prices() {
                 lo = lo.min(price);
                 hi = hi.max(price);
             }
@@ -659,7 +659,7 @@ impl KlineTrades {
         }
         let mut prices: std::collections::BTreeMap<Price, [f64; 3]> = Default::default();
         let mut trade = indicator_engine::TradeAggregate::default();
-        for (&price, group) in self.exact_trades.iter().chain(&self.venue_trades) {
+        for (price, group) in self.exact_trades.iter().chain(self.venue_trades.iter()) {
             let (buy, sell) = (group.buy_qty.to_f64(), group.sell_qty.to_f64());
             let at = prices.entry(price.max(lo).min(hi)).or_default();
             at[0] += buy;
@@ -727,19 +727,13 @@ impl KlineTrades {
         self.venue_minutes |= source.venue_minutes;
         self.venue_buy += source.venue_buy;
         self.venue_sell += source.venue_sell;
-        for (&price, group) in &source.venue_trades {
-            self.venue_trades
-                .entry(price)
-                .and_modify(|current| current.merge(group))
-                .or_insert_with(|| group.clone());
+        for (price, group) in source.venue_trades.iter() {
+            self.venue_trades.merge(price, &group);
         }
         self.id_sum = self.id_sum.wrapping_add(source.id_sum);
         self.id_count += source.id_count;
-        for (&price, group) in &source.exact_trades {
-            self.exact_trades
-                .entry(price)
-                .and_modify(|current| current.merge(group))
-                .or_insert_with(|| group.clone());
+        for (price, group) in source.exact_trades.iter() {
+            self.exact_trades.merge(price, &group);
         }
         for index in 0..BIG_FLOW_TIERS.len() {
             self.big.buy[index] += source.big.buy[index];
@@ -760,10 +754,7 @@ impl KlineTrades {
                     p.2 = Price::from_units(p.2.units + units);
                 }
             }
-            self.exact_trades = std::mem::take(&mut self.exact_trades)
-                .into_iter()
-                .map(|(price, groups)| (Price::from_units(price.units + units), groups))
-                .collect();
+            self.exact_trades.shift(units);
         }
     }
 
@@ -771,20 +762,14 @@ impl KlineTrades {
     pub fn regroup(&mut self, step: PriceStep) {
         self.trades.clear();
         self.poc = None;
-        for (&price, group) in &self.exact_trades {
-            self.trades
-                .entry(price.round_to_step(step))
-                .and_modify(|current| current.merge(group))
-                .or_insert_with(|| group.clone());
+        for (price, group) in self.exact_trades.iter() {
+            merge_into(&mut self.trades, price.round_to_step(step), &group);
         }
         self.merged.clear();
         if !self.venue_trades.is_empty() {
             self.merged = self.trades.clone();
-            for (&price, group) in &self.venue_trades {
-                self.merged
-                    .entry(price.round_to_step(step))
-                    .and_modify(|current| current.merge(group))
-                    .or_insert_with(|| group.clone());
+            for (price, group) in self.venue_trades.iter() {
+                merge_into(&mut self.merged, price.round_to_step(step), &group);
             }
         }
         self.calculate_poc();

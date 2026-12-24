@@ -157,6 +157,35 @@ pub enum Placement {
     Maximized,
 }
 
+/// Whether the PC has memory left for the charts of one more tab nobody looks at yet (one with a
+/// trade history takes some hundred MB); without it the tab opens when it is clicked.
+pub fn memory_to_spare() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        const NEEDED: u64 = 1 << 30;
+        // MEMORYSTATUSEX: its size, the load, then seven sizes; [1] is the free memory
+        #[repr(C)]
+        struct Status {
+            size: u32,
+            load: u32,
+            bytes: [u64; 7],
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+        }
+        let mut status = Status {
+            size: std::mem::size_of::<Status>() as u32,
+            load: 0,
+            bytes: [0; 7],
+        };
+        // SAFETY: the structure has the layout and the size Windows documents
+        unsafe { GlobalMemoryStatusEx(&mut status) == 0 || status.bytes[1] >= NEEDED }
+    }
+    #[cfg(not(target_os = "windows"))]
+    true
+}
+
 #[cfg(target_os = "windows")]
 pub fn placement(handle: Option<u64>) -> Placement {
     #[link(name = "user32")]

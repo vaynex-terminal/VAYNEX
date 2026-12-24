@@ -5,6 +5,7 @@ pub mod drawing;
 pub mod fetch_plan;
 pub mod footprint;
 pub mod indicators;
+mod levels;
 pub mod poc;
 pub mod series;
 pub mod studies;

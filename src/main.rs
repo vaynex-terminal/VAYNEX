@@ -235,6 +235,19 @@ struct Flowsurface {
     updater: updater::State,
     /// The chart history download (public build, first start) was started.
     history_started: bool,
+    /// The tabs not on screen: when each was last looked after, when one last opened its charts.
+    hidden_ticks: rustc_hash::FxHashMap<uuid::Uuid, std::time::Instant>,
+    /// Where the drawings with a bell are on the charts of the tabs in the background, and when
+    /// that was looked up (`check_alerts`).
+    hidden_targets: (
+        Option<(std::time::Instant, Option<uuid::Uuid>)>,
+        Vec<(u64, Vec<alerts::DrawingTarget>)>,
+    ),
+    /// The prices traded since the alerts were last checked.
+    alert_ranges: rustc_hash::FxHashMap<exchange::Ticker, alerts::Range>,
+    hidden_opened: Option<std::time::Instant>,
+    /// When the tab on screen was gone to, until its charts are complete.
+    tab_shown: Option<std::time::Instant>,
     /// Loads of other venues' trades that came in and wait for a frame (pane, epoch).
     venue_loads:
         std::collections::VecDeque<(uuid::Uuid, uuid::Uuid, std::sync::Arc<gold_venues::Load>)>,
@@ -303,6 +316,8 @@ enum Message {
     HtfLoaded,
     /// Chart tabs (each tab is a layout): switch, open a new one, close one.
     TabSelect(uuid::Uuid),
+    /// Test hook: the tab at this place in the row, from 1.
+    DebugTab(usize),
     TabAdd,
     TabClose(uuid::Uuid),
     /// A tab pressed: a click selects it, a drag moves it (docking.rs).
@@ -398,6 +413,11 @@ impl Flowsurface {
             updater: updater::State::default(),
             history_started: false,
             venue_loads: Default::default(),
+            hidden_ticks: Default::default(),
+            hidden_targets: Default::default(),
+            alert_ranges: Default::default(),
+            hidden_opened: None,
+            tab_shown: None,
             alert_dialog: None,
             dropped_streams: Default::default(),
         };
@@ -676,6 +696,29 @@ impl Flowsurface {
                 Task::batch(steps)
             })
             .unwrap_or_else(Task::none);
+        // Test hook: VAYNEX_DEBUG_TAB_STEPS="2@30,1@40" goes to the 2nd tab 30 s after start, ...
+        let debug_tab_steps = Task::batch(
+            std::env::var("VAYNEX_DEBUG_TAB_STEPS")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|step| {
+                    let (tab, secs) = step.trim().split_once('@')?;
+                    Some((tab.parse::<usize>().ok()?, secs.parse::<f32>().ok()?))
+                })
+                .map(|(tab, secs)| {
+                    Task::perform(
+                        async move {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs_f32(secs));
+                                let _ = tx.send(());
+                            });
+                            let _ = rx.await;
+                        },
+                        move |()| Message::DebugTab(tab),
+                    )
+                }),
+        );
         // Test hook: VAYNEX_DEBUG_TABS=3 opens tabs up to 3 a few seconds after start (drag tests).
         let debug_tabs = std::env::var("VAYNEX_DEBUG_TABS")
             .ok()
@@ -731,6 +774,7 @@ impl Flowsurface {
             debug_light,
             debug_switch,
             debug_tabs,
+            debug_tab_steps,
             debug_bookmap,
         ]);
 
@@ -784,7 +828,11 @@ impl Flowsurface {
                 let Some(active) = self.layout_manager.active_layout_id().map(|l| l.unique) else {
                     return Task::none();
                 };
-                if let exchange::Event::TradesReceived(stream, ..) = &event {
+                if let exchange::Event::TradesReceived(stream, _, trades) = &event {
+                    self.alert_ranges
+                        .entry(stream.ticker_info().ticker)
+                        .or_default()
+                        .add(trades);
                     match debug_drop::phase(*stream) {
                         debug_drop::Phase::Started => {
                             log::info!("debug drop: pausing live trades");
@@ -826,6 +874,14 @@ impl Flowsurface {
                                 layout
                                     .dashboard
                                     .ingest_live_kline(stream, kline, main_window_id);
+                        }
+                        exchange::Event::DepthReceived(stream, update_t, depth) => {
+                            layout.dashboard.ingest_hidden_depth(
+                                stream,
+                                *update_t,
+                                depth,
+                                main_window_id,
+                            );
                         }
                         _ => {}
                     }
@@ -945,8 +1001,11 @@ impl Flowsurface {
 
                 // keep M5..W1 bars of every charted symbol for the indicators (htf.value)
                 let htf_tasks: Vec<Task<Message>> = self
-                    .active_dashboard()
-                    .chart_ticker_infos()
+                    .layout_manager
+                    .layouts
+                    .iter()
+                    .flat_map(|layout| layout.dashboard.open_chart_ticker_infos())
+                    .collect::<rustc_hash::FxHashSet<_>>()
                     .into_iter()
                     .filter_map(|info| htf_feed::claim_due(&info, now).map(|claim| (info, claim)))
                     .map(|(info, claim)| {
@@ -961,6 +1020,16 @@ impl Flowsurface {
                     .active_dashboard_mut()
                     .tick(now, &data_sources, main_window_id);
                 let task = self.map_dashboard_task(task, None);
+                let task = Task::batch([task, self.tick_hidden_tabs(now)]);
+                if let Some(shown) = self.tab_shown
+                    && self.active_dashboard().is_complete(main_window_id)
+                {
+                    log::info!(
+                        "perf: the tab's charts were complete {} ms after it was opened",
+                        shown.elapsed().as_millis()
+                    );
+                    self.tab_shown = None;
+                }
                 let task = match self.updater.tick(now) {
                     Some(check) => Task::batch([task, check.map(Message::Updater)]),
                     None => task,
@@ -1086,6 +1155,13 @@ impl Flowsurface {
                 }
             }
             Message::TabCopyApply => return self.apply_tab_settings_copy(),
+            Message::DebugTab(tab) => {
+                let id = self.layout_manager.layouts.get(tab.saturating_sub(1));
+                if let Some(id) = id.map(|layout| layout.id.unique) {
+                    log::info!("debug: tab {tab}");
+                    return self.update(Message::TabSelect(id));
+                }
+            }
             Message::TabSelect(id) => {
                 if self.layout_manager.active_layout_id().map(|l| l.unique) != Some(id) {
                     return self.update(Message::Layouts(
@@ -1470,7 +1546,9 @@ impl Flowsurface {
             }
             Message::VenueBook(book) => {
                 let main = self.main_window.id;
-                self.active_dashboard_mut().ingest_venue_book(&book, main);
+                for layout in self.layout_manager.layouts.iter_mut() {
+                    layout.dashboard.ingest_venue_book(&book, main);
+                }
             }
             Message::RecorderTrades(stream, trades) => {
                 self.sidebar
@@ -1746,16 +1824,24 @@ impl Flowsurface {
             Message::AlertDialog(message) => {
                 use screen::alert_dialog::Message as A;
                 match message {
-                    A::LineEnable(pane, id, on) => self.active_dashboard_mut().alert_line_command(
-                        pane,
-                        id,
-                        dashboard::pane::content::kline::AlertLineCommand::Enable(on),
-                    ),
-                    A::LineRemove(pane, id) => self.active_dashboard_mut().alert_line_command(
-                        pane,
-                        id,
-                        dashboard::pane::content::kline::AlertLineCommand::Remove,
-                    ),
+                    A::LineEnable(tab, pane, id, on) => {
+                        if let Some(dashboard) = self.layout_manager.mut_dashboard(tab) {
+                            dashboard.alert_line_command(
+                                pane,
+                                id,
+                                dashboard::pane::content::kline::AlertLineCommand::Enable(on),
+                            );
+                        }
+                    }
+                    A::LineRemove(tab, pane, id) => {
+                        if let Some(dashboard) = self.layout_manager.mut_dashboard(tab) {
+                            dashboard.alert_line_command(
+                                pane,
+                                id,
+                                dashboard::pane::content::kline::AlertLineCommand::Remove,
+                            );
+                        }
+                    }
                     A::ToggleGuide(channel) => {
                         if let Some(state) = &mut self.alert_dialog {
                             state.toggle_guide(channel);
@@ -2310,20 +2396,32 @@ impl Flowsurface {
                         .lock()
                         .map(|a| a.active.clone())
                         .unwrap_or_default();
-                    let lines = self
-                        .active_dashboard()
-                        .alert_lines()
-                        .into_iter()
-                        .map(
-                            |(pane, id, ticker, price, on)| screen::alert_dialog::LineRow {
-                                pane,
-                                id,
-                                symbol: ticker.display_symbol_and_type().0,
-                                price,
-                                on,
-                            },
-                        )
+                    let active = self.layout_manager.active_layout_id().map(|l| l.unique);
+                    let mut lines: Vec<_> = self
+                        .layout_manager
+                        .layouts
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(index, layout)| {
+                            let tab = layout.id.unique;
+                            let number = (Some(tab) != active).then_some(index + 1);
+                            layout.dashboard.alert_lines().into_iter().map(
+                                move |(pane, id, ticker, price, on)| {
+                                    screen::alert_dialog::LineRow {
+                                        tab,
+                                        number,
+                                        pane,
+                                        id,
+                                        symbol: ticker.display_symbol_and_type().0,
+                                        price,
+                                        on,
+                                    }
+                                },
+                            )
+                        })
                         .collect();
+                    // the open tab's first
+                    lines.sort_by_key(|line| line.number);
                     iced::widget::stack![
                         base,
                         screen::alert_dialog::view(state, lines, snapshot)
@@ -2856,8 +2954,7 @@ impl Flowsurface {
         };
 
         let venue_books = Subscription::batch(
-            self.active_dashboard()
-                .venue_book_bases(self.main_window.id)
+            self.wanted_books(Dashboard::venue_book_bases)
                 .into_iter()
                 .map(|base| {
                     Subscription::run_with(base, |base| {
@@ -2868,8 +2965,7 @@ impl Flowsurface {
         );
 
         let spot_books = Subscription::batch(
-            self.active_dashboard()
-                .spot_book_wants(self.main_window.id)
+            self.wanted_books(Dashboard::spot_book_wants)
                 .into_iter()
                 .map(|want| {
                     Subscription::run_with(want, |(base, venue)| {
@@ -2899,8 +2995,7 @@ impl Flowsurface {
         }));
 
         let market_flows = Subscription::batch(
-            self.active_dashboard()
-                .market_flow_wants(self.main_window.id)
+            self.wanted_books(Dashboard::market_flow_wants)
                 .into_iter()
                 .map(|(asset, venue)| {
                     Subscription::run_with(
@@ -2997,8 +3092,118 @@ impl Flowsurface {
         )))
     }
 
-    /// The active tab's streams plus the candles and trades of every other tab, so a tab
-    /// switch shows up-to-date bars at once (books stay with the active tab only).
+    /// What the charts of all tabs want, each once, in a stable order.
+    fn wanted_books<T: Ord>(&self, wants: impl Fn(&Dashboard, window::Id) -> Vec<T>) -> Vec<T> {
+        let mut all: Vec<T> = self
+            .layout_manager
+            .layouts
+            .iter()
+            .flat_map(|layout| wants(&layout.dashboard, self.main_window.id))
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// The tabs not on screen go on loading and calculating, one of them a frame: each about once a
+    /// second, those that load or calculate more often. Tabs not opened since the start are
+    /// opened one after the other once the open tab is done, so it comes first.
+    fn tick_hidden_tabs(&mut self, now: std::time::Instant) -> Task<Message> {
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(1000);
+        const BUSY: std::time::Duration = std::time::Duration::from_millis(100);
+        // its scripts and zones are looked at for alerts
+        const ALERTS: std::time::Duration = std::time::Duration::from_millis(250);
+        const OPEN_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
+        const OPEN_ANYWAY: std::time::Duration = std::time::Duration::from_secs(45);
+        // test switch: VAYNEX_NO_HIDDEN=1 (before/after timings)
+        static OFF: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("VAYNEX_NO_HIDDEN").is_some());
+        if *OFF {
+            return Task::none();
+        }
+        let main = self.main_window.id;
+        let Some(active) = self.layout_manager.active_layout_id().map(|l| l.unique) else {
+            return Task::none();
+        };
+        let active_busy = self.active_dashboard().is_busy(main);
+        let hidden = || {
+            self.layout_manager
+                .layouts
+                .iter()
+                .filter(|layout| layout.id.unique != active)
+        };
+        self.hidden_ticks
+            .retain(|id, _| hidden().any(|layout| layout.id.unique == *id));
+        let busy: Vec<_> = hidden()
+            .filter(|layout| layout.dashboard.is_busy(main))
+            .map(|layout| layout.id.unique)
+            .collect();
+        // few calculate at a time (one on a small PC), the others' turn comes after
+        static AT_ONCE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+            if threads >= 8 { 2 } else { 1 }
+        });
+        let calculating: Vec<_> = hidden()
+            .filter(|layout| layout.dashboard.is_calculating(main))
+            .map(|layout| layout.id.unique)
+            .collect();
+        let free = calculating.len() < *AT_ONCE;
+        let loading = hidden().any(|layout| layout.dashboard.is_loading(main));
+        // a tab opens its charts once the one before has its data (one that never gets it holds the
+        // others up for a while only)
+        let opened = self.hidden_opened.unwrap_or_else(started).elapsed();
+        let next = (opened >= OPEN_PAUSE
+            && ((free && !loading && !active_busy) || opened >= OPEN_ANYWAY)
+            && window::memory_to_spare())
+            .then(|| {
+                // those with alerts first
+                hidden()
+                    .filter(|layout| layout.dashboard.has_unopened(main))
+                    .min_by_key(|layout| !layout.dashboard.has_alerts(main))
+                    .map(|layout| layout.id.unique)
+            })
+            .flatten();
+        let due = hidden()
+            .map(|layout| (layout.id.unique, layout.dashboard.has_alerts(main)))
+            .filter_map(|(id, alerts)| {
+                let pause = if busy.contains(&id) || Some(id) == next {
+                    BUSY
+                } else if alerts {
+                    ALERTS
+                } else {
+                    QUIET
+                };
+                match self.hidden_ticks.get(&id) {
+                    Some(last) => {
+                        let waited = now.saturating_duration_since(*last);
+                        (waited >= pause).then_some((waited, id))
+                    }
+                    None => Some((std::time::Duration::MAX, id)),
+                }
+            })
+            .max_by_key(|(waited, _)| *waited)
+            .map(|(_, id)| id);
+        let Some(id) = due else {
+            return Task::none();
+        };
+        self.hidden_ticks.insert(id, now);
+        let data_sources = Arc::clone(&self.data_sources);
+        let task = self.layout_manager.mut_dashboard(id).map(|dashboard| {
+            let how = dashboard::Hidden {
+                open: Some(id) == next,
+                wait_turn: !free && !calculating.contains(&id),
+            };
+            dashboard.tick_hidden(now, &data_sources, main, how)
+        });
+        if Some(id) == next {
+            self.hidden_opened = Some(now);
+            log::info!("perf: a tab in the background opens its charts");
+        }
+        task.map_or_else(Task::none, |task| self.map_dashboard_task(task, Some(id)))
+    }
+
+    /// The active tab's streams plus the candles, trades and DOM books of every other tab, so a
+    /// tab switch shows up-to-date charts at once.
     fn market_subscriptions(&self) -> Subscription<exchange::Event> {
         let Some(active) = self.layout_manager.active_layout_id().map(|l| l.unique) else {
             return Subscription::none();
@@ -3015,6 +3220,7 @@ impl Flowsurface {
                     !matches!(stream, exchange::adapter::StreamKind::Depth { .. })
                 }),
             );
+            streams.extend(layout.dashboard.hidden_depth_streams(self.main_window.id));
         }
         Dashboard::market_subscriptions(&streams, &self.data_sources.exchange)
     }
@@ -3055,12 +3261,77 @@ impl Flowsurface {
         if self.layout_manager.active_layout_id().is_none() {
             return;
         }
-        let prices = self.active_dashboard().chart_prices();
+        /// How often a tab in the background looks where its drawings and levels are. Its prices
+        /// are compared with them every time.
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
+        let main = self.main_window.id;
+        let active = self.layout_manager.active_layout_id().map(|l| l.unique);
+        // (a tab just left has to be looked at now: its alerts would be armed anew otherwise)
+        let look = self
+            .hidden_targets
+            .0
+            .is_none_or(|(looked, open)| looked.elapsed() >= LOOK || open != active);
+        // where the prices went since the last time: a spike through a line and back counts too
+        let ranges = std::mem::take(&mut self.alert_ranges);
+        let path = |ticker: &exchange::Ticker, last: f64| {
+            ranges
+                .get(ticker)
+                .map_or_else(|| vec![last], |range| range.path(last))
+        };
         let Ok(mut store) = alerts_store().lock() else {
             return;
         };
+        // the open tab first; what another one says carries its number
+        let mut tabs: Vec<_> = self.layout_manager.layouts.iter().enumerate().collect();
+        tabs.sort_by_key(|(_, layout)| Some(layout.id.unique) != active);
+        let (mut prices, mut drawings, mut scripts) = (Vec::new(), Vec::new(), Vec::new());
+        let mut hidden_targets = Vec::new();
+        let mut charts = Vec::new();
+        for (index, layout) in tabs {
+            let hidden = Some(layout.id.unique) != active;
+            let from = if hidden {
+                format!("  ·  tab {}", index + 1)
+            } else {
+                String::new()
+            };
+            let own = layout.dashboard.chart_prices(layout.id.unique, main);
+            let mut targets = if hidden {
+                Vec::new()
+            } else {
+                layout.dashboard.drawing_alert_targets(layout.id.unique, main)
+            };
+            if hidden && look {
+                hidden_targets.extend(layout.dashboard.drawing_alert_targets(layout.id.unique, main));
+            }
+            for (chart, ticker, last, live) in own {
+                charts.push(chart);
+                // two charts of a symbol can be a trade apart: one price for its alerts
+                if prices.iter().all(|(known, _)| *known != ticker) {
+                    prices.push((ticker, last));
+                }
+                let targets = targets
+                    .iter_mut()
+                    .find(|(of, _)| *of == chart)
+                    .map(|(_, targets)| std::mem::take(targets));
+                drawings.push((chart, ticker, last, live, targets, hidden, from.clone()));
+            }
+            if !hidden || look {
+                let found = layout
+                    .dashboard
+                    .script_alert_events(layout.id.unique, main, |source| store.knows_script(source));
+                scripts.push((found, from));
+            }
+        }
+        if look {
+            self.hidden_targets = (Some((std::time::Instant::now(), active)), hidden_targets);
+        }
+        store.keep_charts(&charts);
         for (ticker, last) in prices {
-            for fired in store.on_price(&ticker, last) {
+            let fired: Vec<_> = path(&ticker, last)
+                .into_iter()
+                .flat_map(|price| store.on_price(&ticker, price))
+                .collect();
+            for fired in fired {
                 self.notifications.push(Toast::warn(format!(
                     "ALERT  {} crossed {:.2}  (last {:.2})",
                     fired.symbol, fired.price, fired.last
@@ -3076,11 +3347,30 @@ impl Flowsurface {
                 );
             }
         }
-        for (ticker, last, targets) in self.active_dashboard().drawing_alert_targets() {
-            for fired in store.on_drawings(&ticker, last, &targets) {
-                log::info!("drawing alert: {}", fired.text);
+        for (chart, ticker, last, live, targets, hidden, from) in &drawings {
+            let targets = if *hidden {
+                self.hidden_targets
+                    .1
+                    .iter()
+                    .find(|(of, _)| of == chart)
+                    .map(|(_, targets)| targets.as_slice())
+            } else {
+                targets.as_deref()
+            };
+            let targets = targets.unwrap_or_default();
+            let prices = if *live {
+                path(ticker, *last)
+            } else {
+                vec![*last]
+            };
+            let fired: Vec<_> = prices
+                .into_iter()
+                .flat_map(|price| store.on_drawings(*chart, ticker, price, targets))
+                .collect();
+            for fired in fired {
+                log::info!("drawing alert: {}{from}", fired.text);
                 self.notifications
-                    .push(Toast::warn(format!("ALERT  {}", fired.text)));
+                    .push(Toast::warn(format!("ALERT  {}{from}", fired.text)));
                 let (title, body) = fired.text.rsplit_once(" (last ").map_or_else(
                     || (fired.text.clone(), String::new()),
                     |(title, last)| {
@@ -3093,12 +3383,13 @@ impl Flowsurface {
                 alert_channels::alert(&format!("🔔 {title}"), &body);
             }
         }
-        let (sources, events) = self.active_dashboard().script_alert_events();
-        for text in store.on_script(&sources, &events) {
-            log::info!("script alert: {text}");
-            self.notifications
-                .push(Toast::warn(format!("ALERT  {text}")));
-            alert_channels::alert(&format!("🔔 {text}"), "");
+        for ((sources, events), from) in scripts {
+            for text in store.on_script(&sources, &events) {
+                log::info!("script alert: {text}{from}");
+                self.notifications
+                    .push(Toast::warn(format!("ALERT  {text}{from}")));
+                alert_channels::alert(&format!("🔔 {text}"), "");
+            }
         }
     }
 
@@ -3582,6 +3873,7 @@ impl Flowsurface {
             return Task::none();
         }
 
+        self.tab_shown = Some(std::time::Instant::now());
         self.layout_manager
             .park_inactive_layouts(layout_uid, main_window);
 

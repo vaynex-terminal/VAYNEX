@@ -19,8 +19,8 @@ pub enum Message {
     Close,
     /// An older price alert (alerts.json).
     Remove(u64),
-    LineEnable(pane_grid::Pane, u64, bool),
-    LineRemove(pane_grid::Pane, u64),
+    LineEnable(uuid::Uuid, pane_grid::Pane, u64, bool),
+    LineRemove(uuid::Uuid, pane_grid::Pane, u64),
     ToggleGuide(Channel),
     Test(Channel),
     Desktop(bool),
@@ -63,6 +63,9 @@ pub enum Message {
 /// An alert line on a chart of the main window.
 #[derive(Debug, Clone)]
 pub struct LineRow {
+    /// The tab it is in, and that tab's number unless it is the open one.
+    pub tab: uuid::Uuid,
+    pub number: Option<usize>,
     pub pane: pane_grid::Pane,
     pub id: u64,
     pub symbol: String,
@@ -232,11 +235,11 @@ pub fn view<'a>(state: &'a State, lines: Vec<LineRow>, alerts: Vec<Alert>) -> El
         list = list.push(muted("No alerts yet.".to_owned()));
     }
     for line in lines {
-        let (pane, id, on) = (line.pane, line.id, line.on);
+        let (tab, pane, id, on) = (line.tab, line.pane, line.id, line.on);
         list = list.push(
             row![
                 checkbox(on)
-                    .on_toggle(move |on| Message::LineEnable(pane, id, on))
+                    .on_toggle(move |on| Message::LineEnable(tab, pane, id, on))
                     .size(14),
                 text(format!(
                     "{}  crossing  {}",
@@ -247,11 +250,16 @@ pub fn view<'a>(state: &'a State, lines: Vec<LineRow>, alerts: Vec<Alert>) -> El
                 .style(move |theme: &Theme| text::Style {
                     color: (!on).then(|| theme.extended_palette().background.weak.text),
                 }),
-                text(if on { "" } else { "off" })
+                text(match line.number {
+                    Some(number) if on => format!("tab {number}"),
+                    Some(number) => format!("tab {number}  ·  off"),
+                    None if on => String::new(),
+                    None => "off".to_owned(),
+                })
                     .size(11)
                     .style(style::text_color::muted),
                 space::horizontal(),
-                trash(Message::LineRemove(pane, id)),
+                trash(Message::LineRemove(tab, pane, id)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
