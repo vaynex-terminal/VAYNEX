@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CHECKPOINT_MS: u64 = 12 * 60_000;
+pub(super) const CHECKPOINT_MS: u64 = 12 * 60_000;
 const RETAIN_MS: u64 = 24 * 60 * 60_000;
 const DISK_BYTES: u64 = 384 * 1024 * 1024;
 const OPEN_BYTES: u64 = 96 * 1024 * 1024;

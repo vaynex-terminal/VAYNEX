@@ -222,6 +222,8 @@ struct Flowsurface {
     dock: Option<docking::Drag>,
     /// Native handles of our windows, to tell which one the cursor is over during a drag.
     window_handles: HashMap<window::Id, u64>,
+    /// Whether any tab loads or calculates: the live work then runs at the screen's pace.
+    is_loading: bool,
     /// When the live work last ran (`Message::Tick`).
     last_tick: std::time::Instant,
     /// New windows not on the screen yet, with the paints seen so far.
@@ -411,6 +413,7 @@ impl Flowsurface {
             window_geometry: HashMap::from([(main_window_id, saved_geometry.unwrap_or_default())]),
             dock: None,
             window_handles: HashMap::new(),
+            is_loading: true,
             last_tick: std::time::Instant::now(),
             unpainted_windows: HashMap::new(),
             start_maximized,
@@ -2875,7 +2878,13 @@ impl Flowsurface {
             iced::time::every(MINIMIZED_ROUND).map(Message::TimerTick)
         } else {
             Subscription::batch([
-                iced::window::frames().map(Message::Tick),
+                if hands_on::now() || self.is_loading || steady_round().is_zero() {
+                    iced::window::frames().map(Message::Tick)
+                } else {
+                    // every round paints: a 144 Hz screen would more than double the work for
+                    // prices that change a few times a second
+                    iced::time::every(steady_round()).map(Message::Tick)
+                },
                 iced::time::every(FALLBACK_ROUND).map(Message::TimerTick),
             ])
         };
@@ -3237,6 +3246,7 @@ impl Flowsurface {
             .filter(|layout| layout.dashboard.is_calculating(main))
             .map(|layout| layout.id.unique)
             .collect();
+        self.is_loading = active_busy || !busy.is_empty();
         let free = calculating.len() < *AT_ONCE;
         let loading = hidden().any(|layout| layout.dashboard.is_loading(main));
         // a tab opens its charts once the one before has its data (one that never gets it holds the
@@ -4411,6 +4421,18 @@ mod hands_on {
 
 /// The live work's pace while every window is minimized.
 const MINIMIZED_ROUND: std::time::Duration = std::time::Duration::from_millis(50);
+/// The pace while nobody touches the program and nothing loads; the screen's own otherwise.
+/// Test switch: VAYNEX_STEADY_MS=0 keeps the screen's pace (before/after measurements).
+fn steady_round() -> std::time::Duration {
+    static ROUND: std::sync::LazyLock<std::time::Duration> = std::sync::LazyLock::new(|| {
+        let ms = std::env::var("VAYNEX_STEADY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(16);
+        std::time::Duration::from_millis(ms)
+    });
+    *ROUND
+}
 /// The pace when frames stop although a window is not minimized.
 const FALLBACK_ROUND: std::time::Duration = std::time::Duration::from_millis(500);
 /// A timer round is skipped when a frame did the work this recently.

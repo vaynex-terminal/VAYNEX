@@ -390,6 +390,26 @@ pub struct HistoricalDepth {
     min_order_qty: MinQtySize,
     last_snapshot_time: Option<UnixMs>,
     best_quotes: BTreeMap<UnixMs, (Price, Price)>,
+    lineage: Lineage,
+}
+
+/// Stays the same while a history only grows at its live end; a change further back gives it a
+/// new one, and the saved file is then written whole (`saved::encode_since`).
+#[derive(Debug, Clone, Copy)]
+struct Lineage(u64);
+
+impl Lineage {
+    fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Not part of the recorded book.
+impl PartialEq for Lineage {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 pub enum DepthSnapshotUpdate {
@@ -431,6 +451,55 @@ pub mod saved {
         reader.u64().filter(|time| *time > 0).map(UnixMs::new)
     }
 
+    fn count(out: &mut Vec<u8>, items: usize) {
+        out.extend_from_slice(&(items as u32).to_le_bytes());
+    }
+
+    fn put_levels<'a>(
+        out: &mut Vec<u8>,
+        levels: impl ExactSizeIterator<Item = (&'a Price, &'a [OrderRun])>,
+    ) {
+        count(out, levels.len());
+        for (price, runs) in levels {
+            out.extend_from_slice(&price.units.to_le_bytes());
+            count(out, runs.len());
+            for run in runs {
+                out.extend_from_slice(&run.start_time.as_u64().to_le_bytes());
+                out.extend_from_slice(&run.until_time.as_u64().to_le_bytes());
+                out.extend_from_slice(&run.qty.units_i64_saturating().to_le_bytes());
+                out.push(u8::from(run.is_bid));
+            }
+        }
+    }
+
+    fn put_columns<'a>(
+        out: &mut Vec<u8>,
+        columns: impl ExactSizeIterator<Item = (&'a UnixMs, &'a HeatmapDataPoint)>,
+    ) {
+        count(out, columns.len());
+        for (time, point) in columns {
+            out.extend_from_slice(&time.as_u64().to_le_bytes());
+            count(out, point.grouped_trades.len());
+            for t in point.grouped_trades.iter() {
+                out.extend_from_slice(&t.price.units.to_le_bytes());
+                out.extend_from_slice(&t.qty.units_i64_saturating().to_le_bytes());
+                out.push(u8::from(t.is_sell));
+            }
+        }
+    }
+
+    fn put_quotes<'a>(
+        out: &mut Vec<u8>,
+        quotes: impl Iterator<Item = (&'a UnixMs, &'a (Price, Price))> + Clone,
+    ) {
+        count(out, quotes.clone().count());
+        for (time, (bid, ask)) in quotes {
+            out.extend_from_slice(&time.as_u64().to_le_bytes());
+            out.extend_from_slice(&bid.units.to_le_bytes());
+            out.extend_from_slice(&ask.units.to_le_bytes());
+        }
+    }
+
     /// The order runs and trades as bytes.
     pub fn encode(
         depth: &HistoricalDepth,
@@ -456,51 +525,179 @@ pub mod saved {
                 .map_or(0, UnixMs::as_u64)
                 .to_le_bytes(),
         );
-        out.extend_from_slice(&(depth.price_levels.len() as u32).to_le_bytes());
-        for (price, runs) in &depth.price_levels {
-            out.extend_from_slice(&price.units.to_le_bytes());
-            out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
-            for run in runs.iter() {
-                out.extend_from_slice(&run.start_time.as_u64().to_le_bytes());
-                out.extend_from_slice(&run.until_time.as_u64().to_le_bytes());
-                out.extend_from_slice(&run.qty.units_i64_saturating().to_le_bytes());
-                out.push(u8::from(run.is_bid));
-            }
-        }
-        out.extend_from_slice(&(trades.datapoints.len() as u32).to_le_bytes());
-        for (time, point) in &trades.datapoints {
-            out.extend_from_slice(&time.as_u64().to_le_bytes());
-            out.extend_from_slice(&(point.grouped_trades.len() as u32).to_le_bytes());
-            for t in point.grouped_trades.iter() {
-                out.extend_from_slice(&t.price.units.to_le_bytes());
-                out.extend_from_slice(&t.qty.units_i64_saturating().to_le_bytes());
-                out.push(u8::from(t.is_sell));
-            }
-        }
+        let levels = depth.price_levels.iter();
+        put_levels(&mut out, levels.map(|(price, runs)| (price, &runs[..])));
+        put_columns(&mut out, trades.datapoints.iter());
         // Optional trailer: older files end after the trades, and older readers ignore it.
-        out.extend_from_slice(&(depth.best_quotes.len() as u32).to_le_bytes());
-        for (time, (bid, ask)) in &depth.best_quotes {
-            out.extend_from_slice(&time.as_u64().to_le_bytes());
-            out.extend_from_slice(&bid.units.to_le_bytes());
-            out.extend_from_slice(&ask.units.to_le_bytes());
+        put_quotes(&mut out, depth.best_quotes.iter());
+        out
+    }
+
+    type Tape = crate::aggr::time::TimeSeries<HeatmapDataPoint>;
+    type Columns = BTreeMap<UnixMs, (usize, Qty, Qty)>;
+
+    fn columns(trades: &Tape) -> Columns {
+        trades
+            .datapoints
+            .iter()
+            .map(|(time, point)| {
+                let (buy, sell) = point.buy_sell;
+                (*time, (point.grouped_trades.len(), buy, sell))
+            })
+            .collect()
+    }
+
+    /// What a file and the pieces appended to it hold, so the next save adds only the rest.
+    pub struct Written {
+        lineage: u64,
+        base: Base,
+        last: UnixMs,
+        columns: Columns,
+    }
+
+    /// The whole file a piece belongs to.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Base {
+        pub bytes: u64,
+        pub snapshot: u64,
+    }
+
+    impl Written {
+        /// After `bytes`, the whole of this history, was written.
+        pub fn whole(depth: &HistoricalDepth, trades: &Tape, bytes: &[u8]) -> Option<Self> {
+            let last = depth.last_snapshot_time?;
+            Some(Self {
+                lineage: depth.lineage.0,
+                base: Base {
+                    bytes: bytes.len() as u64,
+                    snapshot: last.as_u64(),
+                },
+                last,
+                columns: columns(trades),
+            })
+        }
+
+        pub fn base(&self) -> Base {
+            self.base
+        }
+
+        /// Whether `depth` is the history written, longer or the same.
+        pub fn continued_by(&self, depth: &HistoricalDepth) -> bool {
+            self.lineage == depth.lineage.0 && depth.last_snapshot_time >= Some(self.last)
+        }
+
+        /// The piece to append for `depth` and what is written then; nothing when nothing is new.
+        pub fn piece(&self, depth: &HistoricalDepth, trades: &Tape) -> Option<(Vec<u8>, Self)> {
+            let last = depth.last_snapshot_time?;
+            let columns = columns(trades);
+            let changed: Vec<_> = trades
+                .datapoints
+                .iter()
+                .filter(|(time, _)| self.columns.get(time) != columns.get(time))
+                .collect();
+            if last == self.last && changed.is_empty() {
+                return None;
+            }
+            let from = self.last.floor_to(depth.aggr_time);
+            let mut out = Vec::new();
+            out.extend_from_slice(&from.as_u64().to_le_bytes());
+            let levels: Vec<_> = depth
+                .price_levels
+                .iter()
+                .filter_map(|(price, runs)| {
+                    let first = runs.partition_point(|run| run.until_time < from);
+                    (first < runs.len()).then(|| (price, &runs[first..]))
+                })
+                .collect();
+            put_levels(&mut out, levels.into_iter());
+            put_columns(&mut out, changed.into_iter());
+            put_quotes(&mut out, depth.best_quotes.range(from..));
+            let written = Self {
+                lineage: self.lineage,
+                base: self.base,
+                last,
+                columns,
+            };
+            Some((seal(self.base, last, &out), written))
+        }
+    }
+
+    const PIECE: &[u8; 4] = b"VXHP";
+    const PIECE_HEAD: usize = 36;
+
+    /// A piece as it is stored: head, checksum, packed body.
+    fn seal(base: Base, last: UnixMs, body: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut packed = flate2::write::DeflateEncoder::new(
+            Vec::with_capacity(body.len() / 2),
+            flate2::Compression::fast(),
+        );
+        // writing to memory does not fail
+        let _ = packed.write_all(body);
+        let packed = packed.finish().unwrap_or_default();
+        let mut out = Vec::with_capacity(PIECE_HEAD + packed.len());
+        out.extend_from_slice(PIECE);
+        out.extend_from_slice(&base.bytes.to_le_bytes());
+        out.extend_from_slice(&base.snapshot.to_le_bytes());
+        out.extend_from_slice(&last.as_u64().to_le_bytes());
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&checksum(&out, &packed).to_le_bytes());
+        out.extend_from_slice(&packed);
+        out
+    }
+
+    fn checksum(head: &[u8], packed: &[u8]) -> u32 {
+        let mut sum = flate2::Crc::new();
+        sum.update(head);
+        sum.update(packed);
+        sum.sum()
+    }
+
+    /// The base, newest snapshot and body length a piece's head names.
+    pub fn piece_head(head: &[u8]) -> Option<(Base, UnixMs, u64)> {
+        let mut r = Reader(head.strip_prefix(PIECE.as_slice())?);
+        let base = Base {
+            bytes: r.u64()?,
+            snapshot: r.u64()?,
+        };
+        Some((base, UnixMs::new(r.u64()?), u64::from(r.u32()?)))
+    }
+
+    pub const fn piece_head_len() -> usize {
+        PIECE_HEAD
+    }
+
+    /// The bodies of the whole pieces appended for `base`, up to the first damaged one (the
+    /// program or the PC stopped while it was written).
+    fn bodies(mut log: &[u8], base: Base) -> Vec<(UnixMs, Vec<u8>)> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        while let Some((head, rest)) = log.split_at_checked(PIECE_HEAD) {
+            let Some((of, last, len)) = piece_head(head) else {
+                break;
+            };
+            let Some((packed, rest)) = rest.split_at_checked(len as usize) else {
+                break;
+            };
+            let (fields, sum) = head.split_at(PIECE_HEAD - 4);
+            if of != base || checksum(fields, packed).to_le_bytes() != sum {
+                break;
+            }
+            let mut body = Vec::new();
+            if flate2::read::DeflateDecoder::new(packed)
+                .read_to_end(&mut body)
+                .is_err()
+            {
+                break;
+            }
+            out.push((last, body));
+            log = rest;
         }
         out
     }
 
-    /// Order runs and trades (time column, its trades) saved for this time step and tick size.
-    pub fn decode(
-        bytes: &[u8],
-        min_order_qty: MinQtySize,
-        tick_size: PriceStep,
-        basis: Basis,
-    ) -> Option<(HistoricalDepth, Vec<(UnixMs, Vec<exchange::Trade>)>)> {
-        let mut r = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
-        let mut depth = HistoricalDepth::new(min_order_qty, tick_size, basis);
-        if r.u64()? != depth.aggr_time_ms() || r.i64()? != tick_size.units {
-            return None;
-        }
-        let last = r.u64()?;
-        depth.last_snapshot_time = (last > 0).then(|| UnixMs::new(last));
+    fn read_levels(r: &mut Reader) -> Option<Vec<(Price, Vec<OrderRun>)>> {
+        let mut levels = Vec::new();
         for _ in 0..r.u32()? {
             let price = Price { units: r.i64()? };
             let n = r.u32()? as usize;
@@ -513,8 +710,14 @@ pub mod saved {
                     is_bid: r.u8()? != 0,
                 });
             }
-            depth.price_levels.insert(price, Arc::new(runs));
+            levels.push((price, runs));
         }
+        Some(levels)
+    }
+
+    type SavedColumns = Vec<(UnixMs, Vec<exchange::Trade>)>;
+
+    fn read_columns(r: &mut Reader) -> Option<SavedColumns> {
         let mut trades = Vec::new();
         for _ in 0..r.u32()? {
             let time = UnixMs::new(r.u64()?);
@@ -533,16 +736,90 @@ pub mod saved {
             }
             trades.push((time, column));
         }
+        Some(trades)
+    }
+
+    fn read_quotes(r: &mut Reader) -> Option<Vec<(UnixMs, (Price, Price))>> {
+        let mut quotes = Vec::new();
+        for _ in 0..r.u32()? {
+            let time = UnixMs::new(r.u64()?);
+            let bid = Price { units: r.i64()? };
+            let ask = Price { units: r.i64()? };
+            quotes.push((time, (bid, ask)));
+        }
+        Some(quotes)
+    }
+
+    /// Order runs and trades (time column, its trades) saved for this time step and tick size:
+    /// the whole file, then the pieces appended since (`log`, may be empty).
+    pub fn decode(
+        bytes: &[u8],
+        log: &[u8],
+        min_order_qty: MinQtySize,
+        tick_size: PriceStep,
+        basis: Basis,
+    ) -> Option<(HistoricalDepth, Vec<(UnixMs, Vec<exchange::Trade>)>)> {
+        let mut r = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
+        let mut depth = HistoricalDepth::new(min_order_qty, tick_size, basis);
+        if r.u64()? != depth.aggr_time_ms() || r.i64()? != tick_size.units {
+            return None;
+        }
+        let last = r.u64()?;
+        depth.last_snapshot_time = (last > 0).then(|| UnixMs::new(last));
+        for (price, runs) in read_levels(&mut r)? {
+            depth.price_levels.insert(price, Arc::new(runs));
+        }
+        let mut trades = read_columns(&mut r)?;
         if !r.0.is_empty() {
-            for _ in 0..r.u32()? {
-                let time = UnixMs::new(r.u64()?);
-                let bid = Price { units: r.i64()? };
-                let ask = Price { units: r.i64()? };
-                depth.best_quotes.insert(time, (bid, ask));
+            depth.best_quotes.extend(read_quotes(&mut r)?);
+        }
+        let base = Base {
+            bytes: bytes.len() as u64,
+            snapshot: last,
+        };
+        let pieces = pieces(log, base);
+        if !pieces.is_empty() {
+            let mut columns: BTreeMap<_, _> = trades.into_iter().collect();
+            for piece in pieces {
+                // what stood at the end of the last piece may have changed since
+                for (price, runs) in piece.levels {
+                    let level = Arc::make_mut(depth.price_levels.entry(price).or_default());
+                    level.truncate(level.partition_point(|run| run.until_time < piece.from));
+                    level.extend(runs);
+                }
+                drop(depth.best_quotes.split_off(&piece.from));
+                depth.best_quotes.extend(piece.quotes);
+                columns.extend(piece.columns);
+                depth.last_snapshot_time = Some(piece.last);
             }
+            trades = columns.into_iter().collect();
         }
         depth.hold_recorded();
         Some((depth, trades))
+    }
+
+    struct Piece {
+        from: UnixMs,
+        last: UnixMs,
+        levels: Vec<(Price, Vec<OrderRun>)>,
+        columns: SavedColumns,
+        quotes: Vec<(UnixMs, (Price, Price))>,
+    }
+
+    fn pieces(log: &[u8], base: Base) -> Vec<Piece> {
+        bodies(log, base)
+            .into_iter()
+            .map_while(|(last, body)| {
+                let mut r = Reader(&body);
+                Some(Piece {
+                    from: UnixMs::new(r.u64()?),
+                    last,
+                    levels: read_levels(&mut r)?,
+                    columns: read_columns(&mut r)?,
+                    quotes: read_quotes(&mut r)?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -826,6 +1103,99 @@ mod saved_tests {
         assert_eq!(snapshot.price_levels[&price][0].qty, Qty::from_units(42));
     }
 
+    /// A live book saved in pieces reads back as the history in memory, whatever is torn off.
+    #[test]
+    fn appended_pieces_give_the_same_history_as_a_whole_file() {
+        let tick = PriceStep {
+            units: 1_000_000_000,
+        };
+        let basis = Basis::Time(Timeframe::MS1000);
+        let min_qty = MinQtySize::from(0.001_f32);
+        let mut live = HistoricalDepth::new(min_qty, tick, basis);
+        let mut trades = crate::aggr::time::TimeSeries::<HeatmapDataPoint>::new(basis, tick);
+        let mut seed = 7_u64;
+        let mut random = |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut time = 1_800_000_000_000_u64;
+        let mut step = |live: &mut HistoricalDepth,
+                        trades: &mut crate::aggr::time::TimeSeries<HeatmapDataPoint>| {
+            // several books per column, columns without one, a lost connection now and then
+            time += [130, 350, 900, 1_700, 9_000][random(40).min(4) as usize];
+            let mut book = Depth::default();
+            for level in 0..12 {
+                if random(4) > 0 {
+                    let qty = Qty::from_units(1 + random(3) as i128);
+                    book.bids.insert(Price::from_f64(99.0 - level as f64), qty);
+                }
+                if random(4) > 0 {
+                    let qty = Qty::from_units(1 + random(3) as i128);
+                    book.asks.insert(Price::from_f64(99.0 + level as f64), qty);
+                }
+            }
+            live.insert_latest_depth(&book, UnixMs::new(time));
+            // trades may arrive late, in an older column
+            let late = random(5) * 700;
+            trades.ingest_timed_trades(&[exchange::Trade {
+                aggregate_id: 0,
+                time: UnixMs::new(time - late),
+                is_sell: random(2) == 0,
+                price: Price::from_f64(95.0 + random(9) as f64),
+                qty: Qty::from_units(1 + random(5) as i128),
+            }]);
+        };
+        for _ in 0..50 {
+            step(&mut live, &mut trades);
+        }
+        let base = saved::encode(&live, &trades);
+        let mut written = saved::Written::whole(&live, &trades, &base).unwrap();
+        assert!(written.piece(&live, &trades).is_none());
+        let same = |log: &[u8], live: &HistoricalDepth, whole: &[u8]| {
+            let (depth, columns) = saved::decode(&base, log, min_qty, tick, basis).unwrap();
+            let (expected, expected_columns) =
+                saved::decode(whole, &[], min_qty, tick, basis).unwrap();
+            assert_eq!(depth, expected);
+            assert_eq!(depth.price_levels, live.price_levels);
+            assert_eq!(depth.last_snapshot_time, live.last_snapshot_time);
+            assert_eq!(format!("{columns:?}"), format!("{expected_columns:?}"));
+        };
+        let mut log = Vec::new();
+        for _ in 0..40 {
+            for _ in 0..1 + written.base().bytes % 3 {
+                step(&mut live, &mut trades);
+            }
+            let whole_before = saved::decode(&base, &log, min_qty, tick, basis).unwrap().0;
+            assert!(written.continued_by(&live));
+            let (piece, next) = written.piece(&live, &trades).unwrap();
+            written = next;
+            let start = log.len();
+            log.extend(&piece);
+            same(&log, &live, &saved::encode(&live, &trades));
+            // cut short or damaged: what was written before it still reads
+            for torn in [&log[..log.len() - 1], &log[..start + 5]] {
+                let depth = saved::decode(&base, torn, min_qty, tick, basis).unwrap().0;
+                assert_eq!(depth, whole_before);
+            }
+            let mut damaged = log.clone();
+            *damaged.last_mut().unwrap() ^= 0x10;
+            let depth = saved::decode(&base, &damaged, min_qty, tick, basis)
+                .unwrap()
+                .0;
+            assert_eq!(depth, whole_before);
+        }
+        // pieces of another file are not applied
+        let other = saved::encode(&live, &trades);
+        let (depth, _) = saved::decode(&other, &log, min_qty, tick, basis).unwrap();
+        assert_eq!(depth.price_levels, live.price_levels);
+        // a change further back needs a whole file
+        let older = HistoricalDepth::new(min_qty, tick, basis);
+        live.prepend_before(older, UnixMs::new(1_800_000_000_000));
+        assert!(!written.continued_by(&live));
+    }
+
     #[test]
     fn saved_history_round_trips() {
         let tick = PriceStep {
@@ -869,7 +1239,7 @@ mod saved_tests {
         };
         trades.ingest_trades_bucket(UnixMs::new(1_100), &[trade], tick);
         let bytes = saved::encode(&depth, &trades);
-        let (back, columns) = saved::decode(&bytes, min_qty, tick, basis).unwrap();
+        let (back, columns) = saved::decode(&bytes, &[], min_qty, tick, basis).unwrap();
         assert_eq!(back.price_levels, depth.price_levels);
         assert_eq!(back.last_snapshot_time, depth.last_snapshot_time);
         assert_eq!(columns.len(), 1);
@@ -877,12 +1247,12 @@ mod saved_tests {
         assert_eq!(back.best_quotes(time, time).next(), Some((time, bid, ask)));
         // Legacy files contain no book quotes after the trade columns.
         let (old, columns) =
-            saved::decode(&bytes[..bytes.len() - 28], min_qty, tick, basis).unwrap();
+            saved::decode(&bytes[..bytes.len() - 28], &[], min_qty, tick, basis).unwrap();
         assert_eq!(old.price_levels, depth.price_levels);
         assert!(old.best_quotes(time, time).next().is_none());
         assert_eq!(columns.len(), 1);
         // another time step or tick size: not this history
-        assert!(saved::decode(&bytes, min_qty, PriceStep { units: 5 }, basis).is_none());
+        assert!(saved::decode(&bytes, &[], min_qty, PriceStep { units: 5 }, basis).is_none());
     }
 }
 
@@ -898,6 +1268,7 @@ impl HistoricalDepth {
             min_order_qty,
             last_snapshot_time: None,
             best_quotes: BTreeMap::new(),
+            lineage: Lineage::fresh(),
         }
     }
 
@@ -1351,6 +1722,7 @@ impl HistoricalDepth {
     /// (other exchanges' books in it) replaces what is here. Where it has a gap, this stays.
     /// How many stretches were taken.
     pub fn overlay_book(&mut self, recorded: &Self, from: UnixMs, until: UnixMs) -> usize {
+        self.lineage = Lineage::fresh();
         if from >= until || self.aggr_time != recorded.aggr_time {
             return 0;
         }
@@ -1396,6 +1768,7 @@ impl HistoricalDepth {
 
     /// Fill the short handoff gap with real snapshots from the recorder, leaving live runs in place.
     pub fn bridge_book(&mut self, recorded: &Self, from: UnixMs, until: UnixMs) -> bool {
+        self.lineage = Lineage::fresh();
         let quotes = recorded.best_quotes.range(from..until);
         if quotes.clone().next().is_none() {
             return false;
@@ -1448,6 +1821,7 @@ impl HistoricalDepth {
 
     /// Prepend the older portion of another recording without inventing depth through a gap.
     pub fn prepend_before(&mut self, mut older: Self, boundary: UnixMs) {
+        self.lineage = Lineage::fresh();
         drop(older.best_quotes.split_off(&boundary));
         older.best_quotes.append(&mut self.best_quotes);
         self.best_quotes = older.best_quotes;

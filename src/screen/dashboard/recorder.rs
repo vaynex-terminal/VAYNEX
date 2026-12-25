@@ -11,7 +11,7 @@ use exchange::adapter::{StreamConfig, StreamKind, StreamTicksize};
 use exchange::depth::Depth;
 use exchange::unit::PriceStep;
 use exchange::{TickMultiplier, TickerInfo, Trade, UnixMs};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -222,12 +222,26 @@ impl HistoryCache {
     }
 
     fn last_snapshot(path: &std::path::Path) -> Option<UnixMs> {
-        let mut header = [0; 30];
-        std::fs::File::open(path)
-            .ok()?
-            .read_exact(&mut header)
-            .ok()?;
-        data::chart::heatmap::saved::last_snapshot(&header)
+        use data::chart::heatmap::saved;
+        let (base, _) = file_base(path)?;
+        let mut last = UnixMs::new(base.snapshot);
+        // the heads of the pieces appended since
+        if let Ok(mut log) = std::fs::File::open(log_path(path)) {
+            let len = log.metadata().map_or(0, |meta| meta.len());
+            let mut head = [0; saved::piece_head_len()];
+            let mut at = 0;
+            while log.read_exact(&mut head).is_ok()
+                && let Some((of, snapshot, body)) = saved::piece_head(&head)
+                && of == base
+            {
+                at += head.len() as u64 + body;
+                if at > len || log.seek(SeekFrom::Start(at)).is_err() {
+                    break;
+                }
+                last = snapshot;
+            }
+        }
+        Some(last)
     }
 
     pub(super) fn load(
@@ -464,9 +478,21 @@ impl HistoryCache {
         basis: Basis,
         step: PriceStep,
     ) -> Option<RecordedHistory> {
-        let bytes = std::fs::read(path).ok()?;
+        // the recorder may replace both files in between: then once more
+        let mut read = None;
+        for _ in 0..2 {
+            let bytes = std::fs::read(path).ok()?;
+            let log = std::fs::read(log_path(path)).unwrap_or_default();
+            let stale = data::chart::heatmap::saved::piece_head(&log)
+                .is_some_and(|(of, _, _)| Some(of) != base_of(&bytes, bytes.len() as u64));
+            read = Some((bytes, log));
+            if !stale {
+                break;
+            }
+        }
+        let (bytes, log) = read?;
         let (depth, columns) =
-            data::chart::heatmap::saved::decode(&bytes, ticker.min_qty, step, basis)?;
+            data::chart::heatmap::saved::decode(&bytes, &log, ticker.min_qty, step, basis)?;
         let mut trades = TimeSeries::<HeatmapDataPoint>::new(basis, step);
         for (time, column) in columns {
             trades.ingest_trades_bucket(time, &column, step);
@@ -560,13 +586,71 @@ fn queue_history(path: PathBuf, snapshot: RecordedHistory) {
     }
 }
 
+/// The pieces appended to a history file since it was last written whole.
+fn log_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension("log")
+}
+
+fn base_of(header: &[u8], bytes: u64) -> Option<data::chart::heatmap::saved::Base> {
+    let snapshot = data::chart::heatmap::saved::last_snapshot(header)?.as_u64();
+    Some(data::chart::heatmap::saved::Base { bytes, snapshot })
+}
+
+/// The whole file at `path` and the length of its log.
+fn file_base(path: &std::path::Path) -> Option<(data::chart::heatmap::saved::Base, u64)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0; 30];
+    file.read_exact(&mut header).ok()?;
+    let base = base_of(&header, file.metadata().ok()?.len())?;
+    let log = std::fs::metadata(log_path(path)).map_or(0, |meta| meta.len());
+    Some((base, log))
+}
+
+/// Adds what is new since the last save to the file's log, and writes the whole file only every
+/// `CHECKPOINT_MS` (before 0.12.121 every save wrote all of it: 30 MB each 15 s for BTC).
 fn write_history(
     path: &std::path::Path,
     depth: &HistoricalDepth,
     trades: &TimeSeries<HeatmapDataPoint>,
 ) {
     use data::chart::heatmap::saved;
-    static WRITE_LOCK: Mutex<()> = Mutex::new(());
+    type Files = std::collections::HashMap<PathBuf, (saved::Written, u64)>;
+    static WRITTEN: Mutex<Option<Files>> = Mutex::new(None);
+    let Some(snapshot) = depth.snapshot_time() else {
+        return;
+    };
+    let Ok(mut written) = WRITTEN.lock() else {
+        return;
+    };
+    let written = written.get_or_insert_default();
+    // gone from here until the write is done: after a failed one the file is written whole
+    if let Some((before, log)) = written.remove(path)
+        && before.continued_by(depth)
+        && file_base(path) == Some((before.base(), log))
+        && log < before.base().bytes.max(8 << 20)
+        && snapshot.as_u64() / checkpoints::CHECKPOINT_MS
+            == before.base().snapshot / checkpoints::CHECKPOINT_MS
+    {
+        let Some((piece, now)) = before.piece(depth, trades) else {
+            written.insert(path.to_owned(), (before, log));
+            return;
+        };
+        let appended = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path(path))
+            .and_then(|mut file| file.write_all(&piece).and_then(|()| file.sync_data()));
+        match appended {
+            Ok(()) => {
+                written.insert(path.to_owned(), (now, log + piece.len() as u64));
+                return;
+            }
+            Err(error) => log::warn!("Bookmap history append failed: {error}"),
+        }
+    }
+    if HistoryCache::last_snapshot(path).is_some_and(|existing| existing > snapshot) {
+        return;
+    }
     let started = Instant::now();
     let bytes = saved::encode(depth, trades);
     if std::env::var_os("VAYNEX_PROFILE_CHARTS").is_some() {
@@ -576,21 +660,18 @@ fn write_history(
             started.elapsed().as_micros()
         );
     }
-    let Ok(_guard) = WRITE_LOCK.lock() else {
-        return;
-    };
-    let mut header = [0; 30];
-    if let Ok(mut existing) = std::fs::File::open(path)
-        && existing.read_exact(&mut header).is_ok()
-        && saved::last_snapshot(&header) > saved::last_snapshot(&bytes)
-    {
-        return;
-    }
     if let Err(error) = data::write_atomic(path, &bytes) {
         log::warn!("Bookmap history write failed: {error}");
-    } else if std::env::var_os("VAYNEX_BOOKMAP_CHECKPOINTS").is_some()
-        && let Some(snapshot) = saved::last_snapshot(&bytes)
+        return;
+    }
+    // the new file has it all; a log left behind names the old one and is not read
+    let _ = std::fs::remove_file(log_path(path));
+    if !log_path(path).exists()
+        && let Some(now) = saved::Written::whole(depth, trades, &bytes)
     {
+        written.insert(path.to_owned(), (now, 0));
+    }
+    if std::env::var_os("VAYNEX_BOOKMAP_CHECKPOINTS").is_some() {
         checkpoints::record(path, snapshot);
     }
 }

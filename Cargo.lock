@@ -1458,11 +1458,12 @@ checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
 
 [[package]]
 name = "flowsurface-data"
-version = "0.12.120"
+version = "0.12.121"
 dependencies = [
  "chrono",
  "dirs-next",
  "enum-map",
+ "flate2",
  "flowsurface-exchange",
  "flowsurface-indicator-engine",
  "iced_core",
@@ -1481,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "flowsurface-exchange"
-version = "0.12.120"
+version = "0.12.121"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1512,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "flowsurface-indicator-engine"
-version = "0.12.120"
+version = "0.12.121"
 dependencies = [
  "chrono",
  "ring",
@@ -5659,7 +5660,7 @@ dependencies = [
 
 [[package]]
 name = "vaynex"
-version = "0.12.120"
+version = "0.12.121"
 dependencies = [
  "arrow-array",
  "arrow-ipc",

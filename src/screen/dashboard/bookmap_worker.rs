@@ -291,6 +291,9 @@ fn start() -> io::Result<()> {
     if changed {
         write(&control_path, control)?;
     }
+    remove_old_workers(&bin, &worker);
+    // where versions of early December 2026 kept them
+    remove_old_workers(&data::market_cache_path("bookmap-recorder/bin"), &worker);
     drop(lock);
 
     let mut command = Command::new(worker);
@@ -316,6 +319,38 @@ fn start() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Every version leaves its own copy of the program here (60 MB each): only `keep` is needed.
+/// One that still runs cannot be deleted; it goes at a later start.
+fn remove_old_workers(bin: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(bin) else {
+        return;
+    };
+    let (mut removed, mut bytes) = (0_u32, 0_u64);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with("vaynex-bookmap-")
+                    && (name.ends_with(".exe") || name.ends_with(".tmp"))
+            });
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if ours && path != keep && meta.is_file() && fs::remove_file(&path).is_ok() {
+            removed += 1;
+            bytes += meta.len();
+        }
+    }
+    if removed > 0 {
+        log::info!(
+            "Bookmap recorder: {removed} old program copies removed ({} MB)",
+            bytes >> 20
+        );
+    }
 }
 
 pub(crate) fn handle_cli() -> bool {
@@ -538,6 +573,29 @@ async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_copy_in_use_stays() {
+        let bin = std::env::temp_dir().join(format!("vaynex-workers-{}", std::process::id()));
+        fs::create_dir_all(&bin).unwrap();
+        let keep = bin.join("vaynex-bookmap-3.exe");
+        for name in [
+            "vaynex-bookmap-1.exe",
+            "vaynex-bookmap-2.77.tmp",
+            "vaynex-bookmap-3.exe",
+            "notes.txt",
+        ] {
+            fs::write(bin.join(name), b"x").unwrap();
+        }
+        remove_old_workers(&bin, &keep);
+        let mut left: Vec<_> = fs::read_dir(&bin)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["notes.txt", "vaynex-bookmap-3.exe"]);
+        fs::remove_dir_all(bin).unwrap();
+    }
 
     #[test]
     fn profile_preserves_market_and_bookmap_resolution() {
