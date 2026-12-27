@@ -7,6 +7,7 @@
 //! CME's 13:30 New York settlement, from Binance XAUUSDT) is taken off every strike, so the
 //! zones sit on the spot chart.
 
+use super::smile::{Smile, delta_size, iv_of_delta, row_iv};
 use super::{Snapshot, StrikeOi};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -919,12 +920,26 @@ pub struct Row {
     pub oi: f64,
 }
 
+/// A row of the Monday to Thursday weeklies (GMW, GWT, GWW, GWR). CME lists the weeks of a month
+/// and both sides together, by strike: neither the expiry nor put / call is printed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeeklyRow {
+    /// 0 Thursday, 4 Monday, 5 Tuesday, 6 Wednesday (days since 1970, modulo 7).
+    weekday: i64,
+    month: (i64, i64),
+    strike: f64,
+    settle: Option<f64>,
+    delta: Option<f64>,
+    oi: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Bulletin {
     /// (year, month, day)
     pub trade_date: (i64, i64, i64),
     pub final_issue: bool,
     pub rows: Vec<Row>,
+    pub weeklies: Vec<WeeklyRow>,
 }
 
 const MONTHS: [&str; 12] = [
@@ -991,6 +1006,27 @@ impl Bulletin {
         }
         // the front futures price where a month has no parity of its own
         let front = forwards.iter().min_by_key(|(m, _)| **m).map(|(_, f)| *f);
+        // the IV of every expiry, from its settlements (the gamma and delta exposure need it)
+        let settled = self.settle_epoch_s();
+        let mut quotes: HashMap<(&str, (i64, i64)), Vec<(f64, f64, bool)>> = HashMap::new();
+        for r in &self.rows {
+            if let Some(settle) = r.settle {
+                quotes
+                    .entry((r.product.as_str(), r.month))
+                    .or_default()
+                    .push((r.strike, settle, r.is_put));
+            }
+        }
+        let smiles: HashMap<(&str, (i64, i64)), Smile> = quotes
+            .into_iter()
+            .filter_map(|((product, month), quotes)| {
+                let future = *forwards.get(&underlying_month(month)).or(front.as_ref())?;
+                let years = (expiry_epoch_s(expiry_day(product, month)?) - settled)
+                    / (365.0 * 86_400.0);
+                let smile = Smile::new(quotes.into_iter(), future, years, MIN_SETTLE);
+                Some(((product, month), smile))
+            })
+            .collect();
         let mut strikes = Vec::new();
         for r in &self.rows {
             if r.oi <= 0.0 {
@@ -1013,9 +1049,27 @@ impl Bulletin {
                 price: r.strike - basis,
                 oi: r.oi * OZ_PER_CONTRACT,
                 is_put: r.is_put,
-                expiry_s: expiry_day as f64 * 86_400.0 + 18.5 * 3600.0,
+                expiry_s: expiry_epoch_s(expiry_day),
                 gex: 0.0,
-                iv: 0.0,
+                iv: smiles
+                    .get(&(r.product.as_str(), r.month))
+                    .map_or(0.0, |s| s.at(r.strike)),
+            });
+        }
+        let known: Vec<(i64, &Smile)> = smiles
+            .iter()
+            .filter_map(|((product, month), smile)| Some((expiry_day(product, *month)?, smile)))
+            .filter(|(day, smile)| *day > trade_day && !smile.is_empty())
+            .collect();
+        let future_of = |day: i64| forwards.get(&weekly_underlying(day)).or(front.as_ref()).copied();
+        for (r, found) in resolve_weeklies(&self.weeklies, future_of, &known, trade_day, settled) {
+            strikes.push(StrikeOi {
+                price: r.strike - spot.map_or(0.0, |s| found.future - s),
+                oi: r.oi * OZ_PER_CONTRACT,
+                is_put: found.is_put,
+                expiry_s: expiry_epoch_s(found.day),
+                gex: 0.0,
+                iv: found.iv,
             });
         }
         Snapshot {
@@ -1030,6 +1084,160 @@ impl Bulletin {
         }
     }
 }
+
+/// What a weekly row turned out to be.
+#[derive(Debug, Clone, Copy)]
+struct Resolved {
+    day: i64,
+    future: f64,
+    is_put: bool,
+    iv: f64,
+}
+
+impl WeeklyRow {
+    /// The expiry and the side whose IV gives the printed delta and lies nearest to the IV of
+    /// the Friday options around it (`known`). Two weeks apart in time differ by 20 % and more
+    /// in IV, a wrong side by its delta. `expiries`: (day, futures price), soonest first.
+    fn resolve(
+        &self,
+        expiries: &[(i64, f64)],
+        known: &[(i64, &Smile)],
+        settled: f64,
+    ) -> Option<Resolved> {
+        let mut best: Option<(f64, Resolved)> = None;
+        for &(day, future) in expiries {
+            let years = (expiry_epoch_s(day) - settled) / (365.0 * 86_400.0);
+            let usual = known
+                .iter()
+                .min_by_key(|(d, _)| (d - day).abs())
+                .map_or(0.0, |(_, smile)| smile.at(self.strike));
+            let far = |iv: f64| if usual > 0.0 { (iv / usual).ln().abs() } else { 0.0 };
+            let mut take = |score: f64, is_put: bool, iv: f64| {
+                if best.as_ref().is_none_or(|b| score < b.0) {
+                    best = Some((score, Resolved { day, future, is_put, iv }));
+                }
+            };
+            let mut priced = false;
+            for is_put in [false, true] {
+                let iv = self
+                    .settle
+                    .and_then(|s| row_iv(future, self.strike, years, s, is_put, MIN_SETTLE));
+                if let Some(iv) = iv {
+                    priced = true;
+                    let miss = self.delta.map_or(0.0, |d| {
+                        (delta_size(future, self.strike, iv, years, is_put) - d).abs()
+                    });
+                    take(8.0 * miss + far(iv), is_put, iv);
+                }
+            }
+            if !priced {
+                // a price of a few ticks: far from the money, the delta tells the side
+                let delta = self.delta.unwrap_or(0.0);
+                let is_put = (self.strike < future) != (delta > 0.5);
+                match iv_of_delta(future, self.strike, years, delta, is_put)
+                    .filter(|_| self.delta.is_some())
+                {
+                    Some(iv) => take(far(iv), is_put, iv),
+                    None => take(1.0, is_put, usual),
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// Every weekly row with open interest, with its expiry and side. First against the Friday
+/// options, then against each week's own IV, taken from its rows away from the money (their side
+/// is certain): beside the money only a close IV tells a call from a put.
+fn resolve_weeklies<'a>(
+    rows: &'a [WeeklyRow],
+    future_of: impl Fn(i64) -> Option<f64>,
+    known: &[(i64, &Smile)],
+    trade_day: i64,
+    settled: f64,
+) -> Vec<(&'a WeeklyRow, Resolved)> {
+    let mut tables: std::collections::BTreeMap<(i64, (i64, i64)), Vec<&WeeklyRow>> =
+        Default::default();
+    for r in rows.iter().filter(|r| r.oi > 0.0) {
+        tables.entry((r.weekday, r.month)).or_default().push(r);
+    }
+    let mut out = Vec::new();
+    for ((weekday, month), rows) in tables {
+        let mut expiries: Vec<(i64, f64)> = weekdays_of(month, weekday)
+            .filter(|day| *day > trade_day)
+            .filter_map(|day| Some((day, future_of(day)?)))
+            .collect();
+        let mut weeks: HashMap<i64, Vec<(f64, f64)>> = HashMap::new();
+        let mut count: HashMap<i64, usize> = HashMap::new();
+        for r in &rows {
+            let Some(found) = r.resolve(&expiries, known, settled) else {
+                continue;
+            };
+            *count.entry(found.day).or_default() += 1;
+            if (r.strike / found.future - 1.0).abs() >= 0.005 && found.iv > 0.0 {
+                weeks.entry(found.day).or_default().push((r.strike, found.iv));
+            }
+        }
+        // a week with a row or two among many is not listed: those rows belong to its neighbours
+        expiries.retain(|(day, _)| count.get(day).is_some_and(|n| n * 10 >= rows.len()));
+        let own: Vec<(i64, Smile)> = weeks
+            .into_iter()
+            .filter(|(_, points)| points.len() >= 4)
+            .map(|(day, points)| (day, Smile::from_points(points)))
+            .collect();
+        let nearer: Vec<(i64, &Smile)> = own
+            .iter()
+            .map(|(day, smile)| (*day, smile))
+            .chain(known.iter().copied().filter(|(d, _)| own.iter().all(|(o, _)| o != d)))
+            .collect();
+        out.extend(
+            rows.into_iter()
+                .filter_map(|r| Some((r, r.resolve(&expiries, &nearer, settled)?))),
+        );
+    }
+    out
+}
+
+/// The days of a month on a weekday (0 Thursday … 6 Wednesday), as days since 1970.
+fn weekdays_of((year, month): (i64, i64), weekday: i64) -> impl Iterator<Item = i64> {
+    let first = super::days_from_civil(year, month, 1);
+    let next = if month == 12 {
+        super::days_from_civil(year + 1, 1, 1)
+    } else {
+        super::days_from_civil(year, month + 1, 1)
+    };
+    (first..next).filter(move |day| day.rem_euclid(7) == weekday)
+}
+
+/// The GC futures month of a weekly expiring on `day`: that of the next monthly option.
+fn weekly_underlying(day: i64) -> (i64, i64) {
+    let mut month = (1970 + day * 400 / 146_097, 1);
+    while expiry_day("OG", month).is_some_and(|d| d < day) {
+        month = if month.1 == 12 { (month.0 + 1, 1) } else { (month.0, month.1 + 1) };
+    }
+    underlying_month(month)
+}
+
+/// "GMW MON GOLD WEEKLY MONDAY OPTION WEEK2" -> Monday. The week in it is that of one row of the
+/// page only.
+fn weekly_product(words: &[&str], line: &str) -> Option<i64> {
+    let weekday = match *words.first()? {
+        "GMW" => 4,
+        "GWT" => 5,
+        "GWW" => 6,
+        "GWR" => 0,
+        _ => return None,
+    };
+    line.contains("GOLD WEEKLY").then_some(weekday)
+}
+
+/// 13:30 New York (winter time) on the expiry day.
+fn expiry_epoch_s(day: i64) -> f64 {
+    day as f64 * 86_400.0 + 18.5 * 3600.0
+}
+
+/// Gold options trade in $0.10 ticks: a settlement of a few ticks gives no usable IV.
+const MIN_SETTLE: f64 = 0.5;
 
 /// The GC futures month an option month is written on: the next of Feb, Apr, Jun, Aug, Oct,
 /// Dec (January and February options are on February futures).
@@ -1105,14 +1313,62 @@ fn expiry_day(product: &str, (year, month): (i64, i64)) -> Option<i64> {
     Some(first + to_friday + 7 * (n - 1))
 }
 
+/// The table the reader is in.
+enum Section {
+    /// OG, OG1 … OG5, and whether it is the puts.
+    Monthly(String, bool),
+    /// The weekday of a Monday to Thursday weekly.
+    Weekly(i64),
+}
+
+/// The numbers of a data line.
+struct Printed {
+    settle: Option<f64>,
+    delta: Option<f64>,
+    oi: f64,
+}
+
+/// The delta of a data line: ".3787", "1.0000" (no sign on puts).
+fn parse_delta(words: &[&str]) -> Option<f64> {
+    words
+        .iter()
+        .find(|w| {
+            w.split_once('.').is_some_and(|(whole, part)| {
+                matches!(whole, "" | "0" | "1")
+                    && part.len() == 4
+                    && part.bytes().all(|c| c.is_ascii_digit())
+            })
+        })
+        .and_then(|w| w.parse().ok())
+}
+
 /// Reads the gold option rows of a Section 64 bulletin.
 pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
     let pages = pdf::pages_text(bytes).map_err(|e| format!("not a readable PDF ({e})"))?;
     let mut trade_date = None;
     let mut rows = Vec::new();
-    let mut product: Option<(String, bool)> = None;
+    let mut weeklies = Vec::new();
+    let mut product: Option<Section> = None;
     let mut month: Option<(i64, i64)> = None;
-    let mut pending: Option<(Option<f64>, f64)> = None;
+    let mut pending: Option<Printed> = None;
+    let mut keep = |section: &Section, month: (i64, i64), strike: f64, p: Printed| match section {
+        Section::Monthly(product, is_put) => rows.push(Row {
+            product: product.clone(),
+            is_put: *is_put,
+            month,
+            strike,
+            settle: p.settle,
+            oi: p.oi,
+        }),
+        Section::Weekly(weekday) => weeklies.push(WeeklyRow {
+            weekday: *weekday,
+            month,
+            strike,
+            settle: p.settle,
+            delta: p.delta,
+            oi: p.oi,
+        }),
+    };
     for line in pages.iter().flatten() {
         let line = line.trim();
         if trade_date.is_none()
@@ -1123,16 +1379,17 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
         }
         let words: Vec<&str> = line.split_whitespace().collect();
         // "OG PUT COMEX GOLD OPTIONS", "OG2 CALL GOLD OPTIONS"; any other product header
-        // ("GWW WED GOLD WEEKLY … OPTION", "SO CALL COMEX SILVER OPTIONS") ends it
+        // ("WMG WED MICRO GOLD WEEKLY … OPTION", "SO CALL COMEX SILVER OPTIONS") ends it
         if words.len() >= 3 && line.contains("OPTION") && !line.contains("----") {
             let is_og = words[0] == "OG"
                 || (words[0].starts_with("OG") && words[0][2..].parse::<u8>().is_ok());
             product = (is_og && line.contains("GOLD") && matches!(words[1], "PUT" | "CALL"))
-                .then(|| (words[0].to_string(), words[1] == "PUT"));
+                .then(|| Section::Monthly(words[0].to_string(), words[1] == "PUT"))
+                .or_else(|| weekly_product(&words, line).map(Section::Weekly));
             pending = None;
             continue;
         }
-        let Some((prod, is_put)) = product.clone() else {
+        let Some(section) = &product else {
             continue;
         };
         if words.len() == 1
@@ -1147,38 +1404,25 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
         if words.len() == 1
             && let Ok(strike) = words[0].parse::<f64>()
         {
-            if let Some((settle, oi)) = pending.take() {
-                rows.push(Row {
-                    product: prod,
-                    is_put,
-                    month: m,
-                    strike,
-                    settle,
-                    oi,
-                });
+            if let Some(printed) = pending.take() {
+                keep(section, m, strike, printed);
             }
             continue;
         }
         let Some((settle, oi)) = parse_data(&words) else {
             continue;
         };
+        let printed = Printed { settle, delta: parse_delta(&words), oi };
         // or at the start of the data line
         if let Some(strike) = words
             .first()
             .filter(|w| w.bytes().all(|c| c.is_ascii_digit()))
             .and_then(|w| w.parse::<f64>().ok())
         {
-            rows.push(Row {
-                product: prod,
-                is_put,
-                month: m,
-                strike,
-                settle,
-                oi,
-            });
+            keep(section, m, strike, printed);
             pending = None;
         } else {
-            pending = Some((settle, oi));
+            pending = Some(printed);
         }
     }
     let trade_date = trade_date.ok_or("this is not CME's metals options bulletin (Section 64)")?;
@@ -1193,6 +1437,7 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
     Ok(Bulletin {
         trade_date,
         rows,
+        weeklies,
         final_issue,
     })
 }
@@ -1248,7 +1493,7 @@ fn parse_data(words: &[&str]) -> Option<(Option<f64>, f64)> {
             .ok()
             .filter(|_| words[i].contains('.'))?;
         match words[i + 1] {
-            "+" | "-" | "UNCH" => Some(price),
+            "+" | "-" | "UNCH" | "NEW" => Some(price),
             w if (w.starts_with('+') || w.starts_with('-')) && w.len() > 1 => Some(price),
             _ => None,
         }
@@ -2190,6 +2435,151 @@ mod tests {
                 .collect();
             std::fs::write(out, csv).unwrap();
         }
+    }
+
+    #[test]
+    fn weekday_weeklies_find_their_expiry_and_side() {
+        let day = |m, d| super::super::days_from_civil(2027, m, d);
+        assert_eq!(
+            weekdays_of((2027, 1), 4).collect::<Vec<_>>(),
+            [day(1, 4), day(1, 11), day(1, 18), day(1, 25)]
+        );
+        // FEB27 options expire on 26 January: from the 27th the weeklies are on April futures
+        assert_eq!(weekly_underlying(day(1, 25)), (2027, 2));
+        assert_eq!(weekly_underlying(day(1, 27)), (2027, 4));
+        assert_eq!(weekly_underlying(super::super::days_from_civil(2026, 12, 29)), (2027, 2));
+        let words = |l: &'static str| (l.split_whitespace().collect::<Vec<_>>(), l);
+        let (w, l) = words("GMW MON GOLD WEEKLY MONDAY OPTION WEEK2");
+        assert_eq!(weekly_product(&w, l), Some(4));
+        let (w, l) = words("WMG WED MICRO GOLD WEEKLY WED OPTION WEEK4");
+        assert_eq!(weekly_product(&w, l), None);
+        assert_eq!(parse_delta(&words("---- 22.80 + 3.50 .3787 ---- 83 + 22").0), Some(0.3787));
+
+        // every Monday, both sides, at several strikes: back from the price and the delta alone
+        let settled = super::super::days_from_civil(2026, 12, 24) as f64 * 86_400.0 + 18.5 * 3600.0;
+        let smile = Smile::from_points(vec![(3400.0, 0.24), (3650.0, 0.20), (3900.0, 0.22)]);
+        let known = [(day(1, 8), &smile), (day(1, 22), &smile)];
+        let expiries: Vec<(i64, f64)> =
+            weekdays_of((2027, 1), 4).map(|d| (d, 3647.0)).collect();
+        let mut rows = Vec::new();
+        let mut truth = Vec::new();
+        for &(expiry, future) in &expiries {
+            let years = (expiry_epoch_s(expiry) - settled) / (365.0 * 86_400.0);
+            for strike in [3500.0, 3550.0, 3600.0, 3645.0, 3650.0, 3700.0, 3750.0, 3850.0] {
+                for is_put in [false, true] {
+                    // 5 % off the Friday options' IV
+                    let iv = smile.at(strike) * 1.05;
+                    let delta = delta_size(future, strike, iv, years, is_put);
+                    let settle = super::super::smile::price(future, strike, iv, years, is_put);
+                    rows.push(WeeklyRow {
+                        weekday: 4,
+                        month: (2027, 1),
+                        strike,
+                        settle: Some((settle * 10.0).round() / 10.0),
+                        delta: Some((delta * 1e4).round() / 1e4),
+                        oi: 1.0,
+                    });
+                    truth.push((expiry, is_put, iv));
+                }
+            }
+        }
+        let trade_day = super::super::days_from_civil(2026, 12, 24);
+        let found = resolve_weeklies(&rows, |_| Some(3647.0), &known, trade_day, settled);
+        assert_eq!(found.len(), rows.len());
+        for ((row, found), (expiry, is_put, iv)) in found.iter().zip(truth) {
+            assert_eq!((found.day, found.is_put), (expiry, is_put), "{row:?}");
+            assert!((found.iv / iv - 1.0).abs() < 0.03, "{row:?}");
+        }
+    }
+
+    /// VAYNEX_CME_PDF=<Section64 pdf>: what the Monday to Thursday weeklies change.
+    #[test]
+    #[ignore]
+    fn print_weeklies() {
+        let Ok(inp) = std::env::var("VAYNEX_CME_PDF") else {
+            return;
+        };
+        let b = parse_bulletin(&std::fs::read(inp).unwrap()).unwrap();
+        let mut without = b.clone();
+        without.weeklies.clear();
+        let spot = std::env::var("VAYNEX_CME_SPOT").unwrap().parse().unwrap();
+        let (all, old) = (b.snapshot(Some(spot)), without.snapshot(Some(spot)));
+        let printed: f64 = b.weeklies.iter().map(|r| r.oi).sum();
+        println!("weekly OI printed {printed}");
+        let mut by_day: std::collections::BTreeMap<i64, [f64; 4]> = Default::default();
+        for k in &all.strikes[old.strikes.len()..] {
+            let e = by_day.entry((k.expiry_s / 86_400.0) as i64).or_default();
+            e[usize::from(k.is_put)] += k.oi / OZ_PER_CONTRACT;
+            if (k.price - spot).abs() < 60.0 {
+                e[2] += k.iv;
+                e[3] += 1.0;
+            }
+        }
+        for (day, e) in by_day {
+            println!("day {day}: calls {} puts {} mean IV near {:.3}", e[0], e[1], e[2] / e[3]);
+        }
+        for r in b.weeklies.iter().filter(|r| r.oi > 0.0 && r.strike == 3650.0) {
+            println!("{r:?}");
+        }
+        for k in all.strikes[old.strikes.len()..].iter().filter(|k| (k.price - spot).abs() < 14.0) {
+            println!("{:.1} put {} day {} iv {:.3} oi {}", k.price, k.is_put, (k.expiry_s / 86_400.0) as i64, k.iv, k.oi);
+        }
+        for month in [(2026, 12), (2027, 1), (2027, 2), (2027, 3)] {
+            for p in ["OG", "OG1", "OG2", "OG3", "OG4", "OG5"] {
+                let f = parity_forward(b.rows.iter().filter(|r| r.product == p && r.month == month));
+                println!("{p} {month:?} future {f:?}");
+            }
+        }
+        let now = b.settle_epoch_s() + 3600.0;
+        for (name, snap) in [("without", &old), ("with", &all)] {
+            let mut feed = super::super::Feed::new("CME", true);
+            feed.update(Ok(snap.clone()));
+            let w = super::super::merge(
+                super::super::Asset::Gold,
+                &[&feed],
+                now,
+                super::super::ExpiryPick::All,
+            );
+            println!("{name}: net {:?} flip {:?}", w.net_gex, w.gamma_flip);
+        }
+    }
+
+    /// VAYNEX_CME_PDF=<Section64 pdf> VAYNEX_IV_OUT=<csv>: every row's IV, to compare with the
+    /// delta CME prints (product, side, years, futures price, strike, IV, month).
+    #[test]
+    #[ignore]
+    fn dump_ivs() {
+        let (Ok(inp), Ok(out)) = (
+            std::env::var("VAYNEX_CME_PDF"),
+            std::env::var("VAYNEX_IV_OUT"),
+        ) else {
+            return;
+        };
+        let b = parse_bulletin(&std::fs::read(inp).unwrap()).unwrap();
+        // without a spot price the strikes stay on the futures
+        let snap = b.snapshot(None);
+        let kept = b.rows.iter().filter(|r| {
+            r.oi > 0.0 && expiry_day(&r.product, r.month).is_some_and(|d| d >= b.trade_day())
+        });
+        let mut csv = String::new();
+        for (r, k) in kept.zip(&snap.strikes) {
+            assert_eq!((r.strike, r.is_put), (k.price, k.is_put));
+            let monthly = b.rows.iter().filter(|q| {
+                q.product == "OG" && underlying_month(q.month) == underlying_month(r.month)
+            });
+            csv.push_str(&format!(
+                "{},{},{},{},{},{},{}-{:02}\n",
+                r.product,
+                if r.is_put { "P" } else { "C" },
+                (k.expiry_s - b.settle_epoch_s()) / (365.0 * 86_400.0),
+                parity_forward(monthly).or(snap.reference).unwrap_or(0.0),
+                r.strike,
+                k.iv,
+                r.month.0,
+                r.month.1
+            ));
+        }
+        std::fs::write(out, csv).unwrap();
     }
 
     /// VAYNEX_PDF_TEXT=<pdf> VAYNEX_PDF_OUT=<txt>: the reader's lines, page by page.

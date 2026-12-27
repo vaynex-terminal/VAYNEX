@@ -272,6 +272,8 @@ pub struct KlineChart {
     rest: Rest,
     /// The OI Zones walls version last drawn: new walls (a CME file, a refresh) redraw it.
     oi_version: u64,
+    /// The room kept right of the live bar for the OI levels and the GEX / DEX columns (px).
+    oi_room: f32,
     /// Deleted Pine scripts seen so far: a new one takes its instances off this chart.
     removed_scripts: u64,
     /// The open right-click menu: where, for what (the chart, an indicator, a drawing), and the
@@ -480,6 +482,7 @@ impl KlineChart {
             last_maintenance_at: Instant::now(),
             rest: Rest::default(),
             oi_version: 0,
+            oi_room: 0.0,
             removed_scripts: data::chart::kline::indicators::removed_scripts(),
             basis_switch_started: None,
             prefetch: KlinePrefetch::default(),
@@ -1767,7 +1770,8 @@ impl KlineChart {
                         // the empty space right of the live bar may not hide the bars of a
                         // narrow pane (it is 180 px by default)
                         let world = self.viewport.horizontal_world;
-                        let max_offset = Self::max_right_gap_px(plot_width) / world.spacing();
+                        let max_offset =
+                            Self::max_right_gap_px(plot_width).max(self.oi_room) / world.spacing();
                         if world.offset() > max_offset {
                             self.viewport.horizontal_world = world.with_offset(max_offset);
                         }
@@ -2634,6 +2638,7 @@ impl KlineChart {
 
             // new OI walls reach the chart even while no trades arrive (market closed)
             let oi_version = crate::oi_zones::version();
+            self.make_room_for_oi();
             if oi_version != self.oi_version {
                 self.oi_version = oi_version;
                 if crate::oi_zones::enabled() {
@@ -3542,7 +3547,9 @@ impl KlineChart {
         };
         // the OI Zones settings travel with the walls, so a change redraws the chart
         moved.view = crate::oi_zones::view();
-        if moved.is_cme() {
+        if moved.asset == crate::oi_zones::Asset::Nasdaq {
+            moved.view.strike_min_pct = moved.view.us100_strike_min_pct;
+        } else if moved.is_cme() {
             moved.view.strike_min_pct = moved.view.cme_strike_min_pct;
         }
         moved.zones_on = crate::oi_zones::enabled();
@@ -6885,7 +6892,54 @@ impl KlineChart {
         if let Some(plot_width) = self.viewport.plot_width {
             gap_px = gap_px.min(Self::max_right_gap_px(plot_width));
         }
+        gap_px = gap_px.max(self.oi_room);
         HorizontalWorld::new(spacing, gap_px / spacing)
+    }
+
+    /// With the OI levels and the GEX / DEX columns on the right, a chart standing at its usual
+    /// distance from the price axis moves over so they do not lie on the candles, and goes back
+    /// when they are gone. A chart moved elsewhere by hand stays.
+    fn make_room_for_oi(&mut self) {
+        let Some(plot_width) = self.viewport.plot_width else {
+            return;
+        };
+        let room = if crate::oi_zones::enabled() && self.replay.is_none() {
+            let view = crate::oi_zones::view();
+            let columns = crate::oi_zones::for_ticker(&self.base_ticker()).map_or(0.0, |walls| {
+                crate::widget::chart::kline::options_em::lanes_room(&walls, &view).1
+            });
+            if columns > 0.0 {
+                let labels = if view.oi == crate::oi_zones::Place::Right {
+                    270.0
+                } else {
+                    30.0
+                };
+                let dom = crate::widget::chart::kline::options_em::dom_width(
+                    self.indicators.instances.instances().iter(),
+                    plot_width,
+                );
+                let most = if dom > 0.0 { 0.65 } else { 0.5 };
+                (columns + dom + labels).min(plot_width * most)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        if (room - self.oi_room).abs() < 1.0 {
+            return;
+        }
+        let world = self.viewport.horizontal_world;
+        let usual = |chart: &Self| {
+            let world = chart.default_world();
+            world.offset() * world.spacing()
+        };
+        let before = usual(self);
+        self.oi_room = room;
+        if (world.offset() * world.spacing() - before).abs() < 2.0 {
+            self.viewport.horizontal_world = world.with_offset(usual(self) / world.spacing());
+            self.render_invalidation.invalidate();
+        }
     }
 
     /// The most empty space the default view leaves right of the live bar: a quarter of the plot.

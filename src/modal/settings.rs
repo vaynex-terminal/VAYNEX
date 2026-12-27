@@ -527,7 +527,7 @@ impl Settings {
                         checkbox(data::util::size_short_numbers())
                             .label("Short numbers (12.4k, 1.25m from 10,000 up)")
                             .on_toggle(Message::SetSizeShort),
-                        text("Footprint, DOM, heatmap, order flow, tape, legend and volume tools. Coins / ounces is what the exchange counts, as ATAS, Bookmap and Sierra Chart show it: 12.04m USD of gold at 3,700 = 3254 oz = 32.5 lots; of BTC at 100,000 = 120 BTC. USD value is the way VAYNEX showed sizes before. Untick Short numbers to see every size in full (12,040,000). Only how numbers are written changes: signals and calculations stay the same. Applies at once. The order book and tape of the Bookmap page (DOM ladder, order depth, Time & Sales) are not changed here: they have their own setting, Order book and tape sizes, just below.")
+                        text("Footprint, DOM, heatmap, order flow, tape, legend, volume tools and option OI (GEX and DEX are always USD). Coins / ounces is what the exchange counts, as ATAS, Bookmap and Sierra Chart show it: 12.04m USD of gold at 3,700 = 3254 oz = 32.5 lots; of BTC at 100,000 = 120 BTC. USD value is the way VAYNEX showed sizes before. Untick Short numbers to see every size in full (12,040,000). Only how numbers are written changes: signals and calculations stay the same. Applies at once. The order book and tape of the Bookmap page (DOM ladder, order depth, Time & Sales) are not changed here: they have their own setting, Order book and tape sizes, just below.")
                             .size(11.5)
                             .style(style::secondary_text),
                     ]

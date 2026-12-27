@@ -1,7 +1,7 @@
 //! VAYNEX options and flow indicators painted by the chart itself:
 //! - Expected Move: the options' 1 / 2 sd move as a cone into the future, the day and week
 //!   levels, today's move range and the option walls (OpenMarket "Expected move" style);
-//! - GEX Profile: dealer gamma exposure per strike as a histogram by the price axis;
+//! - GEX Profile: dealer gamma (or delta) exposure per strike as a histogram by the price axis;
 //! - Flow Marks: per bar, the net value of the big trades (bought - sold);
 //! - Spot & Perp CVD: cumulative buying minus selling on the spot market and the perpetual;
 //! - Month & Year Profiles: a volume profile per month (POC / VAH / VAL named), the year's
@@ -9,6 +9,7 @@
 //!
 //! All show where things are, never what to trade.
 
+use crate::oi_zones::Place;
 use super::painting::{self, PaintInputs};
 use super::{KlineWidget, Scene, goldflow_profiles, money_label};
 use crate::style;
@@ -109,6 +110,353 @@ fn price_label(price: f64) -> String {
 fn signed_money(value: f64) -> String {
     let sign = if value < 0.0 { "-" } else { "+" };
     format!("{sign}{}", money_label(value.abs()))
+}
+
+/// The strikes with the biggest positive and the biggest negative value.
+fn biggest_each_way(levels: &[(f64, f64)]) -> [Option<f64>; 2] {
+    let best = |sign: f64| {
+        levels
+            .iter()
+            .filter(|l| l.1 * sign > 0.0)
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|l| l.0)
+    };
+    [best(1.0), best(-1.0)]
+}
+
+/// The calm and the fast side of the gamma flip.
+const CALM: Color = Color::from_rgb(0.30, 0.66, 0.80);
+const FAST: Color = Color::from_rgb(0.93, 0.66, 0.25);
+/// Calls and puts: red and green, as calls tend to sit where price is held back and puts where
+/// it is held up.
+const CALLS: Color = Color::from_rgb(0.93, 0.36, 0.38);
+const PUTS: Color = Color::from_rgb(0.30, 0.78, 0.48);
+/// The longest bar of a column alone on its side, and of columns sharing it.
+const BAR_ALONE: f32 = 130.0;
+const BAR_SHARED: f32 = 76.0;
+/// "C 744M P 921M" beside the bars.
+const LANE_TEXT: f32 = 80.0;
+const LANE_GAP: f32 = 8.0;
+/// The arrow that folds and opens the columns.
+const FOLD_BUTTON: f32 = 18.0;
+/// The calm / fast bar at the price axis, and the space before it.
+const STRIP_WIDTH: f32 = 14.0;
+const STRIP_ROOM: f32 = STRIP_WIDTH + 5.0;
+
+/// A size as short as it can be read: "98M", "2.6B", "521k".
+fn short_size(size: f64) -> String {
+    let (amount, unit) = if size >= 1e9 {
+        (size / 1e9, "B")
+    } else if size >= 1e6 {
+        (size / 1e6, "M")
+    } else if size >= 1e3 {
+        (size / 1e3, "k")
+    } else {
+        (size, "")
+    };
+    if amount < 9.95 && amount > 0.0 && !unit.is_empty() {
+        format!("{amount:.1}{unit}")
+    } else {
+        format!("{amount:.0}{unit}")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Measure {
+    Oi,
+    Gex,
+    Dex,
+}
+
+/// One column of bars: a pair at every strike, the calls over the puts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lane {
+    measure: Measure,
+    place: Place,
+    x: f32,
+    /// The longest bar.
+    bar: f32,
+}
+
+impl Lane {
+    fn width(&self) -> f32 {
+        self.bar + LANE_TEXT
+    }
+}
+
+/// What the gamma at a strike says about price arriving there, by the usual dealer assumption:
+/// more call gamma slows it (support below the price, resistance above), more put gamma lets it
+/// run through, and nearly equal sides say nothing.
+fn strike_word(price: f64, calls: f64, puts: f64, last: f64) -> (&'static str, Option<Color>) {
+    let net = calls - puts;
+    if net.abs() < (calls + puts) * 0.15 {
+        ("MIXED", None)
+    } else if net < 0.0 {
+        ("BREAK", Some(FAST))
+    } else if price > last {
+        ("RESIST", Some(CALLS))
+    } else {
+        ("SUPPORT", Some(PUTS))
+    }
+}
+
+fn word_says(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "SUPPORT" => "hedging tends to slow a fall here",
+        "RESIST" => "hedging tends to slow a rise here",
+        "BREAK" => "price tends to run through here",
+        "MIXED" => "the two sides nearly cancel",
+        _ => return None,
+    })
+}
+
+/// Whether the calm / fast bar is drawn.
+fn has_strip(walls: &crate::oi_zones::Walls, view: &crate::oi_zones::OiView) -> bool {
+    view.gamma_strip
+        && walls.gamma_flip.is_some()
+        && walls.reference.is_some()
+        && gamma_bias(&walls.gex_strikes).is_some_and(|b| b.1 != 0)
+}
+
+/// Whether GEX and DEX are folded into the bar at the price axis.
+fn is_folded(walls: &crate::oi_zones::Walls, view: &crate::oi_zones::OiView) -> bool {
+    view.folded
+        && ((view.gex != Place::Off && !walls.gex_sides.is_empty())
+            || (view.dex != Place::Off && !walls.dex_sides.is_empty()))
+}
+
+/// The room of the bar at the price axis.
+fn strip_room(walls: &crate::oi_zones::Walls, view: &crate::oi_zones::OiView) -> f32 {
+    if has_strip(walls, view) || is_folded(walls, view) {
+        STRIP_ROOM
+    } else {
+        0.0
+    }
+}
+
+/// The columns shown and where: on the right from the price axis GEX, DEX, OI; on the left the
+/// same from the edge.
+fn exposure_lanes(
+    walls: &crate::oi_zones::Walls,
+    view: &crate::oi_zones::OiView,
+    plot: Rectangle,
+) -> Vec<Lane> {
+    let gex = view.gex != Place::Off && !walls.gex_sides.is_empty();
+    let dex = view.dex != Place::Off && !walls.dex_sides.is_empty();
+    let wanted = [
+        (Measure::Gex, view.gex, view.folded || !gex),
+        (Measure::Dex, view.dex, view.folded || !dex),
+        (Measure::Oi, view.oi_bars, walls.strikes.is_empty()),
+    ];
+    let mut lanes = Vec::new();
+    for place in [Place::Left, Place::Center, Place::Right] {
+        let here: Vec<Measure> =
+            wanted.iter().filter(|w| w.1 == place && !w.2).map(|w| w.0).collect();
+        let bar = if here.len() == 1 { BAR_ALONE } else { BAR_SHARED };
+        let lane = |measure: Measure| Lane {
+            measure,
+            place,
+            x: 0.0,
+            bar,
+        };
+        let total: f32 = here.iter().map(|m| lane(*m).width() + LANE_GAP).sum();
+        let mut along = 0.0;
+        for measure in &here {
+            let mut lane = lane(*measure);
+            let x = match place {
+                Place::Left => plot.x + along,
+                Place::Center => {
+                    plot.x + (plot.width - total) * 0.5 + along
+                }
+                _ => {
+                    plot.x + plot.width - strip_room(walls, view) - lane.width() - along
+                }
+            };
+            lane.x = x;
+            along += lane.width() + LANE_GAP;
+            lanes.push(lane);
+        }
+    }
+    lanes
+}
+
+/// Where the arrow stands that folds the GEX and DEX columns (`columns`: the plot without the
+/// DOM), or opens them again from the bar at the price axis.
+fn fold_button(
+    walls: &crate::oi_zones::Walls,
+    view: &crate::oi_zones::OiView,
+    columns: Rectangle,
+    plot: Rectangle,
+) -> Option<Rectangle> {
+    let size = Size::new(FOLD_BUTTON, FOLD_BUTTON);
+    if is_folded(walls, view) {
+        let x = plot.x + plot.width - (STRIP_WIDTH + FOLD_BUTTON) * 0.5;
+        return Some(Rectangle::new(Point::new(x, plot.y + 2.0), size));
+    }
+    let lanes = exposure_lanes(walls, view, columns);
+    let lane = lanes.iter().find(|l| l.measure != Measure::Oi)?;
+    let top = plot.y + if lane.place == Place::Left { 72.0 } else { 0.0 };
+    let x = if lane.place == Place::Right {
+        lane.x + lane.width() - FOLD_BUTTON
+    } else {
+        lane.x
+    };
+    Some(Rectangle::new(Point::new(x, top + 1.0), size))
+}
+
+/// One strike of the folded bar.
+struct FoldedRow {
+    price: f64,
+    /// (calls, puts)
+    gex: (f64, f64),
+    dex: (f64, f64),
+    y: f32,
+    /// The distance to the next strike on the screen, at the scale of the chart.
+    step_px: f32,
+    /// Its size against the heaviest strike of all, 0 to 1.
+    share: f32,
+}
+
+/// How the OI is shown in the user's size mode (Settings > Data > Show sizes as): what the
+/// ounces / coins are multiplied by, and what stands before and after the number.
+fn oi_scale(
+    walls: &crate::oi_zones::Walls,
+    mode: data::util::SizeDisplay,
+) -> (f64, &'static str, &'static str) {
+    use crate::oi_zones::Asset;
+    use data::util::SizeDisplay;
+    match (mode, walls.reference, walls.asset) {
+        (SizeDisplay::Usd, Some(price), _) if price > 0.0 => (price, "$", ""),
+        (SizeDisplay::Lots, _, Asset::Gold) => (0.01, "", " lots"),
+        (_, _, Asset::Gold) => (1.0, "", " oz"),
+        (_, _, Asset::Bitcoin) => (1.0, "", " BTC"),
+        (_, _, Asset::Nasdaq) => (1.0, "", " NDX"),
+    }
+}
+
+/// An open interest as text: "918k oz", "9.2k lots", "$3.34b".
+pub(super) fn oi_text(
+    walls: &crate::oi_zones::Walls,
+    mode: data::util::SizeDisplay,
+    oi: f64,
+) -> String {
+    let (scale, before, after) = oi_scale(walls, mode);
+    let size = oi * scale;
+    let number = if !data::util::size_short_numbers() || !before.is_empty() {
+        data::util::fmt_size_value(size)
+    } else if walls.has_native_strikes() {
+        format!("{size:.2}")
+    } else if size >= 10_000.0 {
+        format!("{:.0}k", size / 1000.0)
+    } else if size >= 1000.0 {
+        format!("{:.1}k", size / 1000.0)
+    } else {
+        format!("{size:.0}")
+    };
+    format!("{before}{number}{after}")
+}
+
+/// The usual distance between two strikes: the lower quarter of all distances, so that the wide
+/// steps far from the price do not count.
+fn strike_step(prices: impl Iterator<Item = f64>) -> Option<f64> {
+    let mut prices: Vec<f64> = prices.collect();
+    prices.sort_by(f64::total_cmp);
+    let mut steps: Vec<f64> =
+        prices.windows(2).map(|w| w[1] - w[0]).filter(|step| *step > 0.05).collect();
+    steps.sort_by(f64::total_cmp);
+    steps.get(steps.len() / 4).copied()
+}
+
+/// How thick a mark of the folded bar is when two strikes are `step_px` apart on the screen: it
+/// grows and shrinks with the price scale, and a heavy strike stays visible zoomed far out.
+fn mark_thickness(step_px: f32, share: f32) -> f32 {
+    (step_px * (0.08 + 0.62 * share)).clamp(1.0 + 1.5 * share, 40.0)
+}
+
+/// Where a word of `height` px stands in `from..to`: the spot with the lightest marks behind
+/// it, the nearest to the middle among equals.
+fn quiet_spot(rows: &[FoldedRow], from: f32, to: f32, height: f32) -> f32 {
+    let middle = (from + to - height) * 0.5;
+    let weight = |top: f32| {
+        rows.iter()
+            .filter(|r| r.y >= top - 5.0 && r.y <= top + height + 5.0)
+            .map(|r| r.share)
+            .fold(0.0_f32, f32::max)
+    };
+    let mut best = (weight(middle), 0.0_f32, middle);
+    let mut top = from + 4.0;
+    while top + height <= to - 4.0 {
+        let here = (weight(top), (top - middle).abs(), top);
+        if here.0 < best.0 - 0.05 || (here.0 < best.0 + 0.05 && here.1 < best.1) {
+            best = here;
+        }
+        top += 6.0;
+    }
+    best.2
+}
+
+/// The DOM's part of the plot/// The DOM's part of the plot at the price axis (the order book, or the DOM levels with their
+/// sizes): the columns stand left of it.
+pub(crate) fn dom_width<'a>(
+    instances: impl Iterator<Item = &'a data::chart::kline::IndicatorInstance>,
+    plot_width: f32,
+) -> f32 {
+    let mut width = 0.0_f32;
+    for instance in instances {
+        let config = instance.config.value();
+        let here = match instance.kind.as_str() {
+            super::dom_histogram::ID => {
+                let pct = config.get("width_pct").and_then(|v| v.as_f64()).unwrap_or(18.0);
+                plot_width * pct.clamp(5.0, 60.0) as f32 / 100.0 + 8.0
+            }
+            DOM_LEVELS
+                if config.get("show_live").and_then(|v| v.as_bool()).unwrap_or(true) =>
+            {
+                plot_width * DOM_LEVELS_SHARE + 62.0
+            }
+            _ => continue,
+        };
+        width = width.max(here);
+    }
+    width
+}
+
+pub(crate) const DOM_LEVELS: &str = "core.vaynex-dom-levels";
+/// The longest DOM level beside the columns, as a part of the plot.
+pub(crate) const DOM_LEVELS_SHARE: f32 = 0.12;
+
+/// The width the columns take on the left and on the right of the plot.
+pub(crate) fn lanes_room(
+    walls: &crate::oi_zones::Walls,
+    view: &crate::oi_zones::OiView,
+) -> (f32, f32) {
+    let plot = Rectangle::new(Point::ORIGIN, Size::new(1000.0, 100.0));
+    let lanes = exposure_lanes(walls, view, plot);
+    let room = |place| {
+        lanes
+            .iter()
+            .filter(|l| l.place == place)
+            .map(|l| l.width() + LANE_GAP)
+            .sum::<f32>()
+    };
+    (room(Place::Left), room(Place::Right) + strip_room(walls, view))
+}
+
+/// What the net gamma says about the market's pace, and its sign; 0 when the two sides nearly
+/// cancel (a net under a twentieth of everything on the chain).
+fn gamma_bias(gex: &[(f64, f64)]) -> Option<(&'static str, i8)> {
+    let net: f64 = gex.iter().map(|g| g.1).sum();
+    let gross: f64 = gex.iter().map(|g| g.1.abs()).sum();
+    if gross <= 0.0 {
+        return None;
+    }
+    Some(if net.abs() < gross * 0.05 {
+        ("GEX near zero: no lean", 0)
+    } else if net > 0.0 {
+        ("GEX +: tends to range", 1)
+    } else {
+        ("GEX -: tends to run", -1)
+    })
 }
 
 /// A box of text lines at the bottom-left of the plot (`lift` px above the bottom).
@@ -609,14 +957,18 @@ impl KlineWidget<'_> {
         scene: &Scene,
         palette: &iced::theme::palette::Extended,
     ) {
-        if !self.has_indicator(GEX_PROFILE) {
-            return;
-        }
         const ID: &str = GEX_PROFILE;
-        let _alpha = self.indicator_alpha(ID);
         let Some(walls) = self.oi_walls.as_deref() else {
             return;
         };
+        if !self.has_indicator(ID) {
+            if walls.zones_on {
+                self.paint_exposure_lanes(frame, scene, palette, walls);
+            }
+            return;
+        }
+        let _alpha = self.indicator_alpha(ID);
+        let delta = self.input_str(ID, "show", "GEX") == "DEX";
         let plot = *scene.primary_plot();
         let anchor = scene
             .primary
@@ -626,8 +978,8 @@ impl KlineWidget<'_> {
             .flatten();
         let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let in_view = |y: f32| y >= plot.y && y <= plot.y + plot.height;
-        let width =
-            plot.width * (self.input_f64(ID, "width_pct", 14.0).clamp(4.0, 40.0) as f32 / 100.0);
+        let width_pct = self.input_f64(ID, "width_pct", 14.0).clamp(4.0, 40.0);
+        let width = plot.width * (width_pct as f32 / 100.0);
         let min_share = self.input_f64(ID, "min_pct", 1.0).clamp(0.0, 50.0) / 100.0;
         let show_values = self.input_bool(ID, "show_values", true);
         let on_left = self.input_str(ID, "side", "Right") == "Left";
@@ -635,25 +987,42 @@ impl KlineWidget<'_> {
         let neg = self.input_color(ID, "neg_color", Color::from_rgb8(239, 120, 60));
         let opacity = (self.input_f64(ID, "opacity", 80.0) / 100.0).clamp(0.1, 1.0) as f32;
 
-        let rows: Vec<(f64, f64, f32)> = walls
-            .gex_strikes
+        let show_max = self.input_bool(ID, "show_max", true);
+        let show_bias = self.input_bool(ID, "show_bias", true);
+        let (name, levels, net) = if delta {
+            ("DEX", &walls.dex_strikes, walls.net_dex)
+        } else {
+            ("GEX", &walls.gex_strikes, walls.net_gex)
+        };
+
+        let rows: Vec<(f64, f64, f32)> = levels
             .iter()
             .map(|(p, g)| (*p, *g, y_of(*p)))
             .filter(|r| in_view(r.2))
             .collect();
         let biggest = rows.iter().map(|r| r.1.abs()).fold(0.0_f64, f64::max);
+        let maxima = if show_max {
+            biggest_each_way(levels)
+        } else {
+            [None, None]
+        };
+        let is_max = |price: f64| maxima.contains(&Some(price));
         frame.with_clip(plot, |frame| {
-            let edge = if on_left { plot.x } else { plot.x + plot.width };
+            let edge = if on_left {
+                plot.x
+            } else {
+                plot.x + plot.width
+            };
             if biggest <= 0.0 {
                 let note = walls
                     .note
                     .clone()
-                    .unwrap_or_else(|| "no gamma data in view".into());
+                    .unwrap_or_else(|| format!("no {name} data in view"));
                 text(
                     frame,
                     edge + if on_left { 8.0 } else { -8.0 },
                     plot.y + 14.0,
-                    format!("GEX: {note}"),
+                    format!("{name}: {note}"),
                     palette.background.strong.text,
                     10.5,
                     !on_left,
@@ -675,7 +1044,7 @@ impl KlineWidget<'_> {
                 .clamp(2.0, 14.0);
             let mut labelled: Vec<&(f64, f64, f32)> = rows
                 .iter()
-                .filter(|r| r.1.abs() >= biggest * min_share)
+                .filter(|r| r.1.abs() >= biggest * min_share || is_max(r.0))
                 .collect();
             for (_, g, y) in &labelled {
                 let w = (g.abs() / biggest) as f32 * width;
@@ -687,46 +1056,672 @@ impl KlineWidget<'_> {
                     c.scale_alpha(opacity),
                 );
             }
-            if show_values {
-                labelled.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
-                for (price, g, y) in labelled.into_iter().take(8) {
-                    let w = (g.abs() / biggest) as f32 * width;
-                    let c = if *g >= 0.0 { pos } else { neg };
-                    let content = format!("{} {}", price_label(*price), signed_money(*g));
-                    let cw = content.chars().count() as f32 * 10.0 * 0.6;
-                    if on_left {
-                        let at = painting::marks::reserve_label_slot(
-                            edge + w + 4.0,
-                            edge + w + 4.0 + cw,
-                            *y,
-                            12.0,
-                        );
-                        text(frame, edge + w + 4.0, at, content, c, 10.0, false);
+            // the two biggest strikes first: their labels keep their place
+            labelled.sort_by(|a, b| {
+                (is_max(b.0), b.1.abs())
+                    .partial_cmp(&(is_max(a.0), a.1.abs()))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for (price, g, y) in labelled.into_iter().take(8) {
+                let max = is_max(*price);
+                // the legend's rows are at the top left
+                let on_legend = on_left && *y < plot.y + 64.0;
+                if on_legend || !show_values && !max {
+                    continue;
+                }
+                let w = (g.abs() / biggest) as f32 * width;
+                let c = if *g >= 0.0 { pos } else { neg };
+                let mut content = format!("{} {}", price_label(*price), signed_money(*g));
+                if max {
+                    content = format!("{name} max {content}");
+                }
+                let cw = content.chars().count() as f32 * 10.0 * 0.6;
+                let near = w + 4.0;
+                let far = near + cw;
+                let (x0, x1) = if on_left {
+                    (edge + near, edge + far)
+                } else {
+                    (edge - far, edge - near)
+                };
+                let at = painting::marks::reserve_label_slot(x0, x1, *y, 12.0);
+                let x = if on_left { x0 } else { x1 };
+                text(frame, x, at, content, c, 10.0, !on_left);
+                if max {
+                    let (from, to) = if on_left {
+                        (x1 + 6.0, plot.x + plot.width)
                     } else {
-                        let at = painting::marks::reserve_label_slot(
-                            edge - w - 4.0 - cw,
-                            edge - w - 4.0,
-                            *y,
-                            12.0,
-                        );
-                        text(frame, edge - w - 4.0, at, content, c, 10.0, true);
-                    }
+                        (plot.x, x0 - 6.0)
+                    };
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(from, *y), Point::new(to, *y)),
+                        dashed(&[4.0, 5.0])
+                            .with_color(c.scale_alpha(opacity * 0.7))
+                            .with_width(1.0),
+                    );
                 }
             }
-            let title = match walls.net_gex {
+            let title = match net {
+                Some(net) if delta => format!("DEX per strike · net {}", signed_money(net)),
                 Some(net) => format!("GEX per strike · net {} per 1%", signed_money(net)),
-                None => "GEX per strike".to_string(),
+                None => format!("{name} per strike"),
             };
-            text(
-                frame,
-                edge + if on_left { 8.0 } else { -8.0 },
-                plot.y + 38.0,
-                title,
-                palette.background.strong.text.scale_alpha(0.8),
-                10.5,
-                !on_left,
+            // always at the top right: the legend is on the left
+            let x = plot.x + plot.width - 8.0;
+            let line = |frame: &mut PaintInputs, y: f32, content: String, c: Color| {
+                let w = content.chars().count() as f32 * 10.5 * 0.6;
+                let at = painting::marks::reserve_label_slot(x - w, x, y, 13.0);
+                text(frame, x, at, content, c, 10.5, true);
+            };
+            let quiet = palette.background.strong.text.scale_alpha(0.8);
+            let top = plot.y + 38.0;
+            line(frame, top, title, quiet);
+            if show_bias && let Some((words, sign)) = gamma_bias(&walls.gex_strikes) {
+                let c = match sign {
+                    1 => pos,
+                    -1 => neg,
+                    _ => quiet,
+                };
+                line(frame, top + 14.0, words.into(), c);
+            }
+        });
+    }
+
+    /// The calm and the fast side of the gamma flip as a very faint ground under the candles.
+    pub(super) fn paint_gamma_zones(&self, frame: &mut PaintInputs, scene: &Scene) {
+        let Some(walls) = self.oi_walls.as_deref().filter(|w| {
+            w.zones_on && w.view.gamma_zones && w.view.gex != Place::Off
+        }) else {
+            return;
+        };
+        let bias = gamma_bias(&walls.gex_strikes).map_or(0, |b| b.1);
+        let (Some(flip), Some(price)) = (walls.gamma_flip, walls.reference) else {
+            return;
+        };
+        if bias == 0 || self.has_indicator(GEX_PROFILE) {
+            return;
+        }
+        let plot = *scene.primary_plot();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let _alpha = painting::AlphaScope::percent(walls.view.opacity);
+        let bottom = plot.y + plot.height;
+        let split = scene
+            .map_primary_plot_with_anchor_f32(flip as f32, anchor)
+            .clamp(plot.y, bottom);
+        // the price stands on the side its net gamma says; the other is beyond the flip
+        let above = if price >= flip { bias } else { -bias };
+        frame.with_clip(plot, |frame| {
+            for (from, to, sign, y) in [
+                (plot.y, split, above, split - 9.0),
+                (split, bottom, -above, split + 9.0),
+            ] {
+                let (word, c) = if sign > 0 {
+                    ("CALM ZONE", CALM)
+                } else {
+                    ("FAST ZONE", FAST)
+                };
+                if to - from < 1.0 {
+                    continue;
+                }
+                frame.fill_rectangle(
+                    Point::new(plot.x, from),
+                    Size::new(plot.width, to - from),
+                    c.scale_alpha(0.008),
+                );
+                // (the legend is at the top left)
+                if to - from > 20.0 && y > plot.y + 70.0 {
+                    text(frame, plot.x + 8.0, y, word.into(), c.scale_alpha(0.8), 9.5, false);
+                }
+            }
+        });
+    }
+
+    /// The plot without the DOM at the price axis, where the columns stand.
+    fn columns_plot(&self, scene: &Scene) -> Rectangle {
+        let plot = *scene.primary_plot();
+        let dom = dom_width(self.instances_shown(), plot.width);
+        Rectangle { width: (plot.width - dom).max(1.0), ..plot }
+    }
+
+    /// Whether the OI button's columns or its calm / fast bar stand at the right.
+    pub(super) fn columns_at_right(&self) -> bool {
+        !self.has_indicator(GEX_PROFILE)
+            && self
+                .oi_walls
+                .as_deref()
+                .is_some_and(|w| w.zones_on && lanes_room(w, &w.view).1 > 0.0)
+    }
+
+    /// How far the DOM stands from the price axis: the folded bar's room.
+    pub(super) fn dom_inset(&self) -> f32 {
+        let folded = !self.has_indicator(GEX_PROFILE)
+            && self
+                .oi_walls
+                .as_deref()
+                .is_some_and(|w| w.zones_on && is_folded(w, &w.view));
+        if folded { STRIP_ROOM } else { 0.0 }
+    }
+
+    /// Whether a point is on the arrow that folds or opens the columns.
+    pub(super) fn gamma_fold_at(&self, scene: &Scene, at: Point) -> bool {
+        if self.has_indicator(GEX_PROFILE) {
+            return false;
+        }
+        let Some(walls) = self.oi_walls.as_deref().filter(|w| w.zones_on) else {
+            return false;
+        };
+        fold_button(walls, &walls.view, self.columns_plot(scene), *scene.primary_plot())
+            .is_some_and(|button| button.contains(at))
+    }
+
+    /// The strikes of the folded bar in view, GEX and DEX together.
+    fn folded_rows(&self, scene: &Scene, walls: &crate::oi_zones::Walls) -> Vec<FoldedRow> {
+        let plot = *scene.primary_plot();
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+        let step = strike_step(walls.gex_sides.iter().chain(&walls.dex_sides).map(|s| s.0));
+        let mut rows: Vec<FoldedRow> = Vec::new();
+        for (sides, delta, shown) in [
+            (&walls.gex_sides, false, walls.view.gex != Place::Off),
+            (&walls.dex_sides, true, walls.view.dex != Place::Off),
+        ] {
+            for &(price, calls, puts) in sides.iter().filter(|_| shown) {
+                let y = y_of(price);
+                // (the arrow is at the top)
+                if y < plot.y + 24.0 || y > plot.y + plot.height {
+                    continue;
+                }
+                let at = match rows.iter().position(|r| (r.price - price).abs() < 0.05) {
+                    Some(at) => at,
+                    None => {
+                        rows.push(FoldedRow {
+                            price,
+                            gex: (0.0, 0.0),
+                            dex: (0.0, 0.0),
+                            y,
+                            step_px: step.map_or(24.0, |step| {
+                                (y_of(price - step * 0.5) - y_of(price + step * 0.5)).abs()
+                            }),
+                            share: 0.0,
+                        });
+                        rows.len() - 1
+                    }
+                };
+                if delta {
+                    rows[at].dex = (calls, puts);
+                } else {
+                    rows[at].gex = (calls, puts);
+                }
+            }
+        }
+        rows.sort_by(|a, b| a.price.total_cmp(&b.price));
+        // against every strike, not only those in view: zooming in must not make a small one heavy
+        let most = |sides: &[(f64, f64, f64)]| {
+            sides.iter().map(|s| s.1.max(s.2)).fold(0.0_f64, f64::max).max(1e-9)
+        };
+        let (most_gex, most_dex) = (most(&walls.gex_sides), most(&walls.dex_sides));
+        for r in &mut rows {
+            r.share =
+                (r.gex.0.max(r.gex.1) / most_gex).max(r.dex.0.max(r.dex.1) / most_dex) as f32;
+        }
+        rows
+    }
+
+    /// GEX and DEX as marks in the bar at the price axis: one at every strike, the bigger the
+    /// thicker and the stronger, in the colour of what to expect there; numbers on mouse-over.
+    fn paint_folded_marks(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &iced::theme::palette::Extended,
+        rows: &[FoldedRow],
+    ) {
+        let plot = *scene.primary_plot();
+        let x = plot.x + plot.width - STRIP_WIDTH;
+        let quiet = palette.background.strong.text.scale_alpha(0.85);
+        let last = self
+            .coordinates()
+            .series
+            .first()
+            .and_then(|s| s.latest_point())
+            .map_or(0.0, |p| p.kline.close.to_f64());
+        // the light ones first: zoomed out a heavy mark covers its neighbours, not they it
+        let mut rows: Vec<&FoldedRow> = rows.iter().collect();
+        rows.sort_by(|a, b| a.share.total_cmp(&b.share));
+        frame.with_clip(plot, |frame| {
+            for row in rows {
+                let (word, c) = if row.gex.0 + row.gex.1 > 0.0 {
+                    strike_word(row.price, row.gex.0, row.gex.1, last)
+                } else {
+                    ("", None)
+                };
+                let c = c.unwrap_or(quiet);
+                let thick = mark_thickness(row.step_px, row.share);
+                let reach = row.step_px.clamp(4.0, 40.0);
+                frame.fill_rectangle(
+                    Point::new(x, row.y - thick * 0.5),
+                    Size::new(STRIP_WIDTH, thick),
+                    c.scale_alpha(0.15 + 0.80 * row.share),
+                );
+                let mut lines = vec![(
+                    format!("{} {word}", price_label(row.price)),
+                    if word.is_empty() { palette.background.base.text } else { c },
+                )];
+                if let Some(says) = word_says(word) {
+                    lines.push((says.into(), quiet));
+                }
+                for (name, (calls, puts)) in [("GEX", row.gex), ("DEX", row.dex)] {
+                    if calls + puts <= 0.0 {
+                        continue;
+                    }
+                    let sign = if calls < puts { '-' } else { '+' };
+                    lines.push((
+                        format!("{name} net {sign}${}", short_size((calls - puts).abs())),
+                        palette.background.base.text,
+                    ));
+                    lines.push((format!("  calls ${}", short_size(calls)), CALLS));
+                    lines.push((format!("  puts  ${}", short_size(puts)), PUTS));
+                }
+                lines.push(("an estimate, not a trade signal".into(), quiet));
+                super::labels::tip(super::labels::Tip {
+                    area: Rectangle::new(
+                        Point::new(x - 4.0, row.y - reach * 0.5),
+                        Size::new(STRIP_WIDTH + 4.0, reach),
+                    ),
+                    lines,
+                });
+            }
+        });
+    }
+
+    /// The arrow over the columns.
+    fn paint_fold_button(
+        frame: &mut PaintInputs,
+        palette: &iced::theme::palette::Extended,
+        button: Rectangle,
+        folded: bool,
+        right: bool,
+    ) {
+        // it points where the columns will go: out of the axis, or back to it
+        let side = if folded == right { -1.0 } else { 1.0 };
+        let c = button.center();
+        let path = canvas::Path::new(|p| {
+            p.move_to(Point::new(c.x - 2.5 * side, c.y - 4.5));
+            p.line_to(Point::new(c.x + 2.5 * side, c.y));
+            p.line_to(Point::new(c.x - 2.5 * side, c.y + 4.5));
+        });
+        frame.stroke(
+            &path,
+            canvas::Stroke::default()
+                .with_color(palette.background.base.text.scale_alpha(0.9))
+                .with_width(1.6),
+        );
+        super::labels::tip(super::labels::Tip {
+            area: button,
+            lines: vec![(
+                if folded { "open GEX and DEX" } else { "fold GEX and DEX" }.into(),
+                palette.background.base.text,
+            )],
+        });
+    }
+
+    /// The calm / fast bar along the price axis: the two sides of the gamma flip, each with its
+    /// word, and a mark at the price.
+    fn paint_gamma_strip(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &iced::theme::palette::Extended,
+        walls: &crate::oi_zones::Walls,
+        rows: &[FoldedRow],
+    ) {
+        let (Some(flip), Some(reference)) = (walls.gamma_flip, walls.reference) else {
+            return;
+        };
+        if !has_strip(walls, &walls.view) {
+            return;
+        }
+        let bias = gamma_bias(&walls.gex_strikes).map_or(0, |b| b.1);
+        // folded it stands at the price axis with the DOM left of it, else beside the columns
+        let plot = if rows.is_empty() { self.columns_plot(scene) } else { *scene.primary_plot() };
+        let bottom = plot.y + plot.height;
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let y_of = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+        let split = y_of(flip).clamp(plot.y, bottom);
+        let above = if reference >= flip { bias } else { -bias };
+        let x = plot.x + plot.width - STRIP_WIDTH;
+        let quiet = palette.background.strong.text.scale_alpha(0.85);
+        frame.with_clip(plot, |frame| {
+            for (from, to, sign) in [(plot.y, split, above), (split, bottom, -above)] {
+                if to - from < 1.0 {
+                    continue;
+                }
+                let (word, c, says) = if sign > 0 {
+                    ("CALM", CALM, "moves tend to slow on this side of the gamma flip")
+                } else {
+                    ("FAST", FAST, "moves tend to speed up on this side of the gamma flip")
+                };
+                frame.fill_rectangle(
+                    Point::new(x, from),
+                    Size::new(STRIP_WIDTH, to - from),
+                    c.scale_alpha(0.17),
+                );
+                // (the arrow is at the top of the folded bar)
+                let from = if rows.is_empty() { from } else { from.max(plot.y + 24.0) };
+                if to - from > 56.0 {
+                    let first = quiet_spot(rows, from, to, 44.0) + 5.5;
+                    for (i, letter) in word.chars().enumerate() {
+                        frame.fill_text(canvas::Text {
+                            content: letter.to_string(),
+                            position: Point::new(x + STRIP_WIDTH * 0.5, first + 11.0 * i as f32),
+                            color: palette.background.base.text,
+                            size: 10.0.into(),
+                            align_x: iced::Alignment::Center.into(),
+                            align_y: iced::Alignment::Center.into(),
+                            font: style::MONO,
+                            ..Default::default()
+                        });
+                    }
+                }
+                if !rows.is_empty() {
+                    continue;
+                }
+                super::labels::tip(super::labels::Tip {
+                    area: Rectangle::new(Point::new(x, from), Size::new(STRIP_WIDTH, to - from)),
+                    lines: vec![
+                        (format!("{word} \u{b7} gamma flip {flip:.2}"), c),
+                        (says.into(), quiet),
+                        ("an estimate, not a trade signal".into(), quiet),
+                    ],
+                });
+            }
+            // (the chart's own last price, the one its axis shows)
+            let last = self
+                .coordinates()
+                .series
+                .first()
+                .and_then(|s| s.latest_point())
+                .map_or(reference, |p| p.kline.close.to_f64());
+            frame.fill_rectangle(
+                Point::new(x - 3.0, y_of(last) - 1.0),
+                Size::new(STRIP_WIDTH + 3.0, 2.0),
+                palette.background.base.text,
             );
         });
+    }
+
+    /// The columns of the OI button: at every strike a bar of the calls and one of the puts, so
+    /// the longer of the two and the heavy strikes show at a glance; sizes beside the heavy ones.
+    fn paint_exposure_lanes(
+        &self,
+        frame: &mut PaintInputs,
+        scene: &Scene,
+        palette: &iced::theme::palette::Extended,
+        walls: &crate::oi_zones::Walls,
+    ) {
+        let plot = self.columns_plot(scene);
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let _alpha = painting::AlphaScope::percent(walls.view.opacity);
+        let rows = if is_folded(walls, &walls.view) {
+            self.folded_rows(scene, walls)
+        } else {
+            Vec::new()
+        };
+        self.paint_folded_marks(frame, scene, palette, &rows);
+        self.paint_gamma_strip(frame, scene, palette, walls, &rows);
+        let quiet = palette.background.strong.text.scale_alpha(0.85);
+        let last = self
+            .coordinates()
+            .series
+            .first()
+            .and_then(|s| s.latest_point())
+            .map(|p| p.kline.close.to_f64())
+            .or(walls.reference)
+            .unwrap_or(0.0);
+        let lanes = exposure_lanes(walls, &walls.view, plot);
+        if let Some(button) =
+            fold_button(walls, &walls.view, plot, *scene.primary_plot())
+        {
+            let folded = is_folded(walls, &walls.view);
+            let right = folded
+                || lanes
+                    .iter()
+                    .find(|l| l.measure != Measure::Oi)
+                    .is_some_and(|l| l.place != Place::Left);
+            Self::paint_fold_button(frame, palette, button, folded, right);
+        }
+        for lane in lanes {
+            let oi_sides: Vec<(f64, f64, f64)>;
+            let oi_shown = oi_scale(walls, data::util::size_display());
+            let (name, sides) = match lane.measure {
+                Measure::Gex => ("GEX", &walls.gex_sides),
+                Measure::Dex => ("DEX", &walls.dex_sides),
+                _ => {
+                    let mut sides: Vec<(f64, f64, f64)> = Vec::new();
+                    for &(price, oi, is_put) in &walls.strikes {
+                        if sides.last().is_none_or(|s| (s.0 - price).abs() >= 0.05) {
+                            sides.push((price, 0.0, 0.0));
+                        }
+                        if let Some(side) = sides.last_mut() {
+                            if is_put {
+                                side.2 += oi;
+                            } else {
+                                side.1 += oi;
+                            }
+                        }
+                    }
+                    for side in &mut sides {
+                        side.1 *= oi_shown.0;
+                        side.2 *= oi_shown.0;
+                    }
+                    oi_sides = sides;
+                    ("OI", &oi_sides)
+                }
+            };
+            // the chart's legend is at the top left
+            let top = plot.y + if lane.place == Place::Left { 72.0 } else { 0.0 };
+            let mut body = top + 50.0;
+            let bottom = plot.y + plot.height;
+            // (strike, calls, puts, y)
+            let mut rows: Vec<(f64, f64, f64, f32)> = sides
+                .iter()
+                .map(|&(price, calls, puts)| {
+                    let y = scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
+                    (price, calls, puts, y)
+                })
+                .filter(|r| r.3 >= plot.y && r.3 <= bottom)
+                .collect();
+            let biggest = rows.iter().map(|r| r.1.max(r.2)).fold(0.0_f64, f64::max);
+            // a heavy strike behind the header is written under it
+            let behind = rows
+                .iter()
+                .filter(|r| r.3 < body && r.1.max(r.2) >= biggest * 0.4)
+                .max_by(|a, b| a.1.max(a.2).total_cmp(&b.1.max(b.2)))
+                .copied();
+            if behind.is_some() {
+                body += 13.0;
+            }
+            rows.retain(|r| r.3 >= body);
+            let gap = rows
+                .windows(2)
+                .map(|w| (w[0].3 - w[1].3).abs())
+                .filter(|g| *g > 0.5)
+                .fold(24.0_f32, f32::min);
+            let thick = (gap * 0.38).clamp(1.0, 6.0);
+            let right = lane.place == Place::Right;
+            let base = if right { lane.x + lane.width() } else { lane.x };
+            let money = if lane.measure == Measure::Oi { oi_shown.1 } else { "$" };
+            frame.with_clip(plot, |frame| {
+                let mid = if right { base - lane.bar * 0.5 } else { base + lane.bar * 0.5 };
+                let head = |frame: &mut PaintInputs, x: f32, y: f32, content: &str, c, size: f32| {
+                    frame.fill_text(canvas::Text {
+                        content: content.into(),
+                        position: Point::new(x, top + y),
+                        color: c,
+                        size: size.into(),
+                        align_x: iced::Alignment::Center.into(),
+                        align_y: iced::Alignment::Center.into(),
+                        font: style::MONO,
+                        ..Default::default()
+                    });
+                };
+                // the name with the column in one word, and which colour is which
+                let calls: f64 = sides.iter().map(|s| s.1).sum();
+                let puts: f64 = sides.iter().map(|s| s.2).sum();
+                let (word, c, says) = if lane.measure == Measure::Gex {
+                    match gamma_bias(&walls.gex_strikes).map_or(0, |b| b.1) {
+                        1 => ("CALM", CALM, "hedging tends to slow the price: more ranging"),
+                        -1 => ("FAST", FAST, "hedging tends to speed the price up: longer runs"),
+                        _ => ("MIXED", quiet, "the two sides nearly cancel: no lean"),
+                    }
+                } else if calls >= puts {
+                    ("CALLS", CALLS, "the calls outweigh the puts")
+                } else {
+                    ("PUTS", PUTS, "the puts outweigh the calls")
+                };
+                head(frame, mid, 10.0, name, palette.background.base.text, 11.0);
+                // the word with its net: "FAST -$165M"
+                let net = match lane.measure {
+                    Measure::Gex => walls.net_gex,
+                    Measure::Dex => walls.net_dex,
+                    _ => None,
+                };
+                let title = net.map_or_else(
+                    || word.to_string(),
+                    |net| {
+                        let sign = if net < 0.0 { '-' } else { '+' };
+                        format!("{word} {sign}${}", short_size(net.abs()))
+                    },
+                );
+                head(frame, mid, 24.0, &title, c, 11.0);
+                head(frame, mid - 20.0, 39.0, "Call", CALLS, 9.5);
+                head(frame, mid + 20.0, 39.0, "Put", PUTS, 9.5);
+                let mut lines = vec![
+                    (format!("{name} {word}"), c),
+                    (says.into(), quiet),
+                    (format!("calls {money}{}  puts {money}{}", short_size(calls), short_size(puts)), quiet),
+                ];
+                if lane.measure != Measure::Oi {
+                    lines.push(("an estimate, not a trade signal".into(), quiet));
+                }
+                super::labels::tip(super::labels::Tip {
+                    area: Rectangle::new(Point::new(lane.x, top), Size::new(lane.width(), 46.0)),
+                    lines,
+                });
+                if biggest <= 0.0 {
+                    return;
+                }
+                if let Some((price, calls, puts, _)) = behind {
+                    let (note, c) = if lane.measure == Measure::Gex {
+                        let (word, c) = strike_word(price, calls, puts, last);
+                        let sign = if calls < puts { '-' } else { '+' };
+                        (format!("{word} {sign}{}", short_size((calls - puts).abs())), c)
+                    } else if calls >= puts {
+                        (format!("C {}", short_size(calls)), Some(CALLS))
+                    } else {
+                        (format!("P {}", short_size(puts)), Some(PUTS))
+                    };
+                    let note = format!("\u{25b2}{price:.0} {note}");
+                    let edge = if right { base } else { base + 4.0 };
+                    text(frame, edge, top + 54.0, note, c.unwrap_or(quiet), 9.5, right);
+                }
+                // the heavy strikes carry their sizes, the heaviest first
+                let mut heavy: Vec<usize> = (0..rows.len())
+                    .filter(|&i| rows[i].1.max(rows[i].2) >= biggest * 0.2)
+                    .collect();
+                heavy.sort_by(|&a, &b| {
+                    rows[b].1.max(rows[b].2).total_cmp(&rows[a].1.max(rows[a].2))
+                });
+                let mut named: Vec<usize> = Vec::new();
+                for i in heavy {
+                    if named.len() < 8
+                        && named.iter().all(|&n| (rows[n].3 - rows[i].3).abs() >= 12.0)
+                    {
+                        named.push(i);
+                    }
+                }
+                for (i, &(price, calls, puts, y)) in rows.iter().enumerate() {
+                    let strong = calls.max(puts) >= biggest * 0.2;
+                    for (size, c, bar_y) in [(calls, CALLS, y - thick), (puts, PUTS, y)] {
+                        if size <= 0.0 {
+                            continue;
+                        }
+                        let w = ((size / biggest) as f32 * lane.bar).max(1.0);
+                        frame.fill_rectangle(
+                            Point::new(if right { base - w } else { base }, bar_y),
+                            Size::new(w, (thick - 0.5).max(0.8)),
+                            c.scale_alpha(if strong { 0.62 } else { 0.26 }),
+                        );
+                    }
+                    let w = (calls.max(puts) / biggest) as f32 * lane.bar + 5.0;
+                    let verdict = strike_word(price, calls, puts, last);
+                    if named.contains(&i) && lane.measure == Measure::Gex {
+                        // what to expect there and the net behind it; both sides on mouse-over
+                        let net = calls - puts;
+                        let sign = if net < 0.0 { '-' } else { '+' };
+                        text(
+                            frame,
+                            if right { base - w } else { base + w },
+                            y,
+                            format!("{} {sign}{}", verdict.0, short_size(net.abs())),
+                            verdict.1.unwrap_or(quiet),
+                            9.5,
+                            right,
+                        );
+                    } else if named.contains(&i) {
+                        let call_text = format!("C {}", short_size(calls));
+                        let put_text = format!("P {}", short_size(puts));
+                        let width = |t: &str| t.chars().count() as f32 * 9.5 * 0.6;
+                        let (call_x, put_x) = if right {
+                            let put_x = base - w - width(&put_text);
+                            (put_x - 6.0 - width(&call_text), put_x)
+                        } else {
+                            (base + w, base + w + width(&call_text) + 6.0)
+                        };
+                        text(frame, call_x, y, call_text, CALLS, 9.5, false);
+                        text(frame, put_x, y, put_text, PUTS, 9.5, false);
+                    }
+                    let mut lines = vec![
+                        (format!("{name} {}", price_label(price)), palette.background.base.text),
+                        (format!("calls {money}{}", short_size(calls)), CALLS),
+                        (format!("puts  {money}{}", short_size(puts)), PUTS),
+                    ];
+                    if lane.measure == Measure::Gex {
+                        lines.push((
+                            format!("{}: {}", verdict.0, word_says(verdict.0).unwrap_or_default()),
+                            verdict.1.unwrap_or(quiet),
+                        ));
+                        lines.push(("an estimate, not a trade signal".into(), quiet));
+                    }
+                    super::labels::tip(super::labels::Tip {
+                        area: Rectangle::new(
+                            Point::new(lane.x, y - gap.max(4.0) * 0.5),
+                            Size::new(lane.width(), gap.max(4.0)),
+                        ),
+                        lines,
+                    });
+                }
+            });
+        }
     }
 
     // ---- Flow Marks ---------------------------------------------------------------------
@@ -2321,3 +3316,105 @@ const DRAFT_BARS: f32 = 14.0;
 
 /// How near the ✕ of a closed Bar Replay trade a click counts (pixels each way).
 const REPLAY_CLOSE_HIT: f32 = 6.0;
+
+#[cfg(test)]
+mod exposure_tests {
+    use super::*;
+
+    #[test]
+    fn exposure_columns_stand_side_by_side() {
+        let plot = Rectangle::new(Point::ORIGIN, Size::new(1000.0, 500.0));
+        let mut walls = (*crate::oi_zones::unavailable("XAUUSDT")).clone();
+        walls.gex_sides = vec![(100.0, 1.0, 2.0)];
+        walls.dex_sides = vec![(100.0, 1.0, 2.0)];
+        let mut view = crate::oi_zones::OiView::default();
+        let x = |walls: &crate::oi_zones::Walls, view: &crate::oi_zones::OiView| {
+            exposure_lanes(walls, view, plot)
+                .iter()
+                .map(|l| (l.measure, l.x))
+                .collect::<Vec<_>>()
+        };
+        // folded: no columns, only the bar at the price axis; its arrow opens them
+        view.folded = true;
+        assert!(x(&walls, &view).is_empty());
+        assert_eq!(lanes_room(&walls, &view), (0.0, 19.0));
+        let button = fold_button(&walls, &view, plot, plot).unwrap();
+        assert!(button.contains(Point::new(993.0, 10.0)));
+        // the word stands clear of a heavy mark in the middle
+        let row = |y, share| FoldedRow { price: 0.0, gex: (0.0, 0.0), dex: (0.0, 0.0), y, step_px: 10.0, share };
+        let top = quiet_spot(&[row(100.0, 1.0)], 0.0, 200.0, 44.0);
+        assert!(top > 105.0 || top + 44.0 < 95.0);
+        view.folded = false;
+        // both beside the price axis, GEX nearest, no strip without a gamma flip
+        view.gex = Place::Right;
+        view.dex = Place::Right;
+        assert_eq!(x(&walls, &view), vec![(Measure::Gex, 844.0), (Measure::Dex, 680.0)]);
+        assert_eq!(lanes_room(&walls, &view), (0.0, 328.0));
+        // alone on its side a column has longer bars
+        view.gex = Place::Left;
+        assert_eq!(x(&walls, &view), vec![(Measure::Gex, 0.0), (Measure::Dex, 790.0)]);
+        view.dex = Place::Off;
+        assert_eq!(lanes_room(&walls, &view), (218.0, 0.0));
+        // the calm / fast bar keeps its room at the axis
+        walls.gex_strikes = vec![(100.0, -1.0)];
+        walls.gamma_flip = Some(101.0);
+        walls.reference = Some(100.0);
+        assert_eq!(lanes_room(&walls, &view), (218.0, 19.0));
+        assert_eq!(short_size(98.04e6), "98M");
+        assert_eq!(short_size(2.63e9), "2.6B");
+        assert_eq!(short_size(521_300.0), "521k");
+        // what a strike is expected to do, by its net and its side of the price
+        assert_eq!(strike_word(90.0, 5.0, 1.0, 100.0).0, "SUPPORT");
+        assert_eq!(strike_word(110.0, 5.0, 1.0, 100.0).0, "RESIST");
+        assert_eq!(strike_word(90.0, 1.0, 5.0, 100.0).0, "BREAK");
+        assert_eq!(strike_word(90.0, 5.0, 4.8, 100.0).0, "MIXED");
+        // no data: no column
+        walls.gex_sides.clear();
+        assert!(x(&walls, &view).is_empty());
+    }
+
+    #[test]
+    fn open_interest_follows_the_size_setting() {
+        use crate::oi_zones::{Asset, Walls};
+        use data::util::SizeDisplay::{Lots, Units, Usd};
+        let mut gold = Walls::empty(Asset::Gold);
+        gold.reference = Some(3640.0);
+        assert_eq!(oi_text(&gold, Units, 918_000.0), "918k oz");
+        assert_eq!(oi_text(&gold, Lots, 918_000.0), "9.2k lots");
+        assert_eq!(oi_text(&gold, Usd, 918_000.0), "$3.34b");
+        // no price yet: the amount itself
+        gold.reference = None;
+        assert_eq!(oi_text(&gold, Usd, 918_000.0), "918k oz");
+        let mut btc = Walls::empty(Asset::Bitcoin);
+        btc.reference = Some(50_000.0);
+        assert!(oi_text(&btc, Units, 541.0).ends_with(" BTC"));
+        assert!(oi_text(&btc, Lots, 541.0).ends_with(" BTC"));
+        assert!(oi_text(&btc, Usd, 541.0).starts_with("$27.05m"));
+    }
+
+    #[test]
+    fn folded_marks_follow_the_price_scale() {
+        // steps of 5 near the price, 25 far from it; GEX and DEX name the same strikes
+        let strikes = [3500.0, 3525.0, 3550.0, 3555.0, 3555.0, 3560.0, 3565.0, 3570.0, 3595.0];
+        assert_eq!(strike_step(strikes.into_iter()), Some(5.0));
+        assert_eq!(strike_step([3500.0].into_iter()), None);
+        // twice the zoom, twice as thick, and bigger strikes thicker at every zoom
+        assert!((mark_thickness(40.0, 1.0) - 2.0 * mark_thickness(20.0, 1.0)).abs() < 1e-3);
+        for px in [0.5, 3.0, 10.0, 30.0] {
+            assert!(mark_thickness(px, 1.0) > mark_thickness(px, 0.3));
+            assert!(mark_thickness(px, 0.0) >= 1.0);
+        }
+        assert!(mark_thickness(500.0, 1.0) <= 40.0);
+    }
+
+    #[test]
+    fn biggest_strikes_and_bias() {
+        let gex = [(90.0, -5.0), (95.0, -8.0), (100.0, 3.0), (110.0, 20.0)];
+        assert_eq!(biggest_each_way(&gex), [Some(110.0), Some(95.0)]);
+        assert_eq!(biggest_each_way(&gex[..2]), [None, Some(95.0)]);
+        assert_eq!(gamma_bias(&gex).unwrap().1, 1);
+        assert_eq!(gamma_bias(&gex[..3]).unwrap().1, -1);
+        assert_eq!(gamma_bias(&[(90.0, -10.0), (110.0, 10.2)]).unwrap().1, 0);
+        assert_eq!(gamma_bias(&[]), None);
+    }
+}

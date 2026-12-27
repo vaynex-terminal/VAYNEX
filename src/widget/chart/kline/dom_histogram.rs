@@ -551,11 +551,13 @@ impl KlineWidget<'_> {
         }
         let _alpha = self.indicator_alpha(ID);
         let plot = *scene.primary_plot();
+        // beside the GEX and DEX columns it stays inside the DOM's own room
+        let (note_x, note_y) = if self.columns_at_right() { (6.0, 32.0) } else { (72.0, 14.0) };
         let note = |frame: &mut painting::PaintInputs, text: &str| {
             frame.fill_text(canvas::Text {
                 content: text.to_string(),
                 // left of the corner arrow button and the level-size labels
-                position: Point::new(plot.x + plot.width - 72.0, plot.y + 14.0),
+                position: Point::new(plot.x + plot.width - self.dom_inset() - note_x, plot.y + note_y),
                 color: iced::Color::from_rgb8(200, 200, 210).scale_alpha(0.8),
                 size: 10.0.into(),
                 align_x: iced::Alignment::End.into(),
@@ -911,7 +913,7 @@ impl KlineWidget<'_> {
         if max_qty <= 0.0 {
             return None;
         }
-        let right = plot.x + plot.width;
+        let right = plot.x + plot.width - self.dom_inset();
         let full = plot.width * width_pct;
         let len_of = |q: f64| (full * (q / max_qty).clamp(0.0, 1.0).sqrt() as f32).max(1.0);
         let pulled: Vec<_> = if show_events {
@@ -1077,7 +1079,7 @@ impl KlineWidget<'_> {
             return;
         };
         let plot = *scene.primary_plot();
-        let right = plot.x + plot.width;
+        let right = plot.x + plot.width - self.dom_inset();
         let at = Point::new(cursor.x_plot, cursor.y_plot);
         if at.x < right - dom.full - 40.0
             || at.x > right

@@ -1,7 +1,7 @@
 //! OI Zones settings: a small panel at the top right of the window, opened with the OI Zones
 //! button (or its ⚙), that picks which strikes, zones and lines the gold walls show.
 
-use crate::oi_zones::{ExpiryPick, GoldSource, OiView, ZoneFilter};
+use crate::oi_zones::{ExpiryPick, GoldSource, OiView, Place, ZoneFilter};
 use crate::style;
 use iced::widget::{button, checkbox, column, container, opaque, row, slider, space, text};
 use iced::{Alignment, Element, Length, padding};
@@ -48,6 +48,38 @@ pub fn view<'a>() -> Element<'a, Message> {
                 next.zones = filter;
                 Message::Set(next)
             })
+    };
+
+    // one row per thing on the chart: off, or where it is
+    let place_row = |label: &'static str, now: Place, set: fn(&mut OiView, Place)| {
+        let mut line = row![text(label).size(12.5).font(style::UI_BOLD).width(44)]
+            .spacing(4)
+            .align_y(Alignment::Center);
+        for (name, place) in [
+            ("Off", Place::Off),
+            ("Left", Place::Left),
+            ("Center", Place::Center),
+            ("Right", Place::Right),
+        ] {
+            let active = now == place;
+            line = line.push(
+                button(text(name).size(12))
+                    .padding([4, 8])
+                    .style(move |theme, status| {
+                        if active {
+                            style::button::accent_toggle(theme, status, true)
+                        } else {
+                            style::button::bordered_toggle(theme, status, false)
+                        }
+                    })
+                    .on_press({
+                        let mut next = v;
+                        set(&mut next, place);
+                        Message::Set(next)
+                    }),
+            );
+        }
+        line
     };
 
     let expiry_button = |label: &'static str, pick: ExpiryPick| {
@@ -153,7 +185,7 @@ pub fn view<'a>() -> Element<'a, Message> {
 
     let body = column![
         row![
-            text("OI Zones settings").size(14).font(style::UI_BOLD),
+            text("OI · GEX · DEX settings").size(14).font(style::UI_BOLD),
             space::horizontal(),
             button(text("✕").size(12))
                 .padding([2, 8])
@@ -161,6 +193,15 @@ pub fn view<'a>() -> Element<'a, Message> {
                 .on_press(Message::Close),
         ]
         .align_y(Alignment::Center),
+        text("Show on the chart").size(12.5).style(style::text_color::title),
+        place_row("OI", v.oi, |v, p| v.oi = p),
+        place_row("Bars", v.oi_bars, |v, p| v.oi_bars = p),
+        place_row("GEX", v.gex, |v, p| v.gex = p),
+        place_row("DEX", v.dex, |v, p| v.dex = p),
+        toggle("GEX / DEX folded into the CALM / FAST bar (point at it for the numbers)", v.folded, |v, b| v.folded = b),
+        toggle("CALM / FAST bar at the price axis", v.gamma_strip, |v, b| v.gamma_strip = b),
+        toggle("CALM / FAST zones behind the chart", v.gamma_zones, |v, b| v.gamma_zones = b),
+        muted("OI = lines, Bars = the same open contracts as bars. In the bars red = calls, green = puts. Beside the GEX bars: SUPPORT / RESIST = price tends to slow there, BREAK = it tends to run through, MIXED = no lean. GEX: how hard hedging pushes at a strike; CALM = moves tend to slow, FAST = to speed up. DEX: where the biggest bets are. GEX and DEX are estimates; point at a bar for its numbers."),
         text("Gold options source").size(12.5).style(style::text_color::title),
         row![
             source_button("CME (COMEX)", GoldSource::Cme),
@@ -195,6 +236,7 @@ pub fn view<'a>() -> Element<'a, Message> {
         toggle("Strike prices + OI", v.strike_labels, |v, b| v.strike_labels = b),
         level_slider("BTC", v.strike_min_pct, |v, p| v.strike_min_pct = p),
         level_slider("Gold CME", v.cme_strike_min_pct, |v, p| v.cme_strike_min_pct = p),
+        level_slider("US100", v.us100_strike_min_pct, |v, p| v.us100_strike_min_pct = p),
         muted("Small strikes hidden below the level; heavier = thicker and brighter. Gold on GLD / Binance uses the BTC level."),
         text("Look").size(12.5).style(style::text_color::title),
         row![

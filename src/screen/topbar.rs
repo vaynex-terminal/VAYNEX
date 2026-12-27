@@ -391,7 +391,7 @@ fn view_at<'a>(target: Target, menus: MenuState, width: f32) -> Element<'a, Mess
                 .padding([6, 5])
                 .style(|theme, status| style::button::top_bar(theme, status, false))
                 .on_press(Message::OiSettings),
-            container(text("OI Zones settings: zones, strikes, lines").size(11.5))
+            container(text("OI · GEX · DEX settings: what to show and where").size(11.5))
                 .padding([4, 8])
                 .style(style::tooltip),
             tooltip::Position::Bottom,
@@ -540,7 +540,7 @@ fn oi_button<'a>(state: Option<bool>, compact: bool) -> Element<'a, Message> {
     button(
         row![
             text("◆").size(11),
-            text(if compact { "OI" } else { "OI Zones" })
+            text(if compact { "OI" } else { "OI · GEX · DEX" })
                 .size(12.5)
                 .wrapping(iced::widget::text::Wrapping::None)
         ]

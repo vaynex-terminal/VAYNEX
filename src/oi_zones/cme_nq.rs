@@ -12,8 +12,10 @@
 //! - OI is in index units like the QQQ zones (an E-mini is $20 x index, a Micro $2 x index).
 
 use super::cme::{self, Status};
+use super::smile::{Smile, delta_size, iv_of_delta, row_iv};
 use super::{Snapshot, StrikeOi};
 use chrono::Utc;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -478,6 +480,7 @@ pub struct Row {
     pub month: (i64, i64),
     pub strike: f64,
     pub delta: f64,
+    pub settle: Option<f64>,
     pub oi: f64,
 }
 
@@ -489,6 +492,54 @@ pub struct Bulletin {
     /// NQ futures settlement per contract month.
     pub futures: Vec<((i64, i64), f64)>,
 }
+
+impl Row {
+    /// Put or call, and the IV of its settlement. Away from the money the delta tells the side;
+    /// near it, the side whose price gives the printed delta (the headers name the wrong one on
+    /// some pages), the header's where both fit. An IV of 0: expired, no exposure left.
+    fn side_and_iv(&self, future: f64, years: f64) -> (bool, Option<f64>) {
+        let iv = |is_put: bool| {
+            row_iv(
+                future,
+                self.strike,
+                years,
+                self.settle?,
+                is_put,
+                MIN_SETTLE,
+            )
+        };
+        if (self.strike - future).abs() / future >= 0.005 {
+            let is_put = (self.strike < future) != (self.delta > 0.5);
+            let from_delta = || iv_of_delta(future, self.strike, years, self.delta, is_put);
+            return (is_put, iv(is_put).or_else(from_delta));
+        }
+        // a delta of exactly 0 or 1 beside the money: it expired on the trade date
+        if self.delta <= 0.001 || self.delta >= 0.999 {
+            let is_put = (self.strike < future) != (self.delta > 0.5);
+            return (is_put, Some(0.0));
+        }
+        let miss = |is_put: bool| {
+            iv(is_put).map_or(1.0, |iv| {
+                (delta_size(future, self.strike, iv, years, is_put) - self.delta).abs()
+            })
+        };
+        let (call, put) = (miss(false), miss(true));
+        let is_put = if (call - put).abs() > 0.01 {
+            put < call
+        } else {
+            self.header_put
+        };
+        (is_put, iv(is_put))
+    }
+}
+
+/// 16:00 New York (winter time) on the expiry day.
+fn expiry_epoch_s(day: i64) -> f64 {
+    day as f64 * 86_400.0 + 21.0 * 3600.0
+}
+
+/// A settlement of a few ticks gives no usable IV.
+const MIN_SETTLE: f64 = 1.0;
 
 fn weekday(day: i64) -> i64 {
     day.rem_euclid(7) // 0 Thu, 1 Fri, 2 Sat, 3 Sun, 4 Mon, 5 Tue, 6 Wed
@@ -618,6 +669,24 @@ impl Bulletin {
     pub fn snapshot(&self, cash: Option<f64>) -> Snapshot {
         let trade_day = self.trade_day();
         let front = self.underlying((0, 0));
+        let settled = self.settle_epoch_s();
+        let years = |expiry: i64| (expiry_epoch_s(expiry) - settled) / (365.0 * 86_400.0);
+        // every row's own IV; the smile of its expiry fills in the rows too cheap to have one
+        let mut points: HashMap<(i64, (i64, i64)), Vec<(f64, f64)>> = HashMap::new();
+        for r in &self.rows {
+            let expiry = expiry_day(&r.product, r.month, trade_day);
+            if let Some(fut) = self.underlying(r.month)
+                && let (_, Some(iv)) = r.side_and_iv(fut, years(expiry))
+                && iv > 0.0
+            {
+                let list = points.entry((expiry, r.month)).or_default();
+                list.push((r.strike, iv));
+            }
+        }
+        let smiles: HashMap<(i64, (i64, i64)), Smile> = points
+            .into_iter()
+            .map(|(key, points)| (key, Smile::from_points(points)))
+            .collect();
         let mut strikes = Vec::new();
         for r in &self.rows {
             if r.oi <= 0.0 {
@@ -634,11 +703,7 @@ impl Bulletin {
             if expiry <= trade_day {
                 continue;
             }
-            let is_put = if (r.strike - fut).abs() / fut < 0.005 {
-                r.header_put
-            } else {
-                (r.strike < fut) != (r.delta > 0.5)
-            };
+            let (is_put, own_iv) = r.side_and_iv(fut, years(expiry));
             let micro = r.product.starts_with("MN")
                 && r.product.as_bytes().get(2).is_some_and(u8::is_ascii_digit);
             let basis = cash.map_or(0.0, |c| fut - c);
@@ -646,9 +711,13 @@ impl Bulletin {
                 price: r.strike - basis,
                 oi: r.oi * UNITS_PER_CONTRACT * if micro { MICRO } else { 1.0 },
                 is_put,
-                expiry_s: expiry as f64 * 86_400.0 + 21.0 * 3600.0,
+                expiry_s: expiry_epoch_s(expiry),
                 gex: 0.0,
-                iv: 0.0,
+                iv: own_iv.unwrap_or_else(|| {
+                    smiles
+                        .get(&(expiry, r.month))
+                        .map_or(0.0, |s| s.at(r.strike))
+                }),
             });
         }
         Snapshot {
@@ -662,6 +731,15 @@ impl Bulletin {
             strikes,
         }
     }
+}
+
+/// "1,608.00+" -> 1608.0
+fn settle_price(word: &str) -> Option<f64> {
+    let price = word.strip_suffix(['+', '-']).unwrap_or(word);
+    price
+        .contains('.')
+        .then(|| price.replace(',', "").parse().ok())
+        .flatten()
 }
 
 /// "1.000", ".841": the delta column.
@@ -700,7 +778,7 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
     let mut product = String::new();
     let mut header_put = false;
     let mut month: Option<(i64, i64)> = None;
-    let mut pending: Option<(f64, f64)> = None;
+    let mut pending: Option<(f64, Option<f64>, f64)> = None;
     for line in pages.iter().flatten() {
         let line = line.trim();
         if trade_date.is_none()
@@ -752,13 +830,14 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
                 && first.bytes().all(|b| b.is_ascii_digit())
             {
                 // a strike on its own line belongs to the data line just above it
-                if let (Some((delta, oi)), Some(m)) = (pending.take(), month) {
+                if let (Some((delta, settle, oi)), Some(m)) = (pending.take(), month) {
                     rows.push(Row {
                         product: product.clone(),
                         header_put,
                         month: m,
                         strike,
                         delta,
+                        settle,
                         oi,
                     });
                 }
@@ -786,6 +865,10 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
         let Ok(delta) = words[at].parse::<f64>() else {
             continue;
         };
+        // "1,608.00+ 21550 .691": the settlement and its sign, the change, then the delta
+        let settle = at
+            .checked_sub(2)
+            .and_then(|i| settle_price(words[i]));
         let oi = words
             .get(at + 3)
             .and_then(|w| w.parse::<u64>().ok())
@@ -800,12 +883,13 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
                     month: m,
                     strike,
                     delta,
+                    settle,
                     oi,
                 });
             }
             pending = None;
         } else {
-            pending = Some((delta, oi));
+            pending = Some((delta, settle, oi));
         }
     }
     let trade_date =
@@ -837,6 +921,38 @@ mod tests {
         assert!(!is_delta("27370.68"));
         assert!(!is_delta("1.00349.00B"));
         assert!(!is_delta("----"));
+    }
+
+    #[test]
+    fn settlements() {
+        assert_eq!(settle_price("1,608.00+"), Some(1608.0));
+        assert_eq!(settle_price("26.50-"), Some(26.5));
+        assert_eq!(settle_price("----"), None);
+        assert_eq!(settle_price("1.00349.00B"), None);
+    }
+
+    #[test]
+    fn the_printed_delta_corrects_the_side() {
+        // a put 60 points over a 28,000 future, 5 days out, listed under a CALL header
+        let row = |settle: f64, delta: f64| Row {
+            product: "QWW MID".into(),
+            header_put: false,
+            month: (2026, 12),
+            strike: 28_060.0,
+            delta,
+            settle: Some(settle),
+            oi: 10.0,
+        };
+        let years = 5.0 / 365.0;
+        let (is_put, iv) = row(290.0, 0.55).side_and_iv(28_000.0, years);
+        assert!(is_put);
+        assert!((0.10..0.30).contains(&iv.unwrap()));
+        assert!(!row(230.0, 0.47).side_and_iv(28_000.0, years).0);
+        // delta 1 right beside the money: expired
+        assert_eq!(
+            row(60.0, 1.0).side_and_iv(28_000.0, years),
+            (true, Some(0.0))
+        );
     }
 
     #[test]
@@ -894,5 +1010,47 @@ mod tests {
             b.trade_date_label()
         );
         assert!(snap.strikes.len() > 1000);
+    }
+
+    /// VAYNEX_CME_NQ_PDF=<Section40 pdf> VAYNEX_IV_OUT=<csv>: every row's IV beside the delta
+    /// CME prints (product, side, years, futures price, strike, IV, delta).
+    #[test]
+    #[ignore]
+    fn dump_ivs() {
+        let (Ok(inp), Ok(out)) = (
+            std::env::var("VAYNEX_CME_NQ_PDF"),
+            std::env::var("VAYNEX_IV_OUT"),
+        ) else {
+            return;
+        };
+        let b = parse_bulletin(&std::fs::read(inp).unwrap()).unwrap();
+        let snap = b.snapshot(None);
+        let front = snap.reference.unwrap();
+        let mut csv = String::new();
+        for r in &b.rows {
+            let Some(fut) = b.underlying(r.month) else {
+                continue;
+            };
+            let expiry = expiry_epoch_s(expiry_day(&r.product, r.month, b.trade_day()));
+            let years = (expiry - b.settle_epoch_s()) / (365.0 * 86_400.0);
+            let (is_put, Some(iv)) = r.side_and_iv(fut, years) else {
+                continue;
+            };
+            if years <= 0.0 || (r.strike - fut).abs() > BAND * fut {
+                continue;
+            }
+            csv.push_str(&format!(
+                "{},{},{},{},{},{},{}\n",
+                r.product,
+                if is_put { "P" } else { "C" },
+                years,
+                fut,
+                r.strike,
+                iv,
+                r.delta
+            ));
+        }
+        std::fs::write(out, csv).unwrap();
+        println!("front futures {front}, {} strikes", snap.strikes.len());
     }
 }

@@ -33,6 +33,7 @@ pub mod cme;
 pub mod cme_nq;
 mod deribit;
 mod okx;
+mod smile;
 mod yahoo;
 
 use std::collections::HashMap;
@@ -351,6 +352,17 @@ pub enum ZoneFilter {
     Off,
 }
 
+/// Where the chart shows the OI levels, the GEX bars or the DEX bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Place {
+    Off,
+    Left,
+    Center,
+    /// Beside the price axis.
+    #[default]
+    Right,
+}
+
 /// What the OI Zones draw (the OI Zones settings panel), the same on every chart, kept in
 /// oi-settings.json in the VAYNEX data folder.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -368,6 +380,8 @@ pub struct OiView {
     pub strike_min_pct: f64,
     /// The same for gold on CME: its $5 strikes are many, so 20 % by default.
     pub cme_strike_min_pct: f64,
+    /// The same for the Nasdaq 100, from CME or QQQ.
+    pub us100_strike_min_pct: f64,
     pub expected_move: bool,
     pub gamma_flip: bool,
     /// The expected-move cone projected into the future: day and week +-1 sd curves. Off by
@@ -381,6 +395,18 @@ pub struct OiView {
     pub call_put_walls: bool,
     /// Net dealer gamma exposure in the status line.
     pub net_gex: bool,
+    /// Where the OI levels' labels, the GEX bars and the DEX bars are.
+    pub oi: Place,
+    /// The option OI as bars, beside its lines.
+    pub oi_bars: Place,
+    pub gex: Place,
+    pub dex: Place,
+    /// GEX and DEX folded into one thin line, their numbers on mouse-over.
+    pub folded: bool,
+    /// The calm / fast bar at the price axis.
+    pub gamma_strip: bool,
+    /// The faint calm / fast ground on either side of the gamma flip.
+    pub gamma_zones: bool,
     pub offscreen: bool,
     pub axis_tags: bool,
     pub status: bool,
@@ -403,12 +429,20 @@ impl Default for OiView {
             strike_labels: true,
             strike_min_pct: 0.0,
             cme_strike_min_pct: 20.0,
+            us100_strike_min_pct: 20.0,
             expected_move: true,
             gamma_flip: true,
             em_cone: false,
             max_pain: true,
             call_put_walls: true,
             net_gex: true,
+            oi: Place::Right,
+            oi_bars: Place::Off,
+            gex: Place::Right,
+            dex: Place::Right,
+            folded: true,
+            gamma_strip: true,
+            gamma_zones: false,
             offscreen: true,
             axis_tags: true,
             status: true,
@@ -456,6 +490,8 @@ pub fn set_view(next: OiView) {
     if let Ok(mut v) = view_store().write() {
         *v = next;
     }
+    // every chart draws again
+    VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(json) = serde_json::to_vec_pretty(&next) {
         let _ = std::fs::write(data::data_path(Some(VIEW_FILE)), json);
     }
@@ -522,6 +558,14 @@ pub struct Walls {
     /// Dealer gamma exposure per strike at the reference (calls +, puts -), in quote currency
     /// per 1 % move: (strike, net GEX), for the GEX profile.
     pub gex_strikes: Vec<(f64, f64)>,
+    /// Delta exposure per strike (calls +, puts -): the size of the futures position the open
+    /// options are worth now, in quote currency. Strikes without an IV are left out.
+    pub dex_strikes: Vec<(f64, f64)>,
+    /// The same with the calls and the puts apart: (strike, calls, puts), sizes without sign.
+    pub gex_sides: Vec<(f64, f64, f64)>,
+    pub dex_sides: Vec<(f64, f64, f64)>,
+    /// `dex_strikes` summed.
+    pub net_dex: Option<f64>,
     /// The OI Zones button is on (the walls also reach the chart for the Expected Move and GEX
     /// Profile indicators while it is off; the zones are drawn only when it is on).
     pub zones_on: bool,
@@ -558,7 +602,10 @@ impl Walls {
         for (price, _, _) in &mut self.strikes {
             *price += offset;
         }
-        for (price, _) in &mut self.gex_strikes {
+        for (price, _) in self.gex_strikes.iter_mut().chain(&mut self.dex_strikes) {
+            *price += offset;
+        }
+        for (price, _, _) in self.gex_sides.iter_mut().chain(&mut self.dex_sides) {
             *price += offset;
         }
         self.reference = self.reference.map(|p| p + offset);
@@ -566,10 +613,6 @@ impl Walls {
         self.max_pain = self.max_pain.map(|p| p + offset);
         self.call_wall = self.call_wall.map(|(p, oi)| (p + offset, oi));
         self.put_wall = self.put_wall.map(|(p, oi)| (p + offset, oi));
-    }
-
-    pub fn oi_unit(&self) -> &'static str {
-        self.asset.unit()
     }
 
     /// Whether the OI Zones settings let this zone be drawn.
@@ -582,7 +625,7 @@ impl Walls {
         }
     }
 
-    fn empty(asset: Asset) -> Self {
+    pub(crate) fn empty(asset: Asset) -> Self {
         Self {
             asset,
             venue: None,
@@ -601,6 +644,10 @@ impl Walls {
             zones: Vec::new(),
             strikes: Vec::new(),
             gex_strikes: Vec::new(),
+            dex_strikes: Vec::new(),
+            gex_sides: Vec::new(),
+            dex_sides: Vec::new(),
+            net_dex: None,
             zones_on: true,
             sources: Vec::new(),
             note: None,
@@ -838,6 +885,18 @@ fn source_max_age(asset: Asset, name: &str) -> f64 {
 /// Merges the feeds (in priority order: reference, expected move, VRP and gamma flip come from
 /// the first fresh source that has them) into zones.
 fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
+    merge_at(asset, feeds, now_s, pick, None)
+}
+
+/// `merge` with the gamma and delta taken at the price now: CME's own reference is the price
+/// at its last settlement, up to a weekend old.
+fn merge_at(
+    asset: Asset,
+    feeds: &[&Feed],
+    now_s: f64,
+    pick: ExpiryPick,
+    live: Option<f64>,
+) -> Walls {
     let mut out = Walls::empty(asset);
     out.view = OiView::default();
     out.expiry = pick;
@@ -896,7 +955,8 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     // dealer gamma re-priced across spot prices where the strikes carry an IV, else the
     // sources' cumulative-by-strike flip
     let counted: Vec<&StrikeOi> = strikes.iter().map(|(k, _)| k).collect();
-    match out.reference.filter(|_| counted.iter().any(|k| k.iv > 0.0)) {
+    let spot = live.or(out.reference);
+    match spot.filter(|_| counted.iter().any(|k| k.iv > 0.0)) {
         Some(reference) => {
             out.net_gex = Some(gex_at(&counted, reference, now_s));
             out.gamma_flip = zero_gamma(&counted, reference, now_s).or(source_flip);
@@ -936,16 +996,17 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     out.call_wall = wall(false);
     out.put_wall = wall(true);
     out.strikes = all;
-    // GEX per strike: re-priced at the reference where the strike has an IV, else the source's
+    // GEX per strike: re-priced at the price now where the strike has an IV, else the source's
     let mut gex: Vec<(f64, f64)> = Vec::new();
     for (k, _) in &strikes {
-        let g = match out.reference {
+        let g = match spot {
             Some(r) if k.iv > 0.0 => gex_at(&[k], r, now_s),
             _ => k.gex,
         };
         if g == 0.0 {
             continue;
         }
+        add_side(&mut out.gex_sides, k, g);
         match gex.iter_mut().find(|s| (s.0 - k.price).abs() < 0.05) {
             Some(s) => s.1 += g,
             None => gex.push((k.price, g)),
@@ -953,6 +1014,25 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
     }
     gex.sort_by(|a, b| a.0.total_cmp(&b.0));
     out.gex_strikes = gex;
+    if let Some(spot) = spot {
+        let mut dex: Vec<(f64, f64)> = Vec::new();
+        for (k, _) in &strikes {
+            let d = dex_at(k, spot, now_s);
+            if d == 0.0 {
+                continue;
+            }
+            add_side(&mut out.dex_sides, k, d);
+            match dex.iter_mut().find(|s| (s.0 - k.price).abs() < 0.05) {
+                Some(s) => s.1 += d,
+                None => dex.push((k.price, d)),
+            }
+        }
+        dex.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.net_dex = (!dex.is_empty()).then(|| dex.iter().map(|d| d.1).sum());
+        out.dex_strikes = dex;
+    }
+    out.gex_sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.dex_sides.sort_by(|a, b| a.0.total_cmp(&b.0));
     let adr_join = out.em_day.map_or(0.0, |em| CLUSTER_ADR * ADR_PER_SD * em);
     let pct = asset.cluster_pct();
     let zones = if out.has_native_strikes() {
@@ -986,6 +1066,22 @@ fn merge(asset: Asset, feeds: &[&Feed], now_s: f64, pick: ExpiryPick) -> Walls {
         });
     }
     out
+}
+
+/// Adds the size of one option row to its strike, on the calls' or the puts' side.
+fn add_side(sides: &mut Vec<(f64, f64, f64)>, k: &StrikeOi, value: f64) {
+    let at = match sides.iter().position(|s| (s.0 - k.price).abs() < 0.05) {
+        Some(at) => at,
+        None => {
+            sides.push((k.price, 0.0, 0.0));
+            sides.len() - 1
+        }
+    };
+    if k.is_put {
+        sides[at].2 += value.abs();
+    } else {
+        sides[at].1 += value.abs();
+    }
 }
 
 fn waiting_note(asset: Asset) -> String {
@@ -1138,6 +1234,14 @@ pub fn premium(symbol: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The last gold price `spot_gold` read, and when (epoch s).
+static LIVE_GOLD: RwLock<Option<(f64, f64)>> = RwLock::new(None);
+
+fn live_gold(now_s: f64) -> Option<f64> {
+    let (at, spot) = (*LIVE_GOLD.read().ok()?)?;
+    (now_s - at < 1800.0).then_some(spot)
+}
+
 /// The CFD (spot) gold price now, and every Binance gold perpetual's premium over it.
 async fn spot_gold(client: &reqwest::Client) -> Option<f64> {
     let rows: Vec<serde_json::Value> = client
@@ -1154,6 +1258,9 @@ async fn spot_gold(client: &reqwest::Client) -> Option<f64> {
             .and_then(|r| r.get("price")?.as_str()?.parse::<f64>().ok())
     };
     let spot = price("XAUUSDT")? + exchange::adapter::convert::offset();
+    if let Ok(mut live) = LIVE_GOLD.write() {
+        *live = Some((now_ms() / 1000.0, spot));
+    }
     if let Ok(mut p) = premiums().write() {
         for symbol in ["PAXGUSDT", "XAUTUSDT"] {
             if let Some(v) = price(symbol) {
@@ -1166,6 +1273,17 @@ async fn spot_gold(client: &reqwest::Client) -> Option<f64> {
 
 fn norm_pdf(x: f64) -> f64 {
     (-0.5 * x * x).exp() / (2.0 * std::f64::consts::PI).sqrt()
+}
+
+/// Standard normal distribution function (Abramowitz & Stegun 26.2.17, error under 1e-7).
+fn norm_cdf(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.231_641_9 * x.abs());
+    let poly = t
+        * (0.319_381_530
+            + t * (-0.356_563_782
+                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
+    let upper = norm_pdf(x) * poly;
+    if x >= 0.0 { 1.0 - upper } else { upper }
 }
 
 fn bs_gamma(s: f64, k: f64, iv: f64, t: f64) -> f64 {
@@ -1208,6 +1326,27 @@ pub fn max_pain(strikes: &[(f64, f64, bool)]) -> Option<f64> {
     best.map(|(k, _)| k)
 }
 
+/// Time to a strike's expiry (a week where it is not known), with the 6 h floor of `gex_at`.
+fn years_left(k: &StrikeOi, now_s: f64) -> f64 {
+    let days = if k.expiry_s > 0.0 {
+        (k.expiry_s - now_s) / 86_400.0
+    } else {
+        7.0
+    };
+    days.max(0.25) / 365.0
+}
+
+/// Delta exposure of one strike with the underlying at `spot`: Delta_BS * OI * S, calls + and
+/// puts - (the options' own delta; who holds them is not published). 0 without an IV.
+fn dex_at(k: &StrikeOi, spot: f64, now_s: f64) -> f64 {
+    if k.iv <= 0.0 || spot <= 0.0 || k.price <= 0.0 {
+        return 0.0;
+    }
+    let sd = k.iv * years_left(k, now_s).sqrt();
+    let delta = norm_cdf((spot / k.price).ln() / sd + sd / 2.0);
+    (if k.is_put { delta - 1.0 } else { delta }) * k.oi * spot
+}
+
 /// Net dealer gamma exposure if the underlying stood at `spot`, in quote currency per 1 % move:
 ///     GEX(S) = sum of sign * Gamma_BS(S, K, iv, t) * OI * S^2 * 0.01
 /// with sign +1 for calls and -1 for puts (the usual SqueezeMetrics / SpotGamma assumption:
@@ -1220,12 +1359,7 @@ pub fn gex_at(strikes: &[&StrikeOi], spot: f64, now_s: f64) -> f64 {
         .iter()
         .filter(|k| k.iv > 0.0)
         .map(|k| {
-            let days = if k.expiry_s > 0.0 {
-                (k.expiry_s - now_s) / 86_400.0
-            } else {
-                7.0
-            };
-            let t = days.max(0.25) / 365.0;
+            let t = years_left(k, now_s);
             let g = bs_gamma(spot, k.price, k.iv, t) * k.oi * spot * spot * 0.01;
             if k.is_put { -g } else { g }
         })
@@ -1347,17 +1481,20 @@ fn store() -> &'static Store {
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+/// A Nasdaq chart shows options data (OI Zones, or an options indicator alone): load QQQ's chain.
 static NASDAQ_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// CME's NQ file was asked for since OI Zones went on.
+static NASDAQ_CME_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The latest zones in their source price coordinates. The chart projects gold when needed.
 pub fn for_ticker(ticker: &exchange::Ticker) -> Option<Arc<Walls>> {
     use exchange::adapter::convert;
     let asset = Asset::for_symbol(&ticker.to_string())?;
-    if asset == Asset::Nasdaq
-        && enabled()
-        && !NASDAQ_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        cme_nq::request_if_needed();
+    if asset == Asset::Nasdaq {
+        NASDAQ_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        if enabled() && !NASDAQ_CME_ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            cme_nq::request_if_needed();
+        }
     }
     let view = view();
     let native = match asset {
@@ -1408,6 +1545,7 @@ pub fn toggle() {
         cme::disarm();
         cme_nq::disarm();
         NASDAQ_WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
+        NASDAQ_CME_ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1435,7 +1573,7 @@ fn publish_cme() {
     };
     let now_s = now_ms() / 1000.0;
     for pick in ExpiryPick::ALL {
-        publish(merge(Asset::Gold, &[&feed], now_s, pick));
+        publish(merge_at(Asset::Gold, &[&feed], now_s, pick, live_gold(now_s)));
     }
 }
 
@@ -1456,7 +1594,15 @@ fn publish_nasdaq(qqq: &Feed) {
         });
     for pick in ExpiryPick::ALL {
         let mut walls = match &cme {
-            Some(feed) => merge(Asset::Nasdaq, &[feed], now_s, pick),
+            Some(feed) => {
+                // QQQ's chain carries the index level of its last quotes
+                let live = qqq
+                    .last
+                    .as_ref()
+                    .filter(|s| s.updated_epoch_s.is_some_and(|t| now_s - t < 3600.0))
+                    .and_then(|s| s.reference);
+                merge_at(Asset::Nasdaq, &[feed], now_s, pick, live)
+            }
             None => merge(Asset::Nasdaq, &[qqq], now_s, pick),
         };
         if let Some(note) = cme_nq::note() {
@@ -1485,6 +1631,7 @@ fn publish_cme_nq() {
 pub fn turned_on(ticker: &exchange::Ticker) {
     if enabled() && Asset::for_symbol(&ticker.to_string()) == Some(Asset::Nasdaq) {
         NASDAQ_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        NASDAQ_CME_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
         cme_nq::request_if_needed();
     }
     if enabled()
@@ -2087,6 +2234,23 @@ mod tests {
     fn expected_move_grows_with_root_time() {
         assert!((expected_move(Asset::Bitcoin, 1000.0, 4.0) - 2000.0).abs() < 1e-9);
         assert!((expected_move(Asset::Gold, 30.0, 7.0) - 30.0 * 5f64.sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn delta_exposure_signs_and_size() {
+        let mut k = StrikeOi::new(100.0, 10.0, false);
+        k.iv = 0.5;
+        // at the money about half the position, deep in the money all of it
+        let atm = dex_at(&k, 100.0, 0.0);
+        assert!((atm - 510.0).abs() < 25.0, "{atm}");
+        assert!((dex_at(&k, 200.0, 0.0) - 2000.0).abs() < 1.0);
+        k.is_put = true;
+        assert!(dex_at(&k, 100.0, 0.0) < 0.0);
+        assert!(dex_at(&k, 200.0, 0.0).abs() < 1.0);
+        k.iv = 0.0;
+        assert_eq!(dex_at(&k, 100.0, 0.0), 0.0);
+        assert!((norm_cdf(1.0) - 0.841_344_7).abs() < 1e-6);
+        assert!((norm_cdf(-1.0) - 0.158_655_3).abs() < 1e-6);
     }
 
     #[test]

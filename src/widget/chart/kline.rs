@@ -895,6 +895,7 @@ impl<'a> KlineWidget<'a> {
                         self.paint_sessions(&mut inputs, scene);
                         self.paint_killzones(&mut inputs, scene);
                         // OI zones, strikes and their labels sit under the candles
+                        self.paint_gamma_zones(&mut inputs, scene);
                         self.paint_oi_walls(&mut inputs, scene, palette);
                     }
                     painting::marks::LEVEL_TAGS.with(|tags| tags.borrow_mut().clear());
@@ -3143,6 +3144,16 @@ where
                         effects.apply(&mut state.scheduler, shell, M::from);
                     }
                     mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                        // the arrow over the GEX / DEX columns: folds them or opens them
+                        if scene.as_ref().is_some_and(|s| self.gamma_fold_at(s, cursor_pos)) {
+                            let mut view = crate::oi_zones::view();
+                            view.folded = !view.folded;
+                            crate::oi_zones::set_view(view);
+                            state.scheduler.request(RenderRequest::All);
+                            shell.request_redraw();
+                            shell.capture_event();
+                            return;
+                        }
                         // the top rows of a collapsible Pine table (`table.set_collapse`)
                         if painting::pine::click_table_toggle(cursor_pos) {
                             state.scheduler.request(RenderRequest::All);
@@ -3841,6 +3852,11 @@ where
         }
 
         let scene = self.cached_scene(state, layout, cursor);
+        if let (Some(scene), Some(p)) = (scene.as_ref(), cursor.position_in(layout.bounds()))
+            && self.gamma_fold_at(scene, p)
+        {
+            return advanced::mouse::Interaction::Pointer;
+        }
         let Some(target) = scene.map(|scene| scene.interaction.target) else {
             return advanced::mouse::Interaction::default();
         };
@@ -6958,7 +6974,9 @@ impl KlineWidget<'_> {
         if let Some(walls) = self
             .oi_walls
             .as_deref()
-            .filter(|w| w.zones_on && w.view.axis_tags)
+            .filter(|w| {
+                w.zones_on && w.view.axis_tags && w.view.oi != crate::oi_zones::Place::Off
+            })
         {
             for zone in walls.zones.iter().filter(|z| walls.zone_shown(z)) {
                 if walls.is_confluence(zone) || walls.is_heavy(zone) {
@@ -7318,6 +7336,8 @@ impl KlineWidget<'_> {
             return;
         };
         frame.with_clip(plot, |frame| {
+            // beside the GEX and DEX columns they keep to their own room
+            let share = if self.columns_at_right() { options_em::DOM_LEVELS_SHARE } else { 0.3 };
             for level in &levels {
                 let y =
                     scene.map_primary_plot_with_anchor_f32((level.price + shift) as f32, anchor);
@@ -7326,9 +7346,9 @@ impl KlineWidget<'_> {
                 }
                 let color = if level.is_bid { bid_color } else { ask_color };
                 // only in the empty space right of the live bar: the candles stay readable
-                let right = plot.x + plot.width;
+                let right = plot.x + plot.width - self.dom_inset();
                 let last_bar = scene.map_x_plot(0) + scene.logical_bar_spacing() * 0.5 + 6.0;
-                let room = (right - last_bar.max(plot.x)).clamp(24.0, plot.width * 0.3);
+                let room = (right - last_bar.max(plot.x)).clamp(24.0, plot.width * share);
                 let length = room * (level.qty / max_qty).sqrt() as f32;
                 frame.fill_rectangle(
                     Point::new(right - length, y - thickness * 0.5),
@@ -7369,6 +7389,9 @@ impl KlineWidget<'_> {
             return;
         };
         let view = walls.view;
+        if view.oi == crate::oi_zones::Place::Off {
+            return;
+        }
         let _alpha = painting::AlphaScope::percent(view.opacity);
         // what the price did at each zone over the last 24 hours of candles
         let states: Vec<crate::oi_zones::ZoneState> = {
@@ -7423,19 +7446,30 @@ impl KlineWidget<'_> {
         let support = iced::Color::from_rgb8(90, 200, 120);
         let resist = iced::Color::from_rgb8(255, 120, 80);
         let em_color = iced::Color::from_rgb8(120, 170, 255);
-        let label_x = plot.x + plot.width - 6.0;
-        let unit = walls.oi_unit();
-        let oi_text = |oi: f64| {
-            if walls.has_native_strikes() {
-                format!("{oi:.2} {unit}")
-            } else if oi >= 10_000.0 {
-                format!("{:.0}k {unit}", oi / 1000.0)
-            } else if oi >= 1000.0 {
-                format!("{:.1}k {unit}", oi / 1000.0)
-            } else {
-                format!("{oi:.0} {unit}")
+        // the GEX and DEX columns keep their own room
+        let full = plot;
+        let (left_room, right_room) = if self
+            .instances_shown()
+            .any(|i| i.kind.as_str() == options_em::GEX_PROFILE)
+        {
+            (0.0, 0.0)
+        } else {
+            // the DOM keeps the price axis, the columns stand left of it
+            match options_em::lanes_room(walls, &view) {
+                (left, right) if right > 0.0 => {
+                    (left, right + options_em::dom_width(self.instances_shown(), plot.width))
+                }
+                rooms => rooms,
             }
         };
+        let plot = iced::Rectangle {
+            x: plot.x + left_room,
+            width: (plot.width - left_room - right_room).max(1.0),
+            ..plot
+        };
+        let label_x = plot.x + plot.width - 6.0;
+        let size_mode = data::util::size_display();
+        let oi_text = |oi: f64| options_em::oi_text(walls, size_mode, oi);
         let chart_strike = |price: f64| {
             walls.source_strike(price).map_or_else(
                 || format!("{price:.2}"),
@@ -7444,6 +7478,11 @@ impl KlineWidget<'_> {
         };
         let side = |zone: &crate::oi_zones::Zone| if zone.is_put { "PUT OI" } else { "CALL OI" };
 
+        // the notes at the edges keep their place, the levels' labels stack around them
+        let keep = |content: &str, y: f32| {
+            let width = content.chars().count() as f32 * 10.5 * 0.6;
+            painting::marks::reserve_label_slot(label_x - width, label_x, y, 13.0);
+        };
         frame.with_clip(plot, |frame| {
             // Zones outside the visible range: the nearest three above and below are listed at
             // the top / bottom edge, so nothing important is hidden.
@@ -7472,9 +7511,12 @@ impl KlineWidget<'_> {
             let show_above = !near_edge(plot.y);
             let show_below = !near_edge(plot.y + plot.height - 30.0);
             for (i, zone) in above.iter().take(usize::from(show_above)).enumerate() {
+                let content = format!("▲ {} {:.2}  {}", side(zone), zone.price, oi_text(zone.oi));
+                let y = plot.y + 16.0 + 14.0 * i as f32;
+                keep(&content, y);
                 frame.fill_text(canvas::Text {
-                    content: format!("▲ {} {:.2}  {}", side(zone), zone.price, oi_text(zone.oi)),
-                    position: Point::new(label_x, plot.y + 16.0 + 14.0 * i as f32),
+                    content,
+                    position: Point::new(label_x, y),
                     color: (if zone.is_put { support } else { resist }).scale_alpha(0.8),
                     size: 10.5.into(),
                     align_x: iced::Alignment::End.into(),
@@ -7484,9 +7526,12 @@ impl KlineWidget<'_> {
                 });
             }
             for (i, zone) in below.iter().take(usize::from(show_below)).enumerate() {
+                let content = format!("▼ {} {:.2}  {}", side(zone), zone.price, oi_text(zone.oi));
+                let y = plot.y + plot.height - 38.0 - 14.0 * i as f32;
+                keep(&content, y);
                 frame.fill_text(canvas::Text {
-                    content: format!("▼ {} {:.2}  {}", side(zone), zone.price, oi_text(zone.oi)),
-                    position: Point::new(label_x, plot.y + plot.height - 38.0 - 14.0 * i as f32),
+                    content,
+                    position: Point::new(label_x, y),
                     color: (if zone.is_put { support } else { resist }).scale_alpha(0.8),
                     size: 10.5.into(),
                     align_x: iced::Alignment::End.into(),
@@ -7533,6 +7578,7 @@ impl KlineWidget<'_> {
                     } else {
                         continue;
                     };
+                    keep(&text, row_y);
                     frame.fill_text(canvas::Text {
                         content: text,
                         position: Point::new(label_x, row_y),
@@ -7552,23 +7598,52 @@ impl KlineWidget<'_> {
             // after it, and each label sits right after its line's end, in the chart's own
             // coordinates: scrolling moves line and label together, and past the edge they are
             // cut off (never moved onto the candles to stay in view)
-            let latest = plot.x + scene.map_x_plot(0);
+            let latest = full.x + scene.map_x_plot(0);
             let spacing = scene.logical_bar_spacing().max(1.0);
             // the end 8 bars on, but never far off when zoomed in (a wide footprint bar)
             let x0 = latest - 90.0 * spacing;
             let x1 = painting::marks::live_zone_endpoint(latest, spacing);
-            let label_left = x1 + painting::marks::ZONE_LABEL_GAP;
+            // on the left or in the middle the labels keep their place, above their lines
+            let pinned = match view.oi {
+                crate::oi_zones::Place::Left => Some(plot.x + 8.0),
+                crate::oi_zones::Place::Center => Some(plot.x + plot.width * 0.5 - 85.0),
+                _ => None,
+            };
+            let x0 = pinned.map_or(x0, |left| left.min(x1));
+            let label_left = pinned.unwrap_or(x1 + painting::marks::ZONE_LABEL_GAP);
+            let label_lift = if pinned.is_some() { 7.0 } else { 0.0 };
+            if view.oi == crate::oi_zones::Place::Left {
+                // the chart's legend
+                painting::marks::reserve_label_slot(plot.x, plot.x + 400.0, plot.y + 32.0, 64.0);
+            }
             let label_at = |frame: &mut painting::PaintInputs,
                             y: f32,
                             content: String,
                             color: iced::Color,
                             size: f32| {
+                let width_of = |s: &str| s.chars().count() as f32 * size * 0.6;
+                // beside the columns a zone's price range gives way before it is cut in half
+                let content = match content.match_indices("  ").nth(1) {
+                    Some((at, _))
+                        if right_room > 0.0
+                            && label_left + width_of(&content) > plot.x + plot.width =>
+                    {
+                        content[..at].to_string()
+                    }
+                    _ => content,
+                };
+                let room = plot.x + plot.width - label_left;
+                let size = if right_room > 0.0 && room > 0.0 && width_of(&content) > room {
+                    (size * room / width_of(&content)).max(size.min(9.5))
+                } else {
+                    size
+                };
                 let width = content.chars().count() as f32 * size * 0.6;
                 // only stacked out of each other's way, never moved sideways
                 let centre = painting::marks::reserve_label_slot(
                     label_left,
                     label_left + width,
-                    y,
+                    y - label_lift,
                     size + 2.0,
                 );
                 frame.fill_text(canvas::Text {
@@ -7628,7 +7703,11 @@ impl KlineWidget<'_> {
                 .fold(0.0_f64, f64::max);
             let min_oi = strongest * view.strike_min_pct / 100.0;
             if strongest > 0.0 && view.strikes {
-                let strike_x0 = x0 + (x1 - x0) * 0.35;
+                let strike_x0 = if pinned.is_some() {
+                    x0
+                } else {
+                    x0 + (x1 - x0) * 0.35
+                };
                 let mut last_label_y = f32::NAN;
                 for &(price, puts, calls) in &per_strike {
                     let y = y_of(price);
@@ -7826,7 +7905,7 @@ impl KlineWidget<'_> {
                 let start_price = last.close.to_f64();
                 let spacing = scene.logical_bar_spacing().max(0.01);
                 let px_per_day = spacing / timeframe.to_milliseconds().max(1) as f32 * 86_400_000.0;
-                let x_live = plot.x + scene.map_x_plot(0);
+                let x_live = full.x + scene.map_x_plot(0);
                 let right = plot.x + plot.width;
                 if x_live < right && px_per_day.is_finite() {
                     let cone_color = em_color.scale_alpha(0.75);
@@ -7944,7 +8023,7 @@ impl KlineWidget<'_> {
                 (crate::oi_zones::ExpiryPick::All, _) => String::new(),
             };
             let mut footer = format!("OI ZONES{expiries} · {sources}");
-            if let (Some(gex), true) = (walls.net_gex, view.net_gex) {
+            if let (Some(gex), true) = (walls.net_gex, view.net_gex && right_room + left_room <= 0.0) {
                 let amount = money_label(gex.abs());
                 let sign = if gex < 0.0 { "-" } else { "+" };
                 footer = format!("{footer} · Est. net GEX {sign}{amount} per 1%");
