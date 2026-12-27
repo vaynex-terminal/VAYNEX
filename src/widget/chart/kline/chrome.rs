@@ -392,6 +392,12 @@ pub(super) fn hit_corner_control(
         .find(|control| contains_inclusive(control.rect, root_local))
 }
 
+/// Where the panel buttons end, under the top of their panel.
+#[cfg(test)]
+pub(super) fn panel_buttons_bottom() -> f32 {
+    PANEL_TITLE_TOP_PAD - 1.0 + PANEL_CONTROL_BOX
+}
+
 pub(super) fn build_panel_control_hits(
     coordinates: ChartCoordinates<'_>,
     layout: &PanelLayoutTree,

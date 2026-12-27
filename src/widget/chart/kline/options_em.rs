@@ -139,6 +139,22 @@ const LANE_TEXT: f32 = 80.0;
 const LANE_GAP: f32 = 8.0;
 /// The arrow that folds and opens the columns.
 const FOLD_BUTTON: f32 = 18.0;
+/// The top right corner of the plot is taken by the buttons that move the panel up and down
+/// (shown while the mouse is on it, with an indicator panel open): the arrow and the heads of
+/// the columns stay under them.
+const PANEL_BUTTONS: f32 = 24.0;
+/// Where the marks of the folded bar start, under its arrow.
+const FOLDED_TOP: f32 = PANEL_BUTTONS + FOLD_BUTTON + 4.0;
+
+/// How far under the top of the plot a column starts.
+fn lane_top(place: Place) -> f32 {
+    match place {
+        // the chart's legend is there
+        Place::Left => 72.0,
+        Place::Right => PANEL_BUTTONS,
+        _ => 0.0,
+    }
+}
 /// The calm / fast bar at the price axis, and the space before it.
 const STRIP_WIDTH: f32 = 14.0;
 const STRIP_ROOM: f32 = STRIP_WIDTH + 5.0;
@@ -291,11 +307,11 @@ fn fold_button(
     let size = Size::new(FOLD_BUTTON, FOLD_BUTTON);
     if is_folded(walls, view) {
         let x = plot.x + plot.width - (STRIP_WIDTH + FOLD_BUTTON) * 0.5;
-        return Some(Rectangle::new(Point::new(x, plot.y + 2.0), size));
+        return Some(Rectangle::new(Point::new(x, plot.y + PANEL_BUTTONS), size));
     }
     let lanes = exposure_lanes(walls, view, columns);
     let lane = lanes.iter().find(|l| l.measure != Measure::Oi)?;
-    let top = plot.y + if lane.place == Place::Left { 72.0 } else { 0.0 };
+    let top = plot.y + lane_top(lane.place);
     let x = if lane.place == Place::Right {
         lane.x + lane.width() - FOLD_BUTTON
     } else {
@@ -1237,7 +1253,7 @@ impl KlineWidget<'_> {
             for &(price, calls, puts) in sides.iter().filter(|_| shown) {
                 let y = y_of(price);
                 // (the arrow is at the top)
-                if y < plot.y + 24.0 || y > plot.y + plot.height {
+                if y < plot.y + FOLDED_TOP || y > plot.y + plot.height {
                     continue;
                 }
                 let at = match rows.iter().position(|r| (r.price - price).abs() < 0.05) {
@@ -1421,7 +1437,7 @@ impl KlineWidget<'_> {
                     c.scale_alpha(0.17),
                 );
                 // (the arrow is at the top of the folded bar)
-                let from = if rows.is_empty() { from } else { from.max(plot.y + 24.0) };
+                let from = if rows.is_empty() { from } else { from.max(plot.y + FOLDED_TOP) };
                 if to - from > 56.0 {
                     let first = quiet_spot(rows, from, to, 44.0) + 5.5;
                     for (i, letter) in word.chars().enumerate() {
@@ -1537,8 +1553,7 @@ impl KlineWidget<'_> {
                     ("OI", &oi_sides)
                 }
             };
-            // the chart's legend is at the top left
-            let top = plot.y + if lane.place == Place::Left { 72.0 } else { 0.0 };
+            let top = plot.y + lane_top(lane.place);
             let mut body = top + 50.0;
             let bottom = plot.y + plot.height;
             // (strike, calls, puts, y)
@@ -3339,7 +3354,7 @@ mod exposure_tests {
         assert!(x(&walls, &view).is_empty());
         assert_eq!(lanes_room(&walls, &view), (0.0, 19.0));
         let button = fold_button(&walls, &view, plot, plot).unwrap();
-        assert!(button.contains(Point::new(993.0, 10.0)));
+        assert!(button.contains(Point::new(993.0, PANEL_BUTTONS + 9.0)));
         // the word stands clear of a heavy mark in the middle
         let row = |y, share| FoldedRow { price: 0.0, gex: (0.0, 0.0), dex: (0.0, 0.0), y, step_px: 10.0, share };
         let top = quiet_spot(&[row(100.0, 1.0)], 0.0, 200.0, 44.0);
@@ -3390,6 +3405,20 @@ mod exposure_tests {
         assert!(oi_text(&btc, Units, 541.0).ends_with(" BTC"));
         assert!(oi_text(&btc, Lots, 541.0).ends_with(" BTC"));
         assert!(oi_text(&btc, Usd, 541.0).starts_with("$27.05m"));
+    }
+
+    #[test]
+    fn the_fold_arrow_stays_under_the_panel_buttons() {
+        use crate::oi_zones::{Asset, Walls};
+        let mut walls = Walls::empty(Asset::Gold);
+        walls.gex_sides = vec![(100.0, 1.0, 2.0)];
+        walls.dex_sides = vec![(100.0, 1.0, 2.0)];
+        let plot = Rectangle::new(Point::new(0.0, 0.0), Size::new(1200.0, 800.0));
+        for folded in [true, false] {
+            walls.view.folded = folded;
+            let button = fold_button(&walls, &walls.view, plot, plot).unwrap();
+            assert!(button.y >= super::super::chrome::panel_buttons_bottom());
+        }
     }
 
     #[test]
