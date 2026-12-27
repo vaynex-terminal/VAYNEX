@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.121</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.122</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -94,7 +94,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
-  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a>, <a href="#gexdex">GEX / DEX</a></li>
   <li><a href="#of">หน้าจอ Order Flow</a> และ <a href="#mdelta">Market Delta: Spot vs Futures ทุกกระดาน</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
@@ -466,7 +466,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li>จุดที่น่าสนใจคือที่หลายอย่างมาตรงกัน: เส้น OI + VAH/VAL/POC ของ Volume Profile + ระดับ Fib + แท่ง DOM ที่กระจุกหนา</li>
   </ul></div>
   <div class="steps"><h4>เปิด OI Zones</h4><ol>
-   <li>กดปุ่ม <b>OI Zones</b> บนแถบบน (ปุ่มเป็นสีแดง = เปิดอยู่)</li>
+   <li>กดปุ่ม <b>OI · GEX · DEX</b> บนแถบบน (เดิมชื่อ OI Zones · ปุ่มเป็นสีแดง = เปิดอยู่) แท่งแคบข้างแกนราคาคือ <a href="#gexdex">GEX / DEX</a></li>
    <li>กด ⚙ ข้างปุ่มเพื่อเลือก Expiry (ออปชันรอบไหน), Zones (All / Heavy), ซ่อนโซนที่ถูกทะลุแล้ว, Max pain และ Call wall / Put wall</li>
    <li>ใช้คู่กับ <b>VAYNEX DOM (order book)</b> และ Volume Profile ตาม<a href="#dom">หัวข้อด้านบน</a></li>
   </ol></div>
@@ -507,7 +507,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  <figure><img src="img/m24.jpg" alt="XAUUSD CFD 1 ชั่วโมง: OI Zones จาก CME COMEX วันศุกร์ 18 ธ.ค. 2026" loading="lazy"><figcaption>XAUUSD CFD 1 ชั่วโมง กับ OI ของ CME วันศุกร์ 18 ธ.ค. 2026: Strike 3800 (Call wall, Max pain, 640k ออนซ์) อยู่ที่ 3782.62 บนกราฟ CFD · Strike 3700 (Put 368k ออนซ์) อยู่ที่ 3682.62</figcaption></figure>
  <div class="two">
   <div class="steps"><h4>ใช้งาน (วันละครั้ง)</h4><ol>
-   <li>เปิดกราฟทอง เช่น <b>XAUUSD CFD</b> แล้วกดปุ่ม <b>OI Zones</b> (ครั้งแรก หรือเมื่อยังไม่มีไฟล์ของวันล่าสุด)</li>
+   <li>เปิดกราฟทอง เช่น <b>XAUUSD CFD</b> แล้วกดปุ่ม <b>OI · GEX · DEX</b> (ครั้งแรก หรือเมื่อยังไม่มีไฟล์ของวันล่าสุด)</li>
    <li>VAYNEX เปิดหน้าต่างเบราว์เซอร์ของมันเอง (Chrome ถ้ามี ไม่มีก็ใช้ Edge) ไปที่ไฟล์ของ CME แล้วดาวน์โหลดให้ ถ้า CME ขึ้นหน้าให้ยืนยันว่าเป็นคน ให้ทำในหน้าต่างนั้นตามปกติ</li>
    <li>ไฟล์ลงโฟลเดอร์ <b>cme\inbox</b> ของโปรแกรม VAYNEX อ่านแล้วตีเส้นให้ในไม่กี่วินาที ไม่ต้องย้ายไฟล์เอง</li>
    <li>เมื่อ CME มีไฟล์ใหม่ มุมขวาบนของกราฟจะมีปุ่ม <b>Update OI</b> (หรือ <b>Update OI · Final</b> เมื่อฉบับสุดท้ายออก) กดปุ่มนี้เพื่อโหลดรอบใหม่</li>
@@ -519,7 +519,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
    <li><b>CME DataMine</b> (บริการเสียเงินของ CME): ถ้ามีบัญชี โปรแกรมดึงไฟล์ผ่าน DataMine ได้เองโดยไม่ต้องเปิดเบราว์เซอร์</li>
   </ul></div>
  </div>
- <figure><img src="img/m25.jpg" alt="หน้าตั้งค่า OI Zones: Gold options source CME (COMEX), Download CME PDF, Choose file" loading="lazy"><figcaption>กด ⚙ ข้างปุ่ม OI Zones: Gold options source = <b>CME (COMEX)</b> · บรรทัดถัดมาบอกว่าโหลดไฟล์วันไหน (Preliminary / Final) · ปุ่ม Download CME PDF และ Choose file…</figcaption></figure>
+ <figure><img src="img/m25.jpg" alt="หน้าตั้งค่า OI Zones: Gold options source CME (COMEX), Download CME PDF, Choose file" loading="lazy"><figcaption>กด ⚙ ข้างปุ่ม OI · GEX · DEX: Gold options source = <b>CME (COMEX)</b> · บรรทัดถัดมาบอกว่าโหลดไฟล์วันไหน (Preliminary / Final) · ปุ่ม Download CME PDF และ Choose file…</figcaption></figure>
  <h4>โปรแกรมเลื่อน Strike ให้ตรงกับกราฟ CFD อย่างไร</h4>
  <ul>
   <li>Strike ของ CME เป็นราคา <b>ฟิวเจอร์ส</b> (GC) ซึ่งสูงกว่าราคา spot / CFD เสมอ เช่นวันศุกร์ 18 ธ.ค. GC ก.พ. ปิด 3677.90 ขณะที่ CFD อยู่ราว 3660</li>
@@ -528,12 +528,50 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li>ส่วนต่างฟิวเจอร์สกับ spot ขยับเล็กน้อยระหว่างวัน เส้นจึงคลาดได้ไม่กี่ดอลลาร์ ใช้เป็นโซน ไม่ใช่ราคาเป๊ะ</li>
  </ul>
  <div class="tbl"><table>
-  <tr><th>สิ่งที่ปรับได้ (⚙ ข้างปุ่ม OI Zones)</th><th>ทำอะไร</th></tr>
+  <tr><th>สิ่งที่ปรับได้ (⚙ ข้างปุ่ม OI · GEX · DEX)</th><th>ทำอะไร</th></tr>
   <tr><td>Gold options source: CME (COMEX) / GLD / IAU / Binance</td><td>เลือกแหล่ง OI ของทอง แนะนำ CME · GLD/IAU และ Binance เป็นค่าประมาณ ตำแหน่งเส้นหนักไม่ตรงกับ CME</td></tr>
-  <tr><td>Strikes › Gold CME (แถบเลื่อน)</td><td>ซ่อน Strike เล็ก ค่าเริ่มต้น 20% = แสดงเฉพาะ Strike ที่ OI อย่างน้อย 20% ของ Strike ที่หนักที่สุดบนจอ (CME มี Strike ทุก 5 ดอลลาร์ ถ้าตั้ง 0% จะรกมาก) · BTC มีแถบของตัวเอง</td></tr>
-  <tr><td>Expiry</td><td>Nearest = รอบใกล้สุด · Within 1 week · All ≤ 35 days = รวม OI ทุกรอบภายใน 35 วัน</td></tr>
+  <tr><td>Strikes › Gold CME (แถบเลื่อน)</td><td>ซ่อน Strike เล็ก ค่าเริ่มต้น 20% = แสดงเฉพาะ Strike ที่ OI อย่างน้อย 20% ของ Strike ที่หนักที่สุดบนจอ (CME มี Strike ทุก 5 ดอลลาร์ ถ้าตั้ง 0% จะรกมาก) · BTC และ US100 มีแถบของตัวเอง (US100 เริ่มที่ 20%, BTC 0%)</td></tr>
+  <tr><td>Expiry</td><td>Nearest = รอบใกล้สุด · Within 1 week · All ≤ 35 days = รวม OI ทุกรอบภายใน 35 วัน (ทองนับรอบรายสัปดาห์ครบทั้งจันทร์–ศุกร์)</td></tr>
  </table></div>
  <div class="tip"><b>ไฟล์ใหม่ออกเมื่อไหร่ (เวลาไทย)</b>CME นับ OI วันละครั้งหลังปิดตลาด ไฟล์ของวันทำการหนึ่งออกวันถัดไป · ตั้งแต่ 1 ม.ค. 2027: ฉบับแรก (Preliminary) ราว <b>20:00</b> และฉบับสุดท้าย (Final) ราว <b>23:00</b> (ช่วงเวลาออมแสงของสหรัฐฯ ราว มี.ค.–พ.ย. เร็วขึ้น 1 ชั่วโมง) · ก่อนหน้านั้นฉบับแรกออกราว 13:00 · เสาร์-อาทิตย์ไม่มีไฟล์ใหม่ ใช้ของวันศุกร์ · OI เปลี่ยนวันละครั้ง ไม่ต้องกดซ้ำระหว่างวัน</div>
+
+ <h3 id="gexdex">GEX / DEX: ราคาไหนน่าจะรับ ต้าน หรือทะลุ</h3>
+ <p class="what"><b>OI</b> บอกว่าราคาไหนมีสัญญาออปชันค้างมาก ส่วน <b>GEX</b> และ <b>DEX</b> ประมาณต่อว่า Dealer (ผู้ดูแลตลาดที่อยู่อีกฝั่งของออปชัน) อาจต้องซื้อขายเพื่อป้องกันความเสี่ยงที่ราคานั้นมากแค่ไหน ใช้ได้กับกราฟ <b>ทอง, US100 และ BTC</b> เปิดพร้อมกันด้วยปุ่ม <b>OI · GEX · DEX</b> บนแถบบน</p>
+ <figure><img src="img/m31.jpg" alt="XAUUSD CFD 1 ชั่วโมง: แท่งย่อ GEX / DEX ข้างแกนราคา กับกล่องตัวเลขตอนชี้เมาส์" loading="lazy"><figcaption>แบบย่อ (ค่าเริ่มต้น): แท่งแคบข้างแกนราคา · เอาเมาส์ชี้ที่ขีดเพื่อดูตัวเลขของราคานั้น</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>อ่านแท่งใน 3 ขั้น</h4><ol>
+   <li><b>ดูพื้นแท่งก่อน</b>: ฟ้า <b>CALM</b> = ราคามักแกว่งช้าลง · ส้ม <b>FAST</b> = ราคามักวิ่งแรงขึ้น จุดที่สีเปลี่ยนคือเส้น <b>Estimated gamma flip</b> ขีดขาวคือราคาตอนนี้</li>
+   <li><b>หาขีดหนาและเข้ม</b>: ยิ่งหนายิ่งเข้ม = ยิ่งใหญ่เมื่อเทียบกับทุก Strike ความหนายืดหดตามการซูมแกนราคา แต่ความเข้มคงเดิม</li>
+   <li><b>ดูสีของขีด</b> ตามตารางด้านล่าง แล้วชี้เมาส์ดูตัวเลข GEX / DEX แยก Call กับ Put</li>
+  </ol></div>
+  <div class="steps"><h4>ย่อ / ขยาย</h4><ul>
+   <li>กด <b>ลูกศรเล็ก</b> บนหัวแท่งเพื่อขยายเป็นคอลัมน์ DEX และ GEX เต็ม กดลูกศรข้างคำว่า GEX เพื่อย่อกลับ โปรแกรมจำค่าไว้และใช้กับทุกกราฟ</li>
+   <li>เปิดคู่กับ <b>DOM</b> ได้ ไม่ทับกัน: แบบย่อ DOM ขยับซ้ายเท่าความกว้างแท่ง แบบเต็มคอลัมน์จะอยู่ซ้ายของ DOM</li>
+   <li>⚙ ข้างปุ่มบนแถบบน: เลือกตำแหน่ง OI / GEX / DEX (Off, Left, Center, Right), เปิด/ปิดแท่ง CALM / FAST</li>
+  </ul></div>
+ </div>
+ <div class="tbl"><table>
+  <tr><th>สีของขีด</th><th>คำบนกราฟ</th><th>แปลว่า</th></tr>
+  <tr><td>เขียว</td><td><b>SUPPORT</b></td><td>อยู่ใต้ราคา แรงป้องกันความเสี่ยงมักช่วยรับ</td></tr>
+  <tr><td>แดง</td><td><b>RESIST</b></td><td>อยู่เหนือราคา แรงป้องกันความเสี่ยงมักช่วยต้าน</td></tr>
+  <tr><td>ส้ม</td><td><b>BREAK</b></td><td>ถ้าราคามาถึง มักเร่งให้วิ่งต่อมากกว่าจะหยุด</td></tr>
+  <tr><td>เทา</td><td><b>MIXED</b></td><td>Call กับ Put ใกล้เคียงกัน บอกทิศไม่ได้</td></tr>
+ </table></div>
+ <figure><img src="img/m32.jpg" alt="XAUUSD CFD 1 ชั่วโมง: คอลัมน์ DEX และ GEX แบบเต็ม" loading="lazy"><figcaption>แบบเต็ม: แท่งแดง = Call, แท่งเขียว = Put · หัวคอลัมน์คือยอดสุทธิ · Strike ใหญ่มีคำและตัวเลขกำกับ (M = ล้านดอลลาร์, B = พันล้านดอลลาร์) สีแท่งบอกชนิดออปชัน ไม่ใช่ทิศทาง ให้ดูทิศจากคำที่กำกับ</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>GEX กับ DEX ต่างกันอย่างไร</h4><ul>
+   <li><b>GEX</b> (Gamma): ถ้าราคาขยับ 1% Dealer ต้องซื้อขายเพิ่มประมาณเท่าไร ใช้ดูว่าราคาจะ <b>หนืดหรือวิ่ง</b></li>
+   <li><b>DEX</b> (Delta): ขนาดสัญญาตอนนี้คิดเป็นมูลค่าของสินค้าเท่าไร ใช้ดูว่า <b>น้ำหนักอยู่ฝั่ง Call หรือ Put</b> ที่ราคาไหน</li><li>หน่วย: GEX / DEX เป็นดอลลาร์เสมอ ส่วนป้าย OI และ DOM ตามที่ตั้งใน Settings › Data › <b>Show sizes as</b> (เหรียญ/ออนซ์, Lots หรือ USD)</li>
+   <li>ถ้าจะดูอย่างเดียว ดู GEX ก่อน</li>
+  </ul></div>
+  <div class="steps"><h4>วิธีใช้จริง</h4><ul>
+   <li>หาราคาที่ <b>เส้น OI หนา + ขีด GEX หนา</b> ตรงกัน แล้วจดไว้เป็นจุดที่ต้องจับตา</li>
+   <li>พอราคาเข้าใกล้ ดู <a href="#dom">DOM</a> และ <a href="#fp">Footprint</a> ว่ามีคนรับหรือขายจริงไหม</li>
+   <li>ฝั่ง CALM: คาดว่าแกว่งในกรอบมากกว่า · ฝั่ง FAST: เผื่อระยะ SL และระวังการสวนราคา</li>
+  </ul></div>
+ </div>
+ <figure><img src="img/m33.jpg" alt="XAUUSDT 1 ชั่วโมง: แท่งย่อ GEX / DEX คู่กับ DOM" loading="lazy"><figcaption>XAUUSDT 1 ชั่วโมง แบบย่อคู่กับ DOM: เทียบขีด GEX / DEX กับออเดอร์ที่รออยู่ในราคาเดียวกันได้เลย</figcaption></figure>
+ <div class="tip"><b>เป็นค่าประมาณ ไม่ใช่สัญญาณเข้าเทรด</b>ไม่มีใครเห็นสถานะจริงของ Dealer VAYNEX ใช้สมมติฐานที่นิยมกัน (Call เป็นบวก Put เป็นลบ) คำ SUPPORT / RESIST / BREAK มาจากทฤษฎีนี้ และยังไม่ได้ทดสอบสถิติย้อนหลังกับราคา · ข้อมูลทองมาจาก CME วันละครั้ง, US100 จาก CME (ถ้าไม่มีใช้ออปชัน QQQ แทน), BTC จากกระดานคริปโต · สินค้าอื่นยังไม่มีข้อมูลนี้ · ถ้าแท่งไม่ขึ้น แปลว่าข้อมูลออปชันยังมาไม่ครบ</div>
 </section>
 
 <section id="of">
@@ -821,7 +859,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="card"><h4>High/Low เมื่อวานไม่ตรงกับ MT5</h4><p>ตั้ง Settings › Data &amp; network › Gold CFD days ให้ตรงกับโบรกเกอร์ ถ้าไม่มีในรายการ ดูเวลาเซิร์ฟเวอร์ใน Market Watch ของ MT5 (GMT+2/+3 = 17:00 New York)</p></div>
   <div class="card"><h4>เปิดโปรแกรมไม่ขึ้น / จอดำ</h4><p>อัปเดตไดรเวอร์การ์ดจอ การ์ดจอต้องรองรับ DirectX 12 หรือ Vulkan เครื่องเก่ามากหรือ Remote Desktop บางแบบอาจเปิดไม่ได้</p></div>
   <div class="card"><h4>ตัวเลข Footprint ย่อเป็น 12.4k</h4><p>ปิด/เปิด “Short numbers” ได้ที่ Settings › Data &amp; network › Show sizes as</p></div>
-  <div class="card"><h4>OI Zones ทองไม่ขึ้นเส้น</h4><p>เช็กว่า ⚙ ข้างปุ่ม OI Zones เลือก CME (COMEX) แล้วดูบรรทัดสถานะ ถ้าเขียน No CME file yet ให้กด Download CME PDF หรือ Choose file… ถ้าหน้าต่างเบราว์เซอร์ค้างที่หน้ายืนยันของ CME ให้ทำให้เสร็จในหน้าต่างนั้น</p></div>
+  <div class="card"><h4>OI Zones ทองไม่ขึ้นเส้น</h4><p>เช็กว่า ⚙ ข้างปุ่ม OI · GEX · DEX เลือก CME (COMEX) แล้วดูบรรทัดสถานะ ถ้าเขียน No CME file yet ให้กด Download CME PDF หรือ Choose file… ถ้าหน้าต่างเบราว์เซอร์ค้างที่หน้ายืนยันของ CME ให้ทำให้เสร็จในหน้าต่างนั้น</p></div>
   <div class="card"><h4>ย้ายเครื่องใหม่</h4><p>ใช้ Settings › Data &amp; network › Backup สำรองไว้ แล้วกู้คืนบนเครื่องใหม่หลังติดตั้ง</p></div>
  </div>
 </section>
