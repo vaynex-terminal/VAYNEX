@@ -204,7 +204,11 @@ impl Cache {
         let svg_hits = &self.svg_hits;
         let rasterized_hits = &self.rasterized_hits;
 
-        self.svgs.retain(|k, _| svg_hits.contains(k));
+        // VAYNEX: a parsed icon stays. One that is laid out but scrolled out of sight (the
+        // watchlist's lower rows) is never "hit" and was parsed again on every frame.
+        if self.svgs.len() > 512 {
+            self.svgs.retain(|k, _| svg_hits.contains(k));
+        }
         self.rasterized.retain(|k, entry| {
             let retain = rasterized_hits.contains(k);
 

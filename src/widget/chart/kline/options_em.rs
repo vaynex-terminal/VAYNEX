@@ -2835,7 +2835,10 @@ impl KlineWidget<'_> {
                 };
                 // closed bars only: a forming bar's pivot is not confirmed
                 let closed = bars.partition_point(|b| b.time + tf_ms as i64 <= now);
-                let found = divergences(&bars[..closed], rule);
+                let bars_read = (closed, bars.first().map(|b| b.time), bars[..closed].last().map(|b| b.time));
+                let found = super::held::held((ID, key, tf_ms, bars_read, format!("{rule:?}")), || {
+                    divergences(&bars[..closed], rule)
+                });
                 if std::env::var_os("VAYNEX_DEBUG_UA").is_some() {
                     log::info!(
                         "mtf divergence {label}: {} bars, {closed} closed, {} found: {:?}",

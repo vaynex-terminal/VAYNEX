@@ -10,7 +10,7 @@ use enum_map::{Enum, EnumMap};
 use iced::theme::palette::Extended;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, Size};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Separately cached canvas content, not a one-to-one mapping to GPU render passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -76,10 +76,54 @@ pub(super) struct RenderScheduler {
     pending: RenderRequest,
     admitted_revision: Option<u64>,
     last_data_admission: Option<Instant>,
+    /// What a full frame takes to prepare, smoothed.
+    full_cost: Duration,
     environment: Option<PresentationEnvironment>,
+    /// When the chart is painted once more if nothing new comes (it shows kept findings).
+    settle_at: Option<Instant>,
 }
 
+/// When a chart last was heavy to prepare (see `heavy_lately`).
+static HEAVY: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+const HEAVY_COST: Duration = Duration::from_millis(8);
+
+/// A chart on screen takes a good part of a frame to prepare: the window is painted less often
+/// while nobody touches it.
+pub fn heavy_lately() -> bool {
+    HEAVY
+        .lock()
+        .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)))
+}
+
+/// The longest wait between two frames of new data, however heavy the chart is.
+const SLOWEST_DATA_INTERVAL: Duration = Duration::from_millis(200);
+
 impl RenderScheduler {
+    /// A full frame was prepared in `cost`.
+    pub(super) fn note_full_cost(&mut self, cost: Duration) {
+        self.full_cost = (self.full_cost * 3 + cost) / 4;
+        if self.full_cost >= HEAVY_COST
+            && let Ok(mut at) = HEAVY.lock()
+        {
+            *at = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn settle_after(&mut self, at: Option<Instant>) {
+        self.settle_at = at;
+    }
+
+    pub(super) fn settles_at(&self) -> Option<Instant> {
+        self.settle_at
+    }
+
+    /// New data is drawn at most this often. A heavy chart (many indicators) takes longer
+    /// breaks, so preparing it never fills the window's thread: the live price line, the mouse
+    /// and the drawings do not wait for it.
+    fn data_interval(&self) -> Duration {
+        (self.full_cost * 5 / 2).clamp(MIN_FULL_CACHE_REFRESH_INTERVAL, SLOWEST_DATA_INTERVAL)
+    }
+
     pub(super) fn request(&mut self, request: RenderRequest) {
         self.pending = self.pending.max(request);
     }
@@ -91,7 +135,7 @@ impl RenderScheduler {
     pub(super) fn data_deadline(&self, revision: u64, now: Instant) -> Option<Instant> {
         (self.admitted_revision != Some(revision)).then(|| {
             self.last_data_admission
-                .map_or(now, |last| last + MIN_FULL_CACHE_REFRESH_INTERVAL)
+                .map_or(now, |last| last + self.data_interval())
         })
     }
 
@@ -106,7 +150,8 @@ impl RenderScheduler {
     ) -> RenderRequest {
         let data_due = self
             .data_deadline(revision, now)
-            .is_some_and(|deadline| now >= deadline);
+            .is_some_and(|deadline| now >= deadline)
+            || self.settle_at.is_some_and(|at| now >= at);
         let environment_changed = self.environment.as_ref().is_none_or(|environment| {
             environment.bounds != bounds
                 || environment.layout != *layout
@@ -1075,5 +1120,28 @@ mod dash_trim_tests {
             })
             .sum();
         assert!(total < 1300.0, "{total}");
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    #[test]
+    fn a_heavy_chart_takes_longer_breaks() {
+        let mut scheduler = RenderScheduler::default();
+        for _ in 0..40 {
+            scheduler.note_full_cost(Duration::from_millis(4));
+        }
+        assert_eq!(scheduler.data_interval(), MIN_FULL_CACHE_REFRESH_INTERVAL);
+        for _ in 0..40 {
+            scheduler.note_full_cost(Duration::from_millis(24));
+        }
+        let pace = scheduler.data_interval();
+        assert!(pace > Duration::from_millis(58) && pace <= Duration::from_millis(60));
+        for _ in 0..40 {
+            scheduler.note_full_cost(Duration::from_secs(2));
+        }
+        assert_eq!(scheduler.data_interval(), SLOWEST_DATA_INTERVAL);
     }
 }

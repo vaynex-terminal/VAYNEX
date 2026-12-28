@@ -185,6 +185,7 @@ impl Event {
 fn cells_of(
     chart: u64,
     point: &data::chart::kline::bar::KlineDataPoint,
+    stamp: u64,
 ) -> (Rc<[(f64, f64, f64)]>, f64, f64) {
     type Known = (u64, Rc<[(f64, f64, f64)]>, f64, f64);
     thread_local! {
@@ -201,12 +202,6 @@ fn cells_of(
         return (Rc::new([]), buy, sell);
     }
     let key = (chart, point.kline.time.as_u64());
-    // a row's price too: a re-levelled CFD bar keeps its trades but not their prices
-    let stamp = point.footprint.rows_stamp()
-        ^ rows
-            .keys()
-            .next()
-            .map_or(0, |price| price.to_f64().to_bits().rotate_left(17));
     KNOWN.with(|known| {
         let mut known = known.borrow_mut();
         if let Some((at, cells, buy, sell)) = known.get(&key)
@@ -300,6 +295,171 @@ fn higher_frames(chart: u64, tf_ms: u64, bars: &[Bar]) -> Rc<Vec<(u64, Merged)>>
     frames
 }
 
+/// The chart's candles as the marks read them, kept from frame to frame: only a candle whose
+/// trades changed is read again. Put back when dropped.
+struct HeldBars {
+    chart: u64,
+    kept: Kept,
+}
+
+/// The candles and what each one's rows were read at.
+#[derive(Default)]
+struct Kept {
+    bars: Vec<Bar>,
+    stamps: Vec<u64>,
+    /// Their places on the time axis.
+    units: Vec<f32>,
+    /// When every candle was looked at.
+    read_at: Option<std::time::Instant>,
+}
+
+/// The newest candles are looked at every frame, the older ones every `held::KEPT_FOR`: their
+/// trades change only while history loads.
+const NEWEST: usize = 64;
+
+thread_local! {
+    static KEPT: std::cell::RefCell<rustc_hash::FxHashMap<u64, Kept>> =
+        std::cell::RefCell::new(Default::default());
+}
+
+impl HeldBars {
+    fn read<'p>(
+        chart: u64,
+        points: impl DoubleEndedIterator<Item = &'p data::chart::kline::bar::KlineDataPoint>
+        + ExactSizeIterator
+        + Clone,
+        unit_of: impl Fn(exchange::UnixMs) -> Option<f32>,
+        x_of: impl Fn(f32) -> f32,
+    ) -> Self {
+        let mut kept = KEPT
+            .with(|known| known.borrow_mut().remove(&chart))
+            .unwrap_or_default();
+        let known = kept.bars.len();
+        let same_candles = known > NEWEST
+            && known == points.len()
+            && points.clone().next().map(|p| p.kline.time.as_u64())
+                == kept.bars.first().map(|b| b.time)
+            && points.clone().next_back().is_some_and(|p| {
+                Some(p.kline.time.as_u64()) == kept.bars.last().map(|b| b.time)
+                    && unit_of(p.kline.time) == kept.units.last().copied()
+            });
+        if same_candles
+            && kept
+                .read_at
+                .is_some_and(|at| at.elapsed() < super::held::KEPT_FOR)
+        {
+            for (bar, unit) in kept.bars.iter_mut().zip(&kept.units) {
+                bar.x = x_of(*unit);
+            }
+            for (i, p) in (0..known).rev().zip(points.rev()).take(NEWEST) {
+                kept.look_at(chart, i, p, rows_read_at(p));
+            }
+            super::held::note_used();
+            return Self { chart, kept };
+        }
+        kept.read_at = Some(std::time::Instant::now());
+        kept.units.clear();
+        // the oldest candles are taken away or added in front: line the kept ones up again
+        let mut points = points.peekable();
+        if let Some(first) = points.peek().map(|p| p.kline.time.as_u64()) {
+            let gone = kept.bars.partition_point(|b| b.time < first);
+            kept.bars.drain(..gone);
+            kept.stamps.drain(..gone);
+        }
+        let mut len = 0;
+        for p in points {
+            let Some(unit) = unit_of(p.kline.time) else {
+                continue;
+            };
+            let time = p.kline.time.as_u64();
+            let stamp = rows_read_at(p);
+            if kept.bars.get(len).is_none_or(|b| b.time != time) {
+                let bar = Bar {
+                    time,
+                    x: 0.0,
+                    open: 0.0,
+                    high: 0.0,
+                    low: 0.0,
+                    close: 0.0,
+                    buy: 0.0,
+                    sell: 0.0,
+                    cells: Rc::new([]),
+                };
+                // (another stamp than the candle's: its rows are read below)
+                if len < kept.bars.len() {
+                    kept.bars[len] = bar;
+                    kept.stamps[len] = !stamp;
+                } else {
+                    kept.bars.push(bar);
+                    kept.stamps.push(!stamp);
+                }
+            }
+            kept.look_at(chart, len, p, stamp);
+            kept.bars[len].x = x_of(unit);
+            kept.units.push(unit);
+            len += 1;
+        }
+        kept.bars.truncate(len);
+        kept.stamps.truncate(len);
+        Self { chart, kept }
+    }
+}
+
+impl Kept {
+    /// Reads candle `i` again: its prices always, its rows when their stamp is another one.
+    fn look_at(
+        &mut self,
+        chart: u64,
+        i: usize,
+        p: &data::chart::kline::bar::KlineDataPoint,
+        stamp: u64,
+    ) {
+        let bar = &mut self.bars[i];
+        if self.stamps[i] != stamp || p.footprint.rows().is_empty() {
+            (bar.cells, bar.buy, bar.sell) = cells_of(chart, p, stamp);
+            self.stamps[i] = stamp;
+        }
+        bar.open = p.kline.open.to_f64();
+        bar.high = p.kline.high.to_f64();
+        bar.low = p.kline.low.to_f64();
+        bar.close = p.kline.close.to_f64();
+    }
+}
+
+impl std::ops::Deref for HeldBars {
+    type Target = [Bar];
+
+    fn deref(&self) -> &[Bar] {
+        &self.kept.bars
+    }
+}
+
+impl Drop for HeldBars {
+    fn drop(&mut self) {
+        let kept = std::mem::take(&mut self.kept);
+        KEPT.with(|known| {
+            let mut known = known.borrow_mut();
+            if known.len() >= 16 {
+                known.clear();
+            }
+            known.insert(self.chart, kept);
+        });
+    }
+}
+
+/// What a candle's rows are read at: another value when its trades or its rows' prices change
+/// (a re-levelled CFD bar keeps its trades but not their prices).
+fn rows_read_at(point: &data::chart::kline::bar::KlineDataPoint) -> u64 {
+    point.footprint.rows_stamp()
+        ^ point
+            .footprint
+            .rows()
+            .keys()
+            .next()
+            .map_or(0, |price| price.to_f64().to_bits().rotate_left(17))
+}
+
+#[derive(Clone, Copy)]
 struct Thresholds {
     abs_mult: f64,
     /// The least volume a candle's behaviour is named at, x the average candle.
@@ -573,11 +733,8 @@ fn tf_label(ms: u64) -> String {
 pub(super) struct Marks {
     notes: Vec<(String, iced::Color, i8)>,
     hits: Vec<(iced::Rectangle, Term)>,
-}
-
-enum Part<'a> {
-    Marks(&'a mut Marks),
-    Panel(&'a Marks),
+    /// The timeframes' candles and what counts as heavy: the panel reads the same ones.
+    read: Option<(Rc<Vec<(u64, Merged)>>, Thresholds)>,
 }
 
 /// A big order's line: one pale gold for both sides (green and red drown among the candles); its
@@ -629,7 +786,7 @@ impl KlineWidget<'_> {
     ) -> Marks {
         let mut marks = Marks::default();
         HITS.with(|h| h.borrow_mut().clear());
-        let _ = self.paint_order_flow(frame, scene, Part::Marks(&mut marks));
+        let _ = self.paint_order_flow(frame, scene, &mut marks);
         marks.hits = HITS.with(|h| std::mem::take(&mut *h.borrow_mut()));
         marks
     }
@@ -642,14 +799,35 @@ impl KlineWidget<'_> {
         marks: &Marks,
     ) -> Option<(iced::Rectangle, iced::Rectangle)> {
         HITS.with(|h| h.borrow_mut().clone_from(&marks.hits));
-        self.paint_order_flow(frame, scene, Part::Panel(marks))
+        let (frames, thresholds) = marks.read.as_ref()?;
+        if !self.instances_shown().any(|i| i.kind.as_str() == ID)
+            || !self.input_bool(ID, "show_panel", true)
+        {
+            return None;
+        }
+        let lookback = self.input_f64(ID, "swing_bars", 20.0).clamp(5.0, 100.0) as usize;
+        // read, not looked through: full strength, whatever the indicator opacity
+        super::painting::set_dim(false);
+        let _full = super::painting::AlphaScope::new(1.0);
+        let mut button = None;
+        frame.with_clip(*scene.primary_plot(), |frame| {
+            button = self.paint_order_flow_panel(
+                frame,
+                scene,
+                frames,
+                lookback,
+                thresholds,
+                marks.notes.clone(),
+            );
+        });
+        button
     }
 
     fn paint_order_flow(
         &self,
         frame: &mut painting::PaintInputs,
         scene: &Scene,
-        part: Part<'_>,
+        marks: &mut Marks,
     ) -> Option<(iced::Rectangle, iced::Rectangle)> {
         if !self.instances_shown().any(|i| i.kind.as_str() == ID) {
             return None;
@@ -663,7 +841,6 @@ impl KlineWidget<'_> {
         let show_big = self.input_bool(ID, "show_big", true);
         let show_unfinished = self.input_bool(ID, "show_unfinished", true);
         let show_dense = self.input_bool(ID, "show_dense", true);
-        let show_panel = self.input_bool(ID, "show_panel", true);
         let show_book = self.input_bool(ID, "show_book", true);
         let show_divergence = self.input_bool(ID, "show_divergence", true);
         let Some(series) = self.coordinates().series.first() else {
@@ -673,11 +850,8 @@ impl KlineWidget<'_> {
             return None;
         };
         let tf_ms = timeframe.to_milliseconds();
-        let points: Vec<&data::chart::kline::bar::KlineDataPoint> = match series.points() {
-            data::chart::kline::series::KlineSeriesPoints::Time(points) => {
-                points.map(|(_, p)| p).collect()
-            }
-            _ => return None,
+        let data::chart::kline::series::KlineSeriesPoints::Time(points) = series.points() else {
+            return None;
         };
         let plot = *scene.primary_plot();
         let anchor = scene
@@ -692,28 +866,10 @@ impl KlineWidget<'_> {
             (series.ticker_info.ticker, tf_ms).hash(&mut hash);
             hash.finish()
         };
-        let bars: Vec<Bar> = points
-            .iter()
-            .filter_map(|p| {
-                let x = scene
-                    .x
-                    .axis
-                    .unit_from_time_f32(p.kline.time)
-                    .map(|u| scene.map_x_plot_f32(u))?;
-                let (cells, buy, sell) = cells_of(chart, p);
-                Some(Bar {
-                    time: p.kline.time.as_u64(),
-                    x,
-                    open: p.kline.open.to_f64(),
-                    high: p.kline.high.to_f64(),
-                    low: p.kline.low.to_f64(),
-                    close: p.kline.close.to_f64(),
-                    buy,
-                    sell,
-                    cells,
-                })
-            })
-            .collect();
+        let unit_of = scene.x.axis.units_of_times();
+        let bars = HeldBars::read(chart, points.map(|(_, p)| p), unit_of, |unit| {
+            scene.map_x_plot_f32(unit)
+        });
         let first_visible = bars.partition_point(|b| b.x < plot.x - 20.0);
         let start = first_visible.saturating_sub(lookback + 1);
         let last = bars.partition_point(|b| b.x <= plot.x + plot.width + 20.0);
@@ -780,28 +936,7 @@ impl KlineWidget<'_> {
                 .find(|b| b.low < price && b.high > price)
         };
 
-        let marks = match part {
-            Part::Panel(marks) => {
-                // read, not looked through: full strength, whatever the indicator opacity
-                super::painting::set_dim(false);
-                let _full = super::painting::AlphaScope::new(1.0);
-                let mut button = None;
-                if show_panel {
-                    frame.with_clip(plot, |frame| {
-                        button = self.paint_order_flow_panel(
-                            frame,
-                            scene,
-                            &frames,
-                            lookback,
-                            &thresholds,
-                            marks.notes.clone(),
-                        );
-                    });
-                }
-                return button;
-            }
-            Part::Marks(marks) => marks,
-        };
+        marks.read = Some((Rc::clone(&frames), thresholds));
         frame.with_clip(plot, |frame| {
             // the price acceptance areas: POC and the dense nodes of the volume on screen
             if show_dense && has_cells {

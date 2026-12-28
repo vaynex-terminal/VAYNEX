@@ -21,7 +21,9 @@ pub mod options_em;
 mod order_flow;
 mod overlay;
 mod painting;
+pub use painting::heavy_lately;
 mod harmonic;
+mod held;
 mod patterns;
 mod presentation;
 mod scene;
@@ -3519,6 +3521,10 @@ where
                         utc_ms,
                     );
                     if request == RenderRequest::All {
+                        state.scheduler.note_full_cost(frame_started.elapsed());
+                        state
+                            .scheduler
+                            .settle_after(held::take_used().then(|| *now + held::KEPT_FOR));
                         state.price_scene = self
                             .fast_price
                             .then_some(scene)
@@ -3552,6 +3558,9 @@ where
                         }
                     }
                     if let Some(deadline) = state.scheduler.data_deadline(self.version, *now) {
+                        shell.request_redraw_at(deadline);
+                    }
+                    if let Some(deadline) = state.scheduler.settles_at() {
                         shell.request_redraw_at(deadline);
                     }
                 }
@@ -4543,7 +4552,15 @@ impl KlineWidget<'_> {
                 if self.input_bool(HA, "large_swings", true) {
                     sizes.push(harmonic::LARGE);
                 }
-                let found = harmonic::patterns(&bars, &sizes, &options);
+                let show_forming = self.input_bool(HA, "show_forming", true);
+                let key = (HA, held::bars_key(series), format!("{sizes:?} {options:?} {show_forming}"));
+                let findings = held::held(key, || {
+                    let forming = show_forming
+                        .then(|| harmonic::forming(&bars, harmonic::MEDIUM, &options))
+                        .flatten();
+                    (harmonic::patterns(&bars, &sizes, &options), forming)
+                });
+                let (found, forming) = &*findings;
                 let show_levels = self.input_bool(HA, "show_levels", true);
                 let count = self.input_f64(HA, "show_last", 1.0).clamp(1.0, 5.0) as usize;
                 let side = |bullish: bool| {
@@ -4564,10 +4581,6 @@ impl KlineWidget<'_> {
                 let bar_px = scene.logical_bar_spacing().max(1.0);
                 let x_end = (scene.map_x_plot(0) + 8.0 * bar_px).min(plot.x + plot.width);
                 let map_y = |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
-                let forming = self
-                    .input_bool(HA, "show_forming", true)
-                    .then(|| harmonic::forming(&bars, harmonic::MEDIUM, &options))
-                    .flatten();
                 for pattern in found.iter().rev().take(count) {
                     // the next one grows out of a finished one's swings: their letters collide
                     if count == 1 && pattern.end.is_some() && forming.is_some() {
@@ -6062,19 +6075,29 @@ impl KlineWidget<'_> {
         let Some(series) = self.coordinates().series.first() else {
             return tags;
         };
-        let klines: Vec<exchange::Kline> = match series.points() {
-            data::chart::kline::series::KlineSeriesPoints::Time(points) => {
-                points.map(|(_, point)| point.kline).collect()
-            }
-            _ => return tags,
-        };
-        let mut blocks = goldflow_ob::order_blocks(
-            &klines,
+        let bar_count = series.point_count();
+        let key = (
+            "order blocks",
+            held::bars_key(series),
             timeframe.to_milliseconds(),
-            settings,
-            data::htf_key(&series.ticker_info),
-            data::asset_code(&series.ticker_info) == 2,
+            format!("{settings:?}"),
         );
+        let found = held::held(key, || {
+            let klines: Vec<exchange::Kline> = match series.points() {
+                data::chart::kline::series::KlineSeriesPoints::Time(points) => {
+                    points.map(|(_, point)| point.kline).collect()
+                }
+                _ => return Vec::new(),
+            };
+            goldflow_ob::order_blocks(
+                &klines,
+                timeframe.to_milliseconds(),
+                settings,
+                data::htf_key(&series.ticker_info),
+                data::asset_code(&series.ticker_info) == 2,
+            )
+        });
+        let mut blocks = (*found).clone();
         if config.get("show_odds").and_then(|v| v.as_bool()) == Some(false) {
             for block in &mut blocks {
                 block.odds = None;
@@ -6083,7 +6106,7 @@ impl KlineWidget<'_> {
         if std::env::var_os("VAYNEX_DEBUG_SEGMENTS").is_some() {
             log::info!(
                 "order blocks: {} klines, {} blocks: {:?}",
-                klines.len(),
+                bar_count,
                 blocks.len(),
                 blocks.iter().map(|b| b.label()).collect::<Vec<_>>()
             );
@@ -6099,7 +6122,7 @@ impl KlineWidget<'_> {
                     "unbroken "
                 },
                 settings.max_dist_pct,
-                klines.len()
+                bar_count
             );
             let line_h = 13.0;
             let width = note.chars().count() as f32 * 11.0 * 0.6;
@@ -6928,19 +6951,26 @@ impl KlineWidget<'_> {
             |price: f64| scene.map_primary_plot_with_anchor_f32(price as f32, anchor);
         let coordinates = self.coordinates();
         let points: Vec<_> = match coordinates.series.first().map(|s| s.points()) {
-            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => points
-                .filter_map(|(_, point)| {
-                    let unit = scene.x.axis.unit_from_time_f32(point.kline.time)?;
-                    let x = scene.map_x_plot_f32(unit);
-                    (x > plot.x - 20.0 && x < plot.x + plot.width + 20.0).then(|| {
+            // from the newest back to the left edge: the rest of the history is off screen
+            Some(data::chart::kline::series::KlineSeriesPoints::Time(points)) => {
+                let unit_of = scene.x.axis.units_of_times();
+                points
+                    .rev()
+                    .filter_map(|(_, point)| {
+                        let x = scene.map_x_plot_f32(unit_of(point.kline.time)?);
+                        Some((x, point))
+                    })
+                    .skip_while(|(x, _)| *x >= plot.x + plot.width + 20.0)
+                    .take_while(|(x, _)| *x > plot.x - 20.0)
+                    .map(|(x, point)| {
                         (
                             x,
                             y_of(point.kline.high.to_f64()),
                             y_of(point.kline.low.to_f64()),
                         )
                     })
-                })
-                .collect(),
+                    .collect()
+            }
             _ => Vec::new(),
         };
         // the footprint's table under the bars is no place for a name

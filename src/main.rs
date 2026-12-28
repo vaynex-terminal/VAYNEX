@@ -2883,7 +2883,9 @@ impl Flowsurface {
                 } else {
                     // every round paints: a 144 Hz screen would more than double the work for
                     // prices that change a few times a second
-                    iced::time::every(steady_round()).map(Message::Tick)
+                    let heavy = widget::chart::kline::heavy_lately();
+                    let round = steady_round().max(if heavy { HEAVY_ROUND } else { std::time::Duration::ZERO });
+                    iced::time::every(round).map(Message::Tick)
                 },
                 iced::time::every(FALLBACK_ROUND).map(Message::TimerTick),
             ])
@@ -4421,6 +4423,8 @@ mod hands_on {
 
 /// The live work's pace while every window is minimized.
 const MINIMIZED_ROUND: std::time::Duration = std::time::Duration::from_millis(50);
+/// The steady pace with a chart that is heavy to prepare (many indicators).
+const HEAVY_ROUND: std::time::Duration = std::time::Duration::from_millis(33);
 /// The pace while nobody touches the program and nothing loads; the screen's own otherwise.
 /// Test switch: VAYNEX_STEADY_MS=0 keeps the screen's pace (before/after measurements).
 fn steady_round() -> std::time::Duration {

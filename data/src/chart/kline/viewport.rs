@@ -627,6 +627,29 @@ impl XAxis {
         }
     }
 
+    /// `unit_from_time_f32` for many times: the anchor is worked out once.
+    pub fn units_of_times(self) -> impl Fn(UnixMs) -> Option<f32> {
+        let from = match self {
+            Self::Time {
+                timeframe,
+                anchor,
+                sessions,
+            } if !timeframe.is_calendar() => Some((
+                timeframe,
+                sessions,
+                sessions.compress(timeframe, anchor.as_u64() as i64),
+            )),
+            _ => None,
+        };
+        move |value| match from {
+            Some((timeframe, sessions, anchor)) => {
+                let delta_ms = sessions.compress(timeframe, value.as_u64() as i64) - anchor;
+                Some((delta_ms as f64 / timeframe.to_milliseconds().max(1) as f64) as f32)
+            }
+            None => self.unit_from_time_f32(value),
+        }
+    }
+
     pub fn unit_from_time_f32(self, value: UnixMs) -> Option<f32> {
         match self {
             Self::Time {
@@ -979,6 +1002,7 @@ mod calendar_axis_tests {
             1
         );
         let f = axis.unit_from_time_f32(h(15, 20)).unwrap();
+        assert_eq!(axis.units_of_times()(h(15, 20)), Some(f));
         assert!((f - axis.unit_from_time(h(15, 20)) as f32).abs() < 1e-3);
     }
 
