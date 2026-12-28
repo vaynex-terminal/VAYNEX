@@ -193,6 +193,8 @@ struct State {
     legends: Option<chrome::PreparedChrome>,
     scene_cache: SceneCache,
     interaction: UserInteraction,
+    /// Where this chart's Pine tables take a click.
+    places: painting::pine::ChartPlaces,
     study_objects: StudyStates,
     drawing: WidgetDrawingState,
     y_axis_gutter_width: f32,
@@ -250,6 +252,7 @@ impl Default for State {
             study_chrome: None,
             legends: None,
             interaction: UserInteraction::default(),
+            places: painting::pine::ChartPlaces::default(),
             zoom_box: None,
             replay_drag: None,
             replay_order_drag: None,
@@ -772,6 +775,10 @@ impl<'a> KlineWidget<'a> {
         }
         state.fast_price_badge = None;
         state.fast_price_key = None;
+        state.places.enter();
+        if request == RenderRequest::All {
+            state.places.clear();
+        }
         let Some(scene) = scene else {
             let root_origin = bounds.position();
             for (layer, cache) in &mut state.layers {
@@ -2688,6 +2695,7 @@ where
         }
 
         let state = tree.state.downcast_mut::<State>();
+        state.places.enter();
 
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -3830,6 +3838,7 @@ where
         _renderer: &Renderer,
     ) -> advanced::mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
+        state.places.enter();
 
         if state.replay_drag.is_some() || state.replay_order_drag.is_some() {
             return advanced::mouse::Interaction::ResizingVertically;

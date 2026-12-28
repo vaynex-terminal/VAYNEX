@@ -36,6 +36,34 @@ pub struct Status {
     /// Waiting for the browser's download since (epoch s).
     pub waiting_since: Option<f64>,
     pub error: Option<String>,
+    /// CME was asked and its file is not newer than the loaded one.
+    pub(super) no_newer: Option<NoNewer>,
+}
+
+/// CME's answer "nothing newer": when, for which trade day and which button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct NoNewer {
+    pub at: f64,
+    pub want: i64,
+    pub label: &'static str,
+}
+
+impl NoNewer {
+    /// How long the button says so, and how long it then stays away (CME can be late).
+    const SAID_FOR: f64 = 10.;
+    const HOLDS_FOR: f64 = 3600.;
+
+    /// `None`: it does not answer today's question (any more). Else what the button shows.
+    pub(super) fn prompt(
+        self,
+        now: f64,
+        want: i64,
+        label: &str,
+    ) -> Option<Option<(&'static str, bool)>> {
+        let age = now - self.at;
+        (self.want == want && self.label == label && (0. ..Self::HOLDS_FOR).contains(&age))
+            .then(|| (age < Self::SAID_FOR).then_some(("OI is the latest", false)))
+    }
 }
 
 fn latest() -> &'static RwLock<Option<Snapshot>> {
@@ -141,13 +169,42 @@ fn previous_weekday(day: i64) -> i64 {
     }
     d
 }
+/// Weekdays without trading, so without a bulletin of their own: New Year, Christmas (Monday
+/// when they fall on a Sunday) and Good Friday.
+fn holiday(day: i64) -> bool {
+    let Some(date) = chrono::DateTime::from_timestamp(day * 86400, 0) else {
+        return false;
+    };
+    let (year, month, dom) = (date.year(), date.month(), date.day());
+    let monday = date.weekday() == chrono::Weekday::Mon;
+    if matches!((month, dom), (1, 1) | (12, 25))
+        || (monday && matches!((month, dom), (1, 2) | (12, 26)))
+    {
+        return true;
+    }
+    // Easter Sunday (Gregorian computus)
+    let (a, b, c) = (year % 19, year / 100, year % 100);
+    let h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7;
+    let m = (a + 11 * h + 22 * l) / 451;
+    let n = h + l - 7 * m + 114;
+    let easter = super::days_from_civil(year as i64, (n / 31) as i64, (n % 31 + 1) as i64);
+    day == easter - 2
+}
+fn previous_trade_day(day: i64) -> i64 {
+    let mut d = previous_weekday(day);
+    while holiday(d) {
+        d = previous_weekday(d);
+    }
+    d
+}
 pub(super) fn expected(day: i64, second: i64) -> i64 {
     let release = if second < prelim_at(day) || matches!(day.rem_euclid(7), 2 | 3) {
         previous_weekday(day)
     } else {
         day
     };
-    previous_weekday(release)
+    previous_trade_day(release)
 }
 fn open_due(day: i64, second: i64, delay: i64) -> bool {
     !matches!(day.rem_euclid(7), 2 | 3) && second >= 34200 + delay
@@ -192,6 +249,14 @@ pub fn chart_prompt(ticker: &exchange::Ticker) -> Option<(&'static str, bool)> {
     let now = super::now_ms() / 1000.;
     let label = due_now(now as i64)?;
     let s = status_store().lock().ok()?;
+    if !busy(&s, now)
+        && let Some(answer) = s.no_newer
+    {
+        let (day, sec) = clock(now as i64);
+        if let Some(shown) = answer.prompt(now, expected(day, sec), label) {
+            return shown;
+        }
+    }
     Some(if busy(&s, now) {
         ("Updating OI…", false)
     } else if s.error.is_some() || s.waiting_since.is_some() {
@@ -336,6 +401,24 @@ fn worker(rx: std::sync::mpsc::Receiver<bool>) {
                             log::warn!("CME bulletin: could not remove {}: {e}", file.display())
                         }
                     }
+                }
+                // the file this request brought, and the loaded one is still not the awaited one
+                let kept = result.is_ok() || result.as_ref().is_err_and(|e| superseded(e));
+                if kept
+                    && pending.is_some_and(|t| brought_by_request(stamp, t))
+                    && let Some(label) = due_now(now)
+                {
+                    log::info!("CME bulletin: CME has nothing newer than the loaded one");
+                    set_status(|s| {
+                        s.waiting_since = None;
+                        s.error = None;
+                        s.no_newer = Some(NoNewer {
+                            at: super::now_ms() / 1000.,
+                            want,
+                            label,
+                        });
+                    });
+                    continue;
                 }
                 match result {
                     Ok(()) => set_status(|s| {
@@ -722,6 +805,13 @@ fn candidates(since: SystemTime) -> Vec<PathBuf> {
     }
     out.sort_by(|a, b| b.0.cmp(&a.0));
     out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Saved after the request at `since` (epoch s; the two clocks may differ a little).
+pub(super) fn brought_by_request(saved: SystemTime, since: f64) -> bool {
+    saved
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .is_ok_and(|t| t.as_secs_f64() >= since - 5.)
 }
 
 /// A copy turned away because the loaded bulletin is the same day or newer (not a bad file).
@@ -2103,7 +2193,7 @@ mod tests {
         for (year, month, date, pre, fin, thai_pre, thai_fin) in [
             (2026, 7, 1, 5, 15, 12, 22),
             (2026, 12, 21, 6, 16, 13, 23),
-            (2027, 1, 4, 13, 16, 20, 23),
+            (2027, 1, 6, 13, 16, 20, 23),
             (2027, 7, 7, 12, 15, 19, 22),
             (2027, 3, 15, 12, 15, 19, 22),
             (2027, 11, 8, 13, 16, 20, 23),
@@ -2155,6 +2245,48 @@ mod tests {
         assert!(!busy(&s, 160.));
         s.error = Some("failed".into());
         assert!(!busy(&s, 101.));
+    }
+    #[test]
+    fn a_holiday_has_no_bulletin_to_wait_for() {
+        let d = super::super::days_from_civil;
+        let noon = 12 * 3600;
+        // Christmas 2026 is a Friday: on Monday the newest one is still Thursday's
+        assert_eq!(expected(d(2026, 12, 25), noon), d(2026, 12, 24));
+        assert_eq!(expected(d(2026, 12, 27), noon), d(2026, 12, 24));
+        assert_eq!(expected(d(2026, 12, 28), noon), d(2026, 12, 24));
+        assert_eq!(expected(d(2026, 12, 29), noon), d(2026, 12, 28));
+        assert_eq!(expected(d(2027, 1, 4), noon), d(2026, 12, 31));
+        for good_friday in [d(2026, 4, 3), d(2027, 3, 26), d(2028, 4, 14)] {
+            assert!(holiday(good_friday));
+            assert!(!holiday(good_friday - 7) && !holiday(good_friday + 7));
+        }
+        assert!(holiday(d(2022, 12, 26)) && holiday(d(2023, 1, 2)));
+        assert!(!holiday(d(2025, 12, 26)));
+        // the user's case: Thursday's final is loaded, Monday 28 Dec 11:46 UTC
+        let t = Utc.with_ymd_and_hms(2026, 12, 28, 11, 46, 0).unwrap();
+        assert_eq!(
+            reminder_due(t.timestamp(), Some(d(2026, 12, 24)), true),
+            None
+        );
+    }
+    #[test]
+    fn nothing_newer_is_said_then_the_button_goes() {
+        let answer = NoNewer {
+            at: 1000.,
+            want: 7,
+            label: "Update OI",
+        };
+        assert_eq!(
+            answer.prompt(1005., 7, "Update OI"),
+            Some(Some(("OI is the latest", false)))
+        );
+        assert_eq!(answer.prompt(1100., 7, "Update OI"), Some(None));
+        // CME was late, the next bulletin or the final is out: ask again
+        assert_eq!(answer.prompt(1000. + 3600., 7, "Update OI"), None);
+        assert_eq!(answer.prompt(1100., 8, "Update OI"), None);
+        assert_eq!(answer.prompt(1100., 7, "Update OI · Final"), None);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        assert!(brought_by_request(at, 1000.) && !brought_by_request(at, 2000.));
     }
     #[test]
     fn ny_browser_window() {

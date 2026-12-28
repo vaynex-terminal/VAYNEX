@@ -17,7 +17,57 @@ use indicator_engine::{
 static OPEN_GROUPS: std::sync::Mutex<Vec<(PanelValueId, String)>> =
     std::sync::Mutex::new(Vec::new());
 /// The grouped label under the mouse, set while the tooltip overlay is painted.
-static HOVER_GROUP: std::sync::Mutex<Option<(PanelValueId, String)>> = std::sync::Mutex::new(None);
+static HOVER_GROUP: std::sync::Mutex<Option<(Owner, String)>> = std::sync::Mutex::new(None);
+
+/// The chart a clickable place belongs to, and the indicator on it (two charts can hold the same
+/// indicator id).
+type Owner = (u64, PanelValueId);
+
+thread_local! {
+    /// The chart being painted or clicked.
+    static CHART: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One chart on screen. Its tables' places are its own: a click never reaches those another tab
+/// or pane painted at the same spot, and they go when the chart leaves the screen.
+pub struct ChartPlaces(u64);
+
+impl Default for ChartPlaces {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl ChartPlaces {
+    /// What is painted or clicked from here on is this chart's.
+    pub fn enter(&self) {
+        CHART.set(self.0);
+    }
+
+    /// Before every table is painted again: those of removed or hidden indicators go.
+    pub fn clear(&self) {
+        if let Ok(mut v) = TABLE_HITS.lock() {
+            v.retain(|(_, owner, ..)| owner.0 != self.0);
+        }
+        if let Ok(mut v) = TABLE_TOGGLES.lock() {
+            v.retain(|(_, owner, ..)| owner.0 != self.0);
+        }
+        if let Ok(mut v) = TABLE_LINKS.lock() {
+            v.retain(|(_, owner, ..)| owner.0 != self.0);
+        }
+    }
+}
+
+impl Drop for ChartPlaces {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+fn here(owner: Owner) -> bool {
+    owner.0 == CHART.get()
+}
 
 pub fn open_group(value_id: PanelValueId) -> Option<String> {
     OPEN_GROUPS
@@ -32,23 +82,23 @@ pub fn open_group(value_id: PanelValueId) -> Option<String> {
 static TABLE_SCROLL: std::sync::Mutex<Vec<(PanelValueId, u8, usize)>> =
     std::sync::Mutex::new(Vec::new());
 /// Where the scrollable tables were painted last (frame coordinates) and how far they scroll.
-static TABLE_HITS: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8, usize)>> =
+static TABLE_HITS: std::sync::Mutex<Vec<(Rectangle, Owner, u8, usize)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Rows of Pine tables with `table.cell_set_link` (frame coordinates): how far the chart must
 /// pan (pixels, positive = the content moves right) to centre the linked time, and the group to open.
-static TABLE_LINKS: std::sync::Mutex<Vec<(Rectangle, PanelValueId, f32, String)>> =
+static TABLE_LINKS: std::sync::Mutex<Vec<(Rectangle, Owner, f32, String)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// A left click on a linked table row: opens its group and returns how far to pan the chart
 /// (pixels) so the linked time sits in the middle.
 pub fn click_table_link(at: Point) -> Option<f32> {
-    let (_, id, pan, group) = TABLE_LINKS
+    let (_, (_, id), pan, group) = TABLE_LINKS
         .lock()
         .ok()?
         .iter()
         .rev()
-        .find(|(r, ..)| r.contains(at))
+        .find(|(r, owner, ..)| here(*owner) && r.contains(at))
         .cloned()?;
     if !group.is_empty()
         && let Ok(mut open) = OPEN_GROUPS.lock()
@@ -61,9 +111,10 @@ pub fn click_table_link(at: Point) -> Option<f32> {
 
 /// True when the mouse is over a linked table row (for a hand cursor).
 pub fn table_link_at(at: Point) -> bool {
-    TABLE_LINKS
-        .lock()
-        .is_ok_and(|v| v.iter().any(|(r, ..)| r.contains(at)))
+    TABLE_LINKS.lock().is_ok_and(|v| {
+        v.iter()
+            .any(|(r, owner, ..)| here(*owner) && r.contains(at))
+    })
 }
 
 /// Collapsed Pine tables (`table.set_collapse`), by indicator and table position.
@@ -71,7 +122,7 @@ static TABLE_COLLAPSED: std::sync::Mutex<Vec<(PanelValueId, u8)>> =
     std::sync::Mutex::new(Vec::new());
 /// The title rows of collapsible tables (frame coordinates): a click toggles the table. True: it
 /// is folded to clear the chart for an open group, which the click closes.
-static TABLE_TOGGLES: std::sync::Mutex<Vec<(Rectangle, PanelValueId, u8, bool)>> =
+static TABLE_TOGGLES: std::sync::Mutex<Vec<(Rectangle, Owner, u8, bool)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn table_collapsed(value_id: PanelValueId, position: u8) -> bool {
@@ -82,11 +133,12 @@ fn table_collapsed(value_id: PanelValueId, position: u8) -> bool {
 
 /// A left click on a collapsible table's title row: hides or shows the rows below its kept ones.
 pub fn click_table_toggle(at: Point) -> bool {
-    let Some((_, id, pos, folded)) = TABLE_TOGGLES
-        .lock()
-        .ok()
-        .and_then(|v| v.iter().rev().find(|(r, ..)| r.contains(at)).copied())
-    else {
+    let Some((_, (_, id), pos, folded)) = TABLE_TOGGLES.lock().ok().and_then(|v| {
+        v.iter()
+            .rev()
+            .find(|(r, owner, ..)| here(*owner) && r.contains(at))
+            .copied()
+    }) else {
         return false;
     };
     if folded {
@@ -106,9 +158,10 @@ pub fn click_table_toggle(at: Point) -> bool {
 }
 
 pub fn table_toggle_at(at: Point) -> bool {
-    TABLE_TOGGLES
-        .lock()
-        .is_ok_and(|v| v.iter().any(|(r, ..)| r.contains(at)))
+    TABLE_TOGGLES.lock().is_ok_and(|v| {
+        v.iter()
+            .any(|(r, owner, ..)| here(*owner) && r.contains(at))
+    })
 }
 
 fn table_offset(value_id: PanelValueId, position: u8) -> usize {
@@ -126,11 +179,12 @@ fn table_offset(value_id: PanelValueId, position: u8) -> usize {
 /// The mouse wheel over a scrollable Pine table: scrolls it by `rows` (positive = down).
 /// Returns true when the wheel was used.
 pub fn scroll_table_at(at: Point, rows: i32) -> bool {
-    let Some((_, id, pos, max)) = TABLE_HITS
-        .lock()
-        .ok()
-        .and_then(|h| h.iter().rev().find(|(r, ..)| r.contains(at)).copied())
-    else {
+    let Some((_, (_, id), pos, max)) = TABLE_HITS.lock().ok().and_then(|h| {
+        h.iter()
+            .rev()
+            .find(|(r, owner, ..)| here(*owner) && r.contains(at))
+            .copied()
+    }) else {
         return false;
     };
     let Ok(mut v) = TABLE_SCROLL.lock() else {
@@ -152,14 +206,22 @@ fn group_visible(group: &str, open: Option<&str>) -> bool {
 
 pub fn set_hover_group(hit: Option<(PanelValueId, String)>) {
     if let Ok(mut h) = HOVER_GROUP.lock() {
-        *h = hit;
+        // a chart without the mouse leaves the hovered one of another chart alone
+        if hit.is_some() || h.as_ref().is_some_and(|(owner, _)| here(*owner)) {
+            *h = hit.map(|(id, group)| ((CHART.get(), id), group));
+        }
     }
 }
 
 /// A left click: opens the hovered label's group (or closes it when it is already open).
 /// Returns true when the click was used.
 pub fn click_group() -> bool {
-    let Some((id, group)) = HOVER_GROUP.lock().ok().and_then(|h| h.clone()) else {
+    let Some(((_, id), group)) = HOVER_GROUP
+        .lock()
+        .ok()
+        .and_then(|h| h.clone())
+        .filter(|(owner, _)| here(*owner))
+    else {
         return false;
     };
     let Ok(mut open) = OPEN_GROUPS.lock() else {
@@ -593,11 +655,12 @@ impl<'a> MarkRenderer<'a> {
         let Some((set, _)) = self.indicators.indicator_drawings(value_id) else {
             return;
         };
+        let owner = (CHART.get(), value_id);
         if let Ok(mut hits) = TABLE_HITS.lock() {
-            hits.retain(|(_, id, ..)| *id != value_id);
+            hits.retain(|(_, of, ..)| *of != owner);
         }
         if let Ok(mut t) = TABLE_TOGGLES.lock() {
-            t.retain(|(_, id, ..)| *id != value_id);
+            t.retain(|(_, of, ..)| *of != owner);
         }
         let mut links = Vec::new();
         // Gold Plans' record goes beside its log, which is placed first
@@ -637,13 +700,13 @@ impl<'a> MarkRenderer<'a> {
             if let Some(rect) = toggle
                 && let Ok(mut t) = TABLE_TOGGLES.lock()
             {
-                t.push((rect, value_id, table.position, folded));
+                t.push((rect, owner, table.position, folded));
             }
             if let Some((rect, max)) = drawn
                 && !collapsed
                 && let Ok(mut hits) = TABLE_HITS.lock()
             {
-                hits.push((rect, value_id, table.position, max));
+                hits.push((rect, owner, table.position, max));
             }
         }
         let xmap = self
@@ -653,7 +716,7 @@ impl<'a> MarkRenderer<'a> {
             .map(|series| self.pine_xmap(series, 0));
         let centre = self.scene.x_axis_plot_width() / 2.0;
         if let Ok(mut all) = TABLE_LINKS.lock() {
-            all.retain(|(_, id, ..)| *id != value_id);
+            all.retain(|(_, of, ..)| *of != owner);
             for (rect, time, group) in links {
                 let Some(x) = xmap.as_ref().and_then(|m| {
                     m.x(DrawX {
@@ -675,7 +738,7 @@ impl<'a> MarkRenderer<'a> {
                 } else {
                     centre
                 };
-                all.push((rect, value_id, target - x, group));
+                all.push((rect, owner, target - x, group));
             }
         }
     }
@@ -1476,5 +1539,47 @@ mod placement_tests {
         // at the edges it stays inside, at the bottom it goes above
         assert_eq!(at(rect(10.0, 400.0, 100.0, 30.0)).x, 0.0);
         assert_eq!(at(rect(700.0, 850.0, 100.0, 30.0)).y, 760.0);
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_does_not_reach_the_table_of_another_chart() {
+        // far from what other tests may paint
+        let at = Point::new(-5000.0, -5000.0);
+        let rect = Rectangle::new(Point::new(-5010.0, -5010.0), Size::new(20.0, 20.0));
+        let id = PanelValueId::default_for(&"core.gold-plans-flow".parse().unwrap());
+        let (plans, other) = (ChartPlaces::default(), ChartPlaces::default());
+        plans.enter();
+        let owner = (CHART.get(), id);
+        TABLE_LINKS
+            .lock()
+            .unwrap()
+            .push((rect, owner, -126.0, String::new()));
+        TABLE_TOGGLES.lock().unwrap().push((rect, owner, 0, false));
+        TABLE_HITS.lock().unwrap().push((rect, owner, 0, 5));
+        assert!(table_link_at(at) && table_toggle_at(at));
+        assert_eq!(click_table_link(at), Some(-126.0));
+
+        // another tab, the same spot: the chart stays where it is
+        other.enter();
+        assert!(!table_link_at(at) && !table_toggle_at(at));
+        assert_eq!(click_table_link(at), None);
+        assert!(!click_table_toggle(at) && !scroll_table_at(at, 1));
+
+        // the first chart paints again without the table, or leaves the screen
+        plans.enter();
+        assert_eq!(click_table_link(at), Some(-126.0));
+        plans.clear();
+        assert_eq!(click_table_link(at), None);
+        TABLE_LINKS
+            .lock()
+            .unwrap()
+            .push((rect, owner, -126.0, String::new()));
+        drop(plans);
+        assert!(TABLE_LINKS.lock().unwrap().iter().all(|l| l.1 != owner));
     }
 }

@@ -146,6 +146,14 @@ pub fn chart_prompt(ticker: &exchange::Ticker) -> Option<(&'static str, bool)> {
     let now = super::now_ms() / 1000.;
     let label = due_now(now as i64)?;
     let s = status_store().lock().ok()?;
+    if !busy(&s, now)
+        && let Some(answer) = s.no_newer
+    {
+        let (day, sec) = cme::clock(now as i64);
+        if let Some(shown) = answer.prompt(now, cme::expected(day, sec), label) {
+            return shown;
+        }
+    }
     Some(if busy(&s, now) {
         ("Updating OI…", false)
     } else if s.error.is_some() || s.waiting_since.is_some() {
@@ -250,6 +258,24 @@ fn worker(rx: std::sync::mpsc::Receiver<bool>) {
                         Ok(()) => log::info!("CME NQ: removed the download {}", file.display()),
                         Err(e) => log::warn!("CME NQ: could not remove {}: {e}", file.display()),
                     }
+                }
+                let kept = result.is_ok() || result.as_ref().is_err_and(|e| superseded(e));
+                if kept
+                    && pending.is_some_and(|t| cme::brought_by_request(stamp, t))
+                    && let Some(label) = due_now(now)
+                {
+                    log::info!("CME NQ: CME has nothing newer than the loaded one");
+                    let (day, sec) = cme::clock(now);
+                    set_status(|s| {
+                        s.waiting_since = None;
+                        s.error = None;
+                        s.no_newer = Some(cme::NoNewer {
+                            at: super::now_ms() / 1000.,
+                            want: cme::expected(day, sec),
+                            label,
+                        });
+                    });
+                    continue;
                 }
                 match result {
                     Ok(()) => set_status(|s| {
