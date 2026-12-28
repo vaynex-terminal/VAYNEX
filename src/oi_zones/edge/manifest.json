@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "VAYNEX CME download",
+  "version": "2.0",
+  "permissions": ["downloads", "tabs"],
+  "background": { "service_worker": "helper.js" }
+}

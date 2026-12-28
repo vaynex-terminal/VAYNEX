@@ -1837,7 +1837,14 @@ impl Flowsurface {
                 screen::sidebar::tickers_table::Message::OpenSymbolSearch,
             )) => return self.open_symbol_search(),
             Message::OiSettings(message) => {
+                let copy = match &message {
+                    screen::oi_settings::Message::CopyLink(which) => Some(which.url()),
+                    _ => None,
+                };
                 self.oi_settings_open = screen::oi_settings::update(message);
+                if let Some(link) = copy {
+                    return iced::clipboard::write(link.to_owned());
+                }
             }
             Message::TemplatesMenu(message) => {
                 use screen::templates_menu::Outcome;

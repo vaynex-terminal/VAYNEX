@@ -172,14 +172,30 @@ pub fn update_from_chart(ticker: &exchange::Ticker) {
 }
 
 fn open_in_browser() {
+    request(|| {
+        #[cfg(windows)]
+        if cme::launch_pdf_browser(URL).is_ok() {
+            return Ok(());
+        }
+        data::open_url(URL).map_err(|e| e.to_string())
+    });
+}
+
+/// The same request in the browser the user set as default (any brand, their own profile).
+pub fn open_in_own_browser() {
+    request(|| data::open_url(URL).map_err(|e| e.to_string()));
+    wake_for(false);
+}
+
+/// The link was copied: wait for the file the user saves.
+pub fn wait_for_saved() {
+    request(|| Ok(()));
+    wake_for(false);
+}
+
+fn request(open: impl FnOnce() -> Result<(), String>) {
     let now = super::now_ms() / 1000.;
-    #[cfg(windows)]
-    let opened = cme::launch_pdf_browser(URL)
-        .map_err(|e| e.to_string())
-        .or_else(|_| data::open_url(URL).map_err(|e| e.to_string()));
-    #[cfg(not(windows))]
-    let opened = data::open_url(URL).map_err(|e| e.to_string());
-    match opened {
+    match open() {
         Ok(()) => set_status(|s| {
             s.waiting_since = Some(now);
             s.error = None;

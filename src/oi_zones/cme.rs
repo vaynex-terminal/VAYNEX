@@ -519,48 +519,20 @@ pub(super) fn launch_pdf_browser(url: &str) -> std::io::Result<()> {
         let mut browser = Command::new(exe);
         let launch = if name == "edge" {
             // Edge ignores the external PDF preference when it is the system PDF reader.
-            // Only the dedicated profile loads this fixed-URL, local Manifest V3 helper.
-            let helper = data_dir().join("edge-section64");
-            std::fs::create_dir_all(&helper)?;
-            let manifest = serde_json::json!({
-              "manifest_version":3,"name":"VAYNEX CME Section 64","version":"1.0",
-              "permissions":["downloads","tabs"],"background":{"service_worker":"section64.js"}
-            });
-            let script = r#"const marker="about:blank";
-let started=false;
-async function check(t){
- if(t.url!==marker || started)return;
- started=true;
- const id=await chrome.downloads.download({url:PDF_URL,saveAs:false});
- const finish=async e=>{
-  if(e.id!==id || !e.state || e.state.current==="in_progress")return;
-  chrome.downloads.onChanged.removeListener(finish);
-  const current=await chrome.tabs.get(t.id).catch(()=>null);
-  if(current?.url===marker)await chrome.tabs.remove(t.id);
- };
- chrome.downloads.onChanged.addListener(finish);
- const [d]=await chrome.downloads.search({id});
- if(d)finish({id,state:{current:d.state}});
-}
-const scan=()=>chrome.tabs.query({active:true}).then(tabs=>tabs.forEach(check));
-chrome.runtime.onInstalled.addListener(scan);
-chrome.runtime.onStartup.addListener(scan);
-
-
-
-"#
-            .replace(
-                "PDF_URL",
-                &serde_json::Value::String(url.to_owned()).to_string(),
-            );
-            fs::write(helper.join("manifest.json"), manifest.to_string())?;
-            fs::write(helper.join("section64.js"), script)?;
+            // Only the dedicated profile loads this local helper; it saves the file a loading
+            // page asks for. Where Edge does not run the helper, the page opens the PDF itself.
+            let helper = data_dir().join("edge-cme");
+            fs::create_dir_all(&helper)?;
+            for (file, content) in EDGE_HELPER {
+                fs::write(helper.join(file), content)?;
+            }
+            let page = loading_page(&helper.join(EDGE_PAGE), url)?;
             let mut ext = std::ffi::OsString::from("--load-extension=");
-            ext.push(helper);
+            ext.push(&helper);
             browser.arg(ext);
-            "about:blank"
+            page
         } else {
-            url
+            url.to_owned()
         };
         let mut child = browser
             .arg(arg)
@@ -568,8 +540,8 @@ chrome.runtime.onStartup.addListener(scan);
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disk-cache-size=16777216",
-                launch,
             ])
+            .arg(launch)
             .spawn()?;
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -582,6 +554,23 @@ chrome.runtime.onStartup.addListener(scan);
     ))
 }
 #[cfg(windows)]
+const EDGE_PAGE: &str = "vaynex-cme.html";
+#[cfg(windows)]
+const EDGE_HELPER: [(&str, &str); 3] = [
+    ("manifest.json", include_str!("edge/manifest.json")),
+    ("helper.js", include_str!("edge/helper.js")),
+    (EDGE_PAGE, include_str!("edge/vaynex-cme.html")),
+];
+/// The address of the loading page for `url`: the file to fetch follows the "#".
+#[cfg(windows)]
+fn loading_page(page: &Path, url: &str) -> std::io::Result<String> {
+    let mut address = url::Url::from_file_path(page)
+        .map_err(|()| std::io::Error::other("loading page path"))?;
+    let file: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
+    address.set_fragment(Some(&file));
+    Ok(address.into())
+}
+#[cfg(windows)]
 static BROWSER_INIT: Mutex<()> = Mutex::new(());
 fn open_pdf_link() -> Result<(), String> {
     #[cfg(windows)]
@@ -591,8 +580,19 @@ fn open_pdf_link() -> Result<(), String> {
     data::open_url(URL).map_err(|e| e.to_string())
 }
 pub fn open_in_browser() {
+    request(open_pdf_link);
+}
+/// The same request in the browser the user set as default (any brand, their own profile).
+pub fn open_in_own_browser() {
+    request(|| data::open_url(URL).map_err(|e| e.to_string()));
+}
+/// The link was copied: wait for the file the user saves.
+pub fn wait_for_saved() {
+    request(|| Ok(()));
+}
+fn request(open: impl FnOnce() -> Result<(), String>) {
     let now = super::now_ms() / 1000.;
-    if let Err(e) = open_pdf_link() {
+    if let Err(e) = open() {
         set_status(|s| {
             s.waiting_since = None;
             s.error = Some(format!("Could not open browser: {e}"));
@@ -2349,6 +2349,20 @@ mod tests {
         }
         assert_eq!(status().loaded.as_deref(), Some("Fri 18 Dec 2026"));
         assert!(!snapshot().unwrap().strikes.is_empty());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn edge_loading_page_address() {
+        let page = Path::new(r"C:\Users\ผู้ใช้ A&B #1\cme\edge-cme").join(EDGE_PAGE);
+        for url in [URL, super::super::cme_nq::URL] {
+            let address = loading_page(&page, url).unwrap();
+            assert!(address.starts_with("file:///C:/Users/"), "{address}");
+            // one "#" and no "&" after it: the page and the helper split the address there
+            let (path, file) = address.split_once('#').unwrap();
+            assert!(path.ends_with("/vaynex-cme.html"), "{path}");
+            assert!(!file.contains(['#', '&', '+']), "{file}");
+            assert_eq!(file.replace("%3A", ":").replace("%2F", "/"), url);
+        }
     }
     #[test]
     fn schedule_and_archive() {

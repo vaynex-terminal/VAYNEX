@@ -13,8 +13,28 @@ pub enum Message {
     Close,
     /// Open CME's bulletin in the browser and wait for the saved PDF.
     CmeOpen,
+    /// Open the bulletin in the user's own default browser instead.
+    OwnBrowser(Bulletin),
+    /// Put the bulletin's address on the clipboard.
+    CopyLink(Bulletin),
     /// Pick a saved CME bulletin from disk.
     CmeChoose,
+}
+
+/// The two CME files VAYNEX reads.
+#[derive(Debug, Clone, Copy)]
+pub enum Bulletin {
+    Gold,
+    Us100,
+}
+
+impl Bulletin {
+    pub fn url(self) -> &'static str {
+        match self {
+            Bulletin::Gold => crate::oi_zones::cme::URL,
+            Bulletin::Us100 => crate::oi_zones::cme_nq::URL,
+        }
+    }
 }
 
 pub fn view<'a>() -> Element<'a, Message> {
@@ -142,6 +162,12 @@ pub fn view<'a>() -> Element<'a, Message> {
                     small_button("Choose file…", Message::CmeChoose),
                 ]
                 .spacing(6),
+                row![
+                    small_button("Open in my browser", Message::OwnBrowser(Bulletin::Gold)),
+                    small_button("Copy link", Message::CopyLink(Bulletin::Gold)),
+                ]
+                .spacing(6),
+                muted("Download not starting? Use one of these two and save the PDF to Downloads. VAYNEX picks it up by itself."),
                 toggle("NY browser refresh (I have CME permission)", v.cme_browser_ny, |v,b| v.cme_browser_ny=b),
                 muted(if crate::oi_zones::cme::configured() {
                     "DataMine enabled · Gold checks on OI activation and again at 09:30–09:40 New York. Last valid data stays on screen during refresh."
@@ -210,6 +236,13 @@ pub fn view<'a>() -> Element<'a, Message> {
         ]
         .spacing(4),
         gold_details,
+        text("US100 options file (CME NQ)").size(12.5).style(style::text_color::title),
+        row![
+            small_button("Open in my browser", Message::OwnBrowser(Bulletin::Us100)),
+            small_button("Copy link", Message::CopyLink(Bulletin::Us100)),
+        ]
+        .spacing(6),
+        muted("US100 loads by itself with a US100 chart open. These two are for when it does not: save the PDF to Downloads."),
         toggle("BTC options from chart exchange", v.btc_same_venue, |v, b| v.btc_same_venue = b),
         muted("Binance, Bybit and OKX use their own option strikes. Turn off to see the combined market."),
         text("Expiry (which options count)").size(12.5).style(style::text_color::title),
@@ -301,6 +334,21 @@ pub fn update(message: Message) -> bool {
         Message::Close => false,
         Message::CmeOpen => {
             std::thread::spawn(crate::oi_zones::cme::open_in_browser);
+            true
+        }
+        Message::OwnBrowser(which) => {
+            std::thread::spawn(move || match which {
+                Bulletin::Gold => crate::oi_zones::cme::open_in_own_browser(),
+                Bulletin::Us100 => crate::oi_zones::cme_nq::open_in_own_browser(),
+            });
+            true
+        }
+        // the caller fills the clipboard
+        Message::CopyLink(which) => {
+            match which {
+                Bulletin::Gold => crate::oi_zones::cme::wait_for_saved(),
+                Bulletin::Us100 => crate::oi_zones::cme_nq::wait_for_saved(),
+            }
             true
         }
         Message::CmeChoose => {

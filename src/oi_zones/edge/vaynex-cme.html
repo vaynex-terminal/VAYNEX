@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>VAYNEX · CME file</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0d0f14; color: #d8dbe2; font: 16px/1.6 "Segoe UI", "Leelawadee UI", sans-serif; }
+  main { width: min(560px, 88vw); }
+  h1 { font-size: 24px; font-weight: 600; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  .th { color: #9aa1af; }
+  a.open { display: inline-block; margin: 12px 0 16px; padding: 10px 18px; border-radius: 4px; background: #e5383b; color: #fff; text-decoration: none; font-weight: 600; }
+  a.open:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  code { display: block; color: #9aa1af; font: 13px/1.5 Consolas, monospace; word-break: break-all; user-select: all; }
+</style>
+<main>
+  <div role="status">
+    <h1 id="head"></h1>
+    <p id="en"></p>
+    <p id="th" class="th" lang="th"></p>
+  </div>
+  <a class="open" id="open">Open the PDF / เปิดไฟล์ PDF</a>
+  <code id="link"></code>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const SAVE = ["When the PDF shows, press Ctrl+S and save it. VAYNEX picks it up by itself.",
+                "เมื่อ PDF ขึ้นมา กด Ctrl+S แล้วบันทึก VAYNEX จะดึงเข้าเอง"];
+  const TEXT = {
+    start: ["Loading the file from CME…", "This window closes by itself when it is done.", "โหลดเสร็จแล้วหน้าต่างนี้จะปิดเอง"],
+    loading: ["Loading the file from CME…", "This window closes by itself when it is done. If it takes long, open the PDF yourself.", "โหลดเสร็จแล้วหน้าต่างนี้จะปิดเอง ถ้านานเกินไป กดเปิดไฟล์เองได้"],
+    hand: ["Edge did not start the download", "Opening the PDF here. " + SAVE[0], "กำลังเปิดไฟล์ PDF ให้ " + SAVE[1]],
+    failed: ["The file could not be loaded from CME", "Check that this PC can open cmegroup.com, then open the PDF. " + SAVE[0], "ลองดูว่าเครื่องนี้เปิดเว็บ cmegroup.com ได้ไหม แล้วกดเปิดไฟล์ PDF " + SAVE[1]],
+  };
+  const parts = () => location.hash.slice(1).split("&");
+  const file = decodeURIComponent(parts()[0]);
+  const known = /^(https:\/\/www\.cmegroup\.com\/daily_bulletin\/|http:\/\/127\.0\.0\.1:)/.test(file);
+  function show(state) {
+    const [head, en, th] = TEXT[state];
+    document.title = "VAYNEX · " + head; $("head").textContent = head; $("en").textContent = en; $("th").textContent = th;
+  }
+  if (known) { $("open").href = file; $("link").textContent = file; } else $("open").hidden = true;
+  const now = () => TEXT[parts()[1]] ? parts()[1] : "start";
+  show(now());
+  addEventListener("hashchange", () => show(now()));
+  // No sign of the helper: say what to do, then open the PDF in this window.
+  setTimeout(() => {
+    if (!known || now() !== "start") return;
+    show("hand");
+    setTimeout(() => { if (now() === "start") location.href = file; }, 7000);
+  }, 8000);
+</script>
+</html>
