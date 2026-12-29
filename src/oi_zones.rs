@@ -670,8 +670,8 @@ impl Walls {
         used.peek().is_some()
             && used.all(|source| {
                 source.updated_epoch_s.is_some_and(|updated| {
-                    (0.0..=source_max_age(self.asset, source.name) * 3600.0)
-                        .contains(&(replay_epoch_s - updated))
+                    updated <= replay_epoch_s
+                        && source_current(self.asset, source.name, updated, replay_epoch_s)
                 })
             })
     }
@@ -865,21 +865,23 @@ impl Feed {
         self.last.as_ref().filter(|s| {
             !s.strikes.is_empty()
                 && s.updated_epoch_s.is_some_and(|t| {
-                    (-60.0..=source_max_age(asset, s.name) * 3600.0).contains(&(now_s - t))
+                    now_s - t >= -60.0 && source_current(asset, s.name, t, now_s)
                 })
         })
     }
 }
 
-fn source_max_age(asset: Asset, name: &str) -> f64 {
-    if name == binance::GOLD_SOURCE {
+/// Whether data stamped `updated` still counts at `now_s`.
+fn source_current(asset: Asset, name: &str, updated: f64, now_s: f64) -> bool {
+    if name == cme::SOURCE || name == cme_nq::SOURCE {
+        return cme::still_counts(updated, now_s);
+    }
+    let hours = if name == binance::GOLD_SOURCE {
         2.0
-    } else if name == cme::SOURCE {
-        // Friday's bulletin until Tuesday's is out
-        100.0
     } else {
         asset.max_source_age_h()
-    }
+    };
+    now_s - updated <= hours * 3600.0
 }
 
 /// Merges the feeds (in priority order: reference, expected move, VRP and gamma flip come from
@@ -1054,8 +1056,15 @@ fn merge_at(
     out.zones = select(zones, out.reference, out.em_day);
     if out.zones.is_empty() {
         out.note = Some(if out.venue == Some(OiVenue::Cme) {
-            if feeds[0].last.is_some() {
-                "CME: no option OI for this expiry selection (or the file is too old)".into()
+            if let Some(last) = &feeds[0].last {
+                if last
+                    .updated_epoch_s
+                    .is_some_and(|t| !source_current(asset, last.name, t, now_s))
+                {
+                    "CME: the loaded file is too old. Download a new one in the OI settings".into()
+                } else {
+                    "CME: no option OI for this expiry selection".into()
+                }
             } else {
                 cme::note()
             }
@@ -1580,11 +1589,10 @@ fn publish_cme() {
 /// The Nasdaq zones: CME's NQ options when a Section 40 file is loaded, QQQ options otherwise.
 fn publish_nasdaq(qqq: &Feed) {
     let now_s = now_ms() / 1000.0;
-    // the CME file until it is too old (100 h: Friday's still counts on Monday evening)
     let cme = cme_nq::snapshot()
         .filter(|snap| {
             snap.updated_epoch_s
-                .is_some_and(|t| now_s - t < 100.0 * 3600.0)
+                .is_some_and(|t| cme::still_counts(t, now_s))
         })
         .map(|snap| Feed {
             name: cme_nq::SOURCE,

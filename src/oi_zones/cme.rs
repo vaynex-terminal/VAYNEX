@@ -206,6 +206,14 @@ pub(super) fn expected(day: i64, second: i64) -> i64 {
     };
     previous_trade_day(release)
 }
+/// Whether the bulletin settled at `updated` still counts at `now` (epoch s): 100 h (Friday's
+/// until Tuesday's is out), and over holidays as long as CME has at most one newer one, so the
+/// zones stay until the user has loaded it.
+pub(super) fn still_counts(updated: f64, now: f64) -> bool {
+    let (day, second) = clock(now as i64);
+    now - updated <= 100. * 3600.
+        || (updated / 86400.).floor() as i64 >= previous_trade_day(expected(day, second))
+}
 fn open_due(day: i64, second: i64, delay: i64) -> bool {
     !matches!(day.rem_euclid(7), 2 | 3) && second >= 34200 + delay
 }
@@ -2363,6 +2371,28 @@ mod tests {
             assert!(!file.contains(['#', '&', '+']), "{file}");
             assert_eq!(file.replace("%3A", ":").replace("%2F", "/"), url);
         }
+    }
+    #[test]
+    fn bulletin_counts_over_holidays() {
+        let at = |y, m, d, h, min| {
+            Utc.with_ymd_and_hms(y, m, d, h, min, 0).unwrap().timestamp() as f64
+        };
+        // Thu 24 Dec 2026 settles 18:30 UTC, Christmas is a Friday: the next one is out on
+        // Tue 29 Dec at 06:05 UTC, 107 h later
+        let thursday = at(2026, 12, 24, 18, 30);
+        assert!(still_counts(thursday, at(2026, 12, 29, 3, 22)));
+        // Mon 28 Dec's is out, not loaded yet
+        assert!(still_counts(thursday, at(2026, 12, 29, 12, 0)));
+        // two newer ones are out
+        assert!(!still_counts(thursday, at(2026, 12, 30, 12, 0)));
+        // New Year's Day is a Friday too, and the bulletin comes later from then on
+        let eve = at(2026, 12, 31, 18, 30);
+        assert!(still_counts(eve, at(2027, 1, 5, 12, 50)));
+        assert!(!still_counts(eve, at(2027, 1, 6, 14, 0)));
+        // an ordinary weekend, and a file left for a week
+        let friday = at(2026, 12, 11, 19, 0);
+        assert!(still_counts(friday, at(2026, 12, 15, 5, 0)));
+        assert!(!still_counts(friday, at(2026, 12, 18, 12, 0)));
     }
     #[test]
     fn schedule_and_archive() {
