@@ -1788,7 +1788,19 @@ impl DrawingView<'_> {
             self.context
                 .coordinates
                 .format_panel_axis_value(panel_index, delta.abs(), 0.01);
-        let text1 = format!("{sign}{delta_label} ({sign}{:.2}%)", pct.abs());
+        // gold: the same distance in points, as entered for SL / TP at a broker
+        let points = self
+            .context
+            .scene
+            .layout
+            .panel(panel_index)
+            .filter(|panel| panel.kind == KlinePanelKind::PrimaryChart)
+            .and_then(|_| self.context.coordinates.series.first())
+            .and_then(|series| data::util::gold_point(&series.ticker_info))
+            .map_or_else(String::new, |point| {
+                format!(" · {:.0} pts", (delta.abs() / point).round())
+            });
+        let text1 = format!("{sign}{delta_label}{points} ({sign}{:.2}%)", pct.abs());
         let text2 = match span_ms {
             Some(span_ms) => format!("{} ({bars}b)", data::util::format_duration_ms(span_ms)),
             None => format!("{bars}b"),

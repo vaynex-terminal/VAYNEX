@@ -7352,6 +7352,13 @@ impl KlineChart {
             text: String::new(),
         };
         use data::chart::kline::DrawingTool as T;
+        // test hook: 38 = a finished measurement
+        if set == 38 {
+            self.drawings
+                .tools
+                .debug_measure(swing(60, 35, false), swing(35, 12, true));
+            return;
+        }
         match set {
             1 => {
                 // fib (labels right), Elliott impulse, text, ray

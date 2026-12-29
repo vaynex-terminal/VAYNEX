@@ -390,6 +390,38 @@ pub fn size_lot(ticker: &exchange::Ticker) -> f64 {
     }
 }
 
+/// One point of a gold market as brokers count it (0.01; an MT5 feed's own smallest step),
+/// None for markets that are not counted in points here.
+pub fn gold_point(info: &exchange::TickerInfo) -> Option<f64> {
+    let symbol = info.ticker.to_string().to_ascii_uppercase();
+    // XAUT is a token, not the metal's own quote
+    if !symbol.starts_with("XAU") || symbol.starts_with("XAUT") {
+        return None;
+    }
+    Some(if info.ticker.exchange == exchange::adapter::Exchange::Mt5Cfd {
+        10f64.powi(i32::from(info.min_ticksize.power))
+    } else {
+        0.01
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn gold_is_counted_in_points() {
+    use exchange::{Ticker, TickerInfo, adapter::Exchange};
+    let point = |symbol: &str, exchange, tick| {
+        gold_point(&TickerInfo::new(Ticker::new(symbol, exchange), tick, 0.01, None))
+    };
+    let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-9);
+    assert!(near(point("XAUUSD_CFD", Exchange::BinanceLinear, 0.01), 0.01));
+    assert!(near(point("XAUUSDT", Exchange::BybitLinear, 0.1), 0.01));
+    assert!(near(point("XAUUSD.iux", Exchange::Mt5Cfd, 0.01), 0.01));
+    assert!(near(point("XAUUSD", Exchange::Mt5Cfd, 0.001), 0.001));
+    assert!(point("XAUTUSDT", Exchange::BybitLinear, 0.01).is_none());
+    assert!(point("US100_CFD", Exchange::BinanceLinear, 0.01).is_none());
+    assert!(point("BTCUSDT", Exchange::BinanceLinear, 0.1).is_none());
+}
+
 /// What a stored size is divided by to be shown in `mode`: sizes are stored in USD when
 /// `stored_in_usd` (Settings > Data > Size in quote currency), else in exchange units.
 /// `price` is the price the size traded / rests at.

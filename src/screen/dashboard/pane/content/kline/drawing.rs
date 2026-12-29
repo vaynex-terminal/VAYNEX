@@ -4245,6 +4245,15 @@ impl DrawingTools {
         self.selected_drawings.clear();
     }
 
+    /// Test hook: a finished measurement between two points.
+    pub(super) fn debug_measure(&mut self, start: DrawingAnchor, end: DrawingAnchor) {
+        self.measure = Some(DrawingMeasure::Committed(MeasureState {
+            panel_id: start.panel_id,
+            start,
+            end,
+        }));
+    }
+
     /// Test hook: bells on for every drawing that can alert, the first one selected.
     pub(super) fn debug_bells(&mut self) {
         for drawing in &mut self.drawings {
