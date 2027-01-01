@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.123</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.129</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -94,7 +94,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
-  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a>, <a href="#gexdex">GEX / DEX</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a>, <a href="#gexdex">GEX / DEX</a>, <a href="#insight">Options Insight</a></li>
   <li><a href="#of">หน้าจอ Order Flow</a> และ <a href="#mdelta">Market Delta: Spot vs Futures ทุกกระดาน</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
@@ -572,6 +572,43 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
  </div>
  <figure><img src="img/m33.jpg" alt="XAUUSDT 1 ชั่วโมง: แท่งย่อ GEX / DEX คู่กับ DOM" loading="lazy"><figcaption>XAUUSDT 1 ชั่วโมง แบบย่อคู่กับ DOM: เทียบขีด GEX / DEX กับออเดอร์ที่รออยู่ในราคาเดียวกันได้เลย</figcaption></figure>
  <div class="tip"><b>เป็นค่าประมาณ ไม่ใช่สัญญาณเข้าเทรด</b>ไม่มีใครเห็นสถานะจริงของ Dealer VAYNEX ใช้สมมติฐานที่นิยมกัน (Call เป็นบวก Put เป็นลบ) คำ SUPPORT / RESIST / BREAK มาจากทฤษฎีนี้ และยังไม่ได้ทดสอบสถิติย้อนหลังกับราคา · ข้อมูลทองมาจาก CME วันละครั้ง, US100 จาก CME (ถ้าไม่มีใช้ออปชัน QQQ แทน), BTC จากกระดานคริปโต · สินค้าอื่นยังไม่มีข้อมูลนี้ · ถ้าแท่งไม่ขึ้น แปลว่าข้อมูลออปชันยังมาไม่ครบ</div>
+
+ <h3 id="insight">Options Insight: ตลาดออปชันทองคิดอะไรอยู่</h3>
+ <p class="what">แผงเล็กมุมซ้ายล่างของกราฟทอง อ่านไฟล์ออปชันของ <b>CME</b> ให้เป็นตัวเลขที่เข้าใจง่าย: ออปชันแพงหรือถูก ฝั่งไหนแพงกว่า และวันนั้นมีสัญญาเปิดหรือปิดที่ราคาไหนมากที่สุด ใช้ได้กับ <b>กราฟทองที่เลือกแหล่งออปชันเป็น CME (COMEX)</b> และเปิดปุ่ม <b>OI · GEX · DEX</b> ไว้</p>
+ <figure><img src="img/m34.jpg" alt="XAUUSD CFD 15 นาที: แผง Options Insight ที่มุมซ้ายล่าง" loading="lazy"><figcaption>แผงอยู่มุมซ้ายล่าง เริ่มต้นย่อไว้เหลือบรรทัดเดียว กดที่หัวแผงเพื่อกาง</figcaption></figure>
+ <div class="two">
+  <div class="steps"><h4>เปิด ปิด และย่อแผง</h4><ol>
+   <li>กดปุ่ม <b>OI · GEX · DEX</b> บนแถบบน จะเห็นบรรทัด <b>OPTIONS INSIGHT</b> มุมซ้ายล่าง</li>
+   <li><b>กดที่หัวแผง</b> เพื่อกาง กดอีกครั้งเพื่อย่อ โปรแกรมจำค่าไว้ให้</li>
+   <li><b>เอาเมาส์ชี้</b>ที่แต่ละส่วนเพื่ออ่านคำอธิบาย</li>
+   <li>ไม่อยากเห็นเลย: กด ⚙ ข้างปุ่ม OI · GEX · DEX แล้วเอาติ๊ก <b>Options Insight panel</b> ออก</li>
+  </ol></div>
+  <figure><img src="img/m35.jpg" alt="แผง Options Insight แบบกาง" loading="lazy"><figcaption>แผงแบบกาง วันที่มุมขวาบนคือวันของไฟล์ CME</figcaption></figure>
+ </div>
+ <div class="tbl"><table>
+  <tr><th>ส่วน</th><th>บอกอะไร</th><th>อ่านอย่างไร</th></tr>
+  <tr><td><b>VOLATILITY</b></td><td><b>priced</b> = ความผันผวนต่อปีที่ออปชันคิดราคาไว้ (30 วันข้างหน้า) · <b>moved</b> = ที่ทองวิ่งจริงใน 20 วันทำการล่าสุด</td><td><b>options dear</b> = ออปชันแพงกว่าที่ทองวิ่งจริง · <b>options cheap</b> = ถูกกว่า · <b>in line</b> = ใกล้เคียงกัน</td></tr>
+  <tr><td><b>GVZ</b></td><td>ดัชนีความผันผวนทองของ Cboe</td><td>จุดยิ่งไปทางขวา ยิ่งสูงเทียบกับ 1 ปีที่ผ่านมา เช่น above 67% of 1y = สูงกว่า 67% ของวันในรอบปี</td></tr>
+  <tr><td><b>BY EXPIRY</b></td><td>ความผันผวนที่คิดไว้สำหรับ 1 สัปดาห์ 1 เดือน และ 3 เดือน</td><td><b>nervous now, calmer later</b> = ตลาดกังวลช่วงใกล้ๆ มากกว่า · <b>calm now, more later</b> = ช่วงใกล้สงบกว่า</td></tr>
+  <tr><td><b>SKEW</b></td><td>Call กับ Put ฝั่งไหนแพงกว่า</td><td><b>calls dearer</b> (ค่าบวก) = คนยอมจ่ายแพงกว่าเผื่อราคาขึ้น · <b>puts dearer</b> (ค่าลบ) = เผื่อราคาลง · <b>was</b> = ค่าของวันทำการก่อนหน้า ถ้ามีไฟล์ของวันนั้น</td></tr>
+  <tr><td><b>OPENED / CLOSED</b></td><td>5 ราคาที่จำนวนสัญญาเปลี่ยนมากที่สุดในวันนั้น</td><td>แท่งทึบ <b>+</b> = เปิดสัญญาเพิ่ม · แท่งกลวง <b>-</b> = ปิดสัญญา · แดง = Call, เขียว = Put · บรรทัดล่างคือยอดรวมของแต่ละฝั่ง</td></tr>
+ </table></div>
+ <div class="two">
+  <div class="steps"><h4>วิธีใช้จริง</h4><ul>
+   <li><b>เผื่อระยะ SL / TP</b>: GVZ สูงหรือขึ้นว่า nervous now = ตลาดเผื่อไว้ว่าราคาจะแกว่งกว้าง</li>
+   <li><b>หาราคาที่ต้องจับตา</b>: ราคาที่เปิดสัญญาใหม่มาก แล้วตรงกับเส้น OI หรือขีด <a href="#gexdex">GEX</a></li>
+   <li><b>ดูการเปลี่ยนแปลง</b>: เทียบ SKEW กับค่า was ว่าตลาดเริ่มเอนไปฝั่งไหน</li>
+   <li>พอราคาไปถึง ให้ดู <a href="#dom">DOM</a> และ <a href="#fp">Footprint</a> ประกอบก่อนตัดสินใจ</li>
+  </ul></div>
+  <div class="steps"><h4>ข้อควรรู้</h4><ul>
+   <li>ราคาในแผงแปลงเป็นราคาบนกราฟแล้ว จึงไม่ใช่เลขกลมเหมือน Strike ของ CME</li>
+   <li>หน่วยขนาดเปลี่ยนตาม Settings › Data › <b>Show sizes as</b></li>
+   <li>OPENED / CLOSED เปลี่ยนตามช่วงวันหมดอายุ (Expiry) ที่เลือกใน ⚙</li>
+   <li>ไฟล์ CME ออกวันละครั้ง กด <b>Update OI</b> เมื่อปุ่มขึ้น</li>
+   <li>แผงไม่แสดงใน Bar Replay</li>
+  </ul></div>
+ </div>
+ <div class="tip"><b>บอกสิ่งที่ตลาดคิดราคาไว้ ไม่ได้บอกทิศทาง</b>สัญญาที่เปิดใหม่ทุกสัญญามีทั้งคนซื้อและคนขาย จึงบอกไม่ได้ว่าใครมองขึ้นหรือลง ใช้เป็นข้อมูลประกอบ ไม่ใช่สัญญาณเข้าเทรด</div>
 </section>
 
 <section id="of">
@@ -867,7 +904,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 </main>
 <footer><div class="wrap">
  อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
- VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.116 หน้าจอบางภาพอาจต่างจากเวอร์ชันล่าสุดเล็กน้อย
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.129 หน้าจอบางภาพอาจต่างจากเวอร์ชันล่าสุดเล็กน้อย
 </div></footer>
 <div id="box"><img alt=""></div>
 <script>
