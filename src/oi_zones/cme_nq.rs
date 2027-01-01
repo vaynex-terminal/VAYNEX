@@ -690,34 +690,36 @@ impl Bulletin {
         day as f64 * 86_400.0 + utc_hour * 3600.0
     }
 
-    /// The futures an option month is written on: the next quarterly NQ still trading.
-    fn underlying(&self, month: (i64, i64)) -> Option<f64> {
+    /// The futures an option expiring on `expiry` is written on: the next quarterly NQ that still
+    /// trades then. A weekly of March after the third Friday is on June already.
+    fn underlying(&self, expiry: i64) -> Option<f64> {
         let day = self.trade_day();
-        self.futures
+        let mut listed: Vec<(i64, f64)> = self
+            .futures
             .iter()
-            .filter(|(q, _)| *q >= month && quarterly_expiry(*q) > day)
-            .min_by_key(|(q, _)| *q)
-            .or_else(|| {
-                self.futures
-                    .iter()
-                    .filter(|(q, _)| quarterly_expiry(*q) > day)
-                    .min_by_key(|(q, _)| *q)
-            })
-            .map(|(_, f)| *f)
+            .map(|(q, price)| (quarterly_expiry(*q), *price))
+            .filter(|(last, _)| *last > day)
+            .collect();
+        listed.sort_by_key(|f| f.0);
+        listed
+            .iter()
+            .find(|(last, _)| *last >= expiry)
+            .or(listed.last())
+            .map(|(_, price)| *price)
     }
 
     /// The rows as one source on the US100 CFD: strikes moved from futures to cash, OI in
     /// index units.
     pub fn snapshot(&self, cash: Option<f64>) -> Snapshot {
         let trade_day = self.trade_day();
-        let front = self.underlying((0, 0));
+        let front = self.underlying(0);
         let settled = self.settle_epoch_s();
         let years = |expiry: i64| (expiry_epoch_s(expiry) - settled) / (365.0 * 86_400.0);
         // every row's own IV; the smile of its expiry fills in the rows too cheap to have one
         let mut points: HashMap<(i64, (i64, i64)), Vec<(f64, f64)>> = HashMap::new();
         for r in &self.rows {
             let expiry = expiry_day(&r.product, r.month, trade_day);
-            if let Some(fut) = self.underlying(r.month)
+            if let Some(fut) = self.underlying(expiry)
                 && let (_, Some(iv)) = r.side_and_iv(fut, years(expiry))
                 && iv > 0.0
             {
@@ -734,14 +736,14 @@ impl Bulletin {
             if r.oi <= 0.0 {
                 continue;
             }
-            let Some(fut) = self.underlying(r.month) else {
+            let expiry = expiry_day(&r.product, r.month, trade_day);
+            let Some(fut) = self.underlying(expiry) else {
                 continue;
             };
             // Russell 2000 rows (and stale far strikes) are outside the band
             if r.strike < fut * (1.0 - BAND) || r.strike > fut * (1.0 + BAND) {
                 continue;
             }
-            let expiry = expiry_day(&r.product, r.month, trade_day);
             if expiry <= trade_day {
                 continue;
             }
@@ -966,6 +968,21 @@ mod tests {
     }
 
     #[test]
+    fn a_weekly_after_the_quarterly_expiry_is_on_the_next_futures() {
+        let b = Bulletin {
+            trade_date: (2027, 3, 3),
+            final_issue: true,
+            rows: Vec::new(),
+            futures: vec![((2027, 6), 27_300.0), ((2027, 3), 27_000.0)],
+        };
+        let of = |product: &str| b.underlying(expiry_day(product, (2027, 3), b.trade_day()));
+        assert_eq!(of("QN2"), Some(27_000.0));
+        assert_eq!(of("EMINI NASD"), Some(27_000.0)); // Friday 19 March, its own expiry
+        assert_eq!(of("QN4"), Some(27_300.0));
+        assert_eq!(of("EOM"), Some(27_300.0));
+    }
+
+    #[test]
     fn settlements() {
         assert_eq!(settle_price("1,608.00+"), Some(1608.0));
         assert_eq!(settle_price("26.50-"), Some(26.5));
@@ -1035,7 +1052,7 @@ mod tests {
             .rows
             .iter()
             .filter(|r| {
-                let Some(f) = b.underlying(r.month) else {
+                let Some(f) = b.underlying(expiry_day(&r.product, r.month, b.trade_day())) else {
                     return false;
                 };
                 (r.strike - f).abs() / f >= 0.005
@@ -1070,7 +1087,7 @@ mod tests {
         let front = snap.reference.unwrap();
         let mut csv = String::new();
         for r in &b.rows {
-            let Some(fut) = b.underlying(r.month) else {
+            let Some(fut) = b.underlying(expiry_day(&r.product, r.month, b.trade_day())) else {
                 continue;
             };
             let expiry = expiry_epoch_s(expiry_day(&r.product, r.month, b.trade_day()));

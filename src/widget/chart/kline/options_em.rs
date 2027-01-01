@@ -125,12 +125,12 @@ fn biggest_each_way(levels: &[(f64, f64)]) -> [Option<f64>; 2] {
 }
 
 /// The calm and the fast side of the gamma flip.
-const CALM: Color = Color::from_rgb(0.30, 0.66, 0.80);
-const FAST: Color = Color::from_rgb(0.93, 0.66, 0.25);
+pub(super) const CALM: Color = Color::from_rgb(0.30, 0.66, 0.80);
+pub(super) const FAST: Color = Color::from_rgb(0.93, 0.66, 0.25);
 /// Calls and puts: red and green, as calls tend to sit where price is held back and puts where
 /// it is held up.
-const CALLS: Color = Color::from_rgb(0.93, 0.36, 0.38);
-const PUTS: Color = Color::from_rgb(0.30, 0.78, 0.48);
+pub(super) const CALLS: Color = Color::from_rgb(0.93, 0.36, 0.38);
+pub(super) const PUTS: Color = Color::from_rgb(0.30, 0.78, 0.48);
 /// The longest bar of a column alone on its side, and of columns sharing it.
 const BAR_ALONE: f32 = 130.0;
 const BAR_SHARED: f32 = 76.0;
@@ -552,6 +552,16 @@ impl KlineWidget<'_> {
             0.0
         };
         (flow, cvd)
+    }
+
+    /// How far the Options Insight panel stands above the bottom of the plot: over the bottom
+    /// bands, the OI status line and the Expected Move box.
+    pub(super) fn insight_lift(&self, plot: iced::Rectangle) -> f32 {
+        let (flow, cvd) = self.bottom_bands(plot);
+        let status = self.oi_walls.as_deref().is_some_and(|w| w.view.status);
+        let expected = self.has_indicator(EXPECTED_MOVE)
+            && self.input_bool(EXPECTED_MOVE, "show_panel", true);
+        flow + cvd + 8.0 + if status { 20.0 } else { 0.0 } + if expected { 40.0 } else { 0.0 }
     }
 
     // ---- Expected Move ------------------------------------------------------------------

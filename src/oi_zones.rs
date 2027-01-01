@@ -32,6 +32,7 @@ mod bybit;
 pub mod cme;
 pub mod cme_nq;
 mod deribit;
+pub mod insight;
 mod okx;
 mod smile;
 mod yahoo;
@@ -410,6 +411,9 @@ pub struct OiView {
     pub offscreen: bool,
     pub axis_tags: bool,
     pub status: bool,
+    /// The Options Insight panel, and whether only its heading line shows.
+    pub insight: bool,
+    pub insight_folded: bool,
     /// Zones the price closed through are hidden instead of drawn faded.
     pub hide_broken: bool,
     /// Which expiries are counted.
@@ -446,6 +450,8 @@ impl Default for OiView {
             offscreen: true,
             axis_tags: true,
             status: true,
+            insight: true,
+            insight_folded: true,
             hide_broken: false,
             expiry: ExpiryPick::All,
             opacity: 100,

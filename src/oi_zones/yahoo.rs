@@ -244,7 +244,7 @@ fn pick_expiries(expirations: &[i64], now_ms: f64) -> Vec<i64> {
     out
 }
 
-fn realised_vol(closes: &[(i64, f64)]) -> f64 {
+pub(super) fn realised_vol(closes: &[(i64, f64)]) -> f64 {
     if closes.len() < 21 {
         return 0.0;
     }

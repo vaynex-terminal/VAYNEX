@@ -973,6 +973,7 @@ fn install(bulletin: Bulletin) {
         s.final_issue = bulletin.final_issue;
         s.error = None;
     });
+    start_insight(bulletin, spot);
 }
 
 /// The spot XAUUSD CFD at CME's settlement minute: Binance XAUUSDT then plus the CFD offset.
@@ -1016,6 +1017,8 @@ pub struct Row {
     pub strike: f64,
     pub settle: Option<f64>,
     pub oi: f64,
+    /// Contracts opened (+) or closed (-) on the day.
+    pub change: f64,
 }
 
 /// A row of the Monday to Thursday weeklies (GMW, GWT, GWW, GWR). CME lists the weeks of a month
@@ -1029,6 +1032,7 @@ pub struct WeeklyRow {
     settle: Option<f64>,
     delta: Option<f64>,
     oi: f64,
+    change: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -1073,39 +1077,25 @@ impl Bulletin {
         day as f64 * 86_400.0 + utc_hour * 3600.0
     }
 
-    /// The rows as one source: strikes moved from futures to spot, OI in ounces.
-    pub fn snapshot(&self, spot: Option<f64>) -> Snapshot {
+    /// The futures prices and the IV of every expiry, from the settlements.
+    fn prices(&self) -> Prices<'_> {
         let trade_day = self.trade_day();
-        // one futures price per underlying GC month, from its nearest monthly OG expiry (the
-        // most traded); weeklies on the same futures use it too, so a CME strike is one line
-        let mut forwards: HashMap<(i64, i64), f64> = HashMap::new();
-        let mut months: Vec<(i64, i64)> = self
-            .rows
-            .iter()
-            .filter(|r| r.product == "OG")
-            .map(|r| r.month)
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .filter(|m| expiry_day("OG", *m).is_some_and(|d| d >= trade_day))
-            .collect();
-        months.sort();
-        for month in months {
-            let underlying = underlying_month(month);
-            if forwards.contains_key(&underlying) {
-                continue;
-            }
-            if let Some(f) = parity_forward(
-                self.rows
-                    .iter()
-                    .filter(|r| r.product == "OG" && r.month == month),
-            ) {
-                forwards.insert(underlying, f);
+        let settled = self.settle_epoch_s();
+        // one futures price per underlying GC month, from the monthly options on it; weeklies on
+        // the same futures use it too, so a CME strike is one line
+        let mut listed: HashMap<(i64, i64), Vec<&Row>> = HashMap::new();
+        for r in self.rows.iter().filter(|r| r.product == "OG") {
+            if expiry_day("OG", r.month).is_some_and(|d| d >= trade_day) {
+                listed.entry(r.month).or_default().push(r);
             }
         }
+        let forwards = futures_prices(listed.into_iter().filter_map(|(month, rows)| {
+            let years = (expiry_epoch_s(expiry_day("OG", month)?) - settled) / (365.0 * 86_400.0);
+            Some((underlying_month(month), years.max(0.0), parity_pairs(&rows)))
+        }));
         // the front futures price where a month has no parity of its own
         let front = forwards.iter().min_by_key(|(m, _)| **m).map(|(_, f)| *f);
         // the IV of every expiry, from its settlements (the gamma and delta exposure need it)
-        let settled = self.settle_epoch_s();
         let mut quotes: HashMap<(&str, (i64, i64)), Vec<(f64, f64, bool)>> = HashMap::new();
         for r in &self.rows {
             if let Some(settle) = r.settle {
@@ -1118,13 +1108,20 @@ impl Bulletin {
         let smiles: HashMap<(&str, (i64, i64)), Smile> = quotes
             .into_iter()
             .filter_map(|((product, month), quotes)| {
-                let future = *forwards.get(&underlying_month(month)).or(front.as_ref())?;
+                let future = *forwards.get(&futures_month(product, month)).or(front.as_ref())?;
                 let years = (expiry_epoch_s(expiry_day(product, month)?) - settled)
                     / (365.0 * 86_400.0);
                 let smile = Smile::new(quotes.into_iter(), future, years, MIN_SETTLE);
                 Some(((product, month), smile))
             })
             .collect();
+        Prices { forwards, front, settled, smiles }
+    }
+
+    /// The rows as one source: strikes moved from futures to spot, OI in ounces.
+    pub fn snapshot(&self, spot: Option<f64>) -> Snapshot {
+        let trade_day = self.trade_day();
+        let Prices { forwards, front, settled, smiles } = self.prices();
         let mut strikes = Vec::new();
         for r in &self.rows {
             if r.oi <= 0.0 {
@@ -1138,7 +1135,7 @@ impl Bulletin {
             }
             let basis = match (
                 spot,
-                forwards.get(&underlying_month(r.month)).or(front.as_ref()),
+                forwards.get(&futures_month(&r.product, r.month)).or(front.as_ref()),
             ) {
                 (Some(s), Some(f)) => f - s,
                 _ => 0.0,
@@ -1181,6 +1178,179 @@ impl Bulletin {
             strikes,
         }
     }
+}
+
+/// What the settlements of a bulletin say about its expiries.
+struct Prices<'a> {
+    /// The futures price of each GC month options are written on.
+    forwards: HashMap<(i64, i64), f64>,
+    front: Option<f64>,
+    /// When the bulletin settled (epoch s).
+    settled: f64,
+    /// By product and contract month.
+    smiles: HashMap<(&'a str, (i64, i64)), Smile>,
+}
+
+impl Bulletin {
+    /// The figures of every expiry, from its smile.
+    fn expiries(&self) -> Vec<super::insight::Expiry> {
+        let p = self.prices();
+        let figures = |smile: &Smile, future: f64, day: i64| {
+            let years = (expiry_epoch_s(day) - p.settled) / (365.0 * 86_400.0);
+            super::insight::expiry(smile, future, years)
+        };
+        let mut out: Vec<super::insight::Expiry> = p
+            .smiles
+            .iter()
+            .filter_map(|((product, month), smile)| {
+                let future = *p.forwards.get(&futures_month(product, *month)).or(p.front.as_ref())?;
+                figures(smile, future, expiry_day(product, *month)?)
+            })
+            .collect();
+        // the Monday to Thursday weeklies, for the days before the next Friday option
+        let mut weeks: HashMap<i64, (f64, Vec<(f64, f64)>)> = HashMap::new();
+        for (r, found) in self.weekly_strikes(&p, &self.weeklies) {
+            let outside = found.is_put == (r.strike < found.future);
+            if outside && found.iv > 0.0 && r.settle.is_some_and(|s| s >= MIN_SETTLE) {
+                weeks
+                    .entry(found.day)
+                    .or_insert((found.future, Vec::new()))
+                    .1
+                    .push((r.strike, found.iv));
+            }
+        }
+        out.extend(
+            weeks
+                .into_iter()
+                .filter_map(|(day, (future, points))| figures(&Smile::from_points(points), future, day)),
+        );
+        out
+    }
+
+    /// The Monday to Thursday weeklies with their expiry, side and IV.
+    fn weekly_strikes<'a>(
+        &self,
+        p: &Prices<'_>,
+        rows: &'a [WeeklyRow],
+    ) -> Vec<(&'a WeeklyRow, Resolved)> {
+        let trade_day = self.trade_day();
+        let known: Vec<(i64, &Smile)> = p
+            .smiles
+            .iter()
+            .filter_map(|((product, month), smile)| Some((expiry_day(product, *month)?, smile)))
+            .filter(|(day, smile)| *day > trade_day && !smile.is_empty())
+            .collect();
+        let future_of =
+            |day: i64| p.forwards.get(&weekly_underlying(day)).or(p.front.as_ref()).copied();
+        resolve_weeklies(rows, future_of, &known, trade_day, p.settled)
+    }
+
+    /// The day's changes of the open interest: like the strikes of `snapshot`, with the change
+    /// in place of the OI. What expired on the day is left out.
+    fn changes(&self, spot: Option<f64>) -> Vec<StrikeOi> {
+        let trade_day = self.trade_day();
+        // a strike closed to the last contract is still one of the day's changes
+        let weeklies: Vec<WeeklyRow> = self
+            .weeklies
+            .iter()
+            .filter(|r| r.oi > 0.0 || r.change != 0.0)
+            .map(|r| WeeklyRow { oi: r.oi.max(1.0), ..r.clone() })
+            .collect();
+        let p = self.prices();
+        let basis = |future: f64| spot.map_or(0.0, |s| future - s);
+        let strike = |price: f64, change: f64, is_put: bool, day: i64| StrikeOi {
+            price,
+            oi: change * OZ_PER_CONTRACT,
+            is_put,
+            expiry_s: expiry_epoch_s(day),
+            gex: 0.0,
+            iv: 0.0,
+        };
+        let mut out: Vec<StrikeOi> = self
+            .rows
+            .iter()
+            .filter(|r| r.change != 0.0)
+            .filter_map(|r| {
+                let day = expiry_day(&r.product, r.month).filter(|d| *d > trade_day)?;
+                let future = *p.forwards.get(&futures_month(&r.product, r.month)).or(p.front.as_ref())?;
+                Some(strike(r.strike - basis(future), r.change, r.is_put, day))
+            })
+            .collect();
+        out.extend(
+            self.weekly_strikes(&p, &weeklies)
+                .into_iter()
+                .filter(|(r, _)| r.change != 0.0)
+                .map(|(r, found)| {
+                    strike(r.strike - basis(found.future), r.change, found.is_put, found.day)
+                }),
+        );
+        out
+    }
+
+    fn insight(&self, spot: Option<f64>, before: Option<&Self>) -> super::insight::Insight {
+        let mut out = super::insight::Insight {
+            day: self.trade_date_label(),
+            trade_day: self.trade_day(),
+            now: super::insight::Smiles::new(self.expiries()),
+            before: before.map(|b| super::insight::Smiles::new(b.expiries())),
+            ..Default::default()
+        };
+        out.set_moves(
+            &self.changes(spot),
+            self.settle_epoch_s(),
+            super::Asset::Gold.min_days(),
+        );
+        out
+    }
+}
+
+/// The saved bulletin of the trade day before, to compare with.
+fn saved_before(trade_day: i64) -> Option<Bulletin> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(data_dir())
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| managed_pdf(p))
+        .collect();
+    files.sort();
+    let want = previous_trade_day(trade_day);
+    files
+        .iter()
+        .rev()
+        .take(4)
+        .filter_map(|file| parse_bulletin(&std::fs::read(file).ok()?).ok())
+        .find(|b| b.trade_day() == want)
+}
+
+/// Works out the Options Insight panel beside the chart's own work: the day before is another
+/// PDF to read, and GVZ comes over the network.
+fn start_insight(bulletin: Bulletin, spot: Option<f64>) {
+    let _ = std::thread::Builder::new()
+        .name("vaynex-insight".into())
+        .spawn(move || {
+            let day = bulletin.trade_day();
+            let before = saved_before(day);
+            if loaded_trade_day() != Some(day) {
+                return;
+            }
+            super::insight::publish(bulletin.insight(spot, before.as_ref()));
+            for wait in [0, 30, 120, 600] {
+                std::thread::sleep(Duration::from_secs(wait));
+                if loaded_trade_day() != Some(day) {
+                    return;
+                }
+                match super::insight::outside(day) {
+                    Ok((gvz, moved)) => {
+                        super::insight::complete(day, |i| {
+                            i.gvz = Some(gvz);
+                            i.realised = Some(moved);
+                        });
+                        return;
+                    }
+                    Err(e) => log::warn!("options insight: {e}"),
+                }
+            }
+        });
 }
 
 /// What a weekly row turned out to be.
@@ -1316,6 +1486,15 @@ fn weekly_underlying(day: i64) -> (i64, i64) {
     underlying_month(month)
 }
 
+/// The GC futures month a row of the OG sections is written on. A Friday weekly after its month's
+/// last monthly expiry is on the next futures: OG5 of 29 January 2027 on April, not February.
+fn futures_month(product: &str, month: (i64, i64)) -> (i64, i64) {
+    match expiry_day(product, month) {
+        Some(day) if product != "OG" => weekly_underlying(day),
+        _ => underlying_month(month),
+    }
+}
+
 /// "GMW MON GOLD WEEKLY MONDAY OPTION WEEK2" -> Monday. The week in it is that of one row of the
 /// page only.
 fn weekly_product(words: &[&str], line: &str) -> Option<i64> {
@@ -1360,32 +1539,92 @@ pub(super) fn us_dst(year: i64, month: i64, day: i64) -> bool {
     day >= nth_sunday(3, 2) && day < nth_sunday(11, 1)
 }
 
-/// Futures price from put-call parity: the median of strike + call - put over every strike
-/// that has both settlements (stale far strikes cannot pull it off, as one closest pair could).
-fn parity_forward<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<f64> {
-    let mut calls: HashMap<i64, f64> = HashMap::new();
-    let mut puts: HashMap<i64, f64> = HashMap::new();
-    for r in rows {
-        if let Some(s) = r.settle {
-            let k = (r.strike * 100.0).round() as i64;
-            if r.is_put {
-                puts.insert(k, s);
-            } else {
-                calls.insert(k, s);
+/// (strike, call - put) of every strike that has both settlements.
+fn parity_pairs(rows: &[&Row]) -> Vec<(f64, f64)> {
+    let key = |r: &Row| (r.strike * 100.0).round() as i64;
+    let puts: HashMap<i64, f64> = rows
+        .iter()
+        .filter(|r| r.is_put)
+        .filter_map(|r| Some((key(r), r.settle?)))
+        .collect();
+    rows.iter()
+        .filter(|r| !r.is_put)
+        .filter_map(|r| Some((r.strike, r.settle?, *puts.get(&key(r))?)))
+        .filter(|(_, call, put)| *call >= 1.0 && *put >= 1.0)
+        .map(|(strike, call, put)| (strike, call - put))
+        .collect()
+}
+
+/// Strikes a futures price is taken from: the nearest to the money, where neither interest nor
+/// an early exercise matters. A median of them, so that one stale settlement does not count.
+const PARITY_STRIKES: usize = 7;
+
+/// The futures price of each GC month, from put-call parity: strike + (call - put) with interest
+/// to the expiry. `options`: futures month, years to the expiry, (strike, call - put) pairs.
+/// Months with hardly a pair stand on the line through the others: gold's futures rise by nearly
+/// the same dollars from month to month (within 0.3 % of CME's settlements two years out, where
+/// the front price instead would be 9 % off).
+fn futures_prices(
+    options: impl Iterator<Item = ((i64, i64), f64, Vec<(f64, f64)>)>,
+) -> HashMap<(i64, i64), f64> {
+    let options: Vec<_> = options.collect();
+    // call - put falls by the discount factor per dollar of strike
+    let mut rates: Vec<f64> = options
+        .iter()
+        .filter(|(_, years, pairs)| *years > 0.1 && pairs.len() >= 20)
+        .filter_map(|(_, years, pairs)| {
+            let n = pairs.len() as f64;
+            let (x, y) = pairs.iter().fold((0.0, 0.0), |t, p| (t.0 + p.0 / n, t.1 + p.1 / n));
+            let (xy, xx) = pairs.iter().fold((0.0, 0.0), |t, p| {
+                (t.0 + (p.0 - x) * (p.1 - y), t.1 + (p.0 - x).powi(2))
+            });
+            let slope = -xy / xx;
+            (slope > 0.0).then(|| (-slope.ln() / years).clamp(0.0, 0.1))
+        })
+        .collect();
+    rates.sort_by(f64::total_cmp);
+    let rate = rates.get(rates.len() / 2).copied().unwrap_or(0.02);
+
+    let mut months: HashMap<(i64, i64), Vec<(f64, f64)>> = HashMap::new();
+    for (month, years, pairs) in options {
+        let grown = (rate * years).exp();
+        months.entry(month).or_default().extend(
+            pairs.into_iter().map(|(strike, diff)| (diff.abs(), strike + diff * grown)),
+        );
+    }
+    let found = |pairs: &mut Vec<(f64, f64)>| {
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut near: Vec<f64> = pairs.iter().take(PARITY_STRIKES).map(|p| p.1).collect();
+        near.sort_by(f64::total_cmp);
+        near.get(near.len() / 2).copied()
+    };
+    let at = |month: (i64, i64)| (month.0 * 12 + month.1) as f64;
+    let mut out: HashMap<(i64, i64), f64> = HashMap::new();
+    let mut thin = Vec::new();
+    for (month, mut pairs) in months {
+        match found(&mut pairs) {
+            Some(price) if pairs.len() >= 5 => {
+                out.insert(month, price);
             }
+            price => thin.push((month, price)),
         }
     }
-    let mut f: Vec<f64> = calls
-        .iter()
-        .filter_map(|(k, c)| puts.get(k).map(|p| (*k as f64 / 100.0, *c, *p)))
-        .filter(|(_, c, p)| *c >= 1.0 && *p >= 1.0)
-        .map(|(k, c, p)| k + c - p)
-        .collect();
-    if f.is_empty() {
-        return None;
+    let mut known: Vec<(f64, f64)> = out.iter().map(|(m, p)| (at(*m), *p)).collect();
+    known.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (month, own) in thin {
+        let x = at(month);
+        let line = |a: (f64, f64), b: (f64, f64)| a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
+        let next = known.partition_point(|k| k.0 < x);
+        let price = match known.len() {
+            0 | 1 => own,
+            n if next == 0 || next == n => Some(line(known[0], known[n - 1])),
+            _ => Some(line(known[next - 1], known[next])),
+        };
+        if let Some(price) = price {
+            out.insert(month, price);
+        }
     }
-    f.sort_by(f64::total_cmp);
-    Some(f[f.len() / 2])
+    out
 }
 
 /// When an option expires (days since 1970): OG months on the 4th last business day of the
@@ -1424,6 +1663,7 @@ struct Printed {
     settle: Option<f64>,
     delta: Option<f64>,
     oi: f64,
+    change: f64,
 }
 
 /// The delta of a data line: ".3787", "1.0000" (no sign on puts).
@@ -1457,6 +1697,7 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
             strike,
             settle: p.settle,
             oi: p.oi,
+            change: p.change,
         }),
         Section::Weekly(weekday) => weeklies.push(WeeklyRow {
             weekday: *weekday,
@@ -1465,6 +1706,7 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
             settle: p.settle,
             delta: p.delta,
             oi: p.oi,
+            change: p.change,
         }),
     };
     for line in pages.iter().flatten() {
@@ -1510,7 +1752,12 @@ pub fn parse_bulletin(bytes: &[u8]) -> Result<Bulletin, String> {
         let Some((settle, oi)) = parse_data(&words) else {
             continue;
         };
-        let printed = Printed { settle, delta: parse_delta(&words), oi };
+        let printed = Printed {
+            settle,
+            delta: parse_delta(&words),
+            oi,
+            change: parse_change(&words),
+        };
         // or at the start of the data line
         if let Some(strike) = words
             .first()
@@ -1562,6 +1809,19 @@ pub(super) fn parse_month(word: &str) -> Option<(i64, i64)> {
     let m = MONTHS.iter().position(|m| *m == &word[..3])? as i64 + 1;
     let y: i64 = word[3..].parse().ok()?;
     Some((2000 + y, m))
+}
+
+/// The day's change of the open interest, the last figure of a data line: "UNCH", "+ 12", "-5".
+fn parse_change(words: &[&str]) -> f64 {
+    let Some((last, before)) = words.split_last() else {
+        return 0.0;
+    };
+    let size = last.trim_start_matches(['+', '-']).parse::<f64>().unwrap_or(0.0);
+    if last.starts_with('-') || before.last() == Some(&"-") {
+        -size
+    } else {
+        size
+    }
 }
 
 /// A data line: "… 556.60 + 49.70 .8809 ---- ---- ---- ---- 1 UNCH" -> (settle, open interest).
@@ -2426,6 +2686,11 @@ mod tests {
             .split_whitespace()
             .collect();
         assert_eq!(parse_data(&w), Some((Some(607.60), 203.0)));
+        assert_eq!(parse_change(&w), 12.0);
+        for (end, change) in [("3 UNCH", 0.0), ("3 - 7", -7.0), ("3 -7", -7.0), ("3 +7", 7.0)] {
+            let w: Vec<&str> = end.split_whitespace().collect();
+            assert_eq!(parse_change(&w), change);
+        }
         assert_eq!(parse_month("JAN27"), Some((2027, 1)));
         assert_eq!(
             parse_header_date("PG64 BULLETIN # 244@ METALS OPTION PRODUCTS Fri, Dec 18, 2026 PG64"),
@@ -2464,6 +2729,10 @@ mod tests {
         assert_eq!(underlying_month((2027, 3)), (2027, 4));
         assert_eq!(underlying_month((2027, 11)), (2027, 12));
         assert_eq!(underlying_month((2027, 12)), (2027, 12));
+        assert_eq!(futures_month("OG", (2027, 2)), (2027, 2));
+        assert_eq!(futures_month("OG4", (2027, 1)), (2027, 2));
+        // CME's own settlements of 29 December 2026: 3593 for OG5, 3564 for OG4
+        assert_eq!(futures_month("OG5", (2027, 1)), (2027, 4));
     }
 
     #[test]
@@ -2475,6 +2744,7 @@ mod tests {
             strike: k,
             settle: Some(s),
             oi: 1.0,
+            change: 0.0,
         };
         // two pairs at 3677.9 and one stale far strike
         let rows = [
@@ -2485,8 +2755,72 @@ mod tests {
             row(false, 5100.0, 1.2),
             row(true, 5100.0, 1.1),
         ];
-        let f = parity_forward(rows.iter()).unwrap();
+        let pairs = parity_pairs(&rows.iter().collect::<Vec<_>>());
+        assert_eq!(pairs.len(), 3);
+        let f = parity_median(&pairs);
         assert!((f - 3677.9).abs() < 1e-9);
+    }
+
+    /// Plain strike + call - put, without the interest.
+    fn parity_median(pairs: &[(f64, f64)]) -> f64 {
+        let mut f: Vec<f64> = pairs.iter().map(|(k, d)| k + d).collect();
+        f.sort_by(f64::total_cmp);
+        f.get(f.len() / 2).copied().unwrap_or(0.0)
+    }
+
+    #[test]
+    fn futures_come_from_strikes_near_the_money_and_the_line_past_them() {
+        // CME's settlements of 29 December 2026
+        let real = [
+            ((2027, 2), 3564.2),
+            ((2027, 4), 3593.4),
+            ((2027, 6), 3624.9),
+            ((2027, 8), 3657.3),
+            ((2027, 10), 3689.0),
+            ((2027, 12), 3721.6),
+            ((2028, 2), 3753.7),
+            ((2028, 12), 3904.5),
+        ];
+        let options = real.iter().map(|&((y, m), price)| {
+            let years = ((y - 2027) * 12 + m - 1) as f64 / 12.0;
+            // far strikes only in February 2028, none in December 2028
+            let strikes: Vec<f64> = match (y, m) {
+                (2028, 2) => vec![4500.0],
+                (2028, _) => vec![],
+                _ => (0..40).map(|i| 3400.0 + 25.0 * i as f64).collect(),
+            };
+            let pairs = strikes
+                .into_iter()
+                .map(|k| (k, (price - k) * (-0.04 * years).exp()))
+                .collect();
+            ((y, m), years, pairs)
+        });
+        let found = futures_prices(options);
+        for (month, price) in real {
+            let off = (found[&month] - price).abs();
+            let most = if month.0 == 2027 { 0.01 } else { 8.0 };
+            assert!(off < most, "{month:?} off by {off}");
+        }
+    }
+
+    /// VAYNEX_CME_PDF=<pdf>: the futures prices read from it, to hold against the settlements.
+    #[test]
+    #[ignore]
+    fn print_futures() {
+        let Ok(path) = std::env::var("VAYNEX_CME_PDF") else {
+            return;
+        };
+        let b = parse_bulletin(&std::fs::read(path).unwrap()).unwrap();
+        let p = b.prices();
+        let mut months: Vec<_> = p.forwards.iter().collect();
+        months.sort_by_key(|m| *m.0);
+        for (m, f) in months {
+            eprintln!("FUT {} {} {f:.2}", m.0, m.1);
+        }
+        for r in b.rows.iter().filter(|r| r.oi > 0.0) {
+            let m = futures_month(&r.product, r.month);
+            assert!(p.forwards.contains_key(&m), "{} {:?} without a futures price", r.product, r.month);
+        }
     }
 
     #[test]
@@ -2654,6 +2988,7 @@ mod tests {
                         settle: Some((settle * 10.0).round() / 10.0),
                         delta: Some((delta * 1e4).round() / 1e4),
                         oi: 1.0,
+                        change: 0.0,
                     });
                     truth.push((expiry, is_put, iv));
                 }
@@ -2702,7 +3037,9 @@ mod tests {
         }
         for month in [(2026, 12), (2027, 1), (2027, 2), (2027, 3)] {
             for p in ["OG", "OG1", "OG2", "OG3", "OG4", "OG5"] {
-                let f = parity_forward(b.rows.iter().filter(|r| r.product == p && r.month == month));
+                let rows: Vec<&Row> =
+                    b.rows.iter().filter(|r| r.product == p && r.month == month).collect();
+                let f = parity_median(&parity_pairs(&rows));
                 println!("{p} {month:?} future {f:?}");
             }
         }
@@ -2737,18 +3074,16 @@ mod tests {
         let kept = b.rows.iter().filter(|r| {
             r.oi > 0.0 && expiry_day(&r.product, r.month).is_some_and(|d| d >= b.trade_day())
         });
+        let prices = b.prices();
         let mut csv = String::new();
         for (r, k) in kept.zip(&snap.strikes) {
             assert_eq!((r.strike, r.is_put), (k.price, k.is_put));
-            let monthly = b.rows.iter().filter(|q| {
-                q.product == "OG" && underlying_month(q.month) == underlying_month(r.month)
-            });
             csv.push_str(&format!(
                 "{},{},{},{},{},{},{}-{:02}\n",
                 r.product,
                 if r.is_put { "P" } else { "C" },
                 (k.expiry_s - b.settle_epoch_s()) / (365.0 * 86_400.0),
-                parity_forward(monthly).or(snap.reference).unwrap_or(0.0),
+                prices.forwards[&futures_month(&r.product, r.month)],
                 r.strike,
                 k.iv,
                 r.month.0,
@@ -2756,6 +3091,41 @@ mod tests {
             ));
         }
         std::fs::write(out, csv).unwrap();
+    }
+
+    /// VAYNEX_CME_PDF=<pdf>, VAYNEX_CME_BEFORE=<pdf>: what the Options Insight panel shows.
+    #[test]
+    #[ignore]
+    fn print_insight() {
+        let Ok(path) = std::env::var("VAYNEX_CME_PDF") else {
+            return;
+        };
+        let read = |p: String| parse_bulletin(&std::fs::read(p).unwrap()).unwrap();
+        let b = read(path);
+        let before = std::env::var("VAYNEX_CME_BEFORE").ok().map(read);
+        let mut expiries = b.expiries();
+        expiries.sort_by(|a, b| a.days.total_cmp(&b.days));
+        for e in expiries.iter().filter(|e| e.days < 200.0) {
+            eprintln!("{e:?}");
+        }
+        // as printed: every change of a product and side, to hold against CME's TOTAL lines
+        let mut totals: std::collections::BTreeMap<(String, bool, (i64, i64)), (f64, f64)> =
+            Default::default();
+        for r in &b.rows {
+            let t = totals.entry((r.product.clone(), r.is_put, r.month)).or_default();
+            t.0 += r.oi;
+            t.1 += r.change;
+        }
+        for t in totals {
+            eprintln!("{t:?}");
+        }
+        let i = b.insight(None, before.as_ref());
+        eprintln!("{} now {:?}\nbefore {:?}", i.day, i.now, i.before);
+        for pick in super::super::ExpiryPick::ALL {
+            let m = i.moves(pick);
+            eprintln!("{pick:?} calls {} puts {} {:?}", m.calls, m.puts, &m.strikes[..m.strikes.len().min(6)]);
+        }
+        eprintln!("outside {:?}", super::super::insight::outside(b.trade_day()));
     }
 
     /// VAYNEX_PDF_TEXT=<pdf> VAYNEX_PDF_OUT=<txt>: the reader's lines, page by page.

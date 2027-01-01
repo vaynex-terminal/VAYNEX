@@ -24,6 +24,7 @@ mod painting;
 pub use painting::heavy_lately;
 mod harmonic;
 mod held;
+mod insight;
 mod patterns;
 mod presentation;
 mod scene;
@@ -233,6 +234,8 @@ struct State {
     footprint_hints: Vec<footprint::BehaviorHint>,
     /// The Order Flow summary panel's size button, where it was last painted.
     order_flow_button: Option<iced::Rectangle>,
+    /// The Options Insight panel's heading.
+    insight_heading: Option<iced::Rectangle>,
 }
 
 impl Default for State {
@@ -267,6 +270,7 @@ impl Default for State {
             pointer_inside: false,
             sync_seen: 0,
             order_flow_button: None,
+            insight_heading: None,
             level_labels: Vec::new(),
             names: Default::default(),
             label_slots: Vec::new(),
@@ -1029,6 +1033,8 @@ impl<'a> KlineWidget<'a> {
                         &state.order_flow_marks,
                     );
                     state.order_flow_button = order_flow.map(|o| o.0);
+                    state.insight_heading =
+                        self.paint_options_insight(&mut inputs, scene, palette);
                     painting::set_dim(true);
                     self.paint_trend_bias(&mut inputs, scene);
                     painting::set_dim(false);
@@ -2694,6 +2700,19 @@ where
             return;
         }
 
+        if let Some(at) = debug_click() {
+            let bounds = layout.bounds();
+            let cursor = mouse::Cursor::Available(bounds.position() + Vector::new(at.x, at.y));
+            for press in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                let event = Event::Mouse(press);
+                self.update(tree, &event, layout, cursor, _renderer, _clipboard, shell, _viewport);
+            }
+            return;
+        }
+
         let state = tree.state.downcast_mut::<State>();
         state.places.enter();
 
@@ -3214,6 +3233,16 @@ where
                         }
                         // a Pine label with a group: show / hide its boxes and lines
                         if painting::pine::click_group() {
+                            state.scheduler.request(RenderRequest::All);
+                            shell.request_redraw();
+                            shell.capture_event();
+                            return;
+                        }
+                        // the Options Insight heading folds the panel
+                        if state.insight_heading.is_some_and(|h| h.contains(cursor_pos)) {
+                            let mut view = crate::oi_zones::view();
+                            view.insight_folded = !view.insight_folded;
+                            crate::oi_zones::set_view(view);
                             state.scheduler.request(RenderRequest::All);
                             shell.request_redraw();
                             shell.capture_event();
@@ -3871,7 +3900,8 @@ where
 
         let scene = self.cached_scene(state, layout, cursor);
         if let (Some(scene), Some(p)) = (scene.as_ref(), cursor.position_in(layout.bounds()))
-            && self.gamma_fold_at(scene, p)
+            && (self.gamma_fold_at(scene, p)
+                || state.insight_heading.is_some_and(|h| h.contains(p)))
         {
             return advanced::mouse::Interaction::Pointer;
         }
@@ -7135,6 +7165,29 @@ fn free_tag_center(y: f32, height: f32, taken: &[(f32, f32)]) -> Option<f32> {
         .chain(taken.iter().flat_map(|(t, h)| [t - gap(*h), t + gap(*h)]))
         .filter(|c| (c - y).abs() <= height && free(*c))
         .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
+}
+
+/// Test hook: VAYNEX_DEBUG_CLICK="100,718@30,100,492@40" clicks those spots of the chart that
+/// many seconds after the first event, through the chart's own mouse handling. Windows drops the
+/// clicks a script posts to a window the real mouse is not over.
+fn debug_click() -> Option<Point> {
+    type Clicks = std::sync::Mutex<Vec<(Point, f32)>>;
+    static CLICKS: std::sync::OnceLock<Option<(std::time::Instant, Clicks)>> =
+        std::sync::OnceLock::new();
+    let (start, clicks) = CLICKS
+        .get_or_init(|| {
+            let text = std::env::var("VAYNEX_DEBUG_CLICK").ok()?;
+            let parts: Vec<f32> = text
+                .split([',', '@'])
+                .filter_map(|n| n.trim().parse().ok())
+                .collect();
+            let clicks = parts.chunks_exact(3).map(|c| (Point::new(c[0], c[1]), c[2])).collect();
+            Some((std::time::Instant::now(), std::sync::Mutex::new(clicks)))
+        })
+        .as_ref()?;
+    let mut clicks = clicks.lock().ok()?;
+    let due = clicks.first().is_some_and(|c| start.elapsed().as_secs_f32() >= c.1);
+    due.then(|| clicks.remove(0).0)
 }
 
 #[cfg(test)]

@@ -135,6 +135,12 @@ impl Smile {
         self.0.is_empty()
     }
 
+    /// How far apart the two quotes around a strike are; None beyond the last ones.
+    pub(super) fn gap(&self, strike: f64) -> Option<f64> {
+        let next = self.0.partition_point(|p| p.0 < strike);
+        Some(self.0.get(next)?.0 - self.0[next.checked_sub(1)?].0)
+    }
+
     /// The IV at a strike: between its neighbours, flat beyond the last ones; 0 with no quotes.
     pub(super) fn at(&self, strike: f64) -> f64 {
         let next = self.0.partition_point(|p| p.0 < strike);
