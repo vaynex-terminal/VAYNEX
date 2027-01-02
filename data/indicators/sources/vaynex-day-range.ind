@@ -1,0 +1,6 @@
+language(1)
+indicator("VAYNEX Day Range", id = "core.vaynex-day-range", max_bars_back = 2, description = "How far the day has gone and how far the price usually still goes before it closes. The bar: today's high to low against a typical day (the median of the last 10). To the close: how far the price moved one way from this hour until the day's close on the last 20 days: half of them stayed within the first distance, four in five within the second. The same two distances stand as a bracket beside the newest candle. Checked on gold 2017-2026: 50% and 79% of the days stayed inside them. A full bar is not a turn: days that had used up a typical range went on about as far as the others. It says how far, never which way. Gold CFD days are those of Settings > Data; other markets use UTC days. Intraday charts only.")
+display(view = "primary_overlay", layer_name = "Day range")
+show_panel = input.bool(true, "Panel")
+show_reach = input.bool(true, "Bracket beside the newest candle")
+plot(na, id = "anchor", display = "none", pane = "main", layer = true)

@@ -414,6 +414,8 @@ pub struct OiView {
     /// The Options Insight panel, and whether only its heading line shows.
     pub insight: bool,
     pub insight_folded: bool,
+    /// The day's biggest changes near the price as short bars at the chart's left edge.
+    pub insight_marks: bool,
     /// Zones the price closed through are hidden instead of drawn faded.
     pub hide_broken: bool,
     /// Which expiries are counted.
@@ -452,6 +454,7 @@ impl Default for OiView {
             status: true,
             insight: true,
             insight_folded: true,
+            insight_marks: true,
             hide_broken: false,
             expiry: ExpiryPick::All,
             opacity: 100,

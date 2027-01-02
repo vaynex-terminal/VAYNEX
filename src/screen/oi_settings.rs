@@ -230,6 +230,7 @@ pub fn view<'a>() -> Element<'a, Message> {
         muted("OI = lines, Bars = the same open contracts as bars. In the bars red = calls, green = puts. Beside the GEX bars: SUPPORT / RESIST = price tends to slow there, BREAK = it tends to run through, MIXED = no lean. GEX: how hard hedging pushes at a strike; CALM = moves tend to slow, FAST = to speed up. DEX: where the biggest bets are. GEX and DEX are estimates; point at a bar for its numbers."),
         toggle("Options Insight panel (gold on CME)", v.insight, |v, b| v.insight = b),
         toggle("Options Insight folded to its heading (click the heading to open it)", v.insight_folded, |v, b| v.insight_folded = b),
+        toggle("Opened / closed contracts as bars at the chart's left edge (within 2% of the price)", v.insight_marks, |v, b| v.insight_marks = b),
         muted("What was opened and closed on the day, which side costs more, and how dear options are."),
         text("Gold options source").size(12.5).style(style::text_color::title),
         row![

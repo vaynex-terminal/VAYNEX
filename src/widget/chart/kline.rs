@@ -24,6 +24,7 @@ mod painting;
 pub use painting::heavy_lately;
 mod harmonic;
 mod held;
+mod day_range;
 mod insight;
 mod patterns;
 mod presentation;
@@ -1033,8 +1034,15 @@ impl<'a> KlineWidget<'a> {
                         &state.order_flow_marks,
                     );
                     state.order_flow_button = order_flow.map(|o| o.0);
+                    self.paint_insight_marks(&mut inputs, scene, palette);
                     state.insight_heading =
                         self.paint_options_insight(&mut inputs, scene, palette);
+                    let plot = *scene.primary_plot();
+                    let floor = state.insight_heading.map_or_else(
+                        || plot.y + plot.height - self.insight_lift(plot),
+                        |heading| heading.y - 4.0,
+                    );
+                    self.paint_day_range(&mut inputs, scene, palette, floor);
                     painting::set_dim(true);
                     self.paint_trend_bias(&mut inputs, scene);
                     painting::set_dim(false);

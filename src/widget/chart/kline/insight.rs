@@ -3,17 +3,22 @@
 
 use super::options_em::{CALLS, CALM, FAST, PUTS, oi_text};
 use super::{KlineWidget, Scene, labels, painting};
-use crate::oi_zones::insight::Insight;
+use crate::oi_zones::Walls;
+use crate::oi_zones::insight::{Insight, Move};
 use crate::style;
 use iced::widget::canvas;
 use iced::{Color, Point, Rectangle, Size};
+use std::sync::Arc;
 
-const WIDTH: f32 = 268.0;
-const PAD: f32 = 9.0;
-const ROW: f32 = 14.0;
-const HEAD: f32 = 20.0;
+pub(super) const WIDTH: f32 = 268.0;
+pub(super) const PAD: f32 = 9.0;
+pub(super) const ROW: f32 = 14.0;
+pub(super) const HEAD: f32 = 20.0;
 /// Strikes listed.
 const STRIKES: usize = 5;
+/// Strikes marked on the chart, and the longest bar there.
+const MARKS: usize = 6;
+const MARK: f32 = 70.0;
 /// The open panel's height without its strikes.
 const BODY: f32 = 176.0;
 
@@ -54,7 +59,83 @@ fn points(share: f64) -> String {
     format!("{:+.1}", share * 100.0)
 }
 
+/// The figures behind the zones: none in replay, with another source or an old file.
+fn bulletin(walls: &Walls) -> Option<Arc<Insight>> {
+    (walls.zones_on
+        && walls.asset == crate::oi_zones::Asset::Gold
+        && walls.is_cme()
+        && walls.sources.iter().any(|s| s.used))
+    .then(crate::oi_zones::insight::gold)
+    .flatten()
+}
+
+/// The biggest changes within 2 % of the price, largest first.
+fn near_price(strikes: &[Move], price: f64) -> Vec<Move> {
+    let near = strikes.iter().filter(|m| (m.price - price).abs() <= price * 0.02);
+    near.take(MARKS).copied().collect()
+}
+
 impl KlineWidget<'_> {
+    /// What was opened (full) and closed (empty) near the price, as short bars at their strikes.
+    pub(super) fn paint_insight_marks(
+        &self,
+        frame: &mut painting::PaintInputs,
+        scene: &Scene,
+        palette: &iced::theme::palette::Extended,
+    ) {
+        let Some(walls) = self.oi_walls.as_deref().filter(|w| w.view.insight_marks) else {
+            return;
+        };
+        let (Some(insight), Some(price)) = (bulletin(walls), walls.reference) else {
+            return;
+        };
+        let marks = near_price(&insight.moves(walls.expiry).strikes, price);
+        let biggest = marks.first().map_or(1.0, |m| m.change.abs());
+        let plot = *scene.primary_plot();
+        let left = plot.x + super::options_em::lanes_room(walls, &walls.view).0;
+        let anchor = scene.primary.series_percent_anchors.first().copied().flatten();
+        let mode = data::util::size_display();
+        let ink = palette.background.base.text;
+        frame.with_clip(plot, |frame| {
+            for m in &marks {
+                let (name, color) = if m.is_put { ("put", PUTS) } else { ("call", CALLS) };
+                // a call and a put at one strike stand one above the other
+                let twin = marks.iter().any(|o| o.is_put != m.is_put && (o.price - m.price).abs() < 0.05);
+                let shift = if !twin { 0.0 } else if m.is_put { 5.5 } else { -5.5 };
+                let y = scene.map_primary_plot_with_anchor_f32(m.price as f32, anchor) + shift;
+                if y < plot.y || y > plot.y + plot.height {
+                    continue;
+                }
+                let long = (MARK * (m.change.abs() / biggest) as f32).max(3.0);
+                let (at, size) = (Point::new(left, y - 2.5), Size::new(long, 5.0));
+                let opened = m.change > 0.0;
+                if opened {
+                    frame.fill_rectangle(at, size, color.scale_alpha(0.8));
+                } else {
+                    let line = canvas::Stroke::default().with_color(color.scale_alpha(0.8));
+                    frame.stroke_rectangle(at, size, line.with_width(1.0));
+                }
+                let amount = oi_text(walls, mode, m.change.abs());
+                frame.fill_text(canvas::Text {
+                    content: format!("{}{amount}", if opened { "+" } else { "-" }),
+                    position: Point::new(left + long + 4.0, y),
+                    color: color.scale_alpha(0.85),
+                    size: 9.5.into(),
+                    align_y: iced::Alignment::Center.into(),
+                    font: style::MONO,
+                    ..Default::default()
+                });
+                labels::tip(labels::Tip {
+                    area: Rectangle::new(Point::new(left, y - 6.0), Size::new(long + 60.0, 12.0)),
+                    lines: vec![
+                        (format!("{:.2} {name} {amount} {}", m.price, if opened { "opened" } else { "closed" }), color),
+                        (format!("on {}, CME", insight.day), ink),
+                    ],
+                });
+            }
+        });
+    }
+
     /// Paints the panel; the heading that folds it comes back.
     pub(super) fn paint_options_insight(
         &self,
@@ -63,16 +144,7 @@ impl KlineWidget<'_> {
         palette: &iced::theme::palette::Extended,
     ) -> Option<Rectangle> {
         let walls = self.oi_walls.as_deref()?;
-        // the same bulletin as the zones: none in replay, with another source or an old file
-        if !walls.zones_on
-            || !walls.view.insight
-            || walls.asset != crate::oi_zones::Asset::Gold
-            || !walls.is_cme()
-            || !walls.sources.iter().any(|s| s.used)
-        {
-            return None;
-        }
-        let insight = crate::oi_zones::insight::gold()?;
+        let insight = bulletin(walls).filter(|_| walls.view.insight)?;
         let plot = *scene.primary_plot();
         let moves = insight.moves(walls.expiry);
         let listed = moves.strikes.len().min(STRIKES);
@@ -163,10 +235,10 @@ impl KlineWidget<'_> {
     }
 }
 
-struct Panel<'a> {
-    frame: &'a mut painting::PaintInputs,
-    left: f32,
-    right: f32,
+pub(super) struct Panel<'a> {
+    pub(super) frame: &'a mut painting::PaintInputs,
+    pub(super) left: f32,
+    pub(super) right: f32,
 }
 
 impl Panel<'_> {
@@ -183,11 +255,11 @@ impl Panel<'_> {
         });
     }
 
-    fn text(&mut self, x: f32, y: f32, content: &str, color: Color, size: f32) {
+    pub(super) fn text(&mut self, x: f32, y: f32, content: &str, color: Color, size: f32) {
         self.write(self.left + x, y, content, color, size, iced::Alignment::Start);
     }
 
-    fn text_right(&mut self, x: f32, y: f32, content: &str, color: Color, size: f32) {
+    pub(super) fn text_right(&mut self, x: f32, y: f32, content: &str, color: Color, size: f32) {
         self.write(self.right - x, y, content, color, size, iced::Alignment::End);
     }
 
@@ -206,7 +278,7 @@ impl Panel<'_> {
     }
 
     /// What the rows from `y` on mean, on mouse-over.
-    fn tip(&self, y: f32, height: f32, lines: &[&str], color: Color) {
+    pub(super) fn tip(&self, y: f32, height: f32, lines: &[&str], color: Color) {
         labels::tip(labels::Tip {
             area: Rectangle::new(
                 Point::new(self.left, y - ROW / 2.0),
@@ -332,6 +404,14 @@ impl Panel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_are_the_biggest_changes_near_the_price() {
+        let m = |price: f64, change: f64| Move { price, change, is_put: false };
+        let strikes = [m(4135.0, 900.0), m(3600.0, -500.0), m(3650.0, 400.0), m(3550.0, 300.0)];
+        let near = near_price(&strikes, 3577.0);
+        assert_eq!(near.iter().map(|m| m.price).collect::<Vec<_>>(), [3600.0, 3550.0]);
+    }
 
     #[test]
     fn words_follow_the_figures() {

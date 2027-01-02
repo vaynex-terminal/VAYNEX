@@ -548,6 +548,13 @@ fn trading_date(hour_open: u64, day: BrokerDay) -> Option<u64> {
     })
 }
 
+/// The trading day of a gold CFD time on the days chosen in Settings; None while it is shut.
+pub(crate) fn gold_date(time: u64) -> Option<u64> {
+    let day = broker_day();
+    trading_date(time / HOUR_MS * HOUR_MS, day)
+        .filter(|&date| weekday(date) < 5 || (weekday(date) == 6 && day == BrokerDay::Gmt0))
+}
+
 /// London's lead over UTC: an hour under British summer time (the last Sunday of March 01:00
 /// UTC to the last Sunday of October 01:00 UTC).
 fn london_lead(time_ms: u64) -> u64 {
