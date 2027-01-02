@@ -74,7 +74,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <div class="top"><b>V</b> VAYNEX</div>
   <h1>คู่มือการใช้งาน VAYNEX</h1>
   <p class="lead">คู่มือฉบับละเอียด อธิบายทีละขั้นตอน ตั้งแต่ติดตั้ง รู้จักหน้าจอ วาดเส้น อ่าน Footprint และ Bookmap ไปจนถึงฝึกเทรดด้วย Bar Replay ตัวอย่างทั้งหมดใช้กราฟทองคำ <b>XAUUSD CFD</b> และ <b>BTCUSDT</b></p>
-  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.129</span></div>
+  <div class="pills"><span>Windows 10 / 11</span><span>ไม่ต้องสมัครบัญชี</span><span>ข้อมูลเก็บในเครื่อง</span><span>เวอร์ชัน 0.12.130</span></div>
  </div>
 </header>
 <nav><div class="wrap">
@@ -91,10 +91,10 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li><a href="#symbols">เลือกสัญลักษณ์: XAUUSD CFD และ BTCUSDT</a> และ <a href="#screener">Screener</a></li>
   <li><a href="#chart">เลื่อน ซูม และเมนูคลิกขวาบนกราฟ</a></li>
   <li><a href="#draw">เครื่องมือวาด (ไม่จำกัดจำนวน)</a>: <a href="#favorites">Favorites</a>, <a href="#styles">สไตล์เส้นที่บันทึกไว้</a></li>
-  <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a></li>
+  <li><a href="#ind">อินดิเคเตอร์และ Pine Script</a> และ <a href="#dayrange">Day Range: เกจระยะวิ่งของวัน</a></li>
   <li><a href="#gold">อินดิเคเตอร์ช่วยเทรดทอง</a></li>
   <li><a href="#fp">Footprint</a></li>
-  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a>, <a href="#gexdex">GEX / DEX</a>, <a href="#insight">Options Insight</a></li>
+  <li><a href="#bm">Bookmap (Heatmap + DOM + Time &amp; Sales)</a> และ <a href="#dom">DOM บนกราฟ + Volume Profile</a>, <a href="#doml3">DOM Level 3</a>, <a href="#oidom">OI Zones + DOM</a>, <a href="#oicme">OI Zones ทองจาก CME</a>, <a href="#gexdex">GEX / DEX</a>, <a href="#insight">Options Insight</a>, <a href="#oimarks">ขีดสัญญาเปิด / ปิดบนกราฟ</a></li>
   <li><a href="#of">หน้าจอ Order Flow</a> และ <a href="#mdelta">Market Delta: Spot vs Futures ทุกกระดาน</a></li>
   <li><a href="#replay">Bar Replay และ One Click Trade</a></li>
   <li><a href="#hist">History และ Stats</a></li>
@@ -330,6 +330,21 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   <li>สคริปต์ที่มี <code>alertcondition()</code> หรือ <code>alert()</code> ตั้งแจ้งเตือนต่อได้ สคริปต์ <code>strategy()</code> จะมีแท็บ Strategy Report</li>
  </ol></div>
  <div class="tip"><b>เคล็ดลับ</b>สคริปต์รันในเครื่องของเราเอง จึงไม่มีการตัดเพราะเกินเวลาคำนวณ แต่สคริปต์หนักๆ หลายตัวจะทำให้เปิดกราฟช้าลง ถ้ากราฟช้า ลองซ่อนอินดิเคเตอร์ที่ไม่ได้ใช้</div>
+ <h3 id="dayrange">VAYNEX Day Range: วันนี้ราคามักไปได้อีกไกลแค่ไหน</h3>
+ <p class="what">บอกว่าวันนี้วิ่งไปแล้วเท่าไรเมื่อเทียบกับวันปกติ และจากตอนนี้จนปิดวันราคามักไปทางเดียวได้อีกไกลแค่ไหน ใช้ได้<b>ทุกสัญลักษณ์</b> บนไทม์เฟรมที่เล็กกว่า 1 วัน</p>
+ <figure><img src="img/m37.jpg" alt="BTCUSDT พร้อม VAYNEX Day Range" loading="lazy"><figcaption>แผง DAY RANGE อยู่มุมซ้ายล่าง และเส้นตั้งบอกระยะอยู่ข้างแท่งล่าสุด</figcaption></figure>
+ <div class="steps"><h4>เปิดใช้</h4><ol>
+  <li>กด <b>Indicators</b> บนแถบบน ค้นหา <b>VAYNEX Day Range</b> แล้วคลิกเพื่อเพิ่ม</li>
+  <li>อยากซ่อนแผงหรือเส้นตั้ง: ชี้เมาส์ที่ชื่ออินดิเคเตอร์มุมซ้ายบนของกราฟ แล้วกด ⚙</li>
+ </ol></div>
+ <div class="tbl"><table>
+  <tr><th>ส่วน</th><th>ความหมาย</th></tr>
+  <tr><td><b>80 of 104 · 77%</b></td><td>วันนี้วิ่งไปแล้ว 80 (สูงสุด − ต่ำสุด) จากวันปกติ 104 ซึ่งเป็นค่ากลางของ 10 วันเต็มล่าสุด</td></tr>
+  <tr><td><b>usually</b></td><td>จากเวลานี้ถึงปิดวัน <b>ครึ่งหนึ่ง</b>ของวันที่ผ่านมาไปทางเดียวไม่เกินระยะนี้ · เส้นตั้งช่วงหนา</td></tr>
+  <tr><td><b>far</b></td><td><b>4 ใน 5</b> ของวันที่ผ่านมาไปทางเดียวไม่เกินระยะนี้ · ปลายเส้นตั้ง</td></tr>
+  <tr><td><b>left</b></td><td>เวลาที่เหลือก่อนปิดวัน ทองใช้วันของโบรกเกอร์ตาม Settings › Data ส่วนตลาดอื่นใช้วันตามเวลา UTC</td></tr>
+ </table></div>
+ <div class="tip"><b>บอกระยะ ไม่ได้บอกทิศทาง</b>ถ้าตั้งใจปิดออเดอร์ภายในวัน เป้าที่อยู่เลยปลายเส้นถือว่าไกลกว่าปกติ · แถบเต็ม 100% ไม่ได้แปลว่าราคาจะกลับตัว วันแบบนั้นยังไปต่อได้ใกล้เคียงวันอื่น · วันข่าวแรงอาจไปไกลกว่านี้ และวันหยุดมักสั้นกว่า</div>
 </section>
 
 <section id="gold">
@@ -609,6 +624,16 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
   </ul></div>
  </div>
  <div class="tip"><b>บอกสิ่งที่ตลาดคิดราคาไว้ ไม่ได้บอกทิศทาง</b>สัญญาที่เปิดใหม่ทุกสัญญามีทั้งคนซื้อและคนขาย จึงบอกไม่ได้ว่าใครมองขึ้นหรือลง ใช้เป็นข้อมูลประกอบ ไม่ใช่สัญญาณเข้าเทรด</div>
+ <h3 id="oimarks">ขีดสัญญาเปิด / ปิดบนกราฟทอง</h3>
+ <p class="what">แท่งสั้นๆ ที่ขอบซ้ายของกราฟ บอกราคาที่มีสัญญาออปชัน <b>เปิดหรือปิดมากที่สุดในวันนั้น</b> แสดงไม่เกิน 6 อันในระยะ 2% จากราคาปัจจุบัน ใช้กับกราฟทองที่เลือกแหล่งออปชันเป็น CME และเปิดปุ่ม <b>OI · GEX · DEX</b> ไว้</p>
+ <figure><img src="img/m36.jpg" alt="XAUUSD CFD 15 นาที: ขีดสัญญาเปิดและปิดที่ขอบซ้าย" loading="lazy"><figcaption>ขีดอยู่ขอบซ้าย เอาเมาส์ชี้เพื่อดูราคา จำนวน และวันที่ของไฟล์ CME</figcaption></figure>
+ <div class="steps"><ul>
+  <li><b>แดง</b> = Call · <b>เขียว</b> = Put · ยิ่งยาวยิ่งมาก</li>
+  <li>แท่งทึบ <b>+</b> = เปิดสัญญาเพิ่ม · แท่งกลวง <b>-</b> = ปิดสัญญา</li>
+  <li>ราคาที่น่าจับตา: ขีดยาวที่ตรงกับเส้น OI หรือขีด <a href="#gexdex">GEX</a></li>
+  <li>ไม่อยากเห็น: กด ⚙ ข้างปุ่ม OI · GEX · DEX แล้วเอาติ๊ก <b>Opened / closed contracts as bars</b> ออก</li>
+  <li>ข้อมูลออกวันละครั้ง ไม่แสดงใน Bar Replay และไม่ได้บอกว่าราคาจะไปทางไหน</li>
+ </ul></div>
 </section>
 
 <section id="of">
@@ -904,7 +929,7 @@ footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
 </main>
 <footer><div class="wrap">
  อินดิเคเตอร์และสัญญาณทั้งหมดแสดงสิ่งที่ตลาดทำมาแล้ว ไม่ใช่คำแนะนำการลงทุน สถิติย้อนหลังไม่รับประกันผลในอนาคต ควรฝึกใน Bar Replay ก่อนใช้เงินจริง<br>
- VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.129 หน้าจอบางภาพอาจต่างจากเวอร์ชันล่าสุดเล็กน้อย
+ VAYNEX ไม่มีบัญชีผู้ใช้ การตั้งค่า เส้นที่วาด และบัญชีฝึกเก็บอยู่ในเครื่องของคุณเท่านั้น · ภาพในคู่มือถ่ายจากเวอร์ชัน 0.12.99–0.12.130 หน้าจอบางภาพอาจต่างจากเวอร์ชันล่าสุดเล็กน้อย
 </div></footer>
 <div id="box"><img alt=""></div>
 <script>
